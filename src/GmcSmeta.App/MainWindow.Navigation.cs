@@ -199,9 +199,12 @@ public partial class MainWindow
 
     private async void OpenGlobalSearch()
     {
-        if (_sqlConnectionString is null) return;
-        var dialog = new GlobalSearchWindow(_sqlConnectionString) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.SelectedResult is not { } hit) return;
+        if (_sqlConnectionString is not { } connection) return;
+        var navigation = _estimateOpenGeneration;
+        bool Current() => WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
+            connection, _sqlConnectionString, _startupClosed, _ready);
+        var dialog = new GlobalSearchWindow(connection) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.SelectedResult is not { } hit || !Current()) return;
         if (hit.ObjectId is < 1 or > int.MaxValue) return;
 
         if (hit.Kind == "object")
@@ -217,10 +220,10 @@ public partial class MainWindow
         catch (Exception ex)
         {
             LogError(ex);
-            StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
+            if (Current()) StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
             return;
         }
-        if (_startupClosed) return;
+        if (!Current()) return;
         if (hit.Kind == "agreement")
         {
             var target = _objects.FirstOrDefault(o => o.Id == hit.ObjectId && !o.Archived);
@@ -399,6 +402,10 @@ public partial class MainWindow
 
     private async void ReloadAndSelect(int objectId)
     {
+        if (_sqlConnectionString is not { } connection) return;
+        var navigation = _estimateOpenGeneration;
+        bool Current() => WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
+            connection, _sqlConnectionString, _startupClosed, _ready);
         try
         {
             await ReloadNavigationDataAsync();
@@ -406,10 +413,10 @@ public partial class MainWindow
         catch (Exception ex)
         {
             LogError(ex);
-            StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
+            if (Current()) StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
             return;
         }
-        if (_startupClosed) return;
+        if (!Current()) return;
         if (_objects.FirstOrDefault(o => o.Id == objectId) is not { } obj)
         {
             RefreshNavigation();

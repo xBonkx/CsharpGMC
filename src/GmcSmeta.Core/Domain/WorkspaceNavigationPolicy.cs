@@ -22,6 +22,10 @@ public static class WorkspaceNavigationPolicy
         !closed && capturedGeneration == currentGeneration &&
         string.Equals(capturedConnection, currentConnection, StringComparison.Ordinal);
 
+    public static bool CanContinueCommand(long capturedNavigation, long currentNavigation,
+        string capturedConnection, string? currentConnection, bool closed, bool ready) =>
+        ready && CanPublishData(capturedNavigation, currentNavigation, capturedConnection, currentConnection, closed);
+
     public static bool CanReplaceCachedEstimate(bool canTransfer, bool unsettledWrites, bool readingOrWriting) =>
         canTransfer && !unsettledWrites && !readingOrWriting;
 }

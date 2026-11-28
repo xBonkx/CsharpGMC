@@ -92,11 +92,9 @@ public partial class MainWindow : Window
         InitializePtoMenu();
         StartupTrace.Mark("main_pto_menu_end");
         _sqlConnectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
-        var argv = Environment.GetCommandLineArgs();
-        var at = Array.IndexOf(argv, "--open");
-        if (at >= 0 && at + 1 < argv.Length && int.TryParse(argv[at + 1], out var openId))
-            _pendingOpen = openId;
-        _pendingGmcs = argv.FirstOrDefault(a => a.EndsWith(".gmcs", StringComparison.OrdinalIgnoreCase));
+        var intent = WorkspaceStartupPolicy.ParseIntent(Environment.GetCommandLineArgs());
+        _pendingOpen = intent.DocumentId;
+        _pendingGmcs = intent.LinkPath;
         RootLayout.IsEnabled = false;
         DatabaseLabel.Text = GmcSmeta.Core.Demo.DemoMode.Active
             ? "ТЕСТ · локальный SQL Server · подключение…" : "SQL Server · подключение…";
@@ -131,9 +129,9 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_sql_open_begin");
         using var timing = StartupTrace.MeasureElapsed("workspace_startup_sql_open");
         var connection = SqlServerDatabase.OpenAsync(cs, token).GetAwaiter().GetResult();
-        timing?.Dispose();
-        try
+        return WorkspaceStartupPolicy.ReadOwned(connection, () =>
         {
+            timing?.Dispose();
             StartupTrace.Mark("main_sql_open_end");
             if (_startupClosed) throw new OperationCanceledException();
             StartupTrace.Mark("main_navigation_read_begin");
@@ -142,12 +140,7 @@ public partial class MainWindow : Window
             StartupTrace.Mark("main_navigation_read_end");
             if (_startupClosed) throw new OperationCanceledException();
             return (connection, objects, documents);
-        }
-        catch
-        {
-            connection.Dispose();
-            throw;
-        }
+        });
     }
 
     internal async Task<bool> InitializeWorkspaceAsync(bool offerRetry = true)
@@ -215,9 +208,13 @@ public partial class MainWindow : Window
                         {
                             if (_ready && !_startupClosed) StartupTrace.Mark("main_workspace_dispatcher_idle");
                         }));
-                    // CLI and .gmcs navigation must run only after the document list is available.
-                    if (_pendingOpen != 0) OpenEstimate(_pendingOpen);
-                    if (_pendingGmcs is not null) OpenGmcsLink(_pendingGmcs);
+                    // Consume the startup intent once, after the document list is available.
+                    var openId = _pendingOpen;
+                    var linkPath = _pendingGmcs;
+                    _pendingOpen = 0;
+                    _pendingGmcs = null;
+                    if (openId != 0) OpenEstimate(openId);
+                    if (linkPath is not null) OpenGmcsLink(linkPath);
                     return true;
                 }
                 catch (Exception e)
