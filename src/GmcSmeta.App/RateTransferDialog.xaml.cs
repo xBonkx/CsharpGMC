@@ -289,16 +289,16 @@ public partial class RateTransferDialog : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
         };
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         panel.Children.Add(new TextBlock
         {
             Text = $"Из: {row.Source.SystemLabel} · {row.Source.Name}",
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 8),
+            Margin = LayoutSpacing.Get("LayoutCompactSectionGap"),
         });
-        var search = new TextBox { Margin = new Thickness(0, 0, 0, 8) };
+        var search = new TextBox { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         var choice = new ComboBox();
-        var ok = new Button { Content = "Выбрать", IsEnabled = false, Padding = new Thickness(12, 4, 12, 4) };
+        var ok = new Button { Content = "Выбрать", IsEnabled = false, Padding = LayoutSpacing.Get("LayoutWideToolbarPadding") };
         panel.Children.Add(search);
         panel.Children.Add(choice);
         panel.Children.Add(ok);
