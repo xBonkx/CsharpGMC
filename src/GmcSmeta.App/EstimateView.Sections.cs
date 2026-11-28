@@ -947,7 +947,7 @@ public partial class EstimateView
         {
             Text = source is null ? "Из буфера обмена" : source,
             Foreground = (Brush)FindResource("UiMutedTextBrush"), TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 4, 0, 16)
+            Margin = LayoutSpacing.Get("LayoutSectionPasteIntroGap")
         });
         var preview = new StackPanel();
         preview.Children.Add(new TextBlock
@@ -957,7 +957,7 @@ public partial class EstimateView
         });
         preview.Children.Add(new TextBlock
         {
-            Text = $"Новых позиций: {rows.Count}", Margin = new Thickness(0, 6, 0, 9),
+            Text = $"Новых позиций: {rows.Count}", Margin = LayoutSpacing.Get("LayoutSectionPasteCountGap"),
             Foreground = ExcelPasteBrush("#334155")
         });
         foreach (var row in rows.Take(5))
@@ -965,7 +965,7 @@ public partial class EstimateView
             {
                 Text = "•  " + row.Name.Replace('\r', ' ').Replace('\n', ' '),
                 TextWrapping = TextWrapping.Wrap, ToolTip = row.Name,
-                Margin = new Thickness(0, 2, 0, 2), Foreground = ExcelPasteBrush("#334155")
+                Margin = LayoutSpacing.Get("LayoutSectionPasteRowGap"), Foreground = ExcelPasteBrush("#334155")
             });
         if (rows.Count > 5)
             preview.Children.Add(new TextBlock
@@ -977,13 +977,13 @@ public partial class EstimateView
         {
             Background = ExcelPasteBrush("#F8FAFC"), BorderBrush = ExcelPasteBrush("#E2E8F0"),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14), Child = preview
+            Padding = LayoutSpacing.Get("LayoutSectionPastePreviewPadding"), Child = preview
         });
         body.Children.Add(new TextBlock
         {
             Text = "Колонки: название · ед. · количество · цена · закупка · примечание",
             Foreground = (Brush)FindResource("UiMutedTextBrush"), TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 13, 0, 8)
+            Margin = LayoutSpacing.Get("LayoutSectionPasteHintGap")
         });
         body.Children.Add(new TextBlock
         {
@@ -1028,7 +1028,7 @@ public partial class EstimateView
         body = new StackPanel();
         var chrome = new Border
         {
-            Margin = new Thickness(15), Padding = new Thickness(24),
+            Margin = LayoutSpacing.Get("LayoutSectionDialogShadowInset"), Padding = LayoutSpacing.Get("LayoutSectionDialogPadding"),
             Background = Brushes.White, BorderBrush = ExcelPasteBrush("#E2E8F0"),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
             Effect = new System.Windows.Media.Effects.DropShadowEffect
@@ -1051,14 +1051,14 @@ public partial class EstimateView
         var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 20, 0, 0)
+            Margin = LayoutSpacing.Get("LayoutSectionDialogFooterGap")
         };
         if (confirmation)
         {
             var cancel = new Button
             {
                 Content = "Отмена", IsCancel = true, MinWidth = 100,
-                Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), Margin = new Thickness(0, 0, 10, 0)
+                Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), Margin = LayoutSpacing.Get("LayoutWideDialogActionGap")
             };
             footer.Children.Add(cancel);
         }
