@@ -115,7 +115,7 @@
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}" MinRowHeight="27"
                               EnableRowVirtualization="True" EnableColumnVirtualization="True"
                               RowStyle="{StaticResource KsReportRow}" AlternationCount="2"
-                              GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" CanUserResizeRows="False">
+                              GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" CanUserResizeRows="False" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Номер группы" Binding="{Binding Key}" Width="140" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="130" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
