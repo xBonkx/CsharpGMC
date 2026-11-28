@@ -197,15 +197,17 @@ public partial class EstimateView : UserControl
                 _reloadAfterAttach = false;
                 RequestRefresh();
             }
-            else if (_visibleEstimateMode == "summary" && _estimate is not null &&
-                !_summaryBusy && !HasUnsettledCacheWrites)
-                _ = LoadCostSummaryAsync();
-            else if (_visibleEstimateMode == "materials" && _estimate is not null &&
-                !_materialsBusy && !HasUnsettledCacheWrites)
-                _ = LoadMaterialsAsync();
-            else if (_visibleEstimateMode == "totals" && _estimate is not null &&
-                !_totalsBusy && !HasUnsettledCacheWrites)
-                _ = LoadCostTotalsAsync();
+            else
+            {
+                var mode = EstimateEditorPolicy.CostReadOnAttach(_visibleEstimateMode, _estimate is not null,
+                    HasUnsettledCacheWrites, _summaryBusy, _materialsBusy, _totalsBusy);
+                switch (mode)
+                {
+                    case "summary": _ = LoadCostSummaryAsync(); break;
+                    case "materials": _ = LoadMaterialsAsync(); break;
+                    case "totals": _ = LoadCostTotalsAsync(); break;
+                }
+            }
         };
         SetStatus("Загрузка сметы из SQL Server…", false);
         _ = ReloadDocumentAsync();

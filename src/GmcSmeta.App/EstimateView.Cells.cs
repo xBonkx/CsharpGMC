@@ -32,38 +32,23 @@ public partial class EstimateView
             e.Cancel = !CanEditInlineStage(row, e.Column, out _);
             return;
         }
-        var field = Field(e.Column);
-        if (field is "basis" or "area_manual")
+        e.Cancel = !CanEditEstimateCell(row, Field(e.Column));
+    }
+
+    private bool CanEditEstimateCell(EditableEstimateRow row, string? field)
+    {
+        if (!EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
+                row.IsGroup, row.IsAreaSummary, _estimate?.Locked == true, _estimate?.SmrMode == "pos",
+                _estimate?.BasisAllowed == true, _serverConflict, Volatile.Read(ref _pendingWrites)))
+            return false;
+        if (field is "basis" or "area_manual" &&
+            !new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog
+                .StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
         {
-            if (row.IsVirtual || row.IsSystem || _estimate?.Locked == true ||
-                _serverConflict || System.Threading.Volatile.Read(ref _pendingWrites) > 0 ||
-                field == "basis" && _estimate?.BasisAllowed != true ||
-                field == "area_manual" && row.IsAreaSummary)
-            {
-                e.Cancel = true;
-                return;
-            }
-            if (!new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog
-                    .StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            {
-                SetStatus("Новые поля м²/Обоснование пока редактируются только в GmcSmetaPilot_*.", true);
-                e.Cancel = true;
-            }
-            return;
+            SetStatus("Новые поля м²/Обоснование пока редактируются только в GmcSmetaPilot_*.", true);
+            return false;
         }
-        if (row.IsGroup)
-        {
-            // Python _save_group: name, unit, price, purchase and work only.
-            e.Cancel = field is not ("name" or "unit" or "price" or "purchase_price" or "work_price") ||
-                field == "work_price" && _estimate?.SmrMode != "pos" ||
-                _estimate?.Locked == true && field != "purchase_price" ||
-                _serverConflict;
-            return;
-        }
-        e.Cancel = _serverConflict || row.IsVirtual || row.IsSystem || field is null ||
-            row.IsSub && field is "price" or "work_price" ||
-            field == "work_price" && _estimate?.SmrMode != "pos" ||
-            _estimate?.Locked == true && field != "purchase_price";
+        return true;
     }
 
     private void EstimateGrid_PreparingCellForEdit(object sender,
@@ -106,6 +91,12 @@ public partial class EstimateView
             if (!CommitPendingInsertCell(row, field, input)) e.Cancel = true;
             return;
         }
+        // A refresh, signature or conflict may arrive between begin and commit.
+        if (!CanEditEstimateCell(row, field))
+        {
+            e.Cancel = true;
+            return;
+        }
         if (field == "area_manual" &&
             !AreaCellPresentation.TryParseManual(input, out _))
         {
@@ -115,8 +106,7 @@ public partial class EstimateView
         }
         // Opening and closing a mixed-price group is not a request to
         // overwrite all member prices with the display word «разные».
-        if (row.IsGroup && input == "разные" && field is
-            ("price" or "purchase_price" or "work_price")) return;
+        if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return;
         if (row.IsGroup) QueueGroupSave(row, field, input);
         else QueueSave(row.Id, field, input);
     }

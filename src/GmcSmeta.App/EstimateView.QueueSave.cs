@@ -142,14 +142,17 @@ public partial class EstimateView
 
     private void SaveHost_Closing(object? sender, CancelEventArgs e)
     {
-        if (Volatile.Read(ref _pendingWrites) > 0 || _cellSaveQueue.PendingCount > 0)
+        var disposition = EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
+            _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
+            _saveError is not null, _serverConflict);
+        if (disposition == EstimateEditorPolicy.CloseAction.Wait)
         {
             e.Cancel = true;
             SetStatus("Закрытие отложено: SQL Server ещё сохраняет правки.", true);
             return;
         }
 
-        if (_cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null || _serverConflict)
+        if (disposition == EstimateEditorPolicy.CloseAction.ConfirmWithoutReplay)
         {
             var result = MessageBox.Show(
                 "Есть неподтверждённые правки или не завершена сверка с SQL Server. " +

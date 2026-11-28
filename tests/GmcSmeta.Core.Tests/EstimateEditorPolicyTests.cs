@@ -1,0 +1,75 @@
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class EstimateEditorPolicyTests
+{
+    [Theory]
+    [InlineData("price", false, false, false, false, false, false, true, true, false, 0, true)]
+    [InlineData("price", false, false, true, false, false, false, true, true, false, 0, false)]
+    [InlineData("price", false, false, false, false, false, true, true, true, false, 0, false)]
+    [InlineData("purchase_price", false, false, false, true, false, true, true, true, false, 0, true)]
+    [InlineData("work_price", false, false, false, true, false, false, false, true, false, 0, false)]
+    [InlineData("qty", false, false, false, true, false, false, true, true, false, 0, false)]
+    [InlineData("basis", false, false, false, false, false, false, true, false, false, 0, false)]
+    [InlineData("basis", false, false, false, false, false, false, true, true, false, 1, false)]
+    [InlineData("area_manual", false, false, false, false, true, false, true, true, false, 0, false)]
+    [InlineData("area_manual", false, false, false, false, false, false, true, true, false, 0, true)]
+    [InlineData("name", true, false, false, false, false, false, true, true, false, 0, false)]
+    [InlineData("note", false, false, false, false, false, false, true, true, true, 0, false)]
+    public void CellPermissionPreservesRowLockAndSpecialColumnRules(string field, bool virtualRow, bool system,
+        bool sub, bool group, bool areaSummary, bool locked, bool positionSmr, bool basisAllowed,
+        bool conflict, int pending, bool expected) =>
+        Assert.Equal(expected, EstimateEditorPolicy.CellAllowed(field, virtualRow, system, sub, group,
+            areaSummary, locked, positionSmr, basisAllowed, conflict, pending));
+
+    [Theory]
+    [InlineData(true, "price", "разные", true)]
+    [InlineData(true, "name", "разные", false)]
+    [InlineData(false, "price", "разные", false)]
+    public void MixedGroupDisplayValueIsNotAWrite(bool group, string field, string input, bool expected) =>
+        Assert.Equal(expected, EstimateEditorPolicy.IsMixedPricePlaceholder(group, field, input));
+
+    [Theory]
+    [InlineData(0, 0, false, false, false, false, EstimateEditorPolicy.CloseAction.Allow)]
+    [InlineData(1, 0, true, true, true, true, EstimateEditorPolicy.CloseAction.Wait)]
+    [InlineData(0, 1, false, false, false, false, EstimateEditorPolicy.CloseAction.Wait)]
+    [InlineData(0, 0, true, false, false, false, EstimateEditorPolicy.CloseAction.ConfirmWithoutReplay)]
+    [InlineData(0, 0, false, true, false, false, EstimateEditorPolicy.CloseAction.ConfirmWithoutReplay)]
+    [InlineData(0, 0, false, false, true, false, EstimateEditorPolicy.CloseAction.ConfirmWithoutReplay)]
+    [InlineData(0, 0, false, false, false, true, EstimateEditorPolicy.CloseAction.ConfirmWithoutReplay)]
+    public void CloseCannotDiscardPendingOrUnconfirmedWrites(int pending, int queued, bool blocked,
+        bool readback, bool error, bool conflict, EstimateEditorPolicy.CloseAction expected) =>
+        Assert.Equal(expected, EstimateEditorPolicy.CloseDisposition(pending, queued, blocked, readback, error, conflict));
+
+    [Theory]
+    [InlineData("summary", true, false, false, true, true, "summary")]
+    [InlineData("materials", true, false, true, false, true, "materials")]
+    [InlineData("totals", true, false, true, true, false, "totals")]
+    [InlineData("summary", true, true, false, false, false, null)]
+    [InlineData("materials", true, false, false, true, false, null)]
+    [InlineData("totals", false, false, false, false, false, null)]
+    [InlineData("estimate", true, false, false, false, false, null)]
+    public void OnlyActiveCleanCostTabMayReadOnAttach(string mode, bool loaded, bool unsettled,
+        bool summary, bool materials, bool totals, string? expected) =>
+        Assert.Equal(expected, EstimateEditorPolicy.CostReadOnAttach(mode, loaded, unsettled, summary, materials, totals));
+
+    [Fact]
+    public void CellCommitRechecksPermissionBeforeQueueing()
+    {
+        var code = Source("EstimateView.Cells.cs");
+        var start = code.IndexOf("private void EstimateGrid_CellEditEnding", StringComparison.Ordinal);
+        var guard = code.IndexOf("!CanEditEstimateCell(row, field)", start, StringComparison.Ordinal);
+        var write = code.IndexOf("QueueGroupSave(row, field, input)", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && guard > start && write > guard);
+    }
+
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+}
