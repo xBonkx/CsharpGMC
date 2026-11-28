@@ -75,10 +75,10 @@ public partial class EstimateView
         var content = new StackPanel();
         content.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormDialogMargin");
         content.Children.Add(new TextBlock { Text = "Запись новых разделов и позиций в SQL Server…",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) });
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogIntroGap") });
         content.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 8 });
         var cancelButton = new Button { Content = "Отмена", Width = 95,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         cancelButton.SetResourceReference(FrameworkElement.StyleProperty, "PythonToolbarButton");
         cancelButton.Click += (_, _) => { cancelWrite.Cancel(); cancelButton.IsEnabled = false; };
         content.Children.Add(cancelButton);
@@ -168,7 +168,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
         cancel.Click += (_, _) => { DialogResult = false; Close(); };
         bar.Children.Add(cancel);
         var accept = new Button { Content = "Добавить разделы", MinWidth = 155, MinHeight = 32, IsDefault = true,
-            Margin = new Thickness(10, 0, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutPreviewControlGap") };
         accept.Click += (_, _) =>
         {
             var selected = SelectedBlocks;
@@ -198,7 +198,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
         foreach (var b in result.Blocks)
         {
             var wrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1),
-                BorderBrush = Brushes.LightGray, Padding = new Thickness(8) };
+                BorderBrush = Brushes.LightGray, Padding = LayoutSpacing.Get("LayoutStructuredBlockPadding") };
             var body = new StackPanel();
             var label = b.Title.Length > 0 ? b.Title : b.Sheet;
             var check = new CheckBox
@@ -206,7 +206,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
                 IsChecked = b.Ok && (b.VolumesOnly || b.MaterialSum > 0),
                 Content = $"{label} · лист {b.Sheet}, строки {b.FirstRow}–{b.LastRow} " +
                     $"· {b.PositionCount} поз. · {b.Sections.Count} разделов",
-                FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 7)
+                FontWeight = FontWeights.SemiBold, Margin = LayoutSpacing.Get("LayoutStructuredBlockTitleGap")
             };
             DynamicFormLayout.WrapCaption(check);
             _items.Add((check, b));
@@ -218,7 +218,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
                     (b.Ok ? "✓ суммы сходятся" : "⚠ требуется сверка"),
                 Foreground = b.Ok ? Brushes.DarkGreen : Brushes.DarkRed,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(20, 0, 0, 5)
+                Margin = LayoutSpacing.Get("LayoutStructuredBlockDetailGap")
             });
             foreach (var s in b.Sections.Take(12))
                 body.Children.Add(DynamicFormLayout.Secondary(
@@ -228,11 +228,11 @@ internal sealed class ExcelAppendPreviewDialog : Window
                     $"… ещё {b.Sections.Count - 12} разделов.", "LayoutDialogDetailInset"));
             foreach (var warning in b.Warnings.Take(6))
                 body.Children.Add(new TextBlock { Text = "⚠ " + warning,
-                    TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 3, 0, 0),
+                    TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutStructuredBlockWarningGap"),
                     Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E)) });
             foreach (var checkResult in b.Checks.Where(c => !c.Passed).Take(4))
                 body.Children.Add(new TextBlock { Text = "✗ " + checkResult.Description,
-                    TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 3, 0, 0),
+                    TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutStructuredBlockWarningGap"),
                     Foreground = Brushes.DarkRed });
             wrap.Child = body;
             list.Children.Add(wrap);
