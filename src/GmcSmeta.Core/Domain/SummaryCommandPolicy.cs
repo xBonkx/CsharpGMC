@@ -1,0 +1,38 @@
+namespace GmcSmeta.Core.Domain;
+
+/// <summary>Shared summary edit policy: signed estimates permit internal procurement costs,
+/// never customer price, quantities, names or work selling prices.</summary>
+public static class SummaryCommandPolicy
+{
+    public static bool CanWriteField(string field, bool locked) => field switch
+    {
+        "purchase_price" or "work_cost" or "transport_cost" => true,
+        "name" or "unit" or "qty" or "price" or "work_sell" or "transport_amount" => !locked,
+        _ => false
+    };
+
+    public static bool CanEdit(string kind, string column, bool transport, bool work,
+        int memberCount, long positionId, bool locked)
+    {
+        if (kind == "extra")
+            return transport && (column switch
+            {
+                "m_mcost" or "t_cost" => CanWriteField("transport_cost", locked),
+                "m_msell" or "t_sell" => CanWriteField("transport_amount", locked),
+                _ => false
+            });
+        if (kind is not ("pos" or "system") || (memberCount <= 0 && positionId <= 0)) return false;
+        if (kind == "system" && column is not ("m_ucost" or "m_uprice" or "w_ucost" or "w_usell"))
+            return false;
+        if (column == "qty" && (kind != "pos" || memberCount > 1)) return false;
+        if (column == "m_uprice" && work) return false;
+        var field = column switch
+        {
+            "name" => "name", "unit" => "unit", "qty" => "qty",
+            "m_ucost" => "purchase_price", "m_uprice" => "price",
+            "w_ucost" => "work_cost", "w_usell" => "work_sell",
+            _ => ""
+        };
+        return CanWriteField(field, locked);
+    }
+}
