@@ -70,7 +70,7 @@ public sealed class ContextPriceAndSelectionReadinessTests
     public void MaterialsMenuPreservesActualSelectionAndExplicitGroupExpansion()
     {
         var code = Source("GmcSmeta.App", "EstimateView.Materials.cs");
-        Assert.Contains("ContextMenuTarget.SelectRow<MaterialsRow>", code);
+        Assert.Contains("ContextMenuTarget.SelectCellRow<MaterialsRow>", code);
         Assert.Contains("MaterialsGrid.Items.Contains(hit)", code);
         Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", code);
         Assert.Contains("if (row.IsSystemHeader && !row.IsGroup)", code);
