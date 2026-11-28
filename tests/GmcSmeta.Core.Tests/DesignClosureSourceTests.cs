@@ -64,7 +64,26 @@ public sealed class DesignClosureSourceTests
         var uses = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
             .SelectMany(path => Regex.Matches(File.ReadAllText(path), "LayoutSpacing\\.Get\\(\\\"([^\\\"]+)\\\"\\)")
                 .Cast<Match>().Select(m => m.Groups[1].Value)).ToArray();
-        Assert.True(uses.Length >= 80);
+        Assert.True(uses.Length >= 300);
         foreach (var key in uses) Assert.Contains(key, keys);
     }
+    [Fact]
+    public void DynamicUiUsesSemanticInsetsInsteadOfLiteralThickness()
+    {
+        var app = App();
+        // ObjectTotalsLayout derives the individual tile margins from the shared
+        // gap and visibility; LettersPdf is an independent print layout.
+        var intentional = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ObjectTotalsLayout.cs", "LettersPdf.cs"
+        };
+        var literal = new Regex(@"\b(?:Margin|Padding|PagePadding)\s*=\s*new\s+(?:System\.Windows\.)?Thickness\s*\(\s*[+-]?\d+(?:\.\d+)?(?:\s*,\s*[+-]?\d+(?:\.\d+)?)*\s*\)");
+        var violations = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
+            .Where(path => !intentional.Contains(Path.GetFileName(path)))
+            .SelectMany(path => literal.Matches(File.ReadAllText(path)).Cast<Match>()
+                .Select(match => Path.GetFileName(path) + ": " + match.Value))
+            .ToArray();
+        Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
+    }
+
 }
