@@ -1,3 +1,5 @@
+29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change. [Evidence](docs/DEMO_MODE_TODO_20261128.md#launcher-seal-20261129).
+
 29.11.2026 ChatGPT/main — SPACE-19 CODE READY (+1), 219 equal-value spacing substitutions in 39 C# files, 61 additional Thickness roles, exact diff and key checks passed statically. Design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED. Current .NET/xUnit/GUI/DPI not run; computed geometry, print, DB, SQL, finance unchanged. [Report](docs/DESIGN_PASS_20261129_DYNAMIC_SPACING_CLOSURE.md).
 
 - 29.11.2026 — CTX-009.03 PARTIAL: защита снимков корзины от неоднозначных имён полей и некорректного флага остатка; 11 offline test cases added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-snapshot-20261129). Бронь снята.
