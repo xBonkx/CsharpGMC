@@ -83,7 +83,7 @@ public partial class ProcurementPane
                 return;
             }
 
-            await TryReloadAsync(preserveStatus: true);
+            await RequireCommittedBuySnapshotAsync();
             SetStatus($"Импорт выполнен: {preview.Ready} строк заполнено.");
         }
         catch (Exception ex)

@@ -366,3 +366,9 @@
 ### CTX-00903 snapshot 20261129
 
 CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while JSON safety checks use canonical names. TrashRestoreSafety now rejects case-insensitive duplicate fields in every snapshot row and noncanonical aliases of guarded columns before either restore or permanent forget; only absent/null/false stage_rest is accepted, preventing numeric or textual flags from evading preflight. Eleven offline regression cases authored, not run; no live SQL, file operation or production access. Full return/file dependency inventory and Pilot acceptance remain open. No change to protected snapshot policy.
+
+
+### CTX-008.04 structural readback — 2026-11-29
+
+- Fixed five structural procurement success paths: add/edit extra, batch delete extras, DS from extras, equipment sheet import. Previously TryReloadAsync swallowed readback failures and the subsequent success status overwrote them. RequireCommittedBuySnapshotAsync now demands ReloadAsync returns true, invalidates the revision and marks reattach readback required on failure, and throws an explicit committed-write/readback warning. Existing catch paths may reread but never retry SQL writes. No change to SQL, money, permissions, or business rules.
+- Added ProcurementStructuralReadbackSourceTests (one fact and five theory cases); not run. Static anchors verified. Full CTX-008.04 mutation inventory and Windows/Pilot acceptance remain; status PARTIAL. No live SQL or release changes.

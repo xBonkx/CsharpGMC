@@ -64,7 +64,7 @@ public partial class ProcurementPane
                 return;
             }
 
-            await TryReloadAsync(preserveStatus: true);
+            await RequireCommittedBuySnapshotAsync();
             SetStatus($"Удалено: {ids.Length} дополнительных закупок.");
         }
         catch (Exception ex)

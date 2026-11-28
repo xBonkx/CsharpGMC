@@ -33,7 +33,7 @@ public partial class ProcurementPane
                 return;
             }
 
-            await TryReloadAsync(preserveStatus: true);
+            await RequireCommittedBuySnapshotAsync();
             var created = _allRows.FirstOrDefault(x => x.PositionId == result.Id);
             if (created is not null)
             {
@@ -74,7 +74,7 @@ public partial class ProcurementPane
                 _connectionString, _contractId, row.PositionId, name, unit, quantity, revision));
             if (!result.Saved) { SetStatus("Изменение не сохранено: " + result.Error); await TryReloadAsync(preserveStatus: true); return; }
 
-            await TryReloadAsync(preserveStatus: true);
+            await RequireCommittedBuySnapshotAsync();
             var updated = _allRows.FirstOrDefault(x => x.PositionId == row.PositionId);
             if (updated is not null)
             {
@@ -119,7 +119,7 @@ public partial class ProcurementPane
                 SqlServerProcurement.CreateDopFromExtras(_connectionString, _contractId, revision, roots));
             if (!result.Saved) { SetStatus("Допсоглашение не создано: " + result.Error); await TryReloadAsync(preserveStatus: true); return; }
 
-            await TryReloadAsync(preserveStatus: true);
+            await RequireCommittedBuySnapshotAsync();
             SetStatus($"ДС № {result.Id} создано из докупленного. " +
                 "Обновите дерево документов и проверьте цены в «Смете», укажите номер в свойствах.");
         }

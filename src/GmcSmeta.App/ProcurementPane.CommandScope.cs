@@ -4,6 +4,24 @@ namespace GmcSmeta.App;
 
 public partial class ProcurementPane
 {
+    // Structural writes cannot use the sparse readback path. Do not report a
+    // successful refresh until the new authoritative snapshot is published.
+    private async Task RequireCommittedBuySnapshotAsync()
+    {
+        try
+        {
+            if (await ReloadAsync(preserveStatus: true)) return;
+            throw new InvalidOperationException("Снимок не опубликован: окно или запрос изменились.");
+        }
+        catch (Exception ex)
+        {
+            _revision = "";
+            _needsReloadAfterAttach = true;
+            throw new InvalidOperationException("SQL-запись подтверждена, но не удалось перечитать закупки: " +
+                ex.Message + ". Обновите таблицу, не повторяйте запись.", ex);
+        }
+    }
+
     private bool CurrentBuyingRow(ProcurementPreviewRow row) =>
         !row.Work && row.PositionId > 0 && _allRows.Contains(row) && BuyGrid.Items.Contains(row);
 
