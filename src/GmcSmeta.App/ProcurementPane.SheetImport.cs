@@ -107,13 +107,13 @@ public partial class ProcurementPane
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = owner, ShowInTaskbar = false
         };
-        var panel = new StackPanel { Margin = new Thickness(14) };
-        panel.Children.Add(new TextBlock { Text = "Лист контрольной таблицы:", Margin = new Thickness(0, 0, 0, 8) });
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
+        panel.Children.Add(new TextBlock { Text = "Лист контрольной таблицы:", Margin = LayoutSpacing.Get("LayoutCompactSectionGap") });
         var combo = new ComboBox { ItemsSource = sheets, SelectedIndex = 0, MinHeight = 28 };
         panel.Children.Add(combo);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-        var ok = new Button { Content = "Выбрать", MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
+        var ok = new Button { Content = "Выбрать", MinWidth = 90, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
         ok.Click += (_, _) => { dialog.DialogResult = true; };
         var cancel = new Button { Content = "Отмена", MinWidth = 90 };
         cancel.Click += (_, _) => { dialog.DialogResult = false; };
