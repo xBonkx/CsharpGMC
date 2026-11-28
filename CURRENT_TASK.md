@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [pinned candidate inventory](docs/DEMO_MODE_TODO_20261128.md#demo-06-pinned-candidate-inventory-20261129); synthetic Git checks passed; no actual dependency deletion, .NET or SQL run. Бронь снята.
+
 - 29.11.2026 — CTX-008.02 / CTX-027.01 PARTIAL: supplier scope and standalone edit guards, offline tests authored (not run). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#supplier-scope-20261129). Бронь снята.
 
 - 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: [защита указателей и отката](docs/DEMO_MODE_TODO_20261128.md#launcher-pointer-safety-20261129); тесты добавлены, не запускались. Бронь снята.
