@@ -45,7 +45,26 @@ internal sealed record BenchmarkOptions(int Runs, int? ContractId, string Output
 }
 
 internal sealed record BenchmarkSample(int Iteration, string Status, int? Rows,
-    double ElapsedMs, long AllocatedBytes, string ErrorType);
+    double ElapsedMs, long AllocatedBytes, string ErrorType)
+{
+    // Additive evidence v2 fields; old fixtures/reports may omit the raw clock values.
+    public long? StartedTimestamp { get; init; }
+    public long? FinishedTimestamp { get; init; }
+
+    internal static BenchmarkSample FromMonotonic(int iteration, string status, int? rows,
+        long started, long finished, long frequency, long allocatedBytes, string errorType)
+    {
+        if (frequency <= 0 || finished < started)
+            throw new ArgumentOutOfRangeException(nameof(finished), "Invalid monotonic clock interval.");
+        var ticks = checked(finished - started);
+        return new BenchmarkSample(iteration, status, rows, ticks * 1000d / frequency,
+            allocatedBytes, errorType)
+        {
+            StartedTimestamp = started,
+            FinishedTimestamp = finished
+        };
+    }
+}
 
 internal sealed record BenchmarkSummary(int Count, int? Rows, bool RowsStable, double Min,
     double P50, double P95, double? P99, double Max, long MedianAllocatedBytes);

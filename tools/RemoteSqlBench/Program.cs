@@ -31,6 +31,9 @@ catch (Exception ex)
     return 2;
 }
 
+// Explicit bound on commands owned by this read-only harness; production readers retain their own policies.
+const int directCommandTimeoutSeconds = 30;
+var connectionTimeoutSeconds = new SqlConnectionStringBuilder(cs).ConnectTimeout;
 var runId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" +
     Guid.NewGuid().ToString("N")[..8];
 var directory = Path.Combine(options.OutputDirectory, runId);
@@ -53,7 +56,8 @@ try
     if (string.IsNullOrWhiteSpace(revision))
         throw new InvalidOperationException("Missing revision.");
     sqlServerVersion = conn.ServerVersion;
-    using (var schema = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'", conn))
+    using (var schema = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'", conn)
+        { CommandTimeout = directCommandTimeoutSeconds })
         schemaVersion = Convert.ToString(schema.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
     var documents = Workspace.Documents(conn).OrderByDescending(d => d.Positions).ToArray();
     if (documents.Length == 0) throw new InvalidOperationException("No pilot documents.");
@@ -61,13 +65,13 @@ try
         ? documents.FirstOrDefault(d => d.Id == requested) ?? throw new ArgumentException("Unknown contract.")
         : documents[0];
     contractId = doc.Id;
-    positionCount = CountPositions(conn, doc.Id);
+    positionCount = CountPositions(conn, doc.Id, directCommandTimeoutSeconds);
     Console.WriteLine($"Read-only benchmark: contract={contractId}, positions={positionCount}, runs={options.Runs}.");
     Console.WriteLine("Warm SQL/client timings only, not WPF rendering. Evidence: " + directory);
     Console.WriteLine("case,status,rows,min_ms,p50_ms,p95_ms,p99_ms,max_ms");
     Measure("sql_roundtrip_select1", () =>
     {
-        using var cmd = new SqlCommand("SELECT 1", conn);
+        using var cmd = new SqlCommand("SELECT 1", conn) { CommandTimeout = directCommandTimeoutSeconds };
         return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
     });
     Measure("guarded_open_warm_pool", () =>
@@ -95,7 +99,8 @@ try
             using var cmd = new SqlCommand(
                 "SELECT TOP (@limit) p.id,p.name,p.qty,p.price,p.purchase_price,p.work_price " +
                 "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@contract ORDER BY p.id", conn);
+                "WHERE sy.contract_id=@contract ORDER BY p.id", conn)
+            { CommandTimeout = directCommandTimeoutSeconds };
             cmd.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = doc.Id;
             using var reader = cmd.ExecuteReader();
@@ -146,6 +151,9 @@ catch (Exception ex)
 var evidence = new
 {
     FormatVersion = 2, RunId = runId, StartedUtc = started, FinishedUtc = DateTimeOffset.UtcNow,
+    RawTimingVersion = 1, StopwatchFrequency = Stopwatch.Frequency,
+    DirectCommandTimeoutSeconds = directCommandTimeoutSeconds,
+    ConnectionTimeoutSeconds = connectionTimeoutSeconds,
     options.SourceSha, options.Topology, options.Dataset, options.MachineProfile, options.Runs, ContractId = contractId, PositionCount = positionCount,
     Runtime = RuntimeInformation.FrameworkDescription, Os = RuntimeInformation.OSDescription,
     Architecture = RuntimeInformation.ProcessArchitecture.ToString(), LogicalProcessors = Environment.ProcessorCount,
@@ -169,11 +177,11 @@ File.WriteAllText(Path.Combine(directory, "evidence.json"),
     JsonSerializer.Serialize(evidence, new JsonSerializerOptions { WriteIndented = true }));
 using (var csv = new StreamWriter(Path.Combine(directory, "samples.csv")))
 {
-    csv.WriteLine("case,contract_id,second_contract_id,iteration,status,rows,elapsed_ms,allocated_bytes,error_type,cache_mode");
+    csv.WriteLine("case,contract_id,second_contract_id,iteration,status,rows,elapsed_ms,allocated_bytes,error_type,cache_mode,started_timestamp,finished_timestamp,stopwatch_frequency");
     foreach (var item in cases)
         foreach (var sample in item.Samples)
             csv.WriteLine(FormattableString.Invariant(
-                $"{item.Name},{contractId},{item.SecondContractId},{sample.Iteration},{sample.Status},{sample.Rows},{sample.ElapsedMs:R},{sample.AllocatedBytes},{sample.ErrorType},{CacheOf(item.Name)}"));
+                $"{item.Name},{contractId},{item.SecondContractId},{sample.Iteration},{sample.Status},{sample.Rows},{sample.ElapsedMs:R},{sample.AllocatedBytes},{sample.ErrorType},{CacheOf(item.Name)},{sample.StartedTimestamp},{sample.FinishedTimestamp},{Stopwatch.Frequency}"));
 }
 Console.WriteLine(databaseStable ? "Revision unchanged across run." : "UNCONFIRMED: revision changed or run failed.");
 Console.WriteLine("No WPF, write/COMMIT, cold cache or concurrency measurements in this read-only run.");
@@ -186,10 +194,11 @@ static string CacheOf(string name) => name switch
     _ => "warm_process_existing_sql_cache"
 };
 
-static int CountPositions(SqlConnection c, int contractId)
+static int CountPositions(SqlConnection c, int contractId, int timeoutSeconds)
 {
     using var cmd = new SqlCommand(
-        "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems sy ON p.system_id=sy.id WHERE sy.contract_id=@id", c);
+        "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems sy ON p.system_id=sy.id WHERE sy.contract_id=@id", c)
+    { CommandTimeout = timeoutSeconds };
     cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
     return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
 }
@@ -205,20 +214,22 @@ void Measure(string label, Func<int> action, int? secondId = null)
     for (var i = 0; i <= options.Runs; i++)
     {
         var allocated = GC.GetAllocatedBytesForCurrentThread();
-        var watch = Stopwatch.StartNew();
+        var startedTimestamp = Stopwatch.GetTimestamp();
         try
         {
             var rows = action();
-            watch.Stop();
-            observations.Add(new BenchmarkSample(i, i == 0 ? "WARMUP" : "OK", rows,
-                watch.Elapsed.TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread() - allocated, ""));
+            var finishedTimestamp = Stopwatch.GetTimestamp();
+            observations.Add(BenchmarkSample.FromMonotonic(i, i == 0 ? "WARMUP" : "OK", rows,
+                startedTimestamp, finishedTimestamp, Stopwatch.Frequency,
+                GC.GetAllocatedBytesForCurrentThread() - allocated, ""));
         }
         catch (Exception ex)
         {
-            watch.Stop();
+            var finishedTimestamp = Stopwatch.GetTimestamp();
             var outcome = ex is OperationCanceledException ? "CANCELLED" :
                 ex is TimeoutException or SqlException { Number: -2 } ? "TIMEOUT" : "FAIL";
-            observations.Add(new BenchmarkSample(i, outcome, null, watch.Elapsed.TotalMilliseconds,
+            observations.Add(BenchmarkSample.FromMonotonic(i, outcome, null,
+                startedTimestamp, finishedTimestamp, Stopwatch.Frequency,
                 GC.GetAllocatedBytesForCurrentThread() - allocated, ex.GetType().Name));
             cases.Add(new BenchmarkCase(label, secondId, outcome, "stopped_on_error", observations, null,
                 resourcesBefore, BenchmarkResources.Capture()));

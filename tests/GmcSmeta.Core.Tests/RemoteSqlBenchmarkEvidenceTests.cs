@@ -19,6 +19,34 @@ public sealed class RemoteSqlBenchmarkEvidenceTests
         Assert.True(s.RowsStable);
     }
 
+    [Theory]
+    [InlineData("WARMUP")]
+    [InlineData("OK")]
+    [InlineData("TIMEOUT")]
+    [InlineData("CANCELLED")]
+    [InlineData("FAIL")]
+    public void RawMonotonicEvidencePreservesClockAndOutcome(string status)
+    {
+        int? rows = status is "OK" or "WARMUP" ? 5 : null;
+        var sample = BenchmarkSample.FromMonotonic(1, status, rows,
+            5000000000L, 5000000125L, 5000L, 42, "");
+        Assert.Equal(5000000000L, sample.StartedTimestamp);
+        Assert.Equal(5000000125L, sample.FinishedTimestamp);
+        Assert.Equal(25d, sample.ElapsedMs);
+        Assert.Equal(status, sample.Status);
+        Assert.Equal(rows, sample.Rows);
+        Assert.Equal(42L, sample.AllocatedBytes);
+    }
+
+    [Fact]
+    public void InvalidMonotonicIntervalsAreRejected()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            BenchmarkSample.FromMonotonic(1, "OK", 1, 10, 9, 1000, 0, ""));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            BenchmarkSample.FromMonotonic(1, "OK", 1, 10, 11, 0, 0, ""));
+    }
+
     [Fact]
     public void HundredSamplesReportNearestRankP99()
     {
