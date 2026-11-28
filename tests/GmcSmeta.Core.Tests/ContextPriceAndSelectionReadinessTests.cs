@@ -54,7 +54,7 @@ public sealed class ContextPriceAndSelectionReadinessTests
     public void ProcurementMenuRequiresCurrentRealRowsAndAttachment()
     {
         var code = Source("GmcSmeta.App", "ProcurementPane.xaml.cs");
-        Assert.Contains("ContextMenuTarget.SelectRow<ProcurementPreviewRow>", code);
+        Assert.Contains("ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>", code);
         Assert.Contains("row.Work || row.PositionId <= 0", code);
         Assert.Contains("attachment == _attachmentGeneration", code);
         Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", code);
