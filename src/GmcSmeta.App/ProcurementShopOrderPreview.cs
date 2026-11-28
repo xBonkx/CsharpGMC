@@ -58,14 +58,14 @@ internal sealed class ProcurementShopOrderPreview : Window
         {
             Text = (selectedOnly ? "Выбранные позиции цеха" : "Все ожидающие изготовления позиции") +
                 $" · {source.Count} поз. · Изменения только для PDF, без записи в смету и закупки.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap")
         });
         root.Children.Add(top);
         var form = new WrapPanel();
         form.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormGroupSeparatorGap");
         void Field(string caption, TextBox field)
         {
-            var pair = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            var pair = new StackPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
             pair.Children.Add(DynamicFormLayout.Secondary(caption, "LayoutDialogListItemGap"));
             DynamicFormLayout.Field(field);
             System.Windows.Automation.AutomationProperties.SetName(field, caption);
