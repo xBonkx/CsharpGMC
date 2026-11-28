@@ -1,0 +1,20 @@
+# 29.11.2026 — GRID-28: закупки, выдача, этапы и редактор КС
+
+Base e036626; static compare f28cd10. GRID-28 PARTIAL: canonical design remains 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED.
+
+## Implementation
+
+- Shared GridSelectionScope extended: primary selected model row, capture exact (stable ID, column) cells, restore only unique current visible identities and visible columns; selection delta retains unchanged cells, group selection selects every visible column on exactly the requested live rows. Existing editor must commit successfully before explicit retarget or group selection. Distinguish invalid/ineligible range from truly empty selection. FullRow compatibility unchanged.
+- BuyGrid: procurement command lease, revision and snapshot/selection checks, supplier/status/date/movement/order/F4, bulk extras, reports, navigation, single-row history and group selection all now consume distinct row scope, not WPF SelectedItems. Lease records presence of selection so invalid range cannot be interpreted as no selection. Incremental/full refresh restores selected cells by position ID; native Ctrl+C uses six template clipboard display bindings. SelectedCellsChanged notifications coalesced, history remains lazy.
+- LinesGrid: shipment selected rows are distinct model rows; group buttons select all visible cells for exact group; restore cells by position IDs on filter/refresh with current cell and scroll. Remove remains confirmed and guarded. Add-all-visible path only when there really is no selection; its existing explicit confirmation and exact filtered entries recheck preserved. Mark checkbox retains existing committed-state path; clipboard binding exposes its state.
+- StagesGrid, StageSystemsMoneyDialog.SystemsGrid and StageLinksDialog.LinksGrid: Extended/Cell range selection and copy; StagesGrid row menu resolves exact selected model rows, header menu for entire stage remains separate, same table/revision guards.
+- ActGrid: selection quantity, selected reference formulas, context menu, extra position actions and batch close/clear project selected cells to distinct model rows; closing selected rows now rechecks editor commit, current sheet/revision and selection. Existing formula entry and quantity keyboard step retained (exact next cell); batch save restores selected coordinates by stable position/section identities, only if still visible; selection quantity notifications coalesced. Act navigation lists remain row-only.
+- 6 further DataGrid conversions, 7 explicit clipboard display bindings. With previous 10 conversions: 16 additional grids. Core SQL/finance methods unchanged.
+- Commits df4d76c, 981f2ec, c1848b4, b99482a, 17c4985, 4bb6849, 1d9540d, f28cd10 plus test updates. First multi-file write failed with GitHub API error, retried atomically against fresh main; readback confirms all six XAML opt-ins.
+
+## Verification and limits
+
+- Added/extended GridSelectionScopeChecks for exact column restoration after model replacement, duplicate identities, explicit group range and FullRow compatibility; StructuralCellSelectionSourceTests for six grids and fail-closed scope, updated procurement/destructive/shipments/context source regression.
+- Static diff inspection only, no current .NET build/xUnit/App.Checks/Windows UI/SQL Pilot. Native mouse/keyboard selection, copy, large groups, collapsed groups, editor focus, formula navigation, lock/revision change, modal cancellation and all batch operation scopes must be exercised on Windows before DONE. Group selection adds cells using WPF selected-cell collection; large group performance not measured.
+- Main EstimateGrid remains FullRow: requires coherent migration of row/column selection, clipboard ownership and Excel import, formula references, selection restoration and row drag/structural commands. Multi-cell SQL paste remains a separate guarded implementation; detached preview paste unchanged. HOME-03 exact tracking not changed. QA-09/19 remain BLOCKED on real paired captures.
+- No production DB/SQL schema/financial calculation/release changes by this design pass.
