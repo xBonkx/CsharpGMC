@@ -29,6 +29,7 @@
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\DemoUpdateJournal.cs" Link="DemoUpdateJournal.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\ReleaseDownloadTransfer.cs" Link="ReleaseDownloadTransfer.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\ReleaseCheckCache.cs" Link="ReleaseCheckCache.cs" />
+    <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\GitHubReleaseMetadata.cs" Link="GitHubReleaseMetadata.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\LauncherBinaryPublisher.cs" Link="LauncherBinaryPublisher.cs" />
     <Compile Include="..\..\tools\RemoteSqlBench\BenchmarkEvidence.cs" Link="RemoteSqlBenchmarkEvidence.cs" />
     <Compile Include="..\..\tools\RemoteSqlBench\BenchmarkComparison.cs" Link="RemoteSqlBenchmarkComparison.cs" />
