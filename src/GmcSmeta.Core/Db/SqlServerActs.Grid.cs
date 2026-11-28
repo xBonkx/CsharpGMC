@@ -75,18 +75,8 @@ public static partial class SqlServerActs
             .ToList();
 
         var closedByOthers = ClosedByActs(conn, contractId, actId, token: token);
-        var issued = ReadIssued(conn, contractId, token: token);
-        var tracked = ReadTracked(conn, contractId, token);
-
         var positions = new List<ActSheetRow>();
-        using (var read = new SqlCommand(
-            "SELECT p.id, p.system_id, p.num, p.name, p.unit, p.qty, p.price, p.work_price, p.out_of_kp, p.basis, " +
-            "al.id, al.qty, al.qty_formula, al.price, al.work_price " +
-            "FROM dbo.positions p " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.act_lines al ON al.act_id=@act AND al.position_id=p.id " +
-            "WHERE sy.contract_id=@cid AND p.parent_id IS NULL " +
-            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn))
+        using (var read = new SqlCommand(ActSheetPositionsQuery(), conn))
         {
             read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
@@ -109,7 +99,7 @@ public static partial class SqlServerActs
                     r.IsDBNull(10) ? null : SqlInteger.ReadInt64(r, 10),
                     D(11), S(12), D(13), D(14),
                     closedByOthers.GetValueOrDefault(positionId),
-                    issued.GetValueOrDefault(positionId), tracked.Contains(positionId)));
+                    D(15), SqlFlag.Read(r, 16)));
             }
         }
 
@@ -117,6 +107,25 @@ public static partial class SqlServerActs
         token.ThrowIfCancellationRequested();
         return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form);
     }
+
+    // One scoped movement aggregate provides both the quantity and existence
+    // of ANY movement (including receipts and historical types). EXISTS avoids
+    // multiplying act rows when several movements/procurement rows exist.
+    internal static string ActSheetPositionsQuery() =>
+        "WITH movement_totals AS (SELECT m.position_id, " +
+        "SUM(CASE WHEN m.kind=N'out' THEN m.qty WHEN m.kind=N'back' THEN -m.qty ELSE 0 END) AS issued " +
+        "FROM dbo.movements m JOIN dbo.positions mp ON mp.id=m.position_id " +
+        "JOIN dbo.systems ms ON ms.id=mp.system_id " +
+        "WHERE ms.contract_id=@cid AND mp.parent_id IS NULL GROUP BY m.position_id) " +
+        "SELECT p.id, p.system_id, p.num, p.name, p.unit, p.qty, p.price, p.work_price, p.out_of_kp, p.basis, " +
+        "al.id, al.qty, al.qty_formula, al.price, al.work_price, mt.issued, " +
+        "CAST(CASE WHEN mt.position_id IS NOT NULL OR EXISTS (SELECT 1 FROM dbo.procurement pr " +
+        "WHERE pr.position_id=p.id AND ISNULL(pr.stage,N'')<>N'') THEN 1 ELSE 0 END AS bit) " +
+        "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "LEFT JOIN dbo.act_lines al ON al.act_id=@act AND al.position_id=p.id " +
+        "LEFT JOIN movement_totals mt ON mt.position_id=p.id " +
+        "WHERE sy.contract_id=@cid AND p.parent_id IS NULL " +
+        "ORDER BY sy.[order], sy.id, p.[order], p.id";
 
     /// <summary>Выдано на объект (Position.issued): движения out минус back.</summary>
     public static Dictionary<long, decimal> ReadIssued(SqlConnection conn, long contractId,
@@ -142,27 +151,5 @@ public static partial class SqlServerActs
                 Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
         }
         return map;
-    }
-
-    /// <summary>Позиции с движениями или этапом закупки — по ним «сдаём больше, чем выдано».</summary>
-    private static HashSet<long> ReadTracked(SqlConnection conn, long contractId, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var set = new HashSet<long>();
-        using var cmd = new SqlCommand(
-            "SELECT DISTINCT p.id FROM dbo.positions p " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.movements m ON m.position_id=p.id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "WHERE sy.contract_id=@id AND (m.id IS NOT NULL OR (pr.id IS NOT NULL AND ISNULL(pr.stage,N'')<>N''))", conn);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        while (r.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            set.Add(SqlInteger.ReadInt64(r, 0));
-        }
-        return set;
     }
 }
