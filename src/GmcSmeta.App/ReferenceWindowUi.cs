@@ -13,9 +13,9 @@ internal static class ReferenceWindowUi
     internal static Grid Search(TextBox input,string placeholder)
     {
         input.SetResourceReference(FrameworkElement.StyleProperty,"PythonSearch");
-        input.Padding=new Thickness(32,5,32,5);
+        input.Padding=LayoutSpacing.Get("LayoutSearchFieldPadding");
         input.VerticalContentAlignment=VerticalAlignment.Center;
-        input.Margin=new Thickness(0);
+        input.Margin=LayoutSpacing.Get("LayoutNoInset");
         AutomationProperties.SetName(input,placeholder);
         var root=new Grid();
         root.Children.Add(input);
@@ -23,16 +23,16 @@ internal static class ReferenceWindowUi
             (Style)Application.Current.FindResource("SvgGlyphPath"),
             new SolidColorBrush(Color.FromRgb(0x64,0x74,0x8B)));
         icon.HorizontalAlignment=HorizontalAlignment.Left;
-        icon.Margin=new Thickness(8,0,0,0);
+        icon.Margin=LayoutSpacing.Get("LayoutDialogTrailingActionGap");
         root.Children.Add(icon);
         var hint=new TextBlock{Text=placeholder,TextTrimming=TextTrimming.CharacterEllipsis,
             Foreground=new SolidColorBrush(Color.FromRgb(0x94,0xA3,0xB8)),
-            Margin=new Thickness(32,0,32,0),VerticalAlignment=VerticalAlignment.Center,
+            Margin=LayoutSpacing.Get("LayoutSearchPlaceholderInset"),VerticalAlignment=VerticalAlignment.Center,
             IsHitTestVisible=false};
         hint.Style=EmptyVisibility(typeof(TextBlock),input,true);
         root.Children.Add(hint);
         var clear=new Button{Content="Очистить",ToolTip="Очистить поиск",Width=26,Height=26,
-            MinWidth=0,MinHeight=0,Padding=new Thickness(0),Margin=new Thickness(0,0,3,0),
+            MinWidth=0,MinHeight=0,Padding=LayoutSpacing.Get("LayoutNoInset"),Margin=LayoutSpacing.Get("LayoutSearchClearGap"),
             HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
         clear.Style=EmptyVisibility(typeof(Button),input,false,
             (Style)Application.Current.FindResource("PythonToolbarButton"));
