@@ -82,7 +82,7 @@ public partial class ProcurementPane
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var selection = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().OrderBy(id => id).ToArray();
         bool CurrentSelection()
         {
@@ -107,10 +107,10 @@ public partial class ProcurementPane
         void Movement(string label, string kind, string? glyph = null, string document = "") =>
             MenuAction(menu, label, (_, _) =>
             {
-                if (CurrentSelection() && BuyGrid.SelectedItem is ProcurementPreviewRow row &&
+                if (CurrentSelection() && GridSelectionScope.Primary(BuyGrid) is ProcurementPreviewRow row &&
                     ids.Contains(row.PositionId))
                     _ = OpenMovementDialogAsync(row, kind, defaultDocument: document);
-            }, glyph, enabled: BuyGrid.SelectedItem is ProcurementPreviewRow selected &&
+            }, glyph, enabled: GridSelectionScope.Primary(BuyGrid) is ProcurementPreviewRow selected &&
                                 ids.Contains(selected.PositionId));
 
         Movement("На складе — пришло…", "in");
@@ -131,7 +131,7 @@ public partial class ProcurementPane
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var selection = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().ToArray();
         var prompt = new PromptDialog("Ожидаем поставку", "Дата: 25.11, 25.11.2026 или +7 (пусто — очистить)", "")
         { Owner = Window.GetWindow(this) };
@@ -176,21 +176,21 @@ public partial class ProcurementPane
         if (_batchBusy) return;
         var menu = ToolbarMenu(sender);
         var canWrite = CanStartOperation;
-        var selected = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds();
         var extraSelected = ids.Count > 0 && selected.All(row => row.OutOfKp && !row.IsSub);
         var singleExtra = selected.Length == 1 && extraSelected;
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var primary = BuyGrid.SelectedItem;
+        var primary = GridSelectionScope.Primary(BuyGrid);
         var rows = _allRows;
         RoutedEventHandler Guard(RoutedEventHandler action) => (s, args) =>
         {
             if (CanStartOperation && _revision == revision && attachment == _attachmentGeneration &&
                 generation == _reloadGeneration && ReferenceEquals(rows, _allRows) &&
-                ReferenceEquals(primary, BuyGrid.SelectedItem) &&
-                (selected.Length == 0 ? BuyGrid.SelectedItems.Count == 0 : CurrentBuyingSelection(selected)))
+                ReferenceEquals(primary, GridSelectionScope.Primary(BuyGrid)) &&
+                (selected.Length == 0 ? !GridSelectionScope.HasSelection(BuyGrid) : CurrentBuyingSelection(selected)))
                 action(s, args);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         };

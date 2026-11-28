@@ -57,7 +57,7 @@ public partial class ProcurementPane
         if (canReplace && SameBuyRowReferences(_buyDisplay!, display))
             return;
 
-        var selected = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().Select(r => r.PositionId).ToHashSet();
+        var selected = GridSelectionScope.CaptureCells<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
         var currentId = (BuyGrid.CurrentCell.Item as ProcurementPreviewRow)?.PositionId;
         var column = BuyGrid.CurrentCell.Column;
         var scroll = FindVisualChild<ScrollViewer>(BuyGrid);
@@ -82,8 +82,7 @@ public partial class ProcurementPane
                 BuyGrid.ItemsSource = view;
             }
             _buyDisplayKeys = keys;
-            GridSelectionDelta.Restore(BuyGrid.SelectedItems,
-                display.Where(r => selected.Contains(r.PositionId)));
+            GridSelectionScope.RestoreCells(BuyGrid, display, selected, row => row.PositionId);
             if (column is not null && BuyGrid.Columns.Contains(column) &&
                 display.FirstOrDefault(r => r.PositionId == currentId) is { } current)
                 BuyGrid.CurrentCell = new DataGridCellInfo(current, column);
@@ -100,9 +99,7 @@ public partial class ProcurementPane
         }));
     }
 
-    private void PublishBuySelection() =>
-        BuyGrid_SelectionChanged(BuyGrid, new SelectionChangedEventArgs(Selector.SelectionChangedEvent,
-            Array.Empty<object>(), Array.Empty<object>()));
+
 
     private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision)
     {

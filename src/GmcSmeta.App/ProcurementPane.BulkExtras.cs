@@ -11,7 +11,7 @@ public partial class ProcurementPane
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
-        var selected = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         if (!CurrentBuyingSelection(selected) || selected.Any(row => !row.OutOfKp || row.IsSub))
         {
             SetStatus("Выделите одну или несколько дополнительных позиций вне КП.");

@@ -193,6 +193,7 @@ public partial class ProcurementPane : UserControl
         private readonly List<ProcurementPreviewRow> _rows;
         private readonly ProcurementPreviewRow[] _selection;
         private readonly object? _primary;
+        private readonly bool _hadSelection;
         private bool _writeStarted;
         public string Revision { get; }
         public OperationLease(ProcurementPane owner, string revision)
@@ -201,8 +202,9 @@ public partial class ProcurementPane : UserControl
             _attachment = owner._attachmentGeneration;
             _generation = owner._reloadGeneration;
             _rows = owner._allRows;
-            _selection = owner.BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
-            _primary = owner.BuyGrid.SelectedItem;
+            _selection = GridSelectionScope.Rows(owner.BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+            _primary = GridSelectionScope.Primary(owner.BuyGrid);
+            _hadSelection = GridSelectionScope.HasSelection(owner.BuyGrid);
             Revision = revision;
         }
         public bool IsCurrent() => !_writeStarted && _owner.IsLoaded && _owner.IsVisible &&
@@ -210,9 +212,11 @@ public partial class ProcurementPane : UserControl
             _owner._snapshotDay == DateTime.Today &&
             _attachment == _owner._attachmentGeneration && _generation == _owner._reloadGeneration &&
             ReferenceEquals(_rows, _owner._allRows) && _owner._revision == Revision &&
-            ReferenceEquals(_primary, _owner.BuyGrid.SelectedItem) &&
-            _owner.BuyGrid.SelectedItems.Count == _selection.Length &&
-            _owner.BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>()
+            ReferenceEquals(_primary, GridSelectionScope.Primary(_owner.BuyGrid)) &&
+            _hadSelection == GridSelectionScope.HasSelection(_owner.BuyGrid) &&
+            (!_hadSelection || _selection.Length > 0) &&
+            GridSelectionScope.Rows(_owner.BuyGrid).Length == _selection.Length &&
+            GridSelectionScope.Rows(_owner.BuyGrid).OfType<ProcurementPreviewRow>()
                 .SequenceEqual(_selection, ReferenceEqualityComparer.Instance);
 
         public string BeginWrite()
@@ -563,18 +567,19 @@ public partial class ProcurementPane : UserControl
         _restoringBuySelection = true;
         try
         {
-            GridSelectionDelta.Restore(BuyGrid.SelectedItems,
-                group.Items.OfType<ProcurementPreviewRow>());
+            if (!GridSelectionScope.SelectRows(BuyGrid, group.Items.OfType<ProcurementPreviewRow>())) return;
         }
         finally { _restoringBuySelection = false; }
         PublishBuySelection();
         SetStatus("");
     }
 
-    private void BuyGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e) => PublishBuySelection();
+
+    private void PublishBuySelection()
     {
         if (_restoringBuySelection || ProcurementSelectionText is null) return;
-        var count = BuyGrid.SelectedItems.Count;
+        var count = GridSelectionScope.Rows(BuyGrid).Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = count > 0;
@@ -607,8 +612,8 @@ public partial class ProcurementPane : UserControl
 
     private ProcurementPreviewRow? SelectedHistoryRow()
     {
-        if (BuyGrid is null || BuyGrid.SelectedItems.Count != 1) return null;
-        return BuyGrid.SelectedItem as ProcurementPreviewRow;
+        if (BuyGrid is null || GridSelectionScope.Rows(BuyGrid).Length != 1) return null;
+        return GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow;
     }
 
     private void MovementHistory_Expanded(object sender, RoutedEventArgs e) =>
@@ -682,7 +687,7 @@ public partial class ProcurementPane : UserControl
 
     private IReadOnlyList<long> SelectedBuyingIds()
     {
-        var selected = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         return CurrentBuyingSelection(selected)
             ? selected.Select(row => row.PositionId).Distinct().ToArray()
             : Array.Empty<long>();
@@ -733,7 +738,7 @@ public partial class ProcurementPane : UserControl
     private async void ProcurementBulkSupplier_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartOperation) return;
-        var current = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>()
+        var current = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>()
             .Select(x => x.Supplier).Distinct(StringComparer.Ordinal).ToList();
         var initial = current.Count == 1 ? current[0] : "";
         var dialog = new PromptDialog("Поставщик для выделенных",
@@ -742,7 +747,7 @@ public partial class ProcurementPane : UserControl
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var selected = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().ToArray();
         if (ids.Length == 0 || dialog.ShowDialog() != true) return;
         if (!CanStartOperation || _revision != revision || attachment != _attachmentGeneration ||
@@ -961,9 +966,10 @@ public partial class ProcurementPane : UserControl
             return;
         }
         var anchor = BuyGrid.CurrentItem as ProcurementPreviewRow;
-        var selection = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().ToArray();
-        if (anchor is null || !selection.Any(row => ReferenceEquals(row, anchor)) || ids.Length == 0)
+        if (anchor is null || !GridSelectionScope.ContainsCell(BuyGrid, BuyGrid.CurrentCell) ||
+            !selection.Any(row => ReferenceEquals(row, anchor)) || ids.Length == 0)
             return;
         var revision = _revision;
         var attachment = _attachmentGeneration;
@@ -988,7 +994,7 @@ public partial class ProcurementPane : UserControl
             e.Handled = true;
             return;
         }
-        var row = ContextMenuTarget.SelectRow<ProcurementPreviewRow>(BuyGrid, e);
+        var row = ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>(BuyGrid, e);
         if (row is null || row.Work || row.PositionId <= 0 ||
             !_allRows.Any(current => ReferenceEquals(current, row)))
         {
@@ -998,13 +1004,13 @@ public partial class ProcurementPane : UserControl
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var selection = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var ids = SelectedBuyingIds().OrderBy(id => id).ToArray();
         if (ids.Length == 0 || !CurrentBuyingSelection(selection)) { e.Handled = true; return; }
         bool CanExecute() => CanStartOperation && _revision == revision &&
             attachment == _attachmentGeneration && generation == _reloadGeneration &&
             _allRows.Any(current => ReferenceEquals(current, row)) &&
-            BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
             ids.Contains(row.PositionId) && SelectedBuyingIds().OrderBy(id => id).SequenceEqual(ids);
         void Add(string header, string kind, string? glyph = null, string defaultDocument = "")
         {

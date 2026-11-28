@@ -12,8 +12,9 @@ public partial class ProcurementPane
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
-        var current = BuyGrid.SelectedItem as ProcurementPreviewRow;
-        if (BuyGrid.SelectedItems.Count > 1 || (current is not null && !CurrentBuyingRow(current)))
+        var current = GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow;
+        if (GridSelectionScope.HasSelection(BuyGrid) &&
+            (GridSelectionScope.Rows(BuyGrid).Length != 1 || current is null || !CurrentBuyingRow(current)))
         { SetStatus("Выберите один раздел через его позицию или снимите выделение."); return; }
         var dialog = new ProcurementExtraDialog { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
@@ -37,7 +38,7 @@ public partial class ProcurementPane
             var created = _allRows.FirstOrDefault(x => x.PositionId == result.Id);
             if (created is not null)
             {
-                BuyGrid.SelectedItem = created;
+                GridSelectionScope.SelectRows(BuyGrid, new[] { created });
                 BuyGrid.ScrollIntoView(created);
             }
             SetStatus("Докупленная позиция создана; она не входит в КП и КС.");
@@ -57,8 +58,8 @@ public partial class ProcurementPane
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
-        var row = BuyGrid.SelectedItem as ProcurementPreviewRow;
-        if (row is null || !row.OutOfKp || row.IsSub || BuyGrid.SelectedItems.Count != 1 || !CurrentBuyingRow(row))
+        var row = GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow;
+        if (row is null || !row.OutOfKp || row.IsSub || GridSelectionScope.Rows(BuyGrid).Length != 1 || !CurrentBuyingRow(row))
         {
             SetStatus("Выберите одну строку «вне КП».");
             return;
@@ -78,7 +79,7 @@ public partial class ProcurementPane
             var updated = _allRows.FirstOrDefault(x => x.PositionId == row.PositionId);
             if (updated is not null)
             {
-                BuyGrid.SelectedItem = updated;
+                GridSelectionScope.SelectRows(BuyGrid, new[] { updated });
                 BuyGrid.ScrollIntoView(updated);
             }
             SetStatus("Дополнительная закупка изменена.");

@@ -15,7 +15,7 @@ public partial class ProcurementPane
             .ToHashSet(ReferenceEqualityComparer.Instance);
         if (!valid.Contains(clicked) || !CurrentBuyingRow(clicked))
         { SetStatus("Выбор изменился. Повторите действие."); return; }
-        var chosen = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var chosen = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         if (!CurrentBuyingSelection(chosen) || !chosen.Contains(clicked))
         { SetStatus("Выделите только актуальные строки закупок."); return; }
         var allowed = chosen.Select(row => row.PositionId).ToHashSet();

@@ -27,8 +27,8 @@ public partial class ProcurementPane
 
     private bool CurrentBuyingSelection(IReadOnlyList<ProcurementPreviewRow> selected)
     {
-        if (selected.Count == 0 || selected.Count != BuyGrid.SelectedItems.Count ||
-            !BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>()
+        if (selected.Count == 0 || selected.Count != GridSelectionScope.Rows(BuyGrid).Length ||
+            !GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>()
                 .SequenceEqual(selected, ReferenceEqualityComparer.Instance) ||
             selected.Any(row => row.Work || row.PositionId <= 0))
             return false;
