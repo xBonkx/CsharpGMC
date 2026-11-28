@@ -81,7 +81,7 @@ public sealed class ProcurementRequestDialog : Window
         {
             var wrapper = new StackPanel
             {
-                Width = width, Margin = new Thickness(0, 0, 12, 5)
+                Width = width, Margin = LayoutSpacing.Get("LayoutRequestFieldGap")
             };
             wrapper.Children.Add(DynamicFormLayout.Secondary(caption, "LayoutDialogListItemGap"));
             DynamicFormLayout.Field(control);
@@ -115,14 +115,14 @@ public sealed class ProcurementRequestDialog : Window
         options.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormGroupSeparatorGap");
         _onlyNew = new CheckBox { Content = "Только ещё не заказанное",
             ToolTip = "Строки со статусом «Заказано», «Оплачено», «На складе»… в заявку не попадут",
-            IsChecked = true, Margin = new Thickness(0, 0, 14, 8) };
+            IsChecked = true, Margin = LayoutSpacing.Get("LayoutRequestOptionGap") };
         _merge = new CheckBox { Content = "Одинаковые из разных систем — одной строкой",
-            IsChecked = true, Margin = new Thickness(0, 0, 14, 8) };
+            IsChecked = true, Margin = LayoutSpacing.Get("LayoutRequestOptionGap") };
         _withPrices = new CheckBox { Content = "С ценами (наш закуп)",
             ToolTip = "Обычно заявку шлют без цен — поставщик сам выставит счёт",
-            Margin = new Thickness(0, 0, 14, 8) };
+            Margin = LayoutSpacing.Get("LayoutRequestOptionGap") };
         _mark = new CheckBox { Content = "Отметить строки «Заказано» с номером заявки",
-            IsChecked = true, Margin = new Thickness(0, 0, 14, 8) };
+            IsChecked = true, Margin = LayoutSpacing.Get("LayoutRequestOptionGap") };
         options.Children.Add(_onlyNew);
         options.Children.Add(_merge);
         options.Children.Add(_withPrices);
