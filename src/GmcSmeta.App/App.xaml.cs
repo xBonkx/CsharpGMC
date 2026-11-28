@@ -78,6 +78,7 @@ public partial class App : Application
         StartupTrace.Mark("app_branding_end");
         StartupTrace.Mark("app_interaction_setup_begin");
         VisualRenderingPolicy.Install();
+        WindowWorkArea.Install();
         ContextMenuIcons.InstallSeparatorNormalization();
         GridEditInteraction.Install();
         GridSortInteraction.Install();
