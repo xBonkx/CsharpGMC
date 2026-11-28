@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-022.01 PARTIAL: интегрирован патч сохранения ID динамических столбцов, WPF regression added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-022-dynamic-identity-20261129). Бронь снята.
+
 - 29.11.2026 — PERF-053.03 PARTIAL: PR #19 merged, exact hardened source/test blob hashes verified in main; [report](docs/PERF_05303_PYTHON_BASELINE_20261129.md). Бронь снята, GUI/parity pending.
 
 - 29.11.2026 — PERF-053.02 PARTIAL: интеграция PR #13, startup checkpoints and offline matrix adapter; 4 offline tests added, not run. [Evidence](docs/PERF_05302_WPF_STARTUP_20261129.md). Бронь снята.

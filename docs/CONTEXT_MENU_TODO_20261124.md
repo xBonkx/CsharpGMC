@@ -385,3 +385,8 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 - Shipment writes distinguish committed outcomes from cancellations/errors. Full readback must publish a new generation and valid revision before success appears; failure invalidates the revision and marks a required reload, explicitly warns not to repeat the committed write. Existing sparse readback remains unchanged. Includes creation, header, fix/unfix, delete and quantity paths using the shared operation helper.
 - Visibility and busy fences now apply at initiation and again after confirmation; supplier request refuses duplicate IDs or IDs outside the eligible rows of the source snapshot before SetProc. Existing SQL scope/revision guards preserved. No new SQL, DDL, or monetary rules.
 - Four source regression checks in ShipmentCommittedReadbackSourceTests; static anchors checked, not executed. Full mutation inventory remains; status PARTIAL. No live SQL/WPF, build or release.
+
+
+### CTX-022 dynamic identity 20261129
+
+CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile IDs during a same-key rebuild. New columns receive unused occurrence suffixes in collection order, independent of user DisplayIndex, avoiding reassignment of saved width/visibility to a retained sibling with equal binding identity. Added isolated WPF column-menu regression covering hide, remove earlier duplicate, append another duplicate, independent toggles; not run. Persistent identity for recreated indistinguishable columns still requires explicit StableId. Full inventory/runtime and physical header right-click acceptance remain open. No SQL or design changes.
