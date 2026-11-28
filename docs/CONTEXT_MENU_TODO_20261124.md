@@ -428,3 +428,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 - Integrated prepared PR26. SetProc now rejects duplicate requested IDs before opening SQL, refuses ambiguous existing procurement records and requires an exact single-row insert. All changes remain in the existing Serializable transaction.
 - IssueViaListBatch checks the complete existing fixed shipment ledger before reusing a shipment, not just selected lines. Direct-to-site rejects duplicate stored procurement rows and supplies required responsible/buy_name fields on insert, matching the existing SetProc insert contract. No changes to quantity/price formula, schema or production DB.
 - Four ProcurementWriteIntegrityTests authored, including offline duplicate input test; not run. Exact source base hashes verified. Full route and access inventory still open; PARTIAL, no CODE READY claim. No build, Windows or live SQL execution.
+
+
+### CTX-008.04 shipment write access — 2026-11-29
+
+- Shipment snapshot now carries write eligibility derived from the existing central database policy, actual database updateability and nonarchived object. WPF disables creation, editing, posting and deletion when not writable, rechecks eligibility at execution, and keeps read/export commands separate. Snapshot access invalidated on unload/failure; delta readback retains eligibility under the existing revision fence.
+- SQL shipment mutation guard delegates to the existing workspace database policy instead of its weaker name-prefix-only check; existing transactional scope, revision and fixed-ledger checks remain. No production database, schema, price or quantity formula touched.
+- Four source cases in ShipmentWriteAccessSourceTests authored, not run. Exact base/anchor checks performed; remaining complete route inventory and Windows/Pilot acceptance open. PARTIAL.

@@ -71,10 +71,11 @@ public partial class ShipmentsPane : UserControl
     private bool _needsReloadAfterAttach = true;
     private ObjectSnapshot? _objectSnapshot;
     private bool _shipmentSnapshotMayReuse;
+    private bool _snapshotCanWrite;
     private bool _quantityBusy;
     private long _editingFixedId;
     private bool IsEditingFixed => Current is { Fixed: true } current && current.Id == _editingFixedId;
-    private bool IsEditable => Current is { Fixed: false } || IsEditingFixed;
+    private bool IsEditable => _snapshotCanWrite && (Current is { Fixed: false } || IsEditingFixed);
     private ObservableCollection<ShipmentPreviewRow> _rows = new();
     private Dictionary<long, int>? _shipmentRowIndex;
     private readonly HashSet<(long Contract, long System)> _collapsedGroups = new();
@@ -185,6 +186,7 @@ public partial class ShipmentsPane : UserControl
             ++_viewportGeneration;
             _revision = "";
             _objectSnapshot = null;
+            _snapshotCanWrite = false;
             _shipmentSnapshotMayReuse = false;
             _needsReloadAfterAttach = true;
             _building = false;
@@ -194,6 +196,8 @@ public partial class ShipmentsPane : UserControl
     // Revision belongs to the displayed snapshot, never refresh it just before a write.
     private string ServerRevision() => _revision;
     private bool CanStartWrite => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+        !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision) && _snapshotCanWrite;
+    private bool CanStartRead => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
         (LinesGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
@@ -277,7 +281,7 @@ public partial class ShipmentsPane : UserControl
         IssuedByBox.Text = current.IssuedBy;
         var editable = IsEditable;
         NumberBox.IsEnabled = DateBox.IsEnabled = SaveHeaderButton.IsEnabled = editable;
-        EditFixedButton.Visibility = current.Fixed && !IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
+        EditFixedButton.Visibility = _snapshotCanWrite && current.Fixed && !IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = current.Lines > 0;
         QtyColumn.IsReadOnly = !editable;
@@ -285,8 +289,8 @@ public partial class ShipmentsPane : UserControl
         IssuedByBox.IsEnabled = editable;
         AddRowsButton.IsEnabled = editable;
         // Keep the menu available for a posted shipment so it can explain the restriction.
-        DeleteShipmentButton.IsEnabled = true;
-        FixedCheck.IsEnabled = !IsEditingFixed && (current.Fixed || current.Lines > 0);
+        DeleteShipmentButton.IsEnabled = _snapshotCanWrite;
+        FixedCheck.IsEnabled = _snapshotCanWrite && !IsEditingFixed && (current.Fixed || current.Lines > 0);
         SyncShipmentFilter(hasShipment: true, editable: editable);
         StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = editable;
         var documents = snapshot.Object.Documents;
@@ -309,7 +313,7 @@ public partial class ShipmentsPane : UserControl
         if (gridState is not null) RestoreGridState(gridState);
         UpdateSummary(snapshot.LineCount, snapshot.Counts);
         UpdateShipmentSteps(current);
-        FooterText.Text = IsEditingFixed
+        FooterText.Text = !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
             : current.Fixed
             ? "Ведомость выдана. Нажмите «Изменить» для правок или снимите отметку для отмены выдачи."
@@ -409,7 +413,7 @@ public partial class ShipmentsPane : UserControl
             ShipmentCombo.Items[cardIndex] = new ShipmentItem(current.Id, changes.Shipment);
             ShipmentCombo.SelectedIndex = cardIndex;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = changes.Shipment.Lines > 0;
-            FixedCheck.IsEnabled = !IsEditingFixed && (current.Fixed || changes.Shipment.Lines > 0);
+            FixedCheck.IsEnabled = _snapshotCanWrite && !IsEditingFixed && (current.Fixed || changes.Shipment.Lines > 0);
             UpdateSummary(changes.Shipment.Lines);
             UpdateShipmentSteps(changes.Shipment);
             RestoreGridState(state);
@@ -800,7 +804,7 @@ public partial class ShipmentsPane : UserControl
         bool CurrentTarget() => IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             _shipmentId == captured.Id && Equals(Current, captured) &&
-            _editingFixedId == editingFixed && _revision == revision &&
+            _editingFixedId == editingFixed && _revision == revision && _snapshotCanWrite &&
             (targetCurrent is null || targetCurrent());
         return RunOperationAsync(async () =>
         {
@@ -909,7 +913,7 @@ public partial class ShipmentsPane : UserControl
     /// <summary>Export the selected shipment exactly as recorded, not the grid's pending edits.</summary>
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanStartWrite || !RequireSavedHeader()) return;
+        if (!CanStartRead || !RequireSavedHeader()) return;
         var current = Current;
         if (current is null) return;
         var revision = _revision;
@@ -926,7 +930,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void ExportPdf_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanStartWrite || !RequireSavedHeader()) return;
+        if (!CanStartRead || !RequireSavedHeader()) return;
         var current = Current;
         if (current is null) return;
         var revision = _revision;

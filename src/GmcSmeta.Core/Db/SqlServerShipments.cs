@@ -1043,11 +1043,24 @@ public static class SqlServerShipments
         cmd.ExecuteNonQuery();
     }
 
-    private static void RequirePilotWrite(string connectionString)
+    // Read-side affordance; transaction-level IsActiveShipment and revision checks remain authoritative.
+    public static bool CanWriteObject(SqlConnection conn, long objectId, CancellationToken token = default)
     {
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!builder.InitialCatalog.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
-                "Запись C# разрешена только в отдельную тестовую базу GmcSmetaPilot_*. Рабочая база не изменена.");
+        token.ThrowIfCancellationRequested();
+        if (objectId <= 0 || !SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource))
+            return false;
+        using var cmd = new SqlCommand(
+            "SELECT CASE WHEN ISNULL(archived,0)=0 AND " +
+            "CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE' " +
+            "THEN 1 ELSE 0 END FROM dbo.objects WHERE id=@id", conn);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var canWrite = reader.Read() && SqlFlag.Read(reader, 0);
+        token.ThrowIfCancellationRequested();
+        return canWrite;
     }
+
+    private static void RequirePilotWrite(string connectionString) =>
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
 }

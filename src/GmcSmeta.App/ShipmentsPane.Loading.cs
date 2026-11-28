@@ -30,7 +30,7 @@ public partial class ShipmentsPane
         _ = ReloadAsync(requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false);
     }
 
-    private sealed record ObjectSnapshot(string Revision,
+    private sealed record ObjectSnapshot(string Revision, bool CanWrite,
         List<SqlServerShipments.ShipmentInfo> Shipments,
         List<SqlServerShipments.ShipmentDocument> Documents,
         List<SqlServerShipments.IssuableRow> Candidates,
@@ -78,7 +78,7 @@ public partial class ShipmentsPane
                 var unmatched = byId.Keys.ToHashSet();
                 var documentTitles = obj.DocumentTitles;
                 var multipleDocs = obj.Documents.Count > 1;
-                var editable = !current.Fixed || current.Id == editingFixedId;
+                var editable = obj.CanWrite && (!current.Fixed || current.Id == editingFixedId);
                 foreach (var row in obj.Candidates)
                 {
                     token.ThrowIfCancellationRequested();
@@ -126,7 +126,7 @@ public partial class ShipmentsPane
         var candidates = shipments.Count == 0 ? new List<SqlServerShipments.IssuableRow>() :
             SqlServerShipments.IssuableRows(conn, _objectId, token: token);
         token.ThrowIfCancellationRequested();
-        return new ObjectSnapshot(revision, shipments, documents, candidates,
+        return new ObjectSnapshot(revision, SqlServerShipments.CanWriteObject(conn, _objectId, token), shipments, documents, candidates,
             documents.ToDictionary(d => d.Id, d => d.Title));
     }
 
@@ -188,6 +188,8 @@ public partial class ShipmentsPane
                 return;
             }
             if (reusableRevision.Length > 0) ++_viewportGeneration;
+            _snapshotCanWrite = snapshot.Object.CanWrite;
+            if (!_snapshotCanWrite) _editingFixedId = 0;
             _shipments = snapshot.Object.Shipments.ToList();
             if (!ShipmentCombo.Items.OfType<ShipmentItem>().Select(i => i.Info).SequenceEqual(_shipments))
             {
@@ -204,7 +206,7 @@ public partial class ShipmentsPane
             _revision = snapshot.Object.Revision;
             _shipmentSnapshotMayReuse = true;
             _needsReloadAfterAttach = false;
-            NewShipmentButton.IsEnabled = true;
+            NewShipmentButton.IsEnabled = _snapshotCanWrite;
             if (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage))
                 FooterText.Text = previousMessage;
             StartupTrace.Mark("shipment_load_end");
@@ -213,6 +215,7 @@ public partial class ShipmentsPane
         {
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             _objectSnapshot = null;
+            _snapshotCanWrite = false;
             _revision = "";
             ClearShipment("Не удалось загрузить выдачу: " + ex.Message + " · Нажмите «Обновить».");
             // Retain requested ID for retry; never leave old rows under a new header.
