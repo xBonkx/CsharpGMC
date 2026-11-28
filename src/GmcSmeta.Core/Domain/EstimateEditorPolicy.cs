@@ -28,6 +28,9 @@ public static class EstimateEditorPolicy
         pendingWrites > 0 || queued > 0 ? CloseAction.Wait :
         blocked || awaitingReadback || saveError || conflict ? CloseAction.ConfirmWithoutReplay : CloseAction.Allow;
 
+    public static bool NeedsReloadOnDetach(bool existing, bool refreshing, bool activeRead, bool timerPending) =>
+        existing || refreshing || activeRead || timerPending;
+
     public static string? CostReadOnAttach(string mode, bool hasEstimate, bool unsettledWrites,
         bool summaryBusy, bool materialsBusy, bool totalsBusy)
     {

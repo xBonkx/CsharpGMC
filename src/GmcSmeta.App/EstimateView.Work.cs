@@ -15,51 +15,11 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     /// <summary>Весь буфер — один столбец неотрицательных чисел (paste.parse numbers_only).</summary>
-    internal static bool TryParseNumberColumn(string? text, out List<decimal> values)
-    {
-        values = new List<decimal>();
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        // A blank cell inside a copied Excel column must not shift all later numbers.
-        // Excel may append a trailing newline, which is harmless.
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var last = lines.Length - 1;
-        while (last >= 0 && string.IsNullOrWhiteSpace(lines[last])) last--;
-        for (var i = 0; i <= last; i++)
-        {
-            var line = lines[i].Trim();
-            if (line.Length == 0) return false;
-            if (!decimal.TryParse(line.Replace(',', '.'), NumberStyles.Any,
-                    CultureInfo.InvariantCulture, out var value) || value < 0m ||
-                value > GmcSmeta.Core.NumberText.MaxNumber)
-                return false;
-            values.Add(value);
-        }
-        return values.Count > 0;
-    }
+    internal static bool TryParseNumberColumn(string? text, out List<decimal> values) =>
+        GmcSmeta.Core.Domain.EstimateClipboardPolicy.TryParseNumberColumn(text, out values);
 
-    /// <summary>
-    /// Distinguish a numeric Excel column with internal blanks from a table of
-    /// position descriptions, so Ctrl+V never imports it as new estimate rows.
-    /// </summary>
-    internal static bool NumericColumnHasGaps(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var last = lines.Length - 1;
-        while (last >= 0 && string.IsNullOrWhiteSpace(lines[last])) last--;
-        var hasBlank = false;
-        var hasNumber = false;
-        for (var i = 0; i <= last; i++)
-        {
-            var value = lines[i].Trim();
-            if (value.Length == 0) { hasBlank = true; continue; }
-            if (!decimal.TryParse(value.Replace(',', '.'), NumberStyles.Any,
-                    CultureInfo.InvariantCulture, out _))
-                return false;
-            hasNumber = true;
-        }
-        return hasBlank && hasNumber;
-    }
+    internal static bool NumericColumnHasGaps(string? text) =>
+        GmcSmeta.Core.Domain.EstimateClipboardPolicy.NumericColumnHasGaps(text);
 
     /// <summary>Pure selection plan, independent of SQL and UI events.</summary>
     internal static IReadOnlyList<EditableEstimateRow> PlanNumericPasteTargets(

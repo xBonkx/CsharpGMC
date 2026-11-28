@@ -54,4 +54,22 @@ public static class EstimateCellFormula
         });
         return missing || NumberText.Parse(result) is null ? null : result;
     }
+
+    public static (string? Input, string? Error) ResolveCommit(string text,
+        IReadOnlyDictionary<int, decimal> values, string? capturedRevision, string currentRevision,
+        bool conflict, int pendingWrites, bool stage)
+    {
+        var expanded = Expand(text, values);
+        if (expanded is null || capturedRevision != currentRevision || conflict || pendingWrites != 0 ||
+            string.IsNullOrWhiteSpace(currentRevision))
+            return (null, "Проверьте формулу (до 40 символов после подстановки) и актуальность сметы.");
+        if (stage && (NumberText.Parse(expanded) is not decimal qty || qty < 0 ||
+            NumberText.FormulaText(expanded) is not null &&
+            decimal.Round(qty, 6) <= StageAllocationPresentation.Epsilon))
+            return (null, "Формула этапа должна давать положительное количество; для удаления введите 0.");
+        var input = NumberText.FormulaText(expanded) is null && NumberText.Parse(expanded) is decimal number &&
+            !(stage && number <= StageAllocationPresentation.Epsilon)
+            ? "=(" + number.ToString(CultureInfo.InvariantCulture) + ")" : expanded;
+        return (input, null);
+    }
 }
