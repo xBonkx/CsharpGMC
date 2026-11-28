@@ -158,7 +158,8 @@ public partial class EstimateView
         var inTable = EstimateGrid.IsKeyboardFocusWithin;
         // A real cell editor (or search box) owns its normal Ctrl+C/V/Z and
         // typing shortcuts. Never replace a cell's text by pasting SQL rows.
-        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox) return;
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox ||
+            GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject)) return;
         if (TryZoomShortcut(e, modifiers)) return;
         // WPF reports Alt combinations as SystemKey.
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -170,6 +171,15 @@ public partial class EstimateView
             return;
         }
         if (inTable && ctrl && e.Key == Key.V && GridEditInteraction.TryPasteInEditingCell(EstimateGrid))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // A template cell can be editing before its inner control takes focus.
+        // Consume structural commands during that gap, never reinterpret them as row writes.
+        if (inTable && GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+            (IsOneShotEstimateShortcut(key, modifiers, inTable) || (ctrl && key == Key.C)))
         {
             e.Handled = true;
             return;

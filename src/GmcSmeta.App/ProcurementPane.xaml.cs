@@ -951,13 +951,30 @@ public partial class ProcurementPane : UserControl
     {
         if (e.Key != System.Windows.Input.Key.F4 ||
             System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.None ||
-            e.OriginalSource is TextBox || e.OriginalSource is ComboBox) return;
-        if (!CanStartOperation || SelectedBuyingIds().Count == 0) return;
+            GridEditInteraction.IsEditorInput(e.OriginalSource as DependencyObject)) return;
+        if (!BuyGrid.IsKeyboardFocusWithin) return;
         e.Handled = true;
-        if (!BuyGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CanStartOperation)
+        if (e.IsRepeat || !CanStartOperation) return;
+        if (GridEditInteraction.HasActiveCellEditor(BuyGrid))
         {
-            SetStatus("Завершите сохранение ячейки и повторите F4.");
+            SetStatus("Завершите редактирование ячейки и повторите F4.");
+            return;
+        }
+        var anchor = BuyGrid.CurrentItem as ProcurementPreviewRow;
+        var selection = BuyGrid.SelectedItems.OfType<ProcurementPreviewRow>().ToArray();
+        var ids = SelectedBuyingIds().ToArray();
+        if (anchor is null || !selection.Any(row => ReferenceEquals(row, anchor)) || ids.Length == 0)
+            return;
+        var revision = _revision;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        if (!BuyGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+            !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CanStartOperation ||
+            revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration ||
+            !ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection) ||
+            !SelectedBuyingIds().SequenceEqual(ids))
+        {
+            SetStatus("Выбор или данные изменились. Повторите F4 после сохранения.");
             return;
         }
         ProcurementOrder_Click(sender, e);

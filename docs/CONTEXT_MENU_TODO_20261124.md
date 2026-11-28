@@ -417,3 +417,7 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 ## CTX-00903 snapshot ownership 20261129
 
 29.11.2026 — CTX-009.03 PARTIAL: preflight now requires a positive integral standalone object/stage parent ID and refuses cross-document parent references for systems/positions even when both rows are included in an object snapshot. Same-document hierarchy remains allowed. Eight offline cases authored, not run. File review: DumpContracts includes attachments/spec_revisions and BuildObjectDump adds agreement_files; all are ProtectedSections and block nonempty snapshots before deletion, restore or forget. Binary and unknown-field guards remain. Procurement return scope currently held by another agent; complete return and broader file dependency inventory plus Windows/SQL acceptance remain. No database or release changes.
+
+<a id="ctx-041-f4-editor-20261129"></a>
+
+29.11 — CTX-041.01/.02/.03 PARTIAL: F4 procurement order route rejects repeat, active editor and stale selection/revision/attachment/reload after commit; the exact anchor remains selected. Shared editor detection resolves nested controls; active template editor consumes structural estimate commands during focus transfer, preserving the existing paste route. Two additional source tests added, not run. Full route inventory and physical keyboard acceptance pending. No SQL or release changes. Reservation released.

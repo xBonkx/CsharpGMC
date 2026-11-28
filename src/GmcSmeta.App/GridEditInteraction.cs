@@ -80,17 +80,36 @@ internal static class GridEditInteraction
     /// </summary>
     internal static bool TryPasteInEditingCell(DataGrid grid)
     {
-        if (!grid.IsKeyboardFocusWithin || grid.CurrentCell is not { IsValid: true, Column: { } column } current ||
-            column.GetCellContent(current.Item) is not { } element ||
-            Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
-            cell.Column != column || Ancestor<DataGrid>(cell) != grid ||
-            !ReferenceEquals(cell.DataContext, current.Item)) return false;
+        if (ActiveEditorContent(grid) is not { } element) return false;
 
         if (element is ContentPresenter presenter) presenter.ApplyTemplate();
         if (FindTextEditor(element) is { } editor && editor.Focus() &&
             ApplicationCommands.Paste.CanExecute(null, editor))
             ApplicationCommands.Paste.Execute(null, editor);
         return true;
+    }
+
+    internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
+
+    private static FrameworkElement? ActiveEditorContent(DataGrid grid)
+    {
+        if (!grid.IsKeyboardFocusWithin || grid.CurrentCell is not { IsValid: true, Column: { } column } current ||
+            column.GetCellContent(current.Item) is not { } element ||
+            Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
+            cell.Column != column || Ancestor<DataGrid>(cell) != grid ||
+            !ReferenceEquals(cell.DataContext, current.Item)) return null;
+        return element;
+    }
+
+    // Focus can be on an inner toggle, presenter or text element of an editor.
+    internal static bool IsEditorInput(DependencyObject? source)
+    {
+        for (var node = source; node is not null; node = Parent(node))
+        {
+            if (node is TextBoxBase or PasswordBox or ComboBox) return true;
+            if (node is DataGridCell or DataGrid) return false;
+        }
+        return false;
     }
 
     internal static TextBox? FindTextEditor(DependencyObject? element)

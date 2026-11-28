@@ -58,6 +58,38 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void ActiveTemplateEditorCannotRouteStructuralCommands()
+    {
+        var grid = Source("GridEditInteraction.cs");
+        Assert.Contains("HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null", grid);
+        Assert.Contains("Ancestor<DataGridCell>(element) is not { IsEditing: true } cell", grid);
+        Assert.Contains("node is TextBoxBase or PasswordBox or ComboBox", grid);
+        var estimate = Source("EstimateView.Undo.cs");
+        var paste = estimate.IndexOf("GridEditInteraction.TryPasteInEditingCell", StringComparison.Ordinal);
+        var guard = estimate.IndexOf("GridEditInteraction.HasActiveCellEditor(EstimateGrid)", StringComparison.Ordinal);
+        Assert.True(paste >= 0 && guard > paste);
+        Assert.True(guard < estimate.IndexOf("DeletePosition_Click(sender, e)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ProcurementF4RetainsEditorAndExactSelection()
+    {
+        var source = Source("ProcurementPane.xaml.cs");
+        var start = source.IndexOf("private void BuyGrid_OrderShortcut", StringComparison.Ordinal);
+        var end = source.IndexOf("private void BuyGrid_ContextMenuOpening", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var route = source[start..end];
+        Assert.Contains("GridEditInteraction.IsEditorInput", route);
+        Assert.Contains("e.IsRepeat || !CanStartOperation", route);
+        Assert.Contains("GridEditInteraction.HasActiveCellEditor(BuyGrid)", route);
+        Assert.Contains("ReferenceEquals(row, anchor)", route);
+        Assert.Contains("revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration", route);
+        Assert.Contains("!ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection)", route);
+        Assert.Contains("!SelectedBuyingIds().SequenceEqual(ids)", route);
+        Assert.True(route.IndexOf("CommitEdit", StringComparison.Ordinal) < route.IndexOf("ProcurementOrder_Click(sender, e)", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void KeyboardMenuRejectsStaleCellAndLeavesEditorMenuAlone()
     {
         var source = Source("EstimateView.TemporaryView.cs");
