@@ -268,19 +268,19 @@ public partial class LettersWindow : Window
         }
         var picker = new Window { Owner = this, Title = "Привязать письмо", Width = 680, Height = 420,
             MinWidth = 450, MinHeight = 280, WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        var panel = new DockPanel { Margin = new Thickness(14) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
         var hint = new TextBlock { Text = "Выберите черновик для привязки к " +
             (_contractContext?.Title ?? obj.Name) + ". Отправленные письма и опубликованные выпуски не изменяются.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         DockPanel.SetDock(hint, Dock.Top); panel.Children.Add(hint);
         var list = new ListBox { ItemsSource = choices.Select(letter => new
         {
             Letter = letter, Text = $"{letter.Number} · {letter.Subject} · {letter.Date}"
         }).ToArray(), DisplayMemberPath = "Text", SelectedIndex = 0 };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 10, 0, 0) };
-        var attach = new Button { Content = "Привязать", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, Padding = new Thickness(14, 6, 14, 6) };
+            Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
+        var attach = new Button { Content = "Привязать", Padding = LayoutSpacing.Get("LayoutDialogActionPadding"), Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Padding = LayoutSpacing.Get("LayoutDialogActionPadding") };
         attach.Click += (_, _) => { if (list.SelectedIndex >= 0) picker.DialogResult = true; };
         buttons.Children.Add(attach); buttons.Children.Add(cancel);
         DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons); panel.Children.Add(list);
