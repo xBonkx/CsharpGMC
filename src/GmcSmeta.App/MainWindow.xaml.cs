@@ -109,7 +109,7 @@ public partial class MainWindow : Window
             Text = text,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(24),
+            Margin = LayoutSpacing.Get("LayoutEmptyWorkspaceInset"),
         };
         message.SetResourceReference(FrameworkElement.StyleProperty, "UiWrappedHeading");
         message.SetResourceReference(TextBlock.FontSizeProperty, "UiH2Size");
@@ -1370,7 +1370,7 @@ public partial class MainWindow : Window
                 {
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(24),
+                    Margin = LayoutSpacing.Get("LayoutEmptyWorkspaceInset"),
                 };
                 panel.Children.Add(new TextBlock
                 {
@@ -1383,7 +1383,7 @@ public partial class MainWindow : Window
                 {
                     Content = "Повторить загрузку",
                     Style = (Style)FindResource("PrimaryButton"),
-                    Margin = new Thickness(0, 12, 0, 0),
+                    Margin = LayoutSpacing.Get("LayoutPreviewSectionGap"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                 };
                 retry.Click += (_, _) => OpenEstimate(contractId, retryFocus, showStages);
