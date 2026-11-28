@@ -166,6 +166,25 @@ public static class TrashRestoreSafety
             row => HasReference(row, "parent_id") ? row.GetProperty("parent_id").GetInt64() : null);
     }
 
+    // Prefer a remapped row over an existing row with the old ID. If a
+    // mandatory copied target has not been inserted yet, abort rather than
+    // accidentally linking to an unrelated existing row.
+    public static (long? Value, bool Deferred) ResolveForeignKey(long oldId,
+        IReadOnlyDictionary<long, long> mapped, IReadOnlySet<long> copied,
+        bool nullable, Func<long, bool> exists, string column)
+    {
+        if (mapped.TryGetValue(oldId, out var newId))
+            return (newId, false);
+        if (copied.Contains(oldId))
+        {
+            if (nullable) return (null, true);
+            throw new InvalidOperationException("Обязательная ссылка корзины ещё не восстановлена: " + column);
+        }
+        if (!exists(oldId))
+            throw new InvalidOperationException("Внешняя ссылка корзины отсутствует: " + column);
+        return (oldId, false);
+    }
+
     // A snapshot can outlive the schema that created it. Never let the
     // legacy column filter silently discard an independently stored agreement.
     public static void ValidateLegalSchema(JsonElement root, bool legalEnabled)

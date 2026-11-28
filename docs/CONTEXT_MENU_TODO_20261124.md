@@ -392,3 +392,8 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 ### CTX-022 dynamic identity 20261129
 
 CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile IDs during a same-key rebuild. New columns receive unused occurrence suffixes in collection order, independent of user DisplayIndex, avoiding reassignment of saved width/visibility to a retained sibling with equal binding identity. Added isolated WPF column-menu regression covering hide, remove earlier duplicate, append another duplicate, independent toggles; not run. Persistent identity for recreated indistinguishable columns still requires explicit StableId. Full inventory/runtime and physical header right-click acceptance remain open. No SQL or design changes.
+
+
+## CTX-00903 restore FK 20261129
+
+29.11.2026 — CTX-009.03 PARTIAL: restoring a snapshot no longer silently clears missing external links or falls back to a live old ID when a mandatory copied target is not mapped. Nullable internal references alone may be deferred, and deferred updates plus final trash deletion must affect exactly one row. Six offline regression cases authored, not run; existing Pilot/revision/transaction restrictions retained. Full file dependency and return inventory plus live Windows/SQL acceptance remain. No database or release changes.

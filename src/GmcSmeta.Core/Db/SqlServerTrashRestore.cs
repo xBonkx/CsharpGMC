@@ -10,7 +10,7 @@ namespace GmcSmeta.Core.Db;
 /// Восстановление из корзины SQL Server — перенос trash.py (restore/list/purge/days_left).
 /// Снимок объекта или документа вставляется с НОВЫМИ id (старые могли быть заняты) и
 /// перезаписью ссылок: внутри копии — на новые id, наружу — сохраняются, если цель
-/// ещё существует, иначе NULL. Ссылки на ещё не вставленные строки копии (FK NO ACTION)
+/// ещё существует, иначе восстановление отклоняется. Ссылки на ещё не вставленные строки копии (FK NO ACTION)
 /// откладываются и проставляются отдельным UPDATE, как в Python. Запись корзины
 /// удаляется, журнал и новая ревизия пишутся в одной транзакции.
 /// </summary>
@@ -208,15 +208,13 @@ public static partial class SqlServerTrash
                 {
                     if (!row.TryGetValue(column, out var fkValue) || fkValue is null) continue;
                     var oldForeignId = Convert.ToInt64(fkValue, CultureInfo.InvariantCulture);
-                    if (maps[target].TryGetValue(oldForeignId, out var newForeignId))
-                        row[column] = newForeignId;
-                    else if (copied[target].Contains(oldForeignId) && Nullable(columns[table], column))
-                    {
+                    if (!maps.TryGetValue(target, out var targetMap) || !copied.TryGetValue(target, out var targetIds))
+                        throw new InvalidOperationException("Недоступная таблица ссылки корзины: " + target);
+                    var link = TrashRestoreSafety.ResolveForeignKey(oldForeignId, targetMap, targetIds,
+                        Nullable(columns[table], column), id => Exists(conn, tx, target, id), column);
+                    row[column] = link.Value;
+                    if (link.Deferred)
                         delayed[column] = (target, oldForeignId);
-                        row[column] = null;
-                    }
-                    else if (!Exists(conn, tx, target, oldForeignId))
-                        row[column] = null;          // цель удалена и не в копии
                 }
                 if (Array.IndexOf(SelfParentTables, table) >= 0 && row.TryGetValue("parent_id", out var parent)
                     && parent is not null)
@@ -236,8 +234,7 @@ public static partial class SqlServerTrash
                     if (row.TryGetValue(column, out var value) && value is not null &&
                         !Exists(conn, tx, target, Convert.ToInt64(value, CultureInfo.InvariantCulture)))
                     {
-                        if (table == "agreements") throw new InvalidOperationException("Подрядчик договора удалён. Восстановление без потери ссылки запрещено.");
-                        row[column] = null;
+                        throw new InvalidOperationException("Внешняя ссылка корзины отсутствует: " + column);
                     }
                 }
                 if (table == "act_lines" && row.TryGetValue("qty_formula", out var formula)
@@ -256,7 +253,8 @@ public static partial class SqlServerTrash
                     $"UPDATE dbo.[{table}] SET [{column}]=@ref WHERE id=@id", conn, tx);
                 cmd.Parameters.Add("@ref", SqlDbType.BigInt).Value = maps[target][oldRef];
                 cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = maps[table][oldId];
-                cmd.ExecuteNonQuery();
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new DBConcurrencyException("Не восстановлена отложенная ссылка корзины.");
             }
 
         // Связи строк за пределами копии (trash.restore, финальный блок): «держатель» удалённой
@@ -278,7 +276,8 @@ public static partial class SqlServerTrash
         using (var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))
         {
             del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            del.ExecuteNonQuery();
+            if (del.ExecuteNonQuery() != 1)
+                throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
         }
 
         var restoredId = kind == "object" ? maps["objects"].Values.First() : maps["contracts"].Values.First();

@@ -217,6 +217,34 @@ public sealed class SqlServerTrashRestoreTests
         TrashRestoreSafety.ValidateForget(snapshot, "contract");
     }
 
+    [Theory]
+    [InlineData(true, true, false, false, 90, false)]
+    [InlineData(false, true, true, true, null, true)]
+    [InlineData(false, false, false, true, 5, false)]
+    public void RestoreForeignKey_PreservesIdentity(bool mapped, bool copied, bool nullable,
+        bool exists, long? expected, bool deferred)
+    {
+        var map = mapped ? new Dictionary<long, long> { [5] = 90 } : new Dictionary<long, long>();
+        var ids = copied ? new HashSet<long> { 5 } : new HashSet<long>();
+        var calls = 0;
+        var result = TrashRestoreSafety.ResolveForeignKey(5, map, ids, nullable,
+            _ => { calls++; return exists; }, "contract_id");
+        Assert.Equal(expected, result.Value);
+        Assert.Equal(deferred, result.Deferred);
+        Assert.Equal(mapped || copied ? 0 : 1, calls);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void RestoreForeignKey_RejectsMissingOrUnresolvedMandatoryTarget(bool copied, bool nullable, bool exists)
+    {
+        var ids = copied ? new HashSet<long> { 5 } : new HashSet<long>();
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ResolveForeignKey(5,
+            new Dictionary<long, long>(), ids, nullable, _ => exists, "contract_id"));
+    }
+
     [Fact]
     public void RestoreForgetAndPurge_RejectNonPilotCatalogsBeforeConnecting()
     {
