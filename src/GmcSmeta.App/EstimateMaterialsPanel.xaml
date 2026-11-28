@@ -150,7 +150,7 @@
               CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False" RowHeaderWidth="0"
               HeadersVisibility="Column" GridLinesVisibility="All"
               HorizontalGridLinesBrush="#E4E8EF" VerticalGridLinesBrush="#E4E8EF" BorderBrush="#E4E8EF" BorderThickness="1" Background="White"
-              SelectionMode="Extended" SelectionUnit="FullRow"
+              SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader"
               EnableRowVirtualization="True" EnableColumnVirtualization="True"
               VirtualizingPanel.VirtualizationMode="Recycling"
               VirtualizingPanel.ScrollUnit="Pixel"
@@ -183,7 +183,7 @@
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="56"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}"
                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}"/>
-            <DataGridTemplateColumn Header="Наименование" Width="*" MinWidth="220"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding Name}" Header="Наименование" Width="*" MinWidth="220"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -227,7 +227,7 @@
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="QtyText" Header="Кол-во" Binding="{Binding QtyText}" Width="64"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}"
                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}"/>
-            <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="PriceText" Header="Цена клиенту" Width="112"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding PriceText}" local:TableColumnMenu.FitDisplayPath="PriceText" Header="Цена клиенту" Width="112"
                                     CellStyle="{StaticResource MaterialsCellBlue}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -245,7 +245,7 @@
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="AmountText" Header="Сумма клиенту" Binding="{Binding AmountText}" Width="124"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellBlue}"
                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
-            <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="CostText" Header="Закуп за ед." Width="108"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding CostText}" local:TableColumnMenu.FitDisplayPath="CostText" Header="Закуп за ед." Width="108"
                                     CellStyle="{StaticResource MaterialsCellOrange}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -277,7 +277,7 @@
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="CostSumText" Header="Закуп сумма" Binding="{Binding CostSumText}" Width="118"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellOrange}"
                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
-            <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="MarkupText" Header="Наценка, %" Width="96"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding MarkupText}" local:TableColumnMenu.FitDisplayPath="MarkupText" Header="Наценка, %" Width="96"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -316,7 +316,7 @@
                     </Style>
                 </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="FactText" Header="Факт по счёту" Width="112"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding FactText}" local:TableColumnMenu.FitDisplayPath="FactText" Header="Факт по счёту" Width="112"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -332,7 +332,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Header="Поставщик" Width="130"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding Supplier}" Header="Поставщик" Width="130"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -347,7 +347,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Header="Пометки" Width="180"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding NoteText}" Header="Пометки" Width="180"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>

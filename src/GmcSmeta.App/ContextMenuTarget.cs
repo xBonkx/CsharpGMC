@@ -18,7 +18,8 @@ internal static class ContextMenuTarget
             var cell = grid.CurrentCell;
             return grid.IsEnabled && grid.IsKeyboardFocusWithin && cell.IsValid &&
                 ReferenceEquals(cell.Item, grid.CurrentItem) &&
-                grid.Items.Contains(cell.Item) && grid.SelectedItems.Contains(cell.Item) &&
+                grid.Items.Contains(cell.Item) && (grid.SelectionUnit == DataGridSelectionUnit.Cell
+                    ? GridSelectionScope.ContainsCell(grid, cell) : grid.SelectedItems.Contains(cell.Item)) &&
                 grid.Columns.Contains(cell.Column) ? cell : default;
         }
         for (DependencyObject? node = grid.InputHitTest(Mouse.GetPosition(grid)) as DependencyObject;

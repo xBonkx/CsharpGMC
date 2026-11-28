@@ -512,13 +512,14 @@ public partial class EstimateView
             return;
         // A search/filter changes membership, not the identity of surviving
         // rows. Restore only those exact references; never select a deleted row.
-        var selected = grid.SelectionUnit != DataGridSelectionUnit.Cell
-            ? grid.SelectedItems.OfType<MaterialsRow>().ToArray() : Array.Empty<MaterialsRow>();
+        var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
+            cell.Item is MaterialsRow && cell.Column.Visibility == Visibility.Visible).ToArray();
         var current = grid.CurrentCell;
         var visible = result.ToHashSet();
         grid.ItemsSource = new ObservableCollection<MaterialsRow>(result);
-        foreach (var row in selected)
-            if (visible.Contains(row) && !grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
+        foreach (var cell in selected)
+            if (cell.Item is MaterialsRow row && visible.Contains(row))
+                GridSelectionScope.RestoreCell(grid, row, cell.Column);
         if (current.Item is MaterialsRow item && visible.Contains(item) &&
             current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             grid.CurrentCell = new DataGridCellInfo(item, column);
@@ -640,7 +641,7 @@ public partial class EstimateView
             row.SystemId, row.PositionId, row.MemberIds);
 
     private List<long> MaterialsSelectedIds() => MaterialsEditPolicy.SelectedIds(
-        _materialsTop, MaterialsGrid.SelectedItems.OfType<MaterialsRow>().Select(SelectionRow));
+        _materialsTop, GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().Select(SelectionRow));
 
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -1017,10 +1018,10 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var contractId = _contractId;
         var connection = _sqlConnectionString;
-        var selection = MaterialsGrid.SelectedItems.OfType<MaterialsRow>().ToArray();
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         bool CanExecute() => MaterialsSnapshotReady && !_detached && contractId == _contractId &&
             connection == _sqlConnectionString && revision == _materialsRevision &&
-            MaterialsGrid.SelectedItems.OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids);
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         FillMaterialsColorItems(menu.Items, CanExecute);
@@ -1034,7 +1035,7 @@ public partial class EstimateView
     private void MaterialsGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         var cell = ContextMenuTarget.TargetCell(MaterialsGrid, e);
-        var hit = ContextMenuTarget.SelectRow<MaterialsRow>(MaterialsGrid, e);
+        var hit = ContextMenuTarget.SelectCellRow<MaterialsRow>(MaterialsGrid, e);
         if (!MaterialsSnapshotReady || hit is null)
         {
             e.Handled = true;
@@ -1042,7 +1043,7 @@ public partial class EstimateView
         }
         var ids = MaterialsSelectedIds();
         var clearField = cell.IsValid ? MaterialsClearField(cell.Column?.Header?.ToString()) : null;
-        var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field);
+        var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field, cell.Column);
         if (ids.Count == 0 && clearIds.Length == 0)
         {
             e.Handled = true;
@@ -1051,12 +1052,12 @@ public partial class EstimateView
         var menu = new ContextMenu { PlacementTarget = MaterialsGrid,
             Placement = e.CursorLeft < 0 && e.CursorTop < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint };
         var selectedIds = ids.OrderBy(id => id).ToArray();
-        var selection = MaterialsGrid.SelectedItems.OfType<MaterialsRow>().ToArray();
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         var contractId = _contractId;
         var revision = _materialsRevision;
         bool CanExecute() => MaterialsSnapshotReady && !_detached && contractId == _contractId && revision == _materialsRevision &&
             MaterialsGrid.Items.Contains(hit) &&
-            MaterialsGrid.SelectedItems.OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
             MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds);
         void Add(string header, RoutedEventHandler handler, string glyph)
         {
@@ -1069,13 +1070,13 @@ public partial class EstimateView
             menu.Items.Add(item);
         }
         if (clearField is { } clear && clearIds.Length > 0 &&
-            MaterialsGrid.SelectedItems.Contains(cell.Item))
+            GridSelectionScope.ContainsCell(MaterialsGrid, cell))
         {
             var item = ContextMenuIcons.Create("Очистить " + clear.Label, "X",
                 !MaterialsLocked || clear.Field is not ("price" or "cost_price"), "Backspace");
             item.Click += async (_, _) =>
             {
-                if (CanExecute() && MaterialsClearIds(clear.Field).SequenceEqual(clearIds))
+                if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds))
                     await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
@@ -1108,8 +1109,8 @@ public partial class EstimateView
         _ => null
     };
 
-    private long[] MaterialsClearIds(string field) => MaterialsEditPolicy.ClearIds(field,
-        MaterialsGrid.SelectedItems.OfType<MaterialsRow>().Select(SelectionRow));
+    private long[] MaterialsClearIds(string field, DataGridColumn column) => MaterialsEditPolicy.ClearIds(field,
+        GridSelectionScope.Rows(MaterialsGrid, column).OfType<MaterialsRow>().Select(SelectionRow));
 
     private async void MaterialsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -1118,8 +1119,10 @@ public partial class EstimateView
         var field = MaterialsClearField(MaterialsGrid.CurrentColumn?.Header?.ToString());
         if (field is null) return;
         e.Handled = true;
-        await ClearMaterialsAsync(field.Value.Field, field.Value.Label,
-            MaterialsClearIds(field.Value.Field), _materialsRevision);
+        if (MaterialsGrid.CurrentColumn is { } column &&
+            GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell))
+            await ClearMaterialsAsync(field.Value.Field, field.Value.Label,
+                MaterialsClearIds(field.Value.Field, column), _materialsRevision);
     }
 
     private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision)
@@ -1192,7 +1195,8 @@ public partial class EstimateView
             SetStatus("Выделите строки (можно систему или группу)", true);
             return;
         }
-        var current = (MaterialsGrid.SelectedItem as MaterialsRow)?.Supplier ?? "";
+        var current = ((GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell)
+            ? MaterialsGrid.CurrentCell.Item : null) as MaterialsRow)?.Supplier ?? "";
         if (current == "разные") current = "";
         var dialog = new PromptDialog("Поставщик",
             $"Поставщик для {ids.Count} строк (можно ввести нового):", current)
@@ -1347,7 +1351,8 @@ public partial class EstimateView
     {
         if (!MaterialsSnapshotReady) return;
         var expectedRevision = _materialsRevision;
-        var supplier = (MaterialsGrid.SelectedItem as MaterialsRow)?.Supplier ?? "";
+        var supplier = ((GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell)
+            ? MaterialsGrid.CurrentCell.Item : null) as MaterialsRow)?.Supplier ?? "";
         _materialsBusy = true;
         try
         {
