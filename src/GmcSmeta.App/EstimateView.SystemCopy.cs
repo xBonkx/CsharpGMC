@@ -105,8 +105,8 @@ public partial class EstimateView
 
 internal sealed class SystemCopyDialog : Window
 {
-    private readonly TextBox _name = new() { MinHeight = 32, MaxLength = 255 };
-    private readonly ComboBox _targets = new() { MinHeight = 32, DisplayMemberPath = nameof(DocRow.Title) };
+    private readonly TextBox _name = new() { MaxLength = 255 };
+    private readonly ComboBox _targets = new() { DisplayMemberPath = nameof(DocRow.Title) };
     public DocRow? Target => _targets.SelectedItem as DocRow;
     public string NewName => _name.Text.Trim();
 
@@ -116,11 +116,14 @@ internal sealed class SystemCopyDialog : Window
         Owner = owner;
         Title = "Копировать систему";
         Width = 560;
+        MinWidth = 340;
         SizeToContent = SizeToContent.Height;
-        ResizeMode = ResizeMode.NoResize;
+        ResizeMode = ResizeMode.CanResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        WorkspaceWindowUi.ApplyChrome(this);
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        DynamicFormLayout.Apply(this);
+        DynamicFormLayout.Field(_name);
+        DynamicFormLayout.Field(_targets);
+        var panel = new StackPanel();
         panel.Children.Add(WorkspaceWindowUi.Heading("Копирование системы"));
         panel.Children.Add(WorkspaceWindowUi.Hint("Источник: " + sourceName));
         panel.Children.Add(new TextBlock { Text = "Документ назначения", Margin = new Thickness(0, 12, 0, 4) });
@@ -131,10 +134,10 @@ internal sealed class SystemCopyDialog : Window
         _name.Text = suggested;
         panel.Children.Add(_name);
         panel.Children.Add(WorkspaceWindowUi.Hint("Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."));
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 16, 0, 0) };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 100, Margin = new Thickness(0, 0, 8, 0) };
-        var ok = new Button { Content = "Копировать", IsDefault = true, MinWidth = 110 };
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
+        var ok = new Button { Content = "Копировать", IsDefault = true };
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(ok, primary: true);
         void Validate() => ok.IsEnabled = Target is not null && NewName.Length is >= 1 and <= 255;
@@ -142,8 +145,7 @@ internal sealed class SystemCopyDialog : Window
         _targets.SelectionChanged += (_, _) => Validate();
         ok.Click += (_, _) => { if (ok.IsEnabled) DialogResult = true; };
         buttons.Children.Add(cancel); buttons.Children.Add(ok);
-        panel.Children.Add(buttons);
-        Content = panel;
+        Content = DynamicFormLayout.WithFooter(panel, buttons);
         Validate();
     }
 }
