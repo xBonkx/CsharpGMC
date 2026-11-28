@@ -53,7 +53,7 @@ public partial class PtoEditorWindow : Window
                 MinHeight=shortField?32:48,
                 MaxHeight=shortField?32:80,
                 VerticalScrollBarVisibility=shortField?ScrollBarVisibility.Disabled:ScrollBarVisibility.Auto,
-                Padding=new Thickness(7,5,7,5)
+                Padding=LayoutSpacing.Get("LayoutCompactFieldPadding")
             };
             box.TextChanged+=(_,_)=>InvalidateReview();
             PtoFormUi.AddRow(host,label,box,250);_inputs[key]=box;
@@ -243,9 +243,9 @@ public partial class PtoEditorWindow : Window
         }
         var dlg=new Window{Owner=this,Title="История выпусков — АОСР № "+PtoRules.Text(_data,"number"),
             Width=860,Height=410,WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        var panel=new DockPanel{Margin=new Thickness(12)};
+        var panel=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         var hint=new TextBlock{Text="Дважды щёлкните выпуск, чтобы открыть его папку после проверки SHA-256 описи.",
-            Margin=new Thickness(0,0,0,8),TextWrapping=TextWrapping.Wrap};
+            Margin=LayoutSpacing.Get("LayoutCompactSectionGap"),TextWrapping=TextWrapping.Wrap};
         DockPanel.SetDock(hint,Dock.Top);panel.Children.Add(hint);
         var list=new ListBox{ItemsSource=releases.Select(x=>
             x.CreatedUtc.ToString("dd.MM.yyyy HH:mm")+" UTC  ·  "+x.RelativePath).ToArray()};
@@ -286,7 +286,7 @@ public partial class PtoEditorWindow : Window
         dlg.Content=new TextBox{Text=text,IsReadOnly=true,AcceptsReturn=true,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
-            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(12)};
+            TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         dlg.ShowDialog();
     }
     private void UseWorks_Click(object sender,RoutedEventArgs e)=>Run(()=>
@@ -313,8 +313,8 @@ public partial class PtoEditorWindow : Window
         if(data.Count==0)return null;
         var dialog=new Window{Owner=owner,Title=title,Width=620,Height=430,
             WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        var dock=new DockPanel{Margin=new Thickness(12)};
-        var button=new Button{Content="Выбрать",Padding=new Thickness(12,7,12,7),
+        var dock=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
+        var button=new Button{Content="Выбрать",Padding=LayoutSpacing.Get("LayoutPickerActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,7,0,0)};
         DockPanel.SetDock(button,Dock.Bottom);dock.Children.Add(button);
         var list=new ListBox{ItemsSource=data};
@@ -466,10 +466,10 @@ public partial class PtoEditorWindow : Window
         Collect();
         var dlg=new Window{Owner=this,Title="Реквизиты / системы схемы",Width=620,Height=420,
             WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        var stack=new StackPanel{Margin=new Thickness(16)};
+        var stack=new StackPanel{Margin=LayoutSpacing.Get("LayoutPreviewInset")};
         TextBox Add(string title,string value)
         {
-            stack.Children.Add(new TextBlock{Text=title,Margin=new Thickness(0,10,0,4)});
+            stack.Children.Add(new TextBlock{Text=title,Margin=LayoutSpacing.Get("LayoutEditCaptionGap")});
             var edit=new TextBox{Text=value,Padding=new Thickness(6)};
             stack.Children.Add(edit);return edit;
         }
@@ -477,8 +477,8 @@ public partial class PtoEditorWindow : Window
         var kind=Add("Тип приложения",file.Kind);
         var pages=Add("Количество листов",file.Pages?.ToString()??"");
         var systems=Add("Системы вентиляции через запятую",string.Join(", ",file.Systems));
-        var save=new Button{Content="Сохранить",Padding=new Thickness(10,6,10,6),
-            HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+        var save=new Button{Content="Сохранить",Padding=LayoutSpacing.Get("LayoutCompactActionPadding"),
+            HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutPreviewSectionGap")};
         stack.Children.Add(save);
         save.Click+=(_,_)=>
         {
