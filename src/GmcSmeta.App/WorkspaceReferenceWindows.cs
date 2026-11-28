@@ -41,7 +41,7 @@ public sealed class CompanyWindow : Window
         Title = "Наши организации"; Width = 860; Height = 620;
         MinWidth = 750; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
-        var root = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormDialogMargin") };
         Content = root;
         var heading = WorkspaceWindowUi.Heading(Title);
         DockPanel.SetDock(heading, Dock.Top);
@@ -53,14 +53,14 @@ public sealed class CompanyWindow : Window
             WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()),
             WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync()),
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
-        footer.Margin = new Thickness(0, 10, 0, 0);
+        footer.Margin = LayoutSpacing.Get("LayoutFormFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
         var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(232) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
+        var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); layout.Children.Add(left);
         var leftButtons = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Добавить", (_, _) => New()),
@@ -76,10 +76,10 @@ public sealed class CompanyWindow : Window
         {
             var col = Columns[i];
             form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var label = new TextBlock { Text = col.Title, Margin = new Thickness(0, 8, 9, 8),
+            var label = new TextBlock { Text = col.Title, Margin = LayoutSpacing.Get("LayoutReferenceFormCaptionGap"),
                 VerticalAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             Grid.SetRow(label, i); Grid.SetColumn(label, 0); form.Children.Add(label);
-            var entry = new TextBox { Margin = new Thickness(0, 4, 0, 4),
+            var entry = new TextBox { Margin = LayoutSpacing.Get("LayoutReferenceFormFieldGap"),
                 AcceptsReturn = col.Multiline, TextWrapping = col.Multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 MinHeight = col.Multiline ? 60 : 32, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _fields[col.Id] = entry;
@@ -87,10 +87,10 @@ public sealed class CompanyWindow : Window
             Grid.SetRow(entry, i); Grid.SetColumn(entry, 1); form.Children.Add(entry);
         }
         form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var logoCaption = new TextBlock { Text = "Логотип КП", Margin = new Thickness(0, 8, 9, 8) };
+        var logoCaption = new TextBlock { Text = "Логотип КП", Margin = LayoutSpacing.Get("LayoutReferenceFormCaptionGap") };
         Grid.SetColumn(logoCaption, 0); Grid.SetRow(logoCaption, Columns.Length);
         form.Children.Add(logoCaption);
-        var logoControls = new StackPanel { Margin = new Thickness(0, 8, 0, 8) };
+        var logoControls = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset") };
         logoControls.Children.Add(ReferenceWindowUi.LogoPreview(_logoView));
         var chooseLogo=WorkspaceWindowUi.Button("Выбрать…", async (_,_)=>await PickLogoAsync());
         WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
@@ -100,7 +100,7 @@ public sealed class CompanyWindow : Window
         });
         WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
         var logoButtons=WorkspaceWindowUi.Buttons(chooseLogo,clearLogo);
-        logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=new Thickness(0,6,0,0);
+        logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=LayoutSpacing.Get("LayoutCompactTopGap");
         logoControls.Children.Add(logoButtons);
         Grid.SetColumn(logoControls, 1); Grid.SetRow(logoControls, Columns.Length);
         form.Children.Add(logoControls);
@@ -418,12 +418,12 @@ public sealed class TagsWindow : Window
             WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()),
             WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync()),
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
-        buttons.Margin = new Thickness(0, 9, 0, 0);
+        buttons.Margin = LayoutSpacing.Get("LayoutDialogFieldTopGap");
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(242) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
+        var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); body.Children.Add(left);
         var manage = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Новый тег", (_, _) => New()),
@@ -437,13 +437,13 @@ public sealed class TagsWindow : Window
         right.Children.Add(DynamicFormLayout.Secondary("Правила", "LayoutReferenceGroupHeadingGap"));
         foreach (var (key, caption) in Rules)
         {
-            var cb = new CheckBox { Content = new TextBlock { Text=caption, TextWrapping=TextWrapping.Wrap }, Margin = new Thickness(0, 0, 0, 7) };
+            var cb = new CheckBox { Content = new TextBlock { Text=caption, TextWrapping=TextWrapping.Wrap }, Margin = LayoutSpacing.Get("LayoutFormGroupHeadingGap") };
             System.Windows.Automation.AutomationProperties.SetName(cb,caption);
             _rules[key] = cb; right.Children.Add(cb);
         }
         right.Children.Add(DynamicFormLayout.Secondary("Примечание", "LayoutReferenceNoteHeadingGap"));
         right.Children.Add(_note);
-        _usage.Margin = new Thickness(0, 8, 0, 0);
+        _usage.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         right.Children.Add(_usage);
         _name.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
         _note.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
