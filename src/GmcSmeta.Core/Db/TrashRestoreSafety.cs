@@ -17,6 +17,17 @@ public static class TrashRestoreSafety
         "access_lists", "contract_links", "price_links", "metal_links", "agreement_files"
     ];
 
+    // SQL snapshot decoding resolves column names without regard to case,
+    // but JsonElement.TryGetProperty is case-sensitive. Require canonical
+    // names for fields used by the preflight, and reject ambiguous duplicates.
+    private static readonly HashSet<string> GuardedColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "id", "archived", "locked", "kind", "object_id", "contract_id", "system_id",
+        "parent_id", "stage_of", "stage_rest", "stage_sys_src", "stage_src",
+        "agreement_id", "annex_number", "company_id", "base_contract_id",
+        "catalog_item_id", "supplier_id"
+    };
+
     public static void ValidateSnapshot(JsonElement root, string kind, bool allowStage = false)
     {
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
@@ -77,7 +88,7 @@ public static class TrashRestoreSafety
         {
             if (!IsFalse(contract, "locked") ||
                 !TryText(contract, "kind", out var type) || type != "kp" ||
-                (!linkedStage && HasReference(contract, "stage_of")) || IsTrue(contract, "stage_rest"))
+                (!linkedStage && HasReference(contract, "stage_of")) || !IsFalseOrMissing(contract, "stage_rest"))
                 throw new InvalidOperationException("Только незакрытые КП допускаются к восстановлению.");
             if (kind == "object")
             {
@@ -203,6 +214,15 @@ public static class TrashRestoreSafety
         {
             if (row.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("Повреждена строка корзины: " + name);
+            var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in row.EnumerateObject())
+            {
+                if (!fields.Add(field.Name))
+                    throw new InvalidDataException("Повтор поля в строке корзины: " + name);
+                if (GuardedColumns.Contains(field.Name) &&
+                    !string.Equals(field.Name, field.Name.ToLowerInvariant(), StringComparison.Ordinal))
+                    throw new InvalidDataException("Неканоническое имя поля в снимке корзины: " + field.Name);
+            }
             result.Add(row);
         }
         return result;
@@ -233,9 +253,11 @@ public static class TrashRestoreSafety
         row.TryGetProperty(field, out var value) &&
         value.ValueKind == JsonValueKind.False;
 
-    private static bool IsTrue(JsonElement row, string field) =>
-        row.TryGetProperty(field, out var value) &&
-        value.ValueKind == JsonValueKind.True;
+    // SQL bit conversion accepts numbers as well as booleans. A malformed
+    // non-boolean flag must never be treated as an ordinary editable KP.
+    private static bool IsFalseOrMissing(JsonElement row, string field) =>
+        !row.TryGetProperty(field, out var value) ||
+        value.ValueKind is JsonValueKind.False or JsonValueKind.Null;
 
     private static bool HasReference(JsonElement row, string field) =>
         row.TryGetProperty(field, out var value) &&

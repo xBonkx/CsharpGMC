@@ -59,6 +59,52 @@ public sealed class SqlServerTrashRestoreTests
         Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
     }
 
+    [Theory]
+    [InlineData("""{"id":1,"object_id":5,"kind":"kp","locked":false,"LOCKED":true}""")]
+    [InlineData("""{"id":1,"object_id":5,"kind":"kp","locked":false,"STAGE_OF":20}""")]
+    [InlineData("""{"id":1,"object_id":5,"kind":"kp","locked":false,"AGREEMENT_ID":20}""")]
+    [InlineData("""{"id":1,"object_id":5,"kind":"kp","locked":false,"note":"a","NOTE":"b"}""")]
+    public void AmbiguousSnapshotColumnsAreRejectedBeforeRestoreOrForget(string contract)
+    {
+        var snapshot = Json("{\"contracts\":[" + contract + "]}");
+        Assert.Throws<InvalidDataException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage: true));
+        Assert.Throws<InvalidDataException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
+    }
+
+    [Fact]
+    public void NonCanonicalPositionReferenceIsRejected()
+    {
+        var snapshot = Json("""
+            {"contracts":[{"id":1,"object_id":5,"kind":"kp","locked":false}],
+             "systems":[{"id":10,"contract_id":1}],
+             "positions":[{"id":20,"system_id":10,"CATALOG_ITEM_ID":99}]}
+            """);
+        Assert.Throws<InvalidDataException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "contract"));
+        Assert.Throws<InvalidDataException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("1")]
+    [InlineData("0")]
+    [InlineData("\"false\"")]
+    public void InvalidOrProtectedStageRestFlagCannotBeRestoredOrForgotten(string flag)
+    {
+        var snapshot = Json("{\"contracts\":[{\"id\":1,\"object_id\":5,\"kind\":\"kp\",\"locked\":false,\"stage_rest\":" + flag + "}]}");
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage: true));
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("null")]
+    public void CanonicalNonRestFlagRemainsCompatible(string flag)
+    {
+        var snapshot = Json("{\"contracts\":[{\"id\":1,\"object_id\":5,\"kind\":\"kp\",\"locked\":false,\"stage_rest\":" + flag + "}]}");
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract");
+        TrashRestoreSafety.ValidateForget(snapshot, "contract");
+    }
+
     [Fact]
     public void JsonToSql_ParsesSnapshotDatesLikePythonIsoformat()
     {
