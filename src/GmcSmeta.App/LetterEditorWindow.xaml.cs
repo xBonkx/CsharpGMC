@@ -184,9 +184,9 @@ public partial class LetterEditorWindow : Window
             MinWidth = 400, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = System.Windows.Media.Brushes.White
         };
-        var root = new DockPanel { Margin = new Thickness(16) };
-        var ok = new Button { Content = "Выбрать", Padding = new Thickness(14, 7, 14, 7),
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
+        var ok = new Button { Content = "Выбрать", Padding = LayoutSpacing.Get("LayoutLetterPickerActionPadding"),
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         DockPanel.SetDock(ok, Dock.Bottom);
         root.Children.Add(ok);
         var list = new ListBox { ItemsSource = items.Select(x => $"{x.Id}: {x.Name}").ToArray() };
@@ -406,20 +406,20 @@ public partial class LetterEditorWindow : Window
             Owner = this, Title = "Учёт отправки", Width = 540, Height = 315,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutReviewInset") };
         panel.Children.Add(new TextBlock { Text = "Дата отправки" });
-        var date = new TextBox { Text = _letter.Date, Margin = new Thickness(0, 4, 0, 10) };
+        var date = new TextBox { Text = _letter.Date, Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
         panel.Children.Add(date);
         panel.Children.Add(new TextBlock { Text = "Способ" });
-        var channel = new ComboBox { Margin = new Thickness(0, 4, 0, 10) };
+        var channel = new ComboBox { Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
         foreach (var item in new[] { "Электронная почта", "ЭДО", "Бумажное письмо", "Мессенджер", "Иное" })
             channel.Items.Add(item);
         channel.SelectedIndex = 0;
         panel.Children.Add(channel);
         panel.Children.Add(new TextBlock { Text = "Получатель / адрес отправки" });
-        var destination = new TextBox { Text = _letter.Recipient, Margin = new Thickness(0, 4, 0, 12) };
+        var destination = new TextBox { Text = _letter.Recipient, Margin = LayoutSpacing.Get("LayoutLetterRecipientFieldGap") };
         panel.Children.Add(destination);
-        var confirm = new Button { Content = "Отметить отправленным", Padding = new Thickness(10, 7, 10, 7),
+        var confirm = new Button { Content = "Отметить отправленным", Padding = LayoutSpacing.Get("LayoutLetterSendActionPadding"),
             HorizontalAlignment = HorizontalAlignment.Right };
         confirm.Click += (_, _) => dialog.DialogResult = true;
         panel.Children.Add(confirm);
@@ -451,17 +451,17 @@ public partial class LetterEditorWindow : Window
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Background = System.Windows.Media.Brushes.White
             };
-            var dock = new DockPanel { Margin = new Thickness(14) };
+            var dock = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
             var heading = new TextBlock
             {
                 Text = "Сохранённые версии · только для просмотра · время UTC",
-                Margin = new Thickness(0, 0, 0, 10)
+                Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap")
             };
             DockPanel.SetDock(heading, Dock.Top);
             dock.Children.Add(heading);
             var list = new ListBox
             {
-                Width = 245, Margin = new Thickness(0, 0, 12, 0),
+                Width = 245, Margin = LayoutSpacing.Get("LayoutFormPairGap"),
                 ItemsSource = history.Select(h => $"Версия {h.Revision} — {h.SavedUtc:dd.MM.yyyy HH:mm:ss}").ToArray()
             };
             DockPanel.SetDock(list, Dock.Left);
