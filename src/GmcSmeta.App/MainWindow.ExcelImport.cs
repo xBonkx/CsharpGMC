@@ -193,12 +193,12 @@ public partial class MainWindow
             Owner = this, ShowInTaskbar = false, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        var content = new StackPanel { Margin = new Thickness(18) };
+        var content = new StackPanel { Margin = LayoutSpacing.Get("LayoutComfortableDialogInset") };
         content.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 12) });
+            Margin = LayoutSpacing.Get("LayoutDialogIntroGap") });
         content.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 8 });
         var cancel = new Button { Content = "Отмена", Width = 92,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         cancel.Click += (_, _) => { cancellation.Cancel(); cancel.IsEnabled = false; };
         content.Children.Add(cancel);
         progress.Content = content;
