@@ -5,9 +5,7 @@
         Title="Скопировать расценки" Width="1180" Height="690" MinWidth="960" MinHeight="520"
         WindowStartupLocation="CenterOwner" Background="#F4F6FA"
         FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
-        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
-        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}">
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" local:WindowWorkArea.Fit="True">
     <Grid Margin="{StaticResource LayoutDialogMargin}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
