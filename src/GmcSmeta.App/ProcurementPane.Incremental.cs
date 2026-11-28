@@ -158,7 +158,12 @@ public partial class ProcurementPane
 
     private async Task RefreshCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded)
+        {
+            _revision = "";
+            _needsReloadAfterAttach = true;
+            throw new InvalidOperationException("SQL-запись подтверждена, но окно закрыто до сверки. Не повторяйте запись.");
+        }
         try
         {
             if (await TryPatchCommittedBuyRowsAsync(ids.Distinct().ToArray(), revision)) return;
@@ -169,7 +174,11 @@ public partial class ProcurementPane
             _revision = "";
         }
         StartupTrace.Sample("procurement_delta_fallback", ids.Count);
-        try { await ReloadAsync(preserveStatus: true); }
+        try
+        {
+            if (!await ReloadAsync(preserveStatus: true))
+                throw new InvalidOperationException("Снимок не опубликован: окно или запрос изменились.");
+        }
         catch (Exception ex)
         {
             _revision = "";

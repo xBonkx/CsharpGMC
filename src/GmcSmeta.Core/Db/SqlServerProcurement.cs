@@ -700,11 +700,12 @@ public static partial class SqlServerProcurement
     /// <summary>Python proc_view.py:delete_movement never deletes shipment-backed issues.</summary>
     public static string? MovementDeletionError(MovementHistoryRow? movement, long positionId)
     {
-        if (movement is null || movement.PositionId != positionId)
+        if (movement is null || movement.Id <= 0 || positionId <= 0 || movement.PositionId != positionId)
             return "Движение не найдено в выбранной позиции.";
-        return movement.ShipmentId is not null
-            ? "Эта выдача сделана по ведомости. Отмените её на вкладке «Выдача»."
-            : null;
+        if (movement.ShipmentId is not null)
+            return "Эта выдача сделана по ведомости. Отмените её на вкладке «Выдача».";
+        return movement.Kind is "in" or "out" or "back" or "back_supplier"
+            ? null : "Неизвестный вид движения. Изменение запрещено.";
     }
 
     /// <summary>

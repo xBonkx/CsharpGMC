@@ -207,6 +207,7 @@ public partial class ProcurementPane : UserControl
         }
         public bool IsCurrent() => !_writeStarted && _owner.IsLoaded && _owner.IsVisible &&
             _owner._batchBusy && !_owner._needsReloadAfterAttach &&
+            _owner._snapshotDay == DateTime.Today &&
             _attachment == _owner._attachmentGeneration && _generation == _owner._reloadGeneration &&
             ReferenceEquals(_rows, _owner._allRows) && _owner._revision == Revision &&
             ReferenceEquals(_primary, _owner.BuyGrid.SelectedItem) &&
@@ -643,8 +644,10 @@ public partial class ProcurementPane : UserControl
         using var operation = TryBeginOperation();
         if (operation is null) return;
         if (MessageBox.Show(Window.GetWindow(this),
-                $"Удалить запись «{movement.KindLabel}» на {movement.Qty:0.###} {row.Unit}?" +
-                "\nЭто изменит приход/выдачу и производный статус позиции.",
+                $"Удалить запись «{movement.KindLabel}» на {movement.Qty:0.###} {row.Unit}?\n" +
+                $"Позиция: {row.EstimateName}\nДата: {movement.Date:dd.MM.yyyy}\n" +
+                "Это изменит приход/выдачу и производный статус позиции. " +
+                "Связанные с ведомостью движения удаляются только через ведомость.",
                 "Удаление движения", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
             != MessageBoxResult.Yes) return;
 

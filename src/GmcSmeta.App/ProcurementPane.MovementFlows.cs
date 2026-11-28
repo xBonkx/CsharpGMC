@@ -30,6 +30,16 @@ public partial class ProcurementPane
         var document = dialog.Document;
         var note = dialog.Note;
         var direct = dialog.DirectToSite;
+        if (kind is "back" or "back_supplier")
+        {
+            if (MessageBox.Show(Window.GetWindow(this),
+                $"{SqlServerProcurement.MovementKindLabel(kind)}: {items.Length} позиций, дата {date:dd.MM.yyyy}.\n" +
+                "Изменятся остатки и статусы выбранных позиций. Провести возврат?",
+                "Подтверждение возврата", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!operation.IsCurrent() || !CurrentBuyingSelection(chosen))
+            { SetStatus("Выбор или данные изменились. Возврат отменён."); return; }
+        }
         SetStatus($"Проведение движения: {items.Length} позиций…");
         try
         {

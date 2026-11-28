@@ -129,7 +129,7 @@ public static partial class SqlServerProcurement
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE m.id=@id AND m.position_id=@position AND sy.contract_id=@contract AND c.locked=0 " +
             "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 " +
-            "AND m.shipment_id IS NULL", conn, tx))
+            "AND m.shipment_id IS NULL AND m.kind IN (N'in',N'out',N'back',N'back_supplier')", conn, tx))
         {
             update.Parameters.Add("@qty", SqlDbType.Float).Value = (double)qty;
             update.Parameters.Add("@date", SqlDbType.Date).Value = (object?)when?.Date ?? DBNull.Value;
