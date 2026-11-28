@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using GmcSmeta.Core;
@@ -95,6 +96,53 @@ internal static class SqlDiagnostics
             throw new InvalidOperationException("Only isolated non-Cutover Pilot databases are allowed.");
     }
 
+    // Dedicated non-pooled, read-only session; expected cancellation is diagnostic evidence.
+    private static (bool Ok, string Detail) ProbeReadCancellation(SqlConnection conn, string guardedCs, string path)
+    {
+        var before = SqlServerDatabase.Revision(conn);
+        if (string.IsNullOrWhiteSpace(before)) throw new InvalidOperationException("Missing revision.");
+        using var cancellation = new CancellationTokenSource();
+        using var cmd = new SqlCommand("WAITFOR DELAY '00:00:04'; SELECT 1;", conn) { CommandTimeout = 8 };
+        var started = Stopwatch.GetTimestamp();
+        var outcome = "COMPLETED";
+        try
+        {
+            var pending = cmd.ExecuteScalarAsync(cancellation.Token);
+            cancellation.CancelAfter(250);
+            _ = pending.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) { outcome = "CANCELLED"; }
+        catch (SqlException ex) { outcome = ex.Number == -2 ? "TIMEOUT" : "SQL_ERROR"; }
+        var finished = Stopwatch.GetTimestamp();
+        cancellation.CancelAfter(System.Threading.Timeout.Infinite);
+        var requested = cancellation.IsCancellationRequested;
+        var stable = false;
+        var recovered = false;
+        var recoveryError = "";
+        try
+        {
+            using var fresh = SqlServerDatabase.Open(guardedCs);
+            RequireIsolatedCatalog(fresh.Database);
+            var after = SqlServerDatabase.Revision(fresh);
+            using var readback = new SqlCommand("SELECT 1", fresh) { CommandTimeout = 8 };
+            recovered = Convert.ToInt32(readback.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+            stable = !string.IsNullOrWhiteSpace(after) && before == after;
+        }
+        catch (Exception ex) { recoveryError = ex.GetType().Name; }
+        var passed = CancellationConfirmed(requested, outcome, stable, recovered);
+        WriteJson(path, new
+        {
+            Scope = "read_only_diagnostic", Outcome = outcome, CancellationRequested = requested,
+            StartedTimestamp = started, FinishedTimestamp = finished, StopwatchFrequency = Stopwatch.Frequency,
+            ElapsedMs = (finished - started) * 1000d / Stopwatch.Frequency,
+            RevisionStable = stable, FreshReadRecovered = recovered, RecoveryError = recoveryError, Passed = passed
+        });
+        return (passed, $"outcome={outcome}; requested={requested}; stable={stable}; recovered={recovered}");
+    }
+
+    internal static bool CancellationConfirmed(bool requested, string outcome, bool stable, bool recovered) =>
+        requested && outcome == "CANCELLED" && stable && recovered;
+
     internal static IReadOnlyList<SqlDiagnosticResult> Collect(string connectionString,
         int contractId, string directory)
     {
@@ -119,6 +167,8 @@ internal static class SqlDiagnostics
                 results.Add(new(name, "UNAVAILABLE", detail, ""));
             }
         }
+        Run("read_cancellation_recovery", "sql-read-cancellation.json", (conn, path) =>
+            ProbeReadCancellation(conn, cs, path));
         Run("operation_profile", "sql-operation-profile.json", (conn, path) =>
             SqlOperationProfile.Collect(conn, cs, path, contractId));
         Run("index_inventory", "indexes.json", (conn, path) => Inventory(conn, IndexInventorySql, path));

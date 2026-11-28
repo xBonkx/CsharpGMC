@@ -33,6 +33,52 @@ public sealed class RemoteSqlBenchmarkComparisonTests
         Assert.Equal(0, r.ResultCode);
     }
 
+    private static BenchmarkRun RawRun(string id, double elapsed)
+    {
+        var item = Case(elapsed);
+        var samples = item.Samples.Select(s => BenchmarkSample.FromMonotonic(s.Iteration,
+            s.Status, s.Rows, s.Iteration * 1000L, s.Iteration * 1000L + (long)elapsed,
+            1000, s.AllocatedBytes, s.ErrorType)).ToArray();
+        return Run(id, item with { Samples = samples, Summary = BenchmarkStatistics.Summarize(samples) })
+            with { RawTimingVersion = 1, StopwatchFrequency = 1000 };
+    }
+
+    [Fact]
+    public void RawTimingComparisonChecksIntervalsAndRejectsLegacyMixing()
+    {
+        var a = RawRun("a", 100);
+        var b = RawRun("b", 80);
+        Assert.Equal(0, BenchmarkComparison.Compare(a, b, 10).ResultCode);
+        Assert.Throws<ArgumentException>(() => BenchmarkComparison.Compare(a, Run("b", Case(80)), 10));
+        Assert.Throws<ArgumentException>(() => BenchmarkComparison.Compare(a, b with { StopwatchFrequency = 0 }, 10));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("reversed")]
+    [InlineData("overlap")]
+    [InlineData("elapsed")]
+    [InlineData("overflow")]
+    public void InvalidRawClockCannotPass(string change)
+    {
+        var a = RawRun("a", 100);
+        var b = RawRun("b", 80);
+        var item = Assert.Single(b.Cases);
+        var samples = item.Samples.ToArray();
+        var s = samples[1];
+        samples[1] = change switch
+        {
+            "missing" => s with { StartedTimestamp = null },
+            "reversed" => s with { FinishedTimestamp = 999 },
+            "overlap" => s with { StartedTimestamp = 79, FinishedTimestamp = 159 },
+            "elapsed" => s with { FinishedTimestamp = 1081 },
+            "overflow" => s with { StartedTimestamp = long.MinValue, FinishedTimestamp = long.MaxValue },
+            _ => throw new ArgumentException()
+        };
+        b = b with { Cases = new[] { item with { Samples = samples } } };
+        Assert.Equal(3, BenchmarkComparison.Compare(a, b, 10).ResultCode);
+    }
+
     [Fact]
     public void HundredSamplesFlagRegressionIncludingP99()
     {

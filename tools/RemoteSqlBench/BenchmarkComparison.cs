@@ -9,6 +9,8 @@ internal sealed record BenchmarkRun
     public BenchmarkRun() { } // Explicit public constructor for System.Text.Json.
 
     public int FormatVersion { get; init; }
+    public int RawTimingVersion { get; init; }
+    public long? StopwatchFrequency { get; init; }
     public string RunId { get; init; } = "";
     public string SourceSha { get; init; } = "";
     public string Topology { get; init; } = "";
@@ -69,6 +71,7 @@ internal static class BenchmarkComparison
         ValidateRun(before);
         ValidateRun(after);
         Require(before.RunId != after.RunId, "Run IDs must differ.");
+        Require(before.RawTimingVersion == after.RawTimingVersion, "Raw timing format mismatch.");
         Require(before.Dataset == after.Dataset && before.MachineProfile == after.MachineProfile &&
             before.Topology == after.Topology && before.CacheMode == after.CacheMode &&
             before.ContractId == after.ContractId && before.PositionCount == after.PositionCount &&
@@ -95,8 +98,8 @@ internal static class BenchmarkComparison
             if (a.SecondContractId != b.SecondContractId) { rows.Add(Incomplete("second_contract_mismatch")); continue; }
             if (a.Status == "SKIP" && b.Status == "SKIP" && a.Reason == b.Reason)
             { rows.Add(Incomplete("both_skipped", "SKIP")); continue; }
-            var x = VerifiedSummary(a, before.Runs);
-            var y = VerifiedSummary(b, after.Runs);
+            var x = VerifiedSummary(a, before.Runs, before.RawTimingVersion, before.StopwatchFrequency);
+            var y = VerifiedSummary(b, after.Runs, after.RawTimingVersion, after.StopwatchFrequency);
             if (x is null || y is null) { rows.Add(Incomplete("invalid_or_incomplete_samples")); continue; }
             if (x.Rows != y.Rows) { rows.Add(Incomplete("row_count_mismatch")); continue; }
             var p50 = Delta(x.P50, y.P50);
@@ -114,6 +117,7 @@ internal static class BenchmarkComparison
         return new(before.RunId, after.RunId, before.SourceSha, after.SourceSha, before.Dataset,
             before.MachineProfile, before.Topology, before.CacheMode, before.ContractId, before.PositionCount,
             before.Runs, maxRegressionPct,
+            (before.RawTimingVersion == 1 ? "Raw monotonic intervals validated. " : "Legacy elapsed values only; raw clock not available. ") +
             "SQL/client read only; matching row counts, not content parity. Resource snapshots, not peaks. WPF stalls, SQL command count, writes, retention and full correctness NOT MEASURED.",
             rows);
     }
@@ -123,6 +127,8 @@ internal static class BenchmarkComparison
         Require(run.FormatVersion == 2 && run.ExitCode == 0 && run.RevisionStable &&
             run.FailedSamples == 0 && run.TimeoutSamples == 0 && run.CancelledSamples == 0,
             "Failed, unstable or unsupported evidence.");
+        Require((run.RawTimingVersion == 0 && run.StopwatchFrequency is null) ||
+            (run.RawTimingVersion == 1 && run.StopwatchFrequency is > 0), "Invalid raw timing metadata.");
         Require(BenchmarkOptions.ValidLabel(run.RunId) &&
             BenchmarkOptions.ValidLabel(run.Dataset) && BenchmarkOptions.ValidLabel(run.MachineProfile) &&
             run.SourceSha is { Length: 40 or 64 } && run.SourceSha.All(Uri.IsHexDigit) &&
@@ -138,16 +144,31 @@ internal static class BenchmarkComparison
             "Missing or duplicate benchmark cases.");
     }
 
-    private static BenchmarkSummary? VerifiedSummary(BenchmarkCase item, int runs)
+    private static BenchmarkSummary? VerifiedSummary(BenchmarkCase item, int runs, int rawVersion, long? frequency)
     {
         if (item.Status != "OK" || item.Samples is null || item.Samples.Count != runs + 1)
             return null;
+        long? previousFinished = null;
         for (var i = 0; i <= runs; i++)
         {
             var s = item.Samples[i];
             if (s is null || s.Iteration != i || s.Status != (i == 0 ? "WARMUP" : "OK") ||
                 s.Rows is not >= 0 || !double.IsFinite(s.ElapsedMs) || s.ElapsedMs < 0 ||
                 s.AllocatedBytes < 0 || s.ErrorType != "") return null;
+            if (rawVersion == 0)
+            {
+                // Legacy v2 reports have no raw clock evidence. Never silently mix formats.
+                if (s.StartedTimestamp is not null || s.FinishedTimestamp is not null) return null;
+                continue;
+            }
+            if (frequency is not > 0 || s.StartedTimestamp is not long start ||
+                s.FinishedTimestamp is not long finish || finish < start ||
+                (previousFinished is long previous && start < previous)) return null;
+            long ticks;
+            try { ticks = checked(finish - start); }
+            catch (OverflowException) { return null; }
+            if (s.ElapsedMs != ticks * 1000d / frequency.Value) return null;
+            previousFinished = finish;
         }
         var summary = BenchmarkStatistics.Summarize(item.Samples);
         return summary.RowsStable && summary == item.Summary ? summary : null;

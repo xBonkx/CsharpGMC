@@ -107,6 +107,17 @@ public sealed class RemoteSqlBenchmarkEvidenceTests
         Assert.Throws<ArgumentException>(() => BenchmarkOptions.Parse(new[] { "--diagnostics", "true" }));
     }
 
+    [Theory]
+    [InlineData(true, "CANCELLED", true, true, true)]
+    [InlineData(false, "CANCELLED", true, true, false)]
+    [InlineData(true, "TIMEOUT", true, true, false)]
+    [InlineData(true, "COMPLETED", true, true, false)]
+    [InlineData(true, "CANCELLED", false, true, false)]
+    [InlineData(true, "CANCELLED", true, false, false)]
+    public void CancellationEvidenceRequiresCancellationAndIndependentRecovery(
+        bool requested, string outcome, bool stable, bool recovered, bool expected) =>
+        Assert.Equal(expected, SqlDiagnostics.CancellationConfirmed(requested, outcome, stable, recovered));
+
     [Fact]
     public void DiagnosticsRejectUnsafeDatabaseBeforeOpeningSql()
     {

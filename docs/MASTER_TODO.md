@@ -1,3 +1,5 @@
+29.11: PERF-053.04 / PERF-056.01 PARTIAL — [raw clock validation and guarded read cancellation](PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129); write/retention and broader fault coverage pending.
+
 29.11: PERF-056.01 PARTIAL — [controlled read-only SQL timeout and loopback pre-login fault harness](PERFORMANCE_TODO_20261124.md#perf-05601-faults-20261129); no execution, broader WPF/offline coverage open.
 
 29.11: CTX-009.03 PARTIAL — [trash parent ordering, exact decimals and retention](CONTEXT_MENU_TODO_20261124.md).
