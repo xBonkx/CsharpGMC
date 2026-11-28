@@ -68,20 +68,20 @@ public partial class ActsEditorView
                 .Select(r => new ExtraAnchor(r.PositionId, $"{r.Num}  {r.Name}".Trim())).ToArray();
             if (choices.Length == 0) return;
             var picker = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(ExtraAnchor.Label),
-                SelectedIndex = 0, MinWidth = 300, Margin = new Thickness(0, 8, 0, 16) };
+                SelectedIndex = 0, MinWidth = 300, Margin = LayoutSpacing.Get("LayoutActExtraPickerGap") };
             var dialog = new Window
             {
                 Title = "Переместить после позиции", Width = 560,
                 SizeToContent = SizeToContent.Height, Owner = Window.GetWindow(this),
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
             };
-            var panel = new StackPanel { Margin = new Thickness(22, 18, 22, 16) };
+            var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutDialogMargin") };
             panel.Children.Add(new TextBlock { Text = "Выберите позицию в этой системе:", TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(picker);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var ok = new Button { Content = "Переместить", Style = (Style)FindResource("PythonToolbarPrimary") };
             var cancel = new Button { Content = "Отмена", IsCancel = true,
-                Style = (Style)FindResource("PythonToolbarButton"), Margin = new Thickness(8, 0, 0, 0) };
+                Style = (Style)FindResource("PythonToolbarButton"), Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
             ok.Click += (_, _) => { if (picker.SelectedItem is ExtraAnchor) dialog.DialogResult = true; };
             buttons.Children.Add(ok);
             buttons.Children.Add(cancel);
