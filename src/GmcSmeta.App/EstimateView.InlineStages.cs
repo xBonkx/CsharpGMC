@@ -371,7 +371,7 @@ public partial class EstimateView
             InlineStagesCards.Children.Add(new TextBlock
             {
                 Text = "Этапов пока нет — нажмите «+ Этап»",
-                Foreground = (Brush)FindResource("UiMutedTextBrush"), Margin = new Thickness(3)
+                Foreground = (Brush)FindResource("UiMutedTextBrush"), Margin = LayoutSpacing.Get("LayoutStageEmptyHintInset")
             });
         }
         var metrics = data.Metrics;
