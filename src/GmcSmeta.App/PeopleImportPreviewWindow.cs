@@ -34,7 +34,7 @@ public sealed class PeopleImportPreviewWindow : Window
         CanUserAddRows = false,
         HeadersVisibility = DataGridHeadersVisibility.Column,
         MinRowHeight = 27,
-        Margin = new Thickness(0, 6, 0, 0),
+        Margin = LayoutSpacing.Get("LayoutCompactTopGap"),
         GridLinesVisibility = DataGridGridLinesVisibility.Horizontal
         };
         WorkspaceWindowUi.StyleTable(grid);
@@ -65,8 +65,8 @@ public sealed class PeopleImportPreviewWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = System.Windows.Media.Brushes.White;
 
-        var root = new DockPanel { Margin = new Thickness(20) };
-        var head = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutReviewInset") };
+        var head = new StackPanel { Margin = LayoutSpacing.Get("LayoutDialogIntroGap") };
         head.Children.Add(WorkspaceWindowUi.Heading("Предпросмотр и сопоставление колонок"));
         head.Children.Add(new TextBlock
         {
@@ -83,21 +83,21 @@ public sealed class PeopleImportPreviewWindow : Window
         mapping.Children.Add(Labeled("Марка/модель", _model));
         mapping.Children.Add(Labeled("Госномер", _plate));
         var apply = new Button { Content = "Перечитать с указанными колонками",
-            Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(8, 6, 0, 0),
+            Padding = LayoutSpacing.Get("LayoutCompactActionPadding"), Margin = new Thickness(8, 6, 0, 0),
             VerticalAlignment = VerticalAlignment.Bottom };
         WorkspaceWindowUi.StyleButton(apply, icon: "IconLabelRefresh");
         apply.Click += (_, _) => ReloadMapping();
         mapping.Children.Add(apply);
         head.Children.Add(mapping);
-        _summary.Margin = new Thickness(0, 10, 0, 0);
+        _summary.Margin = LayoutSpacing.Get("LayoutFormFooterGap");
         head.Children.Add(_summary);
         DockPanel.SetDock(head, Dock.Top);
         root.Children.Add(head);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutReviewFooterGap") };
         var import = new Button { Content = "Импортировать",
-            Padding = new Thickness(16, 8, 16, 8), FontWeight = FontWeights.SemiBold,
+            Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), FontWeight = FontWeights.SemiBold,
             Background = new System.Windows.Media.SolidColorBrush(
                 System.Windows.Media.Color.FromRgb(249, 115, 22)),
             Foreground = System.Windows.Media.Brushes.White };
@@ -111,8 +111,8 @@ public sealed class PeopleImportPreviewWindow : Window
             DialogResult = true;
             Close();
         };
-        var cancel = new Button { Content = "Отмена", Padding = new Thickness(16, 8, 16, 8),
-            Margin = new Thickness(8, 0, 0, 0) };
+        var cancel = new Button { Content = "Отмена", Padding = LayoutSpacing.Get("LayoutLargeActionPadding"),
+            Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         cancel.Click += (_, _) => { DialogResult = false; Close(); };
         WorkspaceWindowUi.StyleButton(import, primary: true, icon: "IconLabelUpload");
         WorkspaceWindowUi.StyleButton(cancel);
@@ -131,8 +131,8 @@ public sealed class PeopleImportPreviewWindow : Window
 
     private static FrameworkElement Labeled(string caption, TextBox box)
     {
-        var container = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-        var label = new TextBlock { Text = caption, Margin = new Thickness(0, 0, 0, 4) };
+        var container = new StackPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
+        var label = new TextBlock { Text = caption, Margin = LayoutSpacing.Get("LayoutDialogListItemGap") };
         label.SetResourceReference(TextBlock.FontSizeProperty, "UiCaptionSize");
         container.Children.Add(label);
         container.Children.Add(box);
