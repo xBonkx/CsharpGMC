@@ -231,18 +231,18 @@ internal sealed class MetalOpeningPreviewDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
         Background = System.Windows.Media.Brushes.White;
-        var root = new DockPanel { Margin = new Thickness(14) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
         Content = root;
         var top = new TextBlock
         {
             Text = $"Источник: {data.FileName} · материалов: {data.Records.Count} · " +
                    $"запас: {MetalWarehouseRules.SqmText(data.TotalStock)} м² · " +
                    $"потребность: {MetalWarehouseRules.SqmText(data.TotalDemand)} м²",
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,10)
+            FontWeight = FontWeights.SemiBold, Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap")
         };
         top.TextWrapping = TextWrapping.Wrap;
         DockPanel.SetDock(top,Dock.Top); root.Children.Add(top);
-        var bottom = new StackPanel { Margin = new Thickness(0,8,0,0) };
+        var bottom = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactFooterGap") };
         DockPanel.SetDock(bottom,Dock.Bottom);
         root.Children.Add(bottom);
         var warn = new TextBox
@@ -252,17 +252,17 @@ internal sealed class MetalOpeningPreviewDialog : Window
             MaxHeight = 116, Height = data.Warnings.Count > 0 ? 95 : 40,
             Text = data.Warnings.Count > 0 ? string.Join(Environment.NewLine,data.Warnings) :
                 "Расхождений с сохранёнными итогами Excel не найдено.",
-            Margin = new Thickness(0,0,0,9)
+            Margin = LayoutSpacing.Get("LayoutFormFieldMargin")
         };
         bottom.Children.Add(warn);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Закрыть", Width = 105, Padding = new Thickness(8,6,8,6) };
+        var cancel = new Button { Content = "Закрыть", Width = 105, Padding = LayoutSpacing.Get("LayoutListItemPadding") };
         cancel.Click += (_, _) => DialogResult = false;
         buttons.Children.Add(cancel);
         var approve = new Button
         {
             Content = "Перенести начальные остатки", Width = 230,
-            Margin = new Thickness(9,0,0,0), Padding = new Thickness(8,6,8,6)
+            Margin = LayoutSpacing.Get("LayoutMetalTransferActionGap"), Padding = LayoutSpacing.Get("LayoutListItemPadding")
         };
         approve.Click += (_, _) => DialogResult = true;
         WorkspaceWindowUi.StyleButton(cancel);
