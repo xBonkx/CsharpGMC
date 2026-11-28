@@ -538,30 +538,34 @@ public partial class PeopleView : UserControl
         var dialog = new Window
         {
             Title = title, Owner = OwnerWindow, Width = 660, SizeToContent = SizeToContent.Height,
-            MaxHeight = SystemParameters.WorkArea.Height - 80, ResizeMode = ResizeMode.NoResize,
+            MinWidth = 340, ResizeMode = ResizeMode.CanResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White
         };
-        var root = new StackPanel { Margin = new Thickness(22) };
+        DynamicFormLayout.Apply(dialog);
+        var root = new StackPanel();
         var boxes = new List<TextBox>();
         foreach (var (label, value) in fields)
         {
-            root.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 7, 0, 3) });
-            var box = new TextBox { Text = value, Padding = new Thickness(7, 5, 7, 5),
-                MinWidth = 500 };
+            var caption = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+            caption.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogListItemGap");
+            root.Children.Add(caption);
+            var box = new TextBox { Text = value };
+            DynamicFormLayout.Field(box);
+            System.Windows.Automation.AutomationProperties.SetName(box, label);
+            box.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
             root.Children.Add(box);
             boxes.Add(box);
         }
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
-        var ok = new Button { Content = "Сохранить", Padding = new Thickness(16, 7, 16, 7) };
-        var cancel = new Button { Content = "Отмена", Padding = new Thickness(16, 7, 16, 7),
-            Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        var ok = new Button { Content = "Сохранить", IsDefault = true };
+        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        DynamicFormLayout.StyleActions(ok, cancel);
+        ok.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         ok.Click += (_, _) => dialog.DialogResult = true;
         cancel.Click += (_, _) => dialog.DialogResult = false;
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
-        root.Children.Add(buttons);
-        dialog.Content = new ScrollViewer { Content = root };
+        dialog.Content = DynamicFormLayout.WithFooter(root, buttons);
         if (dialog.ShowDialog() != true) return null;
         return boxes.Select(x => PeopleRules.Clean(x.Text)).ToArray();
     }
