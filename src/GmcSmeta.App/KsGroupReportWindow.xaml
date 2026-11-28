@@ -5,9 +5,7 @@
         Title="Общая КС-3 и комплект КС-2" Width="1070" Height="730"
         MinWidth="850" MinHeight="510" WindowStartupLocation="CenterOwner"
         Background="#F4F6FA" FontFamily="{StaticResource UiFontFamily}"
-        FontSize="{StaticResource UiBodySize}"
-        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
-        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" local:WindowWorkArea.Fit="True">
     <Grid Margin="22,18,22,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
