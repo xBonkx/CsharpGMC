@@ -167,7 +167,8 @@ public partial class EstimateView : UserControl
             _estimateSearchTimer.Stop();
             if (!HasUnsettledCacheWrites)
             {
-                _reloadAfterAttach |= _refreshing || _reloadCancellation is not null || _reloadTimer.IsEnabled;
+                _reloadAfterAttach = EstimateEditorPolicy.NeedsReloadOnDetach(
+                    _reloadAfterAttach, _refreshing, _reloadCancellation is not null, _reloadTimer.IsEnabled);
                 _reloadTimer.Stop();
                 _reloadGate.NextRequest(); // discard an in-flight read of a detached, clean editor
                 if (_reloadCancellation is not null || HasNestedCacheActivity)
@@ -1021,8 +1022,6 @@ public partial class EstimateView : UserControl
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
                 if (_cellSaveQueue.Blocked)
                     _cellSaveQueue.ResumeAfterReadback();
-                if (Volatile.Read(ref _pendingWrites) == 0 && !_cellSaveQueue.Blocked)
-                    DetachSaveCloseGuard();
                 // Only publish a checkpoint after the reload gate accepted its
                 // revision, and only when a local write made the document dirty.
                 if (!foreignRevision)
@@ -1044,6 +1043,10 @@ public partial class EstimateView : UserControl
                 _saveError = null;
                 SelectPositionFromSearch();
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
+                        _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
+                        _saveError is not null, _serverConflict) == EstimateEditorPolicy.CloseAction.Allow)
+                    DetachSaveCloseGuard();
                 if (identityChanged)
                     SetStatus("Тип или принадлежность документа изменились. Нажмите F5 для повторного открытия.", true);
                 // The cache entry was initially added before its rows arrived.

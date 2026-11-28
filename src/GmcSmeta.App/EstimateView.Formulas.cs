@@ -159,27 +159,16 @@ public partial class EstimateView
         if (_formulaEditor is not { } editor || !ReferenceEquals(e.Column, _formulaColumn)) return true;
         if (editor.Text.TrimStart().StartsWith("="))
         {
-            var expanded = EstimateCellFormula.Expand(editor.Text,
-                _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value));
-            if (expanded is null || _formulaRevision != _serverRevision || _serverConflict ||
-                System.Threading.Volatile.Read(ref _pendingWrites) != 0)
+            var resolved = EstimateCellFormula.ResolveCommit(editor.Text,
+                _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value),
+                _formulaRevision, _serverRevision, _serverConflict,
+                System.Threading.Volatile.Read(ref _pendingWrites), _inlineStageColumns.Contains(e.Column));
+            if (resolved.Input is null)
             {
-                SetStatus("Проверьте формулу (до 40 символов после подстановки) и актуальность сметы.", true);
+                SetStatus(resolved.Error!, true);
                 return false;
             }
-            if (_inlineStageColumns.Contains(e.Column) &&
-                (NumberText.Parse(expanded) is not decimal qty || qty < 0 ||
-                 NumberText.FormulaText(expanded) is not null &&
-                 decimal.Round(qty, 6) <= StageAllocationPresentation.Epsilon))
-            {
-                SetStatus("Формула этапа должна давать положительное количество; для удаления введите 0.", true);
-                return false;
-            }
-            // An explicit "=5" is still a formula for the user. Parentheses
-            // keep it in the existing arithmetic-formula storage contract.
-            editor.Text = NumberText.FormulaText(expanded) is null && NumberText.Parse(expanded) is decimal number &&
-                !(_inlineStageColumns.Contains(e.Column) && number <= StageAllocationPresentation.Epsilon)
-                ? "=(" + number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")" : expanded;
+            editor.Text = resolved.Input;
         }
         EndEstimateFormulaEdit();
         return true;
