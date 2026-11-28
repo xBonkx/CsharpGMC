@@ -1,0 +1,58 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using GmcSmeta.App;
+
+internal static class GridSelectionScopeChecks
+{
+    internal static void Run()
+    {
+        var a = new Row("A");
+        var b = new Row("B");
+        var c = new Row("C");
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false,
+            SelectionUnit = DataGridSelectionUnit.Cell, SelectionMode = DataGridSelectionMode.Extended,
+            ItemsSource = new[] { a, b, c }
+        };
+        var first = new DataGridTextColumn { Header = "A", Binding = new Binding(nameof(Row.Name)) };
+        var second = new DataGridTextColumn { Header = "B", Binding = new Binding(nameof(Row.Name)) };
+        grid.Columns.Add(first);
+        grid.Columns.Add(second);
+        Require(!GridSelectionScope.HasSelection(grid), "Empty selection must be distinguished from explicit cells.");
+        foreach (var row in new[] { a, b })
+            foreach (var column in new[] { first, second })
+                grid.SelectedCells.Add(new DataGridCellInfo(row, column));
+        Require(GridSelectionScope.HasSelection(grid), "Cell range must not be interpreted as all rows.");
+        Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { a, b }, ReferenceEqualityComparer.Instance),
+            "Rectangle projects to each row exactly once, not every cell.");
+        grid.SelectedCells.Add(new DataGridCellInfo(c, second));
+        Require(GridSelectionScope.Rows(grid, first).SequenceEqual(new object[] { a, b }, ReferenceEqualityComparer.Instance),
+            "Clear must not modify row C just because a different column is selected.");
+        Require(GridSelectionScope.ContainsCell(grid, new DataGridCellInfo(b, first)),
+            "Right-click in a rectangle must retain it.");
+        Require(!GridSelectionScope.ContainsCell(grid, new DataGridCellInfo(c, first)),
+            "Different cell in selected row is not part of the rectangle.");
+        grid.UnselectAllCells();
+        grid.CurrentCell = new DataGridCellInfo(a, first);
+        Require(!GridSelectionScope.HasSelection(grid), "Current cell alone is not a selection.");
+        Require(GridSelectionScope.RestoreCell(grid, b, first), "Valid cell restore failed.");
+        Require(GridSelectionScope.RestoreCell(grid, b, first) && grid.SelectedCells.Count == 1,
+            "Repeated restoration must not duplicate a cell.");
+        second.Visibility = Visibility.Collapsed;
+        Require(!GridSelectionScope.RestoreCell(grid, c, second), "Hidden column must not be restored.");
+        grid.SelectionUnit = DataGridSelectionUnit.FullRow;
+        grid.SelectedItems.Clear();
+        grid.SelectedItems.Add(c);
+        Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { c }, ReferenceEqualityComparer.Instance),
+            "Existing FullRow command scopes must remain unchanged.");
+        Console.WriteLine("Grid selection scope checks passed (no SQL).");
+    }
+
+    private sealed record Row(string Name);
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
