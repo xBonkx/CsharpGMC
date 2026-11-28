@@ -162,6 +162,13 @@ public partial class EstimateView
         if (TryZoomShortcut(e, modifiers)) return;
         // WPF reports Alt combinations as SystemKey.
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // A held shortcut must not enqueue repeated inserts, duplicates,
+        // destructive operations or repeated modal dialogs.
+        if (e.IsRepeat && IsOneShotEstimateShortcut(key, modifiers, inTable))
+        {
+            e.Handled = true;
+            return;
+        }
         if (inTable && ctrl && e.Key == Key.V && GridEditInteraction.TryPasteInEditingCell(EstimateGrid))
         {
             e.Handled = true;
@@ -267,6 +274,24 @@ public partial class EstimateView
             Redo_Click(sender, e);
             e.Handled = true;
         }
+    }
+
+    private static bool IsOneShotEstimateShortcut(Key key, ModifierKeys modifiers, bool inTable)
+    {
+        if (key == Key.F1 && modifiers == ModifierKeys.None) return true;
+        if (modifiers == ModifierKeys.Control && key is Key.Z or Key.Y) return true;
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z) return true;
+        if (!inTable) return false;
+        return modifiers switch
+        {
+            ModifierKeys.None => key is Key.Insert or Key.Delete or Key.F2,
+            ModifierKeys.Control => key is Key.V or Key.D or Key.K or Key.M or Key.Oem4 or Key.Oem6,
+            ModifierKeys.Shift => key == Key.Insert,
+            ModifierKeys.Control | ModifierKeys.Shift => key is Key.Insert or Key.V,
+            ModifierKeys.Control | ModifierKeys.Alt => key == Key.Insert,
+            ModifierKeys.Alt => key is Key.Up or Key.Down,
+            _ => false
+        };
     }
 
     /// <summary>
