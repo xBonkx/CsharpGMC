@@ -30,6 +30,14 @@ public partial class ProcurementPane
             if (dialog.MarkedIds.Count > 0)
             {
                 var marked = dialog.MarkedIds.ToArray();
+                var allowed = snapshot.Rows.Where(row => row.PositionId > 0 && !row.Work &&
+                    !row.OutOfKp && !snapshot.Children.Contains(row.PositionId))
+                    .Select(row => row.PositionId).ToHashSet();
+                if (marked.Distinct().Count() != marked.Length || marked.Any(id => !allowed.Contains(id)))
+                {
+                    SetStatus("Excel сохранён, но статусы не изменены: позиции не соответствуют снимку заявки.");
+                    return;
+                }
                 var requestNumber = dialog.RequestNumber;
                 var revision = operation.BeginWrite();
                 var saved = await Task.Run(() => SqlServerProcurement.SetProc(

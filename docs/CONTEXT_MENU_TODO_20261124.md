@@ -378,3 +378,10 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 <a id="ctx-041-repeat-20261129"></a>
 
 29.11 — CTX-041.01/.02/.03 PARTIAL: shared keyboard target never falls back to stale SelectedItem; checks focused current item and selected cell/column membership. Estimate preview suppresses structural and mutation auto-repeat before dispatch, preserving native editors. Two source tests added, not run. Remaining grids/F4/physical acceptance open. Reservation released. Integrates PR #15.
+
+
+### CTX-008.04 shipment readback — 2026-11-29
+
+- Shipment writes distinguish committed outcomes from cancellations/errors. Full readback must publish a new generation and valid revision before success appears; failure invalidates the revision and marks a required reload, explicitly warns not to repeat the committed write. Existing sparse readback remains unchanged. Includes creation, header, fix/unfix, delete and quantity paths using the shared operation helper.
+- Visibility and busy fences now apply at initiation and again after confirmation; supplier request refuses duplicate IDs or IDs outside the eligible rows of the source snapshot before SetProc. Existing SQL scope/revision guards preserved. No new SQL, DDL, or monetary rules.
+- Four source regression checks in ShipmentCommittedReadbackSourceTests; static anchors checked, not executed. Full mutation inventory remains; status PARTIAL. No live SQL/WPF, build or release.

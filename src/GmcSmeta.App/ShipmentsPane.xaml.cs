@@ -193,7 +193,7 @@ public partial class ShipmentsPane : UserControl
 
     // Revision belongs to the displayed snapshot, never refresh it just before a write.
     private string ServerRevision() => _revision;
-    private bool CanStartWrite => IsLoaded && IsEnabled && !_building && !_quantityBusy &&
+    private bool CanStartWrite => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
         (LinesGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
@@ -457,7 +457,7 @@ public partial class ShipmentsPane : UserControl
         {
             _shipmentId = await Task.Run(() => SqlServerShipments.Create(
                 _connectionString, _objectId, revision));
-            return new OperationOutcome("Ведомость создана.");
+            return new OperationOutcome("Ведомость создана.", Committed: true);
         });
     }
 
@@ -767,7 +767,7 @@ public partial class ShipmentsPane : UserControl
             defer: true, changedPositions: new[] { row.PositionId }, targetCurrent: () => CurrentShipmentRow(row));
     }
 
-    private sealed record OperationOutcome(string Message, bool Reload = true);
+    private sealed record OperationOutcome(string Message, bool Reload = true, bool Committed = false);
 
     private bool CurrentShipmentRow(ShipmentPreviewRow row) =>
         RowVisible(row) && _rows.Contains(row);
@@ -797,7 +797,7 @@ public partial class ShipmentsPane : UserControl
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
         var editingFixed = _editingFixedId;
-        bool CurrentTarget() => IsLoaded && !_building && !_needsReloadAfterAttach &&
+        bool CurrentTarget() => IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             _shipmentId == captured.Id && Equals(Current, captured) &&
             _editingFixedId == editingFixed && _revision == revision &&
@@ -815,11 +815,11 @@ public partial class ShipmentsPane : UserControl
                 try
                 {
                     if (await TryApplyChangedRowsAsync(changedPositions, saved.Revision))
-                        return new OperationOutcome(success, Reload: false);
+                        return new OperationOutcome(success, Reload: false, Committed: true);
                 }
                 catch (Exception) { /* safely reload the whole committed shipment below */ }
             }
-            return new OperationOutcome(success);
+            return new OperationOutcome(success, Committed: true);
         }, defer);
     }
 
@@ -829,6 +829,7 @@ public partial class ShipmentsPane : UserControl
         _quantityBusy = true;
         var attachment = _attachmentGeneration;
         var reload = true;
+        string? committedMessage = null;
         try
         {
             if (defer)
@@ -842,12 +843,18 @@ public partial class ShipmentsPane : UserControl
                     return;
                 }
             }
-            if (!IsLoaded || attachment != _attachmentGeneration) return;
+            if (!IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
             IsEnabled = false;
             SetStatus("Сохранение…");
             var outcome = await operation();
             reload = outcome.Reload;
-            SetStatus(outcome.Message);
+            if (outcome.Committed && reload)
+            {
+                committedMessage = outcome.Message;
+                SetStatus("SQL-запись подтверждена. Сверка ведомости…");
+            }
+            else
+                SetStatus(outcome.Message);
         }
         catch (Exception ex)
         {
@@ -857,12 +864,31 @@ public partial class ShipmentsPane : UserControl
         }
         finally
         {
-            try { if (IsLoaded && (reload || _needsReloadAfterAttach)) await ReloadAsync(preserveStatus: true); }
+            try
+            {
+                var beforeReadback = _loadGeneration;
+                if (IsLoaded && (reload || _needsReloadAfterAttach)) await ReloadAsync(preserveStatus: true);
+                if (committedMessage is not null)
+                {
+                    if (!IsLoaded || _loadGeneration != beforeReadback + 1 ||
+                        _needsReloadAfterAttach || string.IsNullOrWhiteSpace(_revision))
+                    {
+                        _revision = "";
+                        _needsReloadAfterAttach = true;
+                        SetStatus("SQL-запись подтверждена, но ведомость не перечитана. Обновите данные, не повторяйте запись.");
+                    }
+                    else
+                        SetStatus(committedMessage);
+                }
+            }
             catch (Exception ex)
             {
                 _revision = "";
                 _needsReloadAfterAttach = true;
-                SetStatus("Не удалось перечитать ведомость: " + ex.Message);
+                SetStatus(committedMessage is null
+                    ? "Не удалось перечитать ведомость: " + ex.Message
+                    : "SQL-запись подтверждена, но ведомость не перечитана: " + ex.Message +
+                        ". Обновите данные, не повторяйте запись.");
             }
             finally
             {
