@@ -58,6 +58,7 @@ internal static class PilotCases
             () => PilotExtendedCases.StageRestAndComponents(p));
         p.RunCase("public-procurement-receipts-and-fixed-issue",
             () => PilotExtendedCases.ProcurementAndIssuedList(p));
+        p.RunCase("ks-act-sheet-movement-independent-parity", () => PilotActSheetMovementCases.Run(p));
         p.RunCase("public-signed-ks2-and-ks3-figures",
             () => PilotExtendedCases.PublicSignedActAndKs3(p));
         p.RunCase("public-main-ds-signed-ks3-opening",
