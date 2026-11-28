@@ -76,10 +76,17 @@ public sealed class ProcurementExtraDialog : Window
         save.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         save.Click += (_, _) => Accept();
         var cancel = new Button { Content = "Отмена", MinWidth = 85 };
-        ProcurementDialogChrome.Buttons(save, cancel);
+        ProcurementDialogChrome.Buttons(save, cancel, allowDefault: false);
+        _name.TabIndex = 0;
+        _unit.TabIndex = 1;
+        _quantity.TabIndex = 2;
+        _cost.TabIndex = 3;
+        save.TabIndex = 4;
+        cancel.TabIndex = 5;
         actions.Children.Add(save);
         actions.Children.Add(cancel);
         Content = DynamicFormLayout.WithFooter(pane, actions);
+        Loaded += (_, _) => { _name.Focus(); _name.SelectAll(); };
     }
 
     private void Accept()

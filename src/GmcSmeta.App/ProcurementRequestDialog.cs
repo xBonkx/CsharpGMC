@@ -197,7 +197,18 @@ public sealed class ProcurementRequestDialog : Window
             Content = "Закрыть", MinWidth = 90
         };
         _make.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        ProcurementDialogChrome.Buttons(_make, cancel, "ProcurementRequestPrimary");
+        ProcurementDialogChrome.Buttons(_make, cancel, "ProcurementRequestPrimary", allowDefault: false);
+        _supplier.TabIndex = 0;
+        _number.TabIndex = 1;
+        _due.TabIndex = 2;
+        _note.TabIndex = 3;
+        _onlyNew.TabIndex = 4;
+        _merge.TabIndex = 5;
+        _withPrices.TabIndex = 6;
+        _mark.TabIndex = 7;
+        _grid.TabIndex = 8;
+        _make.TabIndex = 9;
+        cancel.TabIndex = 10;
         _make.SetResourceReference(ContentControl.ContentTemplateProperty, "IconLabelExcel");
         buttons.Children.Add(cancel);
         DockPanel.SetDock(buttons, Dock.Right);
@@ -212,6 +223,7 @@ public sealed class ProcurementRequestDialog : Window
             .FirstOrDefault(x => x.Name == preferredSupplier);
         _supplier.SelectedItem = select ?? _supplier.Items.OfType<SupplierChoice>().FirstOrDefault();
         Rebuild();
+        Loaded += (_, _) => _supplier.Focus();
     }
 
     private void Rebuild()
