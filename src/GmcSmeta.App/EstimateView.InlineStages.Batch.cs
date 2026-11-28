@@ -116,8 +116,8 @@ public partial class EstimateView
                 Content = $"→ {ShortStageName(stage.Name)}",
                 IsEnabled = editable && ids.Count > 0 && !stage.Locked,
                 Style = (Style)FindResource("PythonToolbarButton"),
-                MinHeight = 28, Margin = new Thickness(0, 0, 6, 2),
-                Padding = new Thickness(9, 3, 9, 3),
+                MinHeight = 28, Margin = LayoutSpacing.Get("LayoutStageBatchActionGap"),
+                Padding = LayoutSpacing.Get("LayoutStageBatchActionPadding"),
                 Background = StageBrush(StageTints[i % StageTints.Length]),
                 BorderBrush = StageBrush("#D0D7E2"),
                 ToolTip = stage.Locked
@@ -133,8 +133,8 @@ public partial class EstimateView
         {
             Content = "✕ Убрать из этапов",
             Style = (Style)FindResource("PythonToolbarButton"),
-            MinHeight = 28, Margin = new Thickness(0, 0, 6, 2),
-            Padding = new Thickness(9, 3, 9, 3),
+            MinHeight = 28, Margin = LayoutSpacing.Get("LayoutStageBatchActionGap"),
+            Padding = LayoutSpacing.Get("LayoutStageBatchActionPadding"),
             IsEnabled = editable && ids.Count > 0,
             ToolTip = "Убрать выбранные позиции из всех НЕподписанных этапов и вернуть в остаток"
         };
