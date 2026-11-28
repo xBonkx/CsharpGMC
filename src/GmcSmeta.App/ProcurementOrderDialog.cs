@@ -129,7 +129,7 @@ public sealed class ProcurementOrderDialog : Window
         _setPayment = new CheckBox
         {
             Content = "Указать дату", VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 16, 0)
+            Margin = LayoutSpacing.Get("LayoutOrderDateOptionGap")
         };
         _payment = new DatePicker
         {
@@ -139,7 +139,7 @@ public sealed class ProcurementOrderDialog : Window
         {
             Content = "Очистить дату", IsEnabled = _single,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(13, 0, 0, 0)
+            Margin = LayoutSpacing.Get("LayoutOrderDateInputGap")
         };
         _setPayment.Checked += (_, _) =>
         {
@@ -163,7 +163,7 @@ public sealed class ProcurementOrderDialog : Window
                        .Select(r => r.BuyName.Length > 40 ? r.BuyName[..40] + "…" : r.BuyName)) +
                    (rows.Count > 6 ? " …" : ""),
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 10, 0, 14)
+            Margin = LayoutSpacing.Get("LayoutOrderHintGap")
         });
 
         var buttons = new WrapPanel
