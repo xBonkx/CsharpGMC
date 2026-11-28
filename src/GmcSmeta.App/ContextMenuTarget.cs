@@ -13,7 +13,14 @@ internal static class ContextMenuTarget
     /// <summary>The exact cell targeted by the invocation; no fallback for mouse clicks.</summary>
     internal static DataGridCellInfo TargetCell(DataGrid grid, ContextMenuEventArgs e)
     {
-        if (e.CursorLeft < 0 && e.CursorTop < 0) return grid.CurrentCell;
+        if (e.CursorLeft < 0 && e.CursorTop < 0)
+        {
+            var cell = grid.CurrentCell;
+            return grid.IsEnabled && grid.IsKeyboardFocusWithin && cell.IsValid &&
+                ReferenceEquals(cell.Item, grid.CurrentItem) &&
+                grid.Items.Contains(cell.Item) && grid.SelectedItems.Contains(cell.Item) &&
+                grid.Columns.Contains(cell.Column) ? cell : default;
+        }
         for (DependencyObject? node = grid.InputHitTest(Mouse.GetPosition(grid)) as DependencyObject;
              node is not null && node != grid;)
         {
@@ -29,9 +36,9 @@ internal static class ContextMenuTarget
     internal static T? SelectRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
     {
         if (e.CursorLeft < 0 && e.CursorTop < 0)
-            return grid.CurrentItem is T current && grid.SelectedItems.Contains(current)
-                ? current
-                : grid.SelectedItem as T;
+            return grid.IsEnabled && grid.IsKeyboardFocusWithin &&
+                grid.CurrentItem is T current && grid.Items.Contains(current) &&
+                grid.SelectedItems.Contains(current) ? current : null;
 
         var point = Mouse.GetPosition(grid);
         for (DependencyObject? node = grid.InputHitTest(point) as DependencyObject;

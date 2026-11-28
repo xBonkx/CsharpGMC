@@ -374,3 +374,7 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 - Added ProcurementStructuralReadbackSourceTests (one fact and five theory cases); not run. Static anchors verified. Full CTX-008.04 mutation inventory and Windows/Pilot acceptance remain; status PARTIAL. No live SQL or release changes.
 
 29.11.2026 — CTX-046.02 PARTIAL (acts and metal pass integrated from c95b57c): removed implicit default Enter in act discount/manual total, section amounts, act properties, close sections, and three metal operation forms; explicit tab order and initial input focus added. Metal opening preview gains Escape cancellation and grid focus. Existing validation/commit and financial/warehouse rules unchanged; parallel section amounts spacing change preserved. Six source regression cases added (five Theory rows and one Fact); not run. Remaining full inventory, Python pair comparison and actual keyboard/WPF checks open. No SQL, DB or release changes.
+
+<a id="ctx-041-repeat-20261129"></a>
+
+29.11 — CTX-041.01/.02/.03 PARTIAL: shared keyboard target never falls back to stale SelectedItem; checks focused current item and selected cell/column membership. Estimate preview suppresses structural and mutation auto-repeat before dispatch, preserving native editors. Two source tests added, not run. Remaining grids/F4/physical acceptance open. Reservation released. Integrates PR #15.

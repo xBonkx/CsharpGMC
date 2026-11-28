@@ -33,6 +33,31 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void SharedKeyboardMenuNeverFallsBackToStaleSelectedItem()
+    {
+        var source = Source("ContextMenuTarget.cs");
+        Assert.Contains("grid.IsEnabled && grid.IsKeyboardFocusWithin", source);
+        Assert.Contains("ReferenceEquals(cell.Item, grid.CurrentItem)", source);
+        Assert.Contains("grid.Items.Contains(cell.Item) && grid.SelectedItems.Contains(cell.Item)", source);
+        Assert.Contains("grid.Columns.Contains(cell.Column) ? cell : default", source);
+        Assert.Contains("grid.SelectedItems.Contains(current) ? current : null", source);
+        Assert.DoesNotContain("grid.SelectedItem as T", source);
+    }
+
+    [Fact]
+    public void RepeatMutationShortcutsAreConsumedBeforeDispatch()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        var guard = source.IndexOf("if (e.IsRepeat && IsOneShotEstimateShortcut", StringComparison.Ordinal);
+        Assert.True(guard >= 0);
+        Assert.True(guard < source.IndexOf("GridEditInteraction.TryPasteInEditingCell", StringComparison.Ordinal));
+        Assert.Contains("ModifierKeys.Control => key is Key.V or Key.D or Key.K or Key.M or Key.Oem4 or Key.Oem6", source);
+        Assert.Contains("ModifierKeys.Control | ModifierKeys.Alt => key == Key.Insert", source);
+        Assert.Contains("ModifierKeys.Alt => key is Key.Up or Key.Down", source);
+        Assert.Contains("if (!inTable) return false;", source);
+    }
+
+    [Fact]
     public void KeyboardMenuRejectsStaleCellAndLeavesEditorMenuAlone()
     {
         var source = Source("EstimateView.TemporaryView.cs");
