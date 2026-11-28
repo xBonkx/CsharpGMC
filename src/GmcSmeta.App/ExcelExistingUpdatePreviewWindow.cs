@@ -47,7 +47,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     };
     private readonly TextBlock _summary = new()
     {
-        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8)
+        TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset")
     };
     private bool _busy;
     private bool _closed;
@@ -89,9 +89,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         WorkspaceWindowUi.StyleButton(_compare, icon: "IconLabelSearch");
         WorkspaceWindowUi.StyleButton(_resolve, icon: "IconLabelEdit");
         WorkspaceWindowUi.StyleButton(_confirm, primary: true, icon: "IconLabelCheck");
-        var layout = new DockPanel { Margin = new Thickness(22, 18, 22, 16) };
+        var layout = new DockPanel { Margin = LayoutSpacing.Get("LayoutDialogMargin") };
         Content = layout;
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap") };
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
         header.Children.Add(WorkspaceWindowUi.Heading("Обновить из спецификации"));
@@ -102,12 +102,12 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
         });
 
-        var controls = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var controls = new WrapPanel { Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
         controls.Children.Add(Caption("Документ:"));
         controls.Children.Add(_contracts);
         controls.Children.Add(Caption("Блок Excel:"));
         controls.Children.Add(_blocks);
-        _compare.Margin = new Thickness(10, 0, 0, 0);
+        _compare.Margin = LayoutSpacing.Get("LayoutPreviewControlGap");
         controls.Children.Add(_compare);
         header.Children.Add(controls);
 
@@ -116,15 +116,15 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             {
                 Text = string.Join("; ", imported.Notes),
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = Brushes.DarkGoldenrod, Margin = new Thickness(0, 8, 0, 0)
+                Foreground = Brushes.DarkGoldenrod, Margin = LayoutSpacing.Get("LayoutCompactFooterGap")
             });
         header.Children.Add(_summary);
         _summary.Text = "Выбери документ и блок Excel, затем нажми «Сравнить». Никаких изменений до подтверждения.";
 
-        var footer = new WrapPanel { Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
+        var footer = new WrapPanel { Margin = LayoutSpacing.Get("LayoutFormFooterGap"), HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(footer, Dock.Bottom);
         layout.Children.Add(footer);
-        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = new Thickness(8, 0, 0, 0) };
+        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         cancel.Click += (_, _) => { DialogResult = false; };
         WorkspaceWindowUi.StyleButton(cancel);
         _confirm.Click += Confirm;
@@ -133,16 +133,16 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         footer.Children.Add(safe);
         var clear = new Button
         {
-            Content = "Снять выбор", MinWidth = 110, Margin = new Thickness(8, 0, 0, 0)
+            Content = "Снять выбор", MinWidth = 110, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap")
         };
         clear.Click += (_, _) => ChooseSafe(false);
         footer.Children.Add(clear);
-        _resolve.Margin = new Thickness(8, 0, 0, 0);
+        _resolve.Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap");
         _resolve.Click += ResolveAmbiguous;
         WorkspaceWindowUi.StyleButton(safe, icon: "IconLabelCheck");
         WorkspaceWindowUi.StyleButton(clear);
         footer.Children.Add(_resolve);
-        _confirm.Margin = new Thickness(8, 0, 0, 0);
+        _confirm.Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap");
         footer.Children.Add(_confirm);
         footer.Children.Add(cancel);
 
@@ -270,7 +270,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private static TextBlock Caption(string value) => new()
     {
         Text = value, VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(10, 0, 6, 0)
+        Margin = LayoutSpacing.Get("LayoutPreviewControlCaptionGap")
     };
 
     private bool _hasSafeChanges;
@@ -362,7 +362,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         WorkspaceWindowUi.ApplyChrome(dialog);
-        var panel = new DockPanel { Margin = new Thickness(14) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
         dialog.Content = panel;
         var info = new TextBlock
         {
@@ -373,19 +373,19 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 " | количество " + source.Quantity + " | цена " + source.Price +
                 "\nВыбери ровно одну SQL-позицию. Ручные цены, формулы и связанные документы не изменятся. " +
                 "После сопоставления все галочки сбрасываются.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogIntroGap")
         };
         DockPanel.SetDock(info, Dock.Top);
         panel.Children.Add(info);
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 10, 0, 0)
+            Margin = LayoutSpacing.Get("LayoutFormFooterGap")
         };
         DockPanel.SetDock(buttons, Dock.Bottom);
         panel.Children.Add(buttons);
         var accept = new Button { Content = "Подтвердить 1:1", MinWidth = 150 };
-        var cancel = new Button { Content = "Оставить SKIP", MinWidth = 130, Margin = new Thickness(8, 0, 0, 0) };
+        var cancel = new Button { Content = "Оставить SKIP", MinWidth = 130, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         WorkspaceWindowUi.StyleButton(accept, primary: true, icon: "IconLabelCheck");
         WorkspaceWindowUi.StyleButton(cancel);
         buttons.Children.Add(accept);
@@ -395,7 +395,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var choices = new ListBox { ItemsSource = candidates.Select(row => new MappingChoice(row)).ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
         var itemStyle = new Style(typeof(ListBoxItem));
-        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 6, 8, 6)));
+        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, LayoutSpacing.Get("LayoutListItemPadding")));
         itemStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         choices.ItemContainerStyle = itemStyle;
         var itemTemplate = new DataTemplate();
