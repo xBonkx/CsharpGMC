@@ -185,31 +185,31 @@ internal sealed class SpecUpdatePreviewWindow : Window
             Unit = x.Unit, Old = x.OldQuantity?.ToString("G") ?? "—",
             New = x.NewQuantity?.ToString("G") ?? "—", Warning = x.Warning
         }).ToList();
-        var root = new DockPanel { Margin = new Thickness(16) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         Content = root;
-        var intro = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var intro = new StackPanel { Margin = LayoutSpacing.Get("LayoutDialogIntroGap") };
         DockPanel.SetDock(intro, Dock.Top);
         root.Children.Add(intro);
         intro.Children.Add(new TextBlock
         {
             Text = $"Файл: {Path.GetFileName(source)}. Сопоставление: система + " +
                 "наименование из спецификации + ед. измерения. Ручные строки не затрагиваются.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 7)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormGroupHeadingGap")
         });
         _summary = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
         intro.Children.Add(_summary);
-        var bottom = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var bottom = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
         DockPanel.SetDock(bottom, Dock.Bottom);
         root.Children.Add(bottom);
         _keepOrder = new CheckBox
         {
             Content = "Сохранить мой порядок строк (новые — в конец раздела)",
-            Margin = new Thickness(0, 0, 0, 12)
+            Margin = LayoutSpacing.Get("LayoutDialogIntroGap")
         };
         bottom.Children.Add(_keepOrder);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = new Thickness(0,0,10,0) };
+        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = LayoutSpacing.Get("LayoutWideDialogActionGap") };
         cancel.Click += (_, _) => DialogResult = false;
         var apply = new Button { Content = "Применить выбранное", MinWidth = 175,
             IsEnabled = _changes.Count > 0 };
@@ -283,7 +283,7 @@ internal sealed class SpecUpdateHistoryWindow : Window
         Width = 1000; Height = 680;
         MinWidth = 700; MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var root = new DockPanel { Margin = new Thickness(14) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
         Content = root;
         var intro = new TextBlock
         {
@@ -291,7 +291,7 @@ internal sealed class SpecUpdateHistoryWindow : Window
                 ? "Обновлений по спецификации пока нет."
                 : $"Зафиксировано обновлений: {revisions.Count}. " +
                     "Выбери изменение, чтобы просмотреть полный перечень.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,10)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap")
         };
         DockPanel.SetDock(intro, Dock.Top);
         root.Children.Add(intro);
@@ -299,10 +299,10 @@ internal sealed class SpecUpdateHistoryWindow : Window
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0,8,0,0)
+            Margin = LayoutSpacing.Get("LayoutCompactFooterGap")
         };
         var export = new Button { Content = "Экспорт XLSX…", MinWidth = 135,
-            Margin = new Thickness(0,0,12,0), IsEnabled = revisions.Count > 0 };
+            Margin = LayoutSpacing.Get("LayoutFormPairGap"), IsEnabled = revisions.Count > 0 };
         bool exporting = false, closed = false;
         Closed += (_, _) => closed = true;
         export.Click += async (_, _) =>
@@ -370,7 +370,7 @@ internal sealed class SpecUpdateHistoryWindow : Window
             IsReadOnly = true, AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Margin = new Thickness(0,9,0,0)
+            Margin = LayoutSpacing.Get("LayoutDialogFieldTopGap")
         };
         Grid.SetRow(changes,1);
         panels.Children.Add(changes);
