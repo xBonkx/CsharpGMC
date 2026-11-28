@@ -911,9 +911,12 @@ public partial class ActsEditorView : UserControl
         ActGrid.BeginEdit();
     }
 
+    private bool _actSelectionQtyQueued;
+
     private void UpdateSelectionQty()
     {
-        if (_rows is null || _building) return;
+        _actSelectionQtyQueued = false;
+        if (_rows is null || _building || ActGrid is null || SelectionQty is null) return;
         var selected = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Where(r => !r.IsSection).ToList();
         if (selected is null || selected.Count == 0)
         {
@@ -928,7 +931,16 @@ public partial class ActsEditorView : UserControl
         SelectionQty.Visibility = Visibility.Visible;
     }
 
-    private void ActGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e) => UpdateSelectionQty();
+    private void ActGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        if (_actSelectionQtyQueued || _building) return;
+        _actSelectionQtyQueued = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            if (_actSelectionQtyQueued && IsLoaded) UpdateSelectionQty();
+            else _actSelectionQtyQueued = false;
+        }));
+    }
 
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
