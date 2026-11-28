@@ -208,6 +208,48 @@ public sealed class DemoSqlModeTests
     }
 
     [Fact]
+    public void RedirectedExistingSettingsBackupAndLogTargetsAreRejected()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows junction fixture: local acceptance.
+        var parent = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(parent, "demo");
+        var office = Path.Combine(parent, "office");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(office);
+        try
+        {
+            var original = Path.Combine(office, "original.json");
+            File.WriteAllText(original, "office");
+            foreach (var name in new[] { "settings.json.bak", "errors.jsonl.previous", "wrap-names.txt.tmp" })
+            {
+                var target = Path.Combine(root, name);
+                File.CreateSymbolicLink(target, original);
+                Assert.Throws<InvalidOperationException>(() =>
+                    DemoMode.RequireUnredirectedProfilePath(root, target));
+            }
+            Assert.Equal("office", File.ReadAllText(original));
+        }
+        finally { Directory.Delete(parent, true); }
+    }
+
+    [Fact]
+    public void LocalSettingsAndErrorLogRoutesUseDemoGuards()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string project, string file) =>
+            File.ReadAllText(Path.Combine(root!.FullName, "src", project, file));
+
+        Assert.Contains("DemoMode.ProfilePath(FilePath + \".bak\")", Source("GmcSmeta.Core", "SettingsStore.cs"));
+        Assert.Contains("DemoMode.ProfilePath(FilePath + \".previous\")", Source("GmcSmeta.Core", "ErrorLog.cs"));
+        Assert.Contains("DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!)", Source("GmcSmeta.Core", "Db/RemoteSqlProfiles.cs"));
+        Assert.Contains("DemoMode.ProfilePath(temporary)", Source("GmcSmeta.App", "EstimateUiSettings.cs"));
+        Assert.Contains("DemoMode.ProfilePath(path + \".tmp\")", Source("GmcSmeta.App", "NameWrapPreference.cs"));
+    }
+
+    [Fact]
     public void StartupConfiguresDemoBeforeApplicationOrTraceInitialization()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

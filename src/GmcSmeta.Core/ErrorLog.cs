@@ -50,13 +50,14 @@ public sealed class ErrorLog
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                Demo.DemoMode.ProfilePath(FilePath);
+                Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(FilePath)!);
                 if (File.Exists(FilePath) && new FileInfo(FilePath).Length >= MaxLogBytes)
                 {
                     // Retain only one prior local segment. No remote upload is performed.
-                    File.Move(FilePath, FilePath + ".previous", overwrite: true);
+                    File.Move(FilePath, Demo.DemoMode.ProfilePath(FilePath + ".previous"), overwrite: true);
                 }
-                using var stream = new FileStream(FilePath, FileMode.Append, FileAccess.Write,
+                using var stream = new FileStream(Demo.DemoMode.ProfilePath(FilePath), FileMode.Append, FileAccess.Write,
                     FileShare.Read, 4096, FileOptions.WriteThrough);
                 using var writer = new StreamWriter(stream, new UTF8Encoding(false));
                 writer.WriteLine(json);
@@ -64,7 +65,8 @@ public sealed class ErrorLog
                 stream.Flush(flushToDisk: true);
                 persisted = true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
+                (Demo.DemoMode.Active && ex is InvalidOperationException))
             {
                 // Do not leak the file-system path, user name, exception text or SQL command.
             }

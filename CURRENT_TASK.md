@@ -776,3 +776,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: passport PDF paths, PTO/letters backup traversal, restore roots and guarded cleanup; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: five local preference/log stores, backup/temporary path guards; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.

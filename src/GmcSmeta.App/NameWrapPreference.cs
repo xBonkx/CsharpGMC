@@ -30,10 +30,12 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
     {
         try
         {
-            if (File.Exists(FilePath) && bool.TryParse(File.ReadAllText(FilePath), out var enabled))
+            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(FilePath);
+            if (File.Exists(path) && bool.TryParse(File.ReadAllText(path), out var enabled))
                 return enabled;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
+            (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
         {
             // Fall back to the original estimate preference.
         }
@@ -48,12 +50,14 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditorWrapping)));
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            var temporary = FilePath + ".tmp";
+            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(FilePath);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            var temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".tmp");
             File.WriteAllText(temporary, enabled.ToString());
-            File.Move(temporary, FilePath, overwrite: true);
+            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
+            (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
         {
             // UI preferences are best effort; never block document editing.
         }

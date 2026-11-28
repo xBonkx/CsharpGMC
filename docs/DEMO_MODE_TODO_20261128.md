@@ -45,3 +45,6 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: passport root setting and PDF path publication/history, PTO and letters archive recursive traversal and restore destinations now use the DEMO path guard. Nested directory redirects are rejected before descent; recursive cleanup validates the tree first. Ordinary mode retains existing traversal and archive choices. Added two xUnit methods (not run; symlink fixture non-Windows only). Explicit user-selected exports remain allowed; other settings/module paths, hardlinks/concurrent replacement, Windows junction and SQL acceptance still open. No DB/schema/launcher/release changes. Reservation released.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: WpfSettingsStore, ErrorLog, RemoteSqlProfileStore, EstimateUiSettings and NameWrapPreference now guard local read/write destinations including .bak, quarantine, .previous and temporary files. Best-effort UI/log routes handle DEMO path refusal without retrying SQL. No ordinary-mode preference behavior or connection policy changed. Two tests added (non-Windows symlink case and source coverage), not run. Remaining full file inventory, explicit export paths, hardlinks/concurrent replacement, Windows junction and SQL acceptance still open. No DB/schema/launcher/release change. Reservation released.
