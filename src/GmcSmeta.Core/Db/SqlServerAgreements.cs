@@ -29,6 +29,15 @@ public static class SqlServerAgreements
     public static IReadOnlyList<Values> Read(SqlConnection conn, long objectId, SqlTransaction? tx = null, CancellationToken token = default)
     {
         if (!Enabled(conn, tx, token)) return Array.Empty<Values>();
+        return ReadEnabled(conn, objectId, tx, token);
+    }
+
+    // Only for callers that have just checked Enabled on this connection.
+    // No persistent schema cache and no change to the public guarded route.
+    internal static IReadOnlyList<Values> ReadEnabled(SqlConnection conn, long objectId,
+        SqlTransaction? tx = null, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("SELECT a.id,a.number,a.agreement_date,a.company_id,a.subject,a.works_end," +
             "a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,o.name,o.site_full," +
             "a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.works_start " +
