@@ -40,7 +40,7 @@ public sealed class ShipmentFilterVisualSourceTests
         Assert.Contains("return ShipmentSearchMatches(row);", code);
         Assert.Contains("_shipmentRowIndex ??= _rows.Select", code);
         Assert.Equal(2, code.Split("_shipmentRowIndex = null;").Length - 1);
-        Assert.Contains("if (state.SelectedIds.Count > 0 || restoreCurrent)", code);
+        Assert.Contains("if (state.Cells.Length > 0 || restoreCurrent)", code);
         Assert.Contains("SystemGroup => _systemGroup ??=", code);
         Assert.Contains("!existingDocuments.SequenceEqual(documentOptions)", code);
         Assert.Contains("SyncShipmentFilter(hasShipment: false, editable: false);", code);
