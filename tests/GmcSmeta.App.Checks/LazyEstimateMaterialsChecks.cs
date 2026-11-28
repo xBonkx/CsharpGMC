@@ -23,7 +23,7 @@ internal static class LazyEstimateMaterialsChecks
         var view = new EstimateMaterialsPanel();
         if (view.FindName("MaterialsGrid") is not DataGrid grid ||
             grid.SelectionMode != DataGridSelectionMode.Extended ||
-            grid.SelectionUnit != DataGridSelectionUnit.FullRow || grid.IsReadOnly ||
+            grid.SelectionUnit != DataGridSelectionUnit.Cell || grid.ClipboardCopyMode != DataGridClipboardCopyMode.ExcludeHeader || grid.IsReadOnly ||
             !grid.EnableRowVirtualization || !grid.EnableColumnVirtualization)
             throw new Exception("Lazy materials grid changed selection, editing or virtualization.");
         if (view.FindName("MaterialsSearch") is not TextBox ||
