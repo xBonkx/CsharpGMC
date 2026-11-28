@@ -175,20 +175,20 @@ public static class LettersPdf
                 return;
             }
             var conversionDir = Path.Combine(Path.GetTempPath(), "gmc-letter-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(conversionDir);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(conversionDir);
             try
             {
                 for (var i = 0; i < files.Length; i++)
                 {
                     if (Path.GetExtension(files[i]).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) continue;
-                    var path = Path.Combine(conversionDir, i + ".pdf");
+                    var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(conversionDir, i + ".pdf"));
                     ImagePage(files[i], path);
                     files[i] = path;
                 }
                 Merge(files, output);
                 return;
             }
-            finally { Directory.Delete(conversionDir, true); }
+            finally { GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(conversionDir); }
         }
         using var book = new PdfDocument();
         book.Info.Title = letter.Subject;

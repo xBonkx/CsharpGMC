@@ -655,3 +655,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 
 29.11: DEMO-05.01 PARTIAL — [local settings and error log guards](DEMO_MODE_TODO_20261128.md); full path inventory/Windows acceptance open.
+
+
+29.11: DEMO-05.01 PARTIAL — [module preferences, order output and temporary paths](DEMO_MODE_TODO_20261128.md); full inventory/acceptance open.

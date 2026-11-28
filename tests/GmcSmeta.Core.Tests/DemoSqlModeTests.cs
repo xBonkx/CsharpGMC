@@ -250,6 +250,25 @@ public sealed class DemoSqlModeTests
     }
 
     [Fact]
+    public void ModuleOwnedFilesUseDemoProfileGuards()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+
+        Assert.Contains("DemoMode.ProfilePath(PathName)", Source("PtoWindow.xaml.cs"));
+        Assert.Contains("DemoMode.ProfilePath(ModePath)", Source("PtoWindow.xaml.cs"));
+        Assert.Contains("DemoMode.ProfilePath(SettingsFile)", Source("LettersWindow.xaml.cs"));
+        Assert.Contains("DemoMode.EnsureProfileDirectory(TemplatesFolder)", Source("PeopleDocuments.cs"));
+        Assert.Contains("\"workspace\", \"orders\"", Source("OrdersWindow.xaml.cs"));
+        Assert.Contains("DemoMode.ProfilePath(choose.FolderName)", Source("OrdersWindow.xaml.cs"));
+        Assert.Contains("DemoMode.ProfilePath(PathName)", Source("TableColumnMenu.cs"));
+        Assert.Contains("DemoArchivePaths.DeleteProfileTree(conversionDir)", Source("LettersPdf.cs"));
+    }
+
+    [Fact]
     public void StartupConfiguresDemoBeforeApplicationOrTraceInitialization()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

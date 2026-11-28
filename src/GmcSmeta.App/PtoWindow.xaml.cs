@@ -305,8 +305,9 @@ public static class PtoUserSettings
             if(!string.IsNullOrWhiteSpace(env))return env;
             try
             {
-                if(File.Exists(PathName))
-                    return JsonDocument.Parse(File.ReadAllText(PathName))
+                var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+                if(File.Exists(path))
+                    return JsonDocument.Parse(File.ReadAllText(path))
                         .RootElement.GetProperty("root").GetString();
             }
             catch(Exception) { }
@@ -314,8 +315,10 @@ public static class PtoUserSettings
         }
         set
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
-            File.WriteAllText(PathName,JsonSerializer.Serialize(new{root=value}));
+            var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+            if(value is not null) GmcSmeta.Core.Demo.DemoMode.ProfilePath(value);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path,JsonSerializer.Serialize(new{root=value}));
         }
     }
     private static readonly string ModePath=Path.Combine(
@@ -325,14 +328,16 @@ public static class PtoUserSettings
     {
         get
         {
-            try {return File.Exists(ModePath)&&JsonDocument.Parse(File.ReadAllText(ModePath))
+            try {var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(ModePath);
+                return File.Exists(path)&&JsonDocument.Parse(File.ReadAllText(path))
                 .RootElement.GetProperty("enabled").GetBoolean();}
             catch(Exception){return false;}
         }
         set
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ModePath)!);
-            File.WriteAllText(ModePath,JsonSerializer.Serialize(new{enabled=value}));
+            var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(ModePath);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path,JsonSerializer.Serialize(new{enabled=value}));
         }
     }
 }

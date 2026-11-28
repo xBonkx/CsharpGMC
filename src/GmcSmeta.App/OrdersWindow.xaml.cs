@@ -86,7 +86,10 @@ public partial class OrdersWindow : Window
                 if (string.IsNullOrWhiteSpace(directory.Revision) || directory.Revision != db.OrderReadRevision(token))
                     throw new System.Data.DBConcurrencyException("Данные приказов изменились при загрузке. Откройте окно заново.");
                 token.ThrowIfCancellationRequested();
-                var folder = Directory.Exists(site.Folder) ? Path.Combine(site.Folder, "допуск") :
+                var folder = GmcSmeta.Core.Demo.DemoMode.Active
+                    ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,
+                        "workspace", "orders", PeopleRules.SafeFileName(site.Name), "допуск"))
+                    : Directory.Exists(site.Folder) ? Path.Combine(site.Folder, "допуск") :
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                         "Допуск", PeopleRules.SafeFileName(site.Name), "допуск");
                 var uncheckedNames = DisabledTemplates();
@@ -171,8 +174,9 @@ public partial class OrdersWindow : Window
     {
         try
         {
-            return File.Exists(TemplateSettings)
-                ? (JsonSerializer.Deserialize<string[]>(File.ReadAllText(TemplateSettings)) ??
+            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(TemplateSettings);
+            return File.Exists(path)
+                ? (JsonSerializer.Deserialize<string[]>(File.ReadAllText(path)) ??
                     Array.Empty<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
@@ -180,8 +184,9 @@ public partial class OrdersWindow : Window
     }
     private static void SaveTemplateSettings(string[] disabled)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(TemplateSettings)!);
-        File.WriteAllText(TemplateSettings, JsonSerializer.Serialize(disabled));
+        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(TemplateSettings);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(disabled));
     }
 
     private static string ContractReference(AccessSite site)
@@ -238,7 +243,7 @@ public partial class OrdersWindow : Window
         await RunFolderActionAsync(async () =>
         {
             var folder = PeopleDocuments.TemplatesFolder;
-            await Task.Run(() => Directory.CreateDirectory(folder));
+            await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder));
             if (!_closed) Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
         });
 
@@ -246,8 +251,10 @@ public partial class OrdersWindow : Window
         await RunFolderActionAsync(async () =>
         {
             var folder = _folder;
-            var initial = await Task.Run(() => Directory.Exists(folder) ? folder :
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            var initial = await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.Active
+                ? GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)
+                : Directory.Exists(folder) ? folder :
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
             if (_closed) return;
             var choose = new OpenFolderDialog
             {
@@ -256,7 +263,7 @@ public partial class OrdersWindow : Window
             };
             if (choose.ShowDialog(this) == true && !_closed)
             {
-                _folder = choose.FolderName;
+                _folder = GmcSmeta.Core.Demo.DemoMode.ProfilePath(choose.FolderName);
                 FolderInfo.Text = _folder;
             }
         });
@@ -282,7 +289,7 @@ public partial class OrdersWindow : Window
             var path = await Task.Run(() => OrderHistoryFileResolver.Resolve(selected.History, token), token);
             if (_closed || token.IsCancellationRequested ||
                 !ReferenceEquals(OrderHistory.SelectedItem, selected)) return;
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)) { UseShellExecute = true });
         }
         catch (Exception ex)
         {

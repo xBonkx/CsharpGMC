@@ -288,15 +288,17 @@ public static class TableColumnMenu
         {
             try
             {
-                if (!File.Exists(PathName)) return new();
-                var value = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(PathName)) ?? new();
+                var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+                if (!File.Exists(path)) return new();
+                var value = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path)) ?? new();
                 value.Hidden ??= new();
                 value.Shown ??= new();
                 value.Widths ??= new();
                 value.Order ??= new();
                 return value;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException ||
+                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
             { return new(); }
         }
 
@@ -309,17 +311,20 @@ public static class TableColumnMenu
                 // Merge only the field changed by the current action.
                 var latest = Read();
                 change(latest);
-                Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
-                temporary = PathName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+                temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
                 File.WriteAllText(temporary, JsonSerializer.Serialize(latest));
-                File.Move(temporary, PathName, overwrite: true);
+                File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: true);
                 _prefs = latest;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
+                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException)) { }
             finally
             {
-                try { if (temporary is not null && File.Exists(temporary)) File.Delete(temporary); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                try { if (temporary is not null && File.Exists(temporary)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
+                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException)) { }
             }
         }
 
