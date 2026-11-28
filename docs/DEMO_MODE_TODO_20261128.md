@@ -38,3 +38,5 @@
 <a id="launcher-seal-20261129"></a>
 
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: seal candidate from the hash-verified extracted archive before executing smoke, require matching metadata and verify the same seal after smoke before publishing any installation pointer. Reject changed EXE, extra files, changed metadata or manifest; reject reparse package root. Office launcher refuses missing LocalApplicationData instead of falling back to a temporary install and specifies the local launcher directory when redirecting. Ordinary legacy package policy is unchanged. Seven regression cases added, not run; Windows/.NET, original v1.11.0 smoke and real restart/redirect remain unverified. No SQL, DB or release changes. Reservation released. Reconciles draft PR #10.
+
+29.11 — follow-up: the unsealed local installer seed now uses the same no-reparse tree traversal as sealed packages and requires its executable before accepting the capability marker. No hashes are invented for the seed. Five additional test cases cover compatible/incomplete seed and non-directory root; actual junction/Windows and build acceptance not run. Both packages remain PARTIAL.

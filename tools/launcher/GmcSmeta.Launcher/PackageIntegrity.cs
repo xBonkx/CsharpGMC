@@ -75,12 +75,19 @@ internal static class PackageIntegrity
         return schema;
     }
 
-    private static SortedDictionary<string, string> HashFiles(string directory)
+    // The local installer seed has no release hash, but must never resolve
+    // executables, DLLs or resources through a redirected file or directory.
+    internal static void RequireUnredirectedTree(string directory)
     {
-        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("Корень пакета не может быть перенаправленным путём.");
-        var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        // Do not traverse or accept junctions/reparse entries in an installation.
+        foreach (var _ in EnumerateUnredirectedFiles(directory)) { }
+    }
+
+    private static IEnumerable<string> EnumerateUnredirectedFiles(string directory)
+    {
+        var rootAttributes = File.GetAttributes(directory);
+        if ((rootAttributes & FileAttributes.ReparsePoint) != 0 ||
+            (rootAttributes & FileAttributes.Directory) == 0)
+            throw new InvalidOperationException("Корень пакета должен быть обычным каталогом.");
         var pending = new Stack<string>();
         pending.Push(directory);
         while (pending.TryPop(out var folder))
@@ -91,15 +98,22 @@ internal static class PackageIntegrity
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidOperationException("В пакете найден перенаправленный путь.");
                 if ((attributes & FileAttributes.Directory) != 0)
-                {
                     pending.Push(entry);
-                    continue;
-                }
-                var relative = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
-                if (relative == ManifestFile) continue;
-                using var stream = File.OpenRead(entry);
-                hashes.Add(relative, Convert.ToHexString(SHA256.HashData(stream)));
+                else
+                    yield return entry;
             }
+        }
+    }
+
+    private static SortedDictionary<string, string> HashFiles(string directory)
+    {
+        var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in EnumerateUnredirectedFiles(directory))
+        {
+            var relative = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
+            if (relative == ManifestFile) continue;
+            using var stream = File.OpenRead(entry);
+            hashes.Add(relative, Convert.ToHexString(SHA256.HashData(stream)));
         }
         if (!hashes.ContainsKey("GMC-Smeta-Next.exe"))
             throw new InvalidOperationException("В пакете отсутствует EXE программы.");

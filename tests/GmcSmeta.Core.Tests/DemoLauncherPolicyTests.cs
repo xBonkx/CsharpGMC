@@ -202,6 +202,38 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(true, "GMC-DEMO-1\nschema=32\n", true)]
+    [InlineData(false, "GMC-DEMO-1\nschema=32\n", false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "GMC-DEMO-1\nschema=33\n", false)]
+    public void LocalSeedRequiresExeAndCompatibleCapability(bool hasExe, string? capability, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-seed-integrity-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(root, "seed-20261128-123456-abcdef12");
+        Directory.CreateDirectory(Path.Combine(directory, "resources"));
+        try
+        {
+            var exe = Path.Combine(directory, "GMC-Smeta-Next.exe");
+            if (hasExe) File.WriteAllText(exe, "seed");
+            if (capability is not null)
+                File.WriteAllText(Path.Combine(directory, DemoReleasePolicy.CapabilityFile), capability);
+            File.WriteAllText(Path.Combine(directory, "resources", "asset.txt"), "asset");
+            var app = new InstalledApp { Version = "0.0.0", Flavor = "sc", Directory = directory, Exe = exe };
+            if (valid) DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true);
+            else Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void UnredirectedTreeRejectsFileAsRoot()
+    {
+        var file = Path.GetTempFileName();
+        try { Assert.Throws<InvalidOperationException>(() => PackageIntegrity.RequireUnredirectedTree(file)); }
+        finally { File.Delete(file); }
+    }
+
     [Fact]
     public void OfficeInstallNeverFallsBackToTemporaryProfile()
     {

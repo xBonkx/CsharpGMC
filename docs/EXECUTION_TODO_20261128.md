@@ -238,7 +238,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 | DEMO-06.04 | P1 | T | Сборка и тесты после удаления | Проверить зависимости и функциональные тесты; SQL Server остаётся единственным backend. | UNVERIFIED | — | ☐ |
 | DEMO-07.01 | P1 | T | Обе сборки и smoke | Windows .NET/Python/Qt/WPF, EXE, штатные тесты и два ярлыка. | PARTIAL | [T_TEST_PASS_20261128](T_TEST_PASS_20261128.md): .NET ✓, EXE smoke exit 0, ярлыки ✓; python-тестов в срезе нет | ☐ |
 | DEMO-07.02 | P1 | A | Offline и масштаб | Сеть отключена, сценарии DEMO-03/04, репрезентативный размер; рабочий профиль/БД не затронуты. | UNVERIFIED | — | ☐ |
-| DEMO-08.01 | P1 | C | Тестовый updater | Release metadata/schema capability, hash, smoke, атомарный pointer/rollback, сохраняется тестовая БД. | PARTIAL | 29.11: [pre/post-smoke seal and office profile fence](DEMO_MODE_TODO_20261128.md#launcher-seal-20261129); 7 regression cases added, not run; Windows launch/smoke open | ☐ |
+| DEMO-08.01 | P1 | C | Тестовый updater | Release metadata/schema capability, hash, smoke, атомарный pointer/rollback, сохраняется тестовая БД. | PARTIAL | 29.11: [pre/post-smoke seal and office profile fence](DEMO_MODE_TODO_20261128.md#launcher-seal-20261129); 12 regression cases added across both passes, not run; seed tree guard, Windows launch/smoke open | ☐ |
 | DEMO-08.02 | P1 | A | Обновление на Windows | Успешное обновление, отказ пакета, несовместимая схема, offline и сохранение данных. | UNVERIFIED | — | ☐ |
 
 ## Выпуск и эксплуатация
@@ -249,7 +249,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 |---|---|---|---|---|---|---|---|
 | MIG-REL-01.01 | P0 | A | Актуальный релизный чек-лист | Проверить актуальную схему и разрешённые guard, backup/verify, rollback, финансы и результаты паритета; без повторного запуска production миграции. | UNVERIFIED | — | ☐ |
 | MIG-REL-01.02 | P0 | A | Подготовка согласованного пакета | Build/test/EXE, проверка версии и smoke на изолированном окружении; публикация только по разрешению. | UNVERIFIED | — | ☐ |
-| OFFICE-UPDATE-01.01 | P1 | C | Проверка маршрута штатного launcher | Стабильный ярлык, redirect, restart и отказ запуска; исправлять только отсутствующую реализацию. | PARTIAL | 29.11: [pre/post-smoke seal and office profile fence](DEMO_MODE_TODO_20261128.md#launcher-seal-20261129); 7 regression cases added, not run; Windows launch/smoke open | ☐ |
+| OFFICE-UPDATE-01.01 | P1 | C | Проверка маршрута штатного launcher | Стабильный ярлык, redirect, restart и отказ запуска; исправлять только отсутствующую реализацию. | PARTIAL | 29.11: [pre/post-smoke seal and office profile fence](DEMO_MODE_TODO_20261128.md#launcher-seal-20261129); 12 regression cases added across both passes, not run; seed tree guard, Windows launch/smoke open | ☐ |
 | OFFICE-UPDATE-01.02 | P1 | A | Windows E2E обновления | Активные правки, отказ запуска, первая миграция лаунчера, pin/relaunch, rollback и фактический пакет. | UNVERIFIED | — | ☐ |
 | OFFICE-SQL-01.01 | P0 | A | Два офисных компьютера | Публичный сертификат, TLS, Windows identity и минимум прав; реальная проверка обоих ПК без раскрытия секретов. | UNVERIFIED | — | ☐ |
 
