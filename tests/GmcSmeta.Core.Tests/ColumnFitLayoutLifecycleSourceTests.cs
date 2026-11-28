@@ -25,6 +25,24 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.DoesNotContain("new Pen(design.Icon", code);
     }
 
+    [Fact]
+    public void DocumentFitDoesNotResolveClrDescriptorsForDataRowView()
+    {
+        var code = Source("DocumentColumnFit.cs");
+        Assert.Contains("if (item is not DataRowView)", code);
+        Assert.Contains("if (row.DataView.Table?.Columns.Contains(input.Path) != true) continue;", code);
+        Assert.Contains("else if (properties?[i] is { } property)", code);
+    }
+
+    [Fact]
+    public void LegacyFitSkipsCurrentMeasurementsAndEmptyColumnScans()
+    {
+        var code = Source("LegacyCostColumnFit.cs");
+        Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", code);
+        Assert.Contains("if (!Ready() || Current()) return;", code);
+        Assert.Contains("if (columns.Length != 0 && grid.ItemsSource is { } source)", code);
+    }
+
     [Theory]
     [InlineData("SummaryColumnFit.cs", "InvalidateMeasurements()")]
     [InlineData("LegacyCostColumnFit.cs", "Invalidate()")]

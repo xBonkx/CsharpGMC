@@ -153,23 +153,31 @@ internal sealed class DocumentColumnFit
         foreach (var item in source)
         {
             if (item is null) continue;
-            var type = item.GetType();
-            if (!descriptors.TryGetValue(type, out var properties))
+            // DataRowView properties are bound to an individual table schema.
+            // Avoid resolving/caching its CLR descriptors, even when a column is missing.
+            PropertyDescriptor?[]? properties = null;
+            if (item is not DataRowView)
             {
-                var all = TypeDescriptor.GetProperties(type);
-                descriptors[type] = properties = inputs.Select(c => all.Find(c.Path, false)).ToArray();
+                var type = item.GetType();
+                if (!descriptors.TryGetValue(type, out properties))
+                {
+                    var all = TypeDescriptor.GetProperties(type);
+                    descriptors[type] = properties = inputs.Select(c => all.Find(c.Path, false)).ToArray();
+                }
             }
             for (int i = 0; i < inputs.Length; i++)
             {
                 var input = inputs[i];
-                var property = properties[i];
                 string display;
                 try
                 {
                     object? value;
-                    if (item is DataRowView row && row.DataView.Table?.Columns.Contains(input.Path) == true)
+                    if (item is DataRowView row)
+                    {
+                        if (row.DataView.Table?.Columns.Contains(input.Path) != true) continue;
                         value = row[input.Path];
-                    else if (property is not null) value = property.GetValue(item);
+                    }
+                    else if (properties?[i] is { } property) value = property.GetValue(item);
                     else continue;
                     if (input.Converter is { } converter)
                     {

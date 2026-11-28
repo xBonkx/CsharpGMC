@@ -1,5 +1,7 @@
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — PERF-044.01/.02 PARTIAL: less column-fit descriptor/dispatcher work; 2 source tests added, not run. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-044-column-fit-20261129). Бронь снята.
+
 - 29.11.2026 — PERF-053.04/056.01 PARTIAL: validated raw monotonic evidence and opt-in cancellation recovery diagnostic; 12 xUnit cases added, not run; [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-008.03 PARTIAL: archive/rest guards in KS writers, exact overrun confirmation, expected contract for formula/properties. 8 source cases added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
