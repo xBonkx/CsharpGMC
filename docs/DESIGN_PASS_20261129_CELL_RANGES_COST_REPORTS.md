@@ -1,0 +1,20 @@
+# 29.11.2026 — GRID-28: выделение ячеек в себестоимости и отчётах КС
+
+База 184b440; статический compare a1b91b3. GRID-28 остаётся PARTIAL, canonical design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED.
+
+## Реализовано
+
+- Общий GridSelectionScope: native DataGrid rectangular cell selection, distinct model rows by reference identity, only visible/current columns and current source, exact selected cell test, safe single-cell retarget (commit existing edit; do not discard invalid editor), stable cell restore. Empty selection is separate from invalid/ineligible selection. FullRow paths retain old SelectedItems behavior.
+- 10 DataGrid converted to Extended/Cell and ClipboardCopyMode=ExcludeHeader: embedded EstimateSummaryPanel and EstimateMaterialsPanel; four legacy CostSummaryPane grids (materials, work, expenses, summary; totals was already Cell); previous-act tables of Ks3ReportWindow and KsGroupReportWindow; contract KS summary and extras tables. 18 explicit ClipboardContentBinding roles use the displayed text rather than raw editing values in embedded template columns.
+- Embedded summary: selected cell coordinates captured by stable summary row key and DataGridColumn; unique-only restore, hidden/deleted columns skipped, existing viewport anchor retained. Right-click on selected cell retains selection; different cell becomes only target. Markup rechecks exact selected model IDs and existing revision/lock/attachment guards.
+- Embedded materials: filter preserves only cells on surviving exact row references and visible columns; selected model IDs and existing group expansion rules preserved. Clear from context menu or Delete/Backspace limited to selected cells in targeted field column, no adjacent unselected rows. Current supplier hint uses selected current cell. Existing material-edit policy and write guards not changed.
+- Legacy cost: row-level commands project selected cells to unique rows; summary markup allRows only on genuinely empty selection; work fill-empty allRows fallback likewise gated by HasSelection, not by eligible-ID count. Keyboard clear acts only on current selected price column. Expense add selects first visible cell, delete remains confirmed row command. Cost view restore no longer invents selection from former current cell alone.
+- Four read-only KS detail/history reports allow cell range copy. Act navigation lists (ActGrid in KsGroupReportWindow and AllContractActsWindow, ActList in ContractActsWorkspace) intentionally remain row selectors because they open specific acts.
+- Commits 304868b, 6fe479e, 154a2dd, db08455, 76011e7 and test commits. Static compare: 10 Cell opt-ins, 18 clipboard bindings, no removed edit/context/selection event handlers.
+
+## Regression and actual remaining work
+
+- Added GridSelectionScopeChecks to offline App.Checks: distinct row identity, genuine empty vs range, column scope, exact target cell, hidden column and idempotent restoration, FullRow compatibility. Updated LazyEstimateMaterialsChecks, SummaryViewSourceTests, ContextNavigationAndClearSourceTests, ContextPriceAndSelectionReadinessTests and CostSummaryCommandScopeSourceTests.
+- No current build/xUnit/App.Checks/Windows interaction/clipboard/SQL Pilot executed in GitHub-only environment. Native mouse drag, Shift+arrows, Ctrl+C and active editor paste require live acceptance; multi-cell SQL paste is not implemented by this pass. Existing detached preview paste remains unchanged.
+- Main EstimateGrid, procurement BuyGrid, shipment LinesGrid, act ActGrid, structural stage grids remain FullRow. Their explicit structural row commands, SelectedItems/SelectedItem snapshot guards, custom row drag, Ctrl+C row clipboard ownership and Ctrl+V import semantics, incremental/full refresh selection restoration must migrate together. Do not blanket switch XAML or reinterpret a partial cell selection as all rows. HOME-03 exact tracking unchanged; native WPF limitation remains.
+- No SQL schema, production DB, financial calculations or release changes by this pass. 
