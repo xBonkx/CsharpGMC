@@ -16,6 +16,7 @@ internal static class WorkspaceWindowUi
 
     public static void ApplyChrome(Window window)
     {
+        WindowWorkArea.SetFit(window, true);
         window.SetResourceReference(Control.FontFamilyProperty, "UiFontFamily");
         window.SetResourceReference(Control.FontSizeProperty, "UiBodySize");
         window.UseLayoutRounding = true;
