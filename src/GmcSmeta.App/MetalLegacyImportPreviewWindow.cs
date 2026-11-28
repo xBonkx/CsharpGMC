@@ -26,7 +26,7 @@ internal sealed class MetalLegacyImportPreviewWindow : Window
     private readonly Button _importButton = new()
     {
         Content = "Подтвердить однократный импорт", IsEnabled = false,
-        Padding = new Thickness(12, 7, 12, 7)
+        Padding = LayoutSpacing.Get("LayoutPickerActionPadding")
     };
     private MetalLegacySqlPreview? _preview;
 
@@ -42,12 +42,12 @@ internal sealed class MetalLegacyImportPreviewWindow : Window
         WorkspaceWindowUi.ApplyChrome(this);
         WorkspaceWindowUi.StyleButton(_importButton, primary: true, icon: "IconLabelUpload");
 
-        var root = new DockPanel { Margin = new Thickness(16) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         var actions = new StackPanel { Orientation = Orientation.Vertical };
         DockPanel.SetDock(actions, Dock.Top);
         root.Children.Add(actions);
         var preview = new Button { Content = "Проверить историю (только чтение)",
-            Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 0, 12),
+            Padding = LayoutSpacing.Get("LayoutPickerActionPadding"), Margin = LayoutSpacing.Get("LayoutDialogIntroGap"),
             HorizontalAlignment = HorizontalAlignment.Left };
         WorkspaceWindowUi.StyleButton(preview, icon: "IconLabelSearch");
         preview.Click += (_, _) => LoadPreview();
@@ -58,9 +58,9 @@ internal sealed class MetalLegacyImportPreviewWindow : Window
             Text = "Импорт возможен только после полного read-only preview. " +
                    "Введите точное имя тестовой базы и смещение времени исходной Python-БД.",
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 6)
+            Margin = LayoutSpacing.Get("LayoutCompactCaptionGap")
         });
-        var confirmation = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var confirmation = new WrapPanel { Margin = LayoutSpacing.Get("LayoutDialogIntroGap") };
         confirmation.Children.Add(new TextBlock
         {
             Text = "Тестовая база: ", VerticalAlignment = VerticalAlignment.Center
@@ -69,12 +69,12 @@ internal sealed class MetalLegacyImportPreviewWindow : Window
         confirmation.Children.Add(new TextBlock
         {
             Text = "Часовой пояс источника (например 10:00): ",
-            Margin = new Thickness(12, 0, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutPreviewCaptionLeadingGap"),
             VerticalAlignment = VerticalAlignment.Center
         });
         confirmation.Children.Add(_sourceUtcOffset);
         confirmation.Children.Add(_importButton);
-        _importButton.Margin = new Thickness(12, 0, 0, 0);
+        _importButton.Margin = LayoutSpacing.Get("LayoutPreviewCaptionLeadingGap");
         _importButton.Click += (_, _) => ConfirmImport();
         actions.Children.Add(confirmation);
         root.Children.Add(_details);
