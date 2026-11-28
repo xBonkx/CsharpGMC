@@ -39,13 +39,20 @@ public static partial class SqlServerWorkspace
             var print = SqlServerKsRequisites.ReadShared(conn, objectId);
             var metadata = Workspace.ReadObjectDocumentMetadata(conn, objectId);
             var enabled = SqlServerAgreements.Enabled(conn);
-            var cards = SqlServerAgreements.Read(conn, objectId);
+            var cards = enabled ? SqlServerAgreements.ReadEnabled(conn, objectId)
+                : Array.Empty<SqlServerAgreements.Values>();
             var selected = SelectLegalCard(cards, legalId);
             var requiresLegalSelection = enabled && legalId is null && cards.Count > 1;
             if (selected is not null) print = selected.Print;
             var agreement = enabled ? (selected is { CompanyId: long companyId } ?
                 new AgreementPresentation.Requisites(selected.Number, selected.Date, companyId) : null) : AgreementPresentation.Resolve(metadata);
-            var companies = Companies(conn).ToDictionary(c => c.Id, c => c.Name);
+            // Legal picker already needs the full signatory list; its names
+            // are the same company names used in the document projection.
+            var legalCompanies = enabled ? SqlServerAgreements.Companies(conn)
+                : Array.Empty<SqlServerAgreements.Company>();
+            var companies = enabled
+                ? legalCompanies.ToDictionary(c => c.Id, c => c.Name)
+                : Companies(conn).ToDictionary(c => c.Id, c => c.Name);
             string CompanyName(long? id) => id is long key && companies.TryGetValue(key, out var name) ? name : "";
             var company = CompanyName(agreement?.CompanyId);
             // Legal identity is explicit, never inferred from number/date or
@@ -60,7 +67,6 @@ public static partial class SqlServerWorkspace
             var signedFiles = selected is null ? Array.Empty<SqlServerAgreementFiles.SignedFile>()
                 : SqlServerAgreementFiles.ReadSigned(conn, objectId, selected.Id);
             var signedPdf = signedFiles.FirstOrDefault()?.Path ?? "";
-            var legalCompanies = enabled ? SqlServerAgreements.Companies(conn) : Array.Empty<SqlServerAgreements.Company>();
             if (!string.IsNullOrWhiteSpace(revision) && revision == SqlServerDatabase.Revision(conn))
                 return new(properties, print, agreement, company, tags, revision) { Documents = documents, SignedLegalPdf = signedPdf, SignedLegalFiles = signedFiles, LegalEnabled = enabled, RequiresLegalSelection = requiresLegalSelection, LegalCards = cards, SelectedLegal = selected, LegalCompanies = legalCompanies };
         }
