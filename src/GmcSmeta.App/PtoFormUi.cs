@@ -31,7 +31,7 @@ internal static class PtoFormUi
         grid.Children.Add(field);
         AutomationProperties.SetName(field,text);
         var hint=new TextBlock{Text=text,
-            Margin=new Thickness(10,0,10,0),VerticalAlignment=VerticalAlignment.Center,
+            Margin=LayoutSpacing.Get("LayoutFieldHorizontalInset"),VerticalAlignment=VerticalAlignment.Center,
             TextTrimming=TextTrimming.CharacterEllipsis,IsHitTestVisible=false};
         hint.SetResourceReference(TextBlock.ForegroundProperty,"UiMutedTextBrush");
         var style=new Style(typeof(TextBlock));
