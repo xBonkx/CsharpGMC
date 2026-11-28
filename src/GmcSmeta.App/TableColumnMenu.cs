@@ -341,12 +341,30 @@ public static class TableColumnMenu
                     column is DataGridBoundColumn { Binding: Binding binding } && !string.IsNullOrWhiteSpace(binding.Path?.Path)
                         ? binding.Path.Path : Title(column);
             }
+            // DisplayIndex is user-controlled. Rebuilding the dynamic column
+            // collection must not attach an existing profile entry to another
+            // column just because equal binding identities changed order.
+            var previous = (retained ?? []).ToDictionary(e => e.Column);
+            var reserved = previous.Values.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            var ids = new Dictionary<DataGridColumn, string>();
+            foreach (var column in grid.Columns)
+            {
+                if (previous.TryGetValue(column, out var existing))
+                {
+                    ids.Add(column, existing.Id);
+                    continue;
+                }
+                var identity = Identity(column);
+                var suffix = 0;
+                string id;
+                do { id = identity + "#" + suffix++; } while (!reserved.Add(id));
+                ids.Add(column, id);
+            }
             _entries = columns.Select((column, index) =>
             {
-                var prior = retained?.FirstOrDefault(e => e.Column == column);
+                previous.TryGetValue(column, out var prior);
                 var title = Title(column);
-                var identity = Identity(column);
-                var id = identity + "#" + columns.Take(index).Count(c => Identity(c) == identity);
+                var id = ids[column];
                 var excluded = exclude.Contains(title) ||
                     (column.Visibility != Visibility.Visible && !GetDefaultHidden(column) && !protect.Contains(title));
                 return new Entry(column, id, title, prior?.Width ?? column.Width, index,

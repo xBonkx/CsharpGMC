@@ -378,3 +378,8 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 <a id="ctx-041-repeat-20261129"></a>
 
 29.11 — CTX-041.01/.02/.03 PARTIAL: shared keyboard target never falls back to stale SelectedItem; checks focused current item and selected cell/column membership. Estimate preview suppresses structural and mutation auto-repeat before dispatch, preserving native editors. Two source tests added, not run. Remaining grids/F4/physical acceptance open. Reservation released. Integrates PR #15.
+
+
+### CTX-022 dynamic identity 20261129
+
+CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile IDs during a same-key rebuild. New columns receive unused occurrence suffixes in collection order, independent of user DisplayIndex, avoiding reassignment of saved width/visibility to a retained sibling with equal binding identity. Added isolated WPF column-menu regression covering hide, remove earlier duplicate, append another duplicate, independent toggles; not run. Persistent identity for recreated indistinguishable columns still requires explicit StableId. Full inventory/runtime and physical header right-click acceptance remain open. No SQL or design changes.

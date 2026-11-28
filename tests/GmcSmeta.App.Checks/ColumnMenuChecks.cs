@@ -83,6 +83,31 @@ internal static class ColumnMenuChecks
             Require(resetReopened.Columns[3].Visibility == Visibility.Collapsed &&
                 resetReopened.Columns[1].Width.Value == 147 && resetReopened.Columns[1].DisplayIndex == 3,
                 "Visibility-only reset was not persisted.");
+            // Duplicate binding identities can occur in dynamically generated
+            // columns. Removing an earlier sibling must not renumber the retained
+            // column or cause its saved visibility to be lost.
+            var dynamicGrid = CreateGrid("dynamic-duplicate");
+            var earlier = new DataGridTextColumn { Header = "Дубль A", SortMemberPath = "duplicate" };
+            var later = new DataGridTextColumn { Header = "Дубль B", SortMemberPath = "duplicate" };
+            dynamicGrid.Columns.Add(earlier);
+            dynamicGrid.Columns.Add(later);
+            TableColumnMenu.RefreshDynamic(dynamicGrid, "dynamic-duplicate", ownHeaderMenu: true);
+            Click(Item(Menu(dynamicGrid), "Дубль B"), false);
+            Require(later.Visibility == Visibility.Collapsed, "Duplicate column did not hide.");
+            dynamicGrid.Columns.Remove(earlier);
+            TableColumnMenu.RefreshDynamic(dynamicGrid, "dynamic-duplicate", ownHeaderMenu: true);
+            Require(!Item(Menu(dynamicGrid), "Дубль B").IsChecked,
+                "Retained duplicate lost its profile identity.");
+            var replacement = new DataGridTextColumn { Header = "Дубль C", SortMemberPath = "duplicate" };
+            dynamicGrid.Columns.Add(replacement);
+            TableColumnMenu.RefreshDynamic(dynamicGrid, "dynamic-duplicate", ownHeaderMenu: true);
+            Require(replacement.Visibility == Visibility.Visible && later.Visibility == Visibility.Collapsed,
+                "New duplicate inherited the retained sibling's hidden state.");
+            Click(Item(Menu(dynamicGrid), "Дубль C"), false);
+            Click(Item(Menu(dynamicGrid), "Дубль B"), true);
+            Require(replacement.Visibility == Visibility.Collapsed && later.Visibility == Visibility.Visible,
+                "Duplicate column profiles are not independent.");
+
             Console.WriteLine("Column menu profile/visibility/width/order checks passed (no SQL).");
         }
         finally

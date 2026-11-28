@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-022.01 PARTIAL: сохранение ID динамических столбцов, WPF regression added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-022-dynamic-identity-20261129). Бронь снята.
+
 - 29.11.2026 — PERF-053.02 PARTIAL: интеграция PR #13, startup checkpoints and offline matrix adapter; 4 offline tests added, not run. [Evidence](docs/PERF_05302_WPF_STARTUP_20261129.md). Бронь снята.
 
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change. [Evidence](docs/DEMO_MODE_TODO_20261128.md#launcher-seal-20261129).
