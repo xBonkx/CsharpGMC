@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-050.03 PARTIAL: PR #23 merged, KS movement projection plus read-only independent Pilot parity test; [report](docs/PERF_05003_KS_MOVEMENT_20261129.md). Бронь снята, сборка/SQL не запускались.
+
 - 29.11.2026 — CTX-009.03 PARTIAL: восстановление без потери ссылок, 6 новых тестовых случаев (не запускались). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-restore-fk-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-053.04 PARTIAL: new offline adapter converts write, readback and retention evidence; 6/6 Python tests PASS, actual SQL/WPF not run; [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-write-retention-matrix-20261129). Бронь снята.
