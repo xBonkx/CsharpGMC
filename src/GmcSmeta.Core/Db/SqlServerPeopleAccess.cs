@@ -75,8 +75,8 @@ public sealed partial class SqlServerPeopleAccess
         using var cmd = Command(conn, tx,
             "SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'");
         var rev = Convert.ToString(cmd.ExecuteScalar()) ?? "";
-        if (!string.Equals(rev, expected, StringComparison.Ordinal))
-            throw new DBConcurrencyException("Данные изменились в другом окне. Обновите справочник перед сохранением.");
+        if (!IsSameReadRevision(expected, rev))
+            throw new DBConcurrencyException("Нет актуальной ревизии или данные изменились в другом окне. Обновите справочник перед сохранением.");
     }
     private static string Bump(SqlConnection conn, SqlTransaction tx)
     {
@@ -500,6 +500,12 @@ public sealed partial class SqlServerPeopleAccess
         return list;
     }
 
+    // A replay of an export token must identify the very same immutable receipt.
+    internal static bool MatchesExportReceipt(string storedFile, string storedPayload,
+        string file, string payload) =>
+        string.Equals(storedFile, file, StringComparison.Ordinal) &&
+        string.Equals(storedPayload, payload, StringComparison.Ordinal);
+
     /// <summary>
     /// Called only AFTER file creation and validation. OperationId makes a retry detectable
     /// after an uncertain COMMIT; callers must not blindly run the export a second time.
@@ -536,13 +542,22 @@ public sealed partial class SqlServerPeopleAccess
         CheckRevision(conn, tx, expectedRevision);
         CheckObject(conn, tx, objectId);
         using (var find = Command(conn, tx, """
-            SELECT id FROM dbo.access_lists WHERE object_id=@oid AND kind=@kind AND
+            SELECT id,[file],[data] FROM dbo.access_lists WITH (UPDLOCK,HOLDLOCK)
+            WHERE object_id=@oid AND kind=@kind AND
             JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END, '$.OperationId')=@operation
             """, ("@oid", objectId), ("@kind", kind), ("@operation", operationId.ToString())))
         {
-            var already = find.ExecuteScalar();
-            if (already is not null and not DBNull)
-                return (Convert.ToInt64(already), expectedRevision);
+            using var receipt = find.ExecuteReader();
+            if (receipt.Read())
+            {
+                var receiptId = SqlInteger.ReadInt64(receipt, 0);
+                if (receipt.IsDBNull(1) || receipt.IsDBNull(2) ||
+                    !MatchesExportReceipt(receipt.GetString(1), receipt.GetString(2), file, payloadJson))
+                    throw new InvalidOperationException("Идентификатор экспорта уже относится к другому файлу или снимку. Повтор запрещён.");
+                if (receipt.Read())
+                    throw new InvalidOperationException("Обнаружены дубли записи экспорта. Проверьте историю.");
+                return (receiptId, expectedRevision);
+            }
         }
         if (kind == "order" && !string.IsNullOrWhiteSpace(rememberSite))
         {
