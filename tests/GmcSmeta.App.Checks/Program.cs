@@ -312,6 +312,7 @@ internal static class Program
         EstimateGridRowUpdateChecks.Run();
         EstimateScrollingChecks.Run();
         GridEditingChecks.Run();
+        GridSelectionScopeChecks.Run();
         VisualAuditChecks.RunLayoutChecks();
         CheckProcurementUnchangedDisplay();
         CheckShipmentTabReuse();
