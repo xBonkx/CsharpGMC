@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
         <TextBlock Text="Корзина" FontWeight="SemiBold" FontSize="{StaticResource UiH2Size}" Foreground="#0F172A"/>
         <TextBlock Grid.Row="1" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,10,0,0" TextWrapping="Wrap"
-                   Text="Удалённые карточки и документы хранятся 30 дней, потом исчезают насовсем. Выделите строку и нажмите «Вернуть»."/>
+                   Text="Обычный срок хранения — 30 дней. Автоматическая очистка SQL Server отключена: снимки сохраняются до проверенного удаления. Выделите строку и нажмите «Вернуть»."/>
         <DataGrid local:TableColumnMenu.Key="trash" MinRowHeight="27" AlternationCount="0"
                   RowStyle="{StaticResource PythonTableRow}"
                  

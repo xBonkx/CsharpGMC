@@ -1,5 +1,7 @@
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-009.03 PARTIAL: восстановление вложенных строк по графу родителей, отказ при цикле, точные decimal без double, корректное описание хранения. 8 test cases added, not run; [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — PERF-053.01 CODE READY: raw monotonic SQL timings, explicit direct timeout and connection timeout metadata; six test cases added, not run. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05301-monotonic-20261129). Parent PARTIAL, reservation released.
 
 - 29.11.2026 — PERF-047.07 CODE READY: перенесён подготовленный патч, отменяемые поиск/этапы/Excel preview, ручное сопоставление и отчёт на worker. [Evidence](docs/PERFORMANCE_TODO_20261124.md). Тесты не запускались, бронь снята.

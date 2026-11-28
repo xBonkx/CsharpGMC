@@ -28,6 +28,37 @@ public sealed class SqlServerTrashRestoreTests
         Assert.Equal(expected, value);
     }
 
+    [Theory]
+    [InlineData("decimal", "123456789012345.6789")]
+    [InlineData("numeric", "123456789012345.6789")]
+    [InlineData("money", "123456789012345.6789")]
+    [InlineData("smallmoney", "123456.6789")]
+    public void JsonToSql_PreservesExactDecimalWithoutDoubleRoundTrip(string type, string number)
+    {
+        Assert.Equal(decimal.Parse(number, System.Globalization.CultureInfo.InvariantCulture),
+            SqlServerTrash.JsonToSql(Json(number), type));
+    }
+
+    [Fact]
+    public void ParentFirst_OrdersNestedRowsEvenWhenParentIdIsGreater()
+    {
+        (long Id, long? Parent)[] rows = [(1, 2), (2, 9), (9, null), (3, null)];
+        var ordered = TrashRestoreSafety.ParentFirst(rows, r => r.Id, r => r.Parent);
+        Assert.Equal(new long[] { 3, 9, 2, 1 }, ordered.Select(r => r.Id));
+    }
+
+    [Theory]
+    [InlineData("""[{"id":1,"system_id":10,"parent_id":2},{"id":2,"system_id":10,"parent_id":1}]""")]
+    [InlineData("""[{"id":1,"system_id":10,"parent_id":1}]""")]
+    [InlineData("""[{"id":1,"system_id":10,"parent_id":999}]""")]
+    public void InvalidParentGraphRejectedBeforeRestoreOrForget(string positions)
+    {
+        var snapshot = Json("{\"contracts\":[{\"id\":1,\"object_id\":5,\"kind\":\"kp\",\"locked\":false}]," +
+            "\"systems\":[{\"id\":10,\"contract_id\":1}],\"positions\":" + positions + "}");
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "contract"));
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
+    }
+
     [Fact]
     public void JsonToSql_ParsesSnapshotDatesLikePythonIsoformat()
     {

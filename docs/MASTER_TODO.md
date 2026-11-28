@@ -1,3 +1,5 @@
+29.11: CTX-009.03 PARTIAL — [trash parent ordering, exact decimals and retention](CONTEXT_MENU_TODO_20261124.md).
+
 29.11: ARCH-SIZE-01.01/.02 PARTIAL — [pinned metadata, 30-file line sample, family map](ARCH_SIZE_PINNED_SAMPLE_20261129.md); full local inventory remains.
 
 # Единый реестр замечаний GMC-Смета C#

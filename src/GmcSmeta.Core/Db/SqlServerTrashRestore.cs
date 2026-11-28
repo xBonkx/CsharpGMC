@@ -189,8 +189,9 @@ public static partial class SqlServerTrash
         {
             var rows = decoded[table];
             if (Array.IndexOf(SelfParentTables, table) >= 0)
-                rows = rows.OrderBy(r => r.TryGetValue("parent_id", out var p) && p is not null ? 1 : 0)
-                    .ThenBy(r => RequiredId(r, "id")).ToList();
+                rows = TrashRestoreSafety.ParentFirst(rows, r => RequiredId(r, "id"),
+                    r => r.GetValueOrDefault("parent_id") is object parent
+                        ? Convert.ToInt64(parent, CultureInfo.InvariantCulture) : null).ToList();
 
             foreach (var row in rows)
             {
@@ -223,10 +224,8 @@ public static partial class SqlServerTrash
                     var oldParentId = Convert.ToInt64(parent, CultureInfo.InvariantCulture);
                     if (maps[table].TryGetValue(oldParentId, out var newParentId))
                         row["parent_id"] = newParentId;
-                    else if (stageParent.HasValue)
-                        throw new InvalidOperationException("Не удалось восстановить родительскую строку этапа.");
                     else
-                        row["parent_id"] = null;
+                        throw new InvalidOperationException("Не удалось восстановить родительскую строку корзины.");
                 }
                 foreach (var (column, target) in new[]
                 {
@@ -479,7 +478,8 @@ public static partial class SqlServerTrash
             "tinyint" => checked((byte)(value.TryGetInt64(out var t) ? t : Convert.ToInt64(ToDouble(value)))),
             "float" or "real" => ToDouble(value),
             "decimal" or "numeric" or "money" or "smallmoney" =>
-                Convert.ToDecimal(ToDouble(value), CultureInfo.InvariantCulture),
+                value.ValueKind == JsonValueKind.Number ? value.GetDecimal()
+                    : decimal.Parse(value.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture),
             "date" or "datetime" or "datetime2" or "smalldatetime" => ParseDate(value),
             "uniqueidentifier" => Guid.Parse(value.GetString() ?? ""),
             _ => value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText(),

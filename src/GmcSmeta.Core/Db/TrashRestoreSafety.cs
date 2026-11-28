@@ -110,6 +110,49 @@ public static class TrashRestoreSafety
                 HasReference(position, "supplier_id")))
                 throw new InvalidOperationException("Внешние ссылки позиции требуют проверки.");
         }
+        ValidateParentGraph(systems);
+        ValidateParentGraph(positions);
+    }
+
+    // A child can have an older ID than its parent (e.g. after regrouping).
+    // Topological order, independent of ID assignment; fail closed on missing
+    // parents or cycles. Iterative traversal avoids recursion on deep trees.
+    public static IReadOnlyList<T> ParentFirst<T>(IReadOnlyList<T> rows,
+        Func<T, long> id, Func<T, long?> parent)
+    {
+        var byId = rows.ToDictionary(id);
+        var children = new Dictionary<long, List<T>>();
+        var ready = new PriorityQueue<T, (int Child, long Id)>();
+        foreach (var row in rows)
+        {
+            if (parent(row) is not long p)
+                ready.Enqueue(row, (0, id(row)));
+            else
+            {
+                if (!byId.ContainsKey(p))
+                    throw new InvalidOperationException("Отсутствует родительская строка корзины.");
+                if (!children.TryGetValue(p, out var list))
+                    children[p] = list = new List<T>();
+                list.Add(row);
+            }
+        }
+        var result = new List<T>(rows.Count);
+        while (ready.TryDequeue(out var row, out _))
+        {
+            result.Add(row);
+            if (children.TryGetValue(id(row), out var list))
+                foreach (var child in list)
+                    ready.Enqueue(child, (1, id(child)));
+        }
+        if (result.Count != rows.Count)
+            throw new InvalidOperationException("Циклическая связь родительских строк корзины.");
+        return result;
+    }
+
+    private static void ValidateParentGraph(IReadOnlyList<JsonElement> rows)
+    {
+        _ = ParentFirst(rows, row => row.GetProperty("id").GetInt64(),
+            row => HasReference(row, "parent_id") ? row.GetProperty("parent_id").GetInt64() : null);
     }
 
     // A snapshot can outlive the schema that created it. Never let the
