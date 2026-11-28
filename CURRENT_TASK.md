@@ -1,3 +1,5 @@
+29.11.2026 ChatGPT/main — SPACE-19 CODE READY (+1), 219 equal-value spacing substitutions in 39 C# files, 61 additional Thickness roles, exact diff and key checks passed statically. Design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED. Current .NET/xUnit/GUI/DPI not run; computed geometry, print, DB, SQL, finance unchanged. [Report](docs/DESIGN_PASS_20261129_DYNAMIC_SPACING_CLOSURE.md).
+
 - 29.11.2026 — CTX-009.03 PARTIAL: защита снимков корзины от неоднозначных имён полей и некорректного флага остатка; 11 offline test cases added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-snapshot-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-053.04/056.01 PARTIAL: raw 30+warmup SaveCell with independent readback/journal verification, WPF rapid A/B/C exact identity + revision, 3 source tests added (not run); [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-05601-write-retention-20261129). Бронь снята.
