@@ -31,7 +31,7 @@ public sealed class HelpDialog : Window
         ShowInTaskbar = false;
         WorkspaceWindowUi.ApplyChrome(this);
 
-        var grid = new Grid { Margin = new Thickness(16) };
+        var grid = new Grid { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _list.ItemsSource = HelpTopics.All.Keys.ToArray();
@@ -42,12 +42,12 @@ public sealed class HelpDialog : Window
         };
         grid.Children.Add(_list);
 
-        var right = new DockPanel { Margin = new Thickness(8, 0, 0, 0) };
+        var right = new DockPanel { Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         Grid.SetColumn(right, 1);
         grid.Children.Add(right);
 
         var close = new Button { Content = "Закрыть", MinWidth = 110,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutCompactFooterGap"),
             IsCancel = true, TabIndex = 2 };
         WorkspaceWindowUi.StyleButton(close, primary: true);
         close.Click += (_, _) => Close();
@@ -55,7 +55,7 @@ public sealed class HelpDialog : Window
         right.Children.Add(close);
 
         var hint = WorkspaceWindowUi.Hint("Справка перенесена из Python; отдельные команды C# могут отличаться.");
-        hint.Margin = new Thickness(0, 0, 0, 6);
+        hint.Margin = LayoutSpacing.Get("LayoutCompactCaptionGap");
         DockPanel.SetDock(hint, Dock.Top);
         right.Children.Add(hint);
 
@@ -74,7 +74,7 @@ public sealed class HelpDialog : Window
     {
         var document = new FlowDocument
         {
-            PagePadding = new Thickness(16, 10, 16, 10),
+            PagePadding = LayoutSpacing.Get("LayoutHelpDocumentPadding"),
             FontFamily = (FontFamily)Application.Current.FindResource("UiFontFamily"),
             FontSize = (double)Application.Current.FindResource("UiHelpBodySize"),
             Foreground = Brushes.Black
@@ -98,12 +98,12 @@ public sealed class HelpDialog : Window
                     var list = new System.Windows.Documents.List
                     {
                         MarkerStyle = element.Name.LocalName == "ol" ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc,
-                        Margin = new Thickness(0, 0, 0, 8)
+                        Margin = LayoutSpacing.Get("LayoutHelpParagraphGap")
                     };
                     foreach (var item in element.Elements("li"))
                     {
                         var paragraph = CreateParagraph(item);
-                        paragraph.Margin = new Thickness(0, 0, 0, 8);
+                        paragraph.Margin = LayoutSpacing.Get("LayoutHelpParagraphGap");
                         list.ListItems.Add(new ListItem(paragraph));
                     }
                     document.Blocks.Add(list);
@@ -115,7 +115,7 @@ public sealed class HelpDialog : Window
 
     private static Paragraph CreateParagraph(XElement element)
     {
-        var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 8) };
+        var paragraph = new Paragraph { Margin = LayoutSpacing.Get("LayoutHelpParagraphGap") };
         AppendInlines(paragraph.Inlines, element.Nodes());
         return paragraph;
     }
