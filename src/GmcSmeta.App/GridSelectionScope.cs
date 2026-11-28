@@ -52,6 +52,59 @@ internal static class GridSelectionScope
         return ContainsCell(grid, cell);
     }
 
+    internal static object? Primary(DataGrid grid)
+    {
+        var rows = Rows(grid);
+        return rows.FirstOrDefault(row => ReferenceEquals(row, grid.CurrentCell.Item)) ?? rows.FirstOrDefault();
+    }
+
+    internal static (long Id, DataGridColumn Column)[] CaptureCells<T>(DataGrid grid, Func<T, long> identity)
+        where T : class =>
+        grid.SelectedCells.Where(cell => cell.IsValid && cell.Item is T &&
+            cell.Column.Visibility == Visibility.Visible)
+            .Select(cell => (identity((T)cell.Item), cell.Column)).ToArray();
+
+    // Match only unique identities in the new visible view. Preserve each
+    // selected column, not just row IDs; never restore a hidden column.
+    internal static void RestoreCells<T>(DataGrid grid, IEnumerable<T> visible,
+        (long Id, DataGridColumn Column)[] cells, Func<T, long> identity) where T : class
+    {
+        var wanted = cells.Select(cell => cell.Id).ToHashSet();
+        var rows = new Dictionary<long, T>();
+        var ambiguous = new HashSet<long>();
+        foreach (var row in visible)
+        {
+            var id = identity(row);
+            if (wanted.Contains(id) && !rows.TryAdd(id, row)) ambiguous.Add(id);
+        }
+        foreach (var id in ambiguous) rows.Remove(id);
+        var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
+        ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
+            .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)));
+    }
+
+    internal static bool SelectRows<T>(DataGrid grid, IEnumerable<T> selection) where T : class
+    {
+        var rows = selection.Distinct(ReferenceEqualityComparer.Instance).ToArray();
+        if (rows.Length == 0 || !grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+            !grid.CommitEdit(DataGridEditingUnit.Row, true)) return false;
+        var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
+        var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
+        if (columns.Length == 0 || rows.Any(row => !current.Contains(row))) return false;
+        ReplaceCells(grid, rows.SelectMany(row => columns.Select(column => new DataGridCellInfo(row, column))));
+        return true;
+    }
+
+    private static void ReplaceCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells)
+    {
+        var desired = cells.ToHashSet();
+        var before = grid.SelectedCells.ToHashSet();
+        foreach (var cell in before)
+            if (!desired.Contains(cell)) grid.SelectedCells.Remove(cell);
+        foreach (var cell in desired)
+            if (!before.Contains(cell)) grid.SelectedCells.Add(cell);
+    }
+
     internal static bool RestoreCell(DataGrid grid, object item, DataGridColumn column)
     {
         if (column.Visibility != Visibility.Visible || !grid.Columns.Contains(column)) return false;
