@@ -6,10 +6,17 @@ public static class SummaryCommandPolicy
 {
     public static bool CanWriteField(string field, bool locked) => field switch
     {
-        "purchase_price" or "work_cost" or "transport_cost" => true,
+        "purchase_price" or "work_cost" or "transport_cost" or "supplier" => true,
         "name" or "unit" or "qty" or "price" or "work_sell" or "transport_amount" => !locked,
         _ => false
     };
+
+    public static long[] SupplierSelection(IReadOnlyList<long> positionIds)
+    {
+        if (positionIds.Any(id => id <= 0))
+            throw new ArgumentException("Некорректный ID позиции.", nameof(positionIds));
+        return positionIds.Distinct().ToArray();
+    }
 
     public static bool CanEdit(string kind, string column, bool transport, bool work,
         int memberCount, long positionId, bool locked)

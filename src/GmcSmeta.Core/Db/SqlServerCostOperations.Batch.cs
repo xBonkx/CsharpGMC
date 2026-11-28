@@ -14,13 +14,15 @@ public static partial class SqlServerCostOperations
         IReadOnlyList<long> positionIds, string name, string expectedRevision)
     {
         if (name.Length > 255) throw new ArgumentException("Слишком длинное имя поставщика.");
-        var ids = positionIds.Where(x => x > 0).Distinct().ToArray();
+        var ids = GmcSmeta.Core.Domain.SummaryCommandPolicy.SupplierSelection(positionIds);
         if (ids.Length == 0) return new BatchResult(0, 0, expectedRevision);
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx, expectedRevision);
+        if (!SqlServerCostSummary.SummaryDocumentWritable(conn, tx, contractId, "supplier"))
+            throw new InvalidOperationException("Документ архивирован, является расчётным остатком или не найден.");
         var sources = Sources(conn, tx, contractId, ids);
-        if (sources.Count != ids.Length)
+        if (sources.Count != ids.Length || !new HashSet<long>(ids).SetEquals(sources.Select(x => x.Id)))
             throw new InvalidOperationException("Не все позиции принадлежат договору; изменения отменены.");
 
         var supplierName = name.Trim();

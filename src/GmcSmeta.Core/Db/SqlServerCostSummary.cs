@@ -248,7 +248,7 @@ public static partial class SqlServerCostSummary
         return new SqlServerDatabase.SaveResult(true, null, committedRevision);
     }
 
-    private static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)
+    internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)
     {
         using var guard = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
@@ -513,6 +513,8 @@ public static partial class SqlServerCostSummary
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        if (!SummaryDocumentWritable(conn, tx, contractId, "supplier"))
+            throw new InvalidOperationException("Документ архивирован, является расчётным остатком или не найден.");
         using (var scope = new SqlCommand(
             "SELECT TOP(1) 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
@@ -525,10 +527,13 @@ public static partial class SqlServerCostSummary
                 throw new InvalidOperationException("Позиция не принадлежит договору или недоступна.");
         }
         long? supplierId = null;
+        supplierName = supplierName.Trim();
+        if (supplierName.Length > 255) throw new ArgumentException("Слишком длинное имя поставщика.");
+        if (supplierName.Length != 0)
         using (var find = new SqlCommand(
-            "SELECT TOP(1) id FROM dbo.suppliers WHERE name=@name", conn, tx))
+            "SELECT TOP(1) id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@name", conn, tx))
         {
-            find.Parameters.AddWithValue("@name", supplierName);
+            find.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = supplierName;
             var value = find.ExecuteScalar();
             if (value is not null and not DBNull) supplierId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
         }
@@ -536,7 +541,7 @@ public static partial class SqlServerCostSummary
         {
             using var create = new SqlCommand(
                 "INSERT dbo.suppliers (name, note) OUTPUT INSERTED.id VALUES (@name, N'')", conn, tx);
-            create.Parameters.AddWithValue("@name", supplierName.Trim());
+            create.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = supplierName;
             supplierId = SqlInteger.RequireInt64(create.ExecuteScalar());
         }
 
@@ -552,6 +557,7 @@ public static partial class SqlServerCostSummary
                 procurementId = SqlInteger.ReadInt64(r, 0);
                 var currentSupplier = r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1);
                 unchanged = currentSupplier == supplierId;
+                if (r.Read()) throw new DBConcurrencyException("Дублирующиеся строки закупки; изменение отменено.");
             }
         }
         if (unchanged)

@@ -91,33 +91,31 @@ public partial class CostSummaryPane : UserControl
         _ => null,
     };
 
+    private bool SummaryEditAllowed(CostSummaryPreviewRow row, string? field)
+    {
+        if (_readOnly || !CanUseSnapshot || CostTabs.SelectedIndex != 2 || field is null || row.IsGroup ||
+            !SummaryGrid.Items.OfType<CostSummaryPreviewRow>().Any(candidate => ReferenceEquals(candidate, row)))
+            return false;
+        if (row.IsTransport) return field == "purchase_price";
+        return row.Id > 0 && !(field == "price" && row.IsWork);
+    }
+
     private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (_readOnly || !CanUseSnapshot) { e.Cancel = true; return; }
-        if (e.Row.Item is not CostSummaryPreviewRow row) { e.Cancel = true; return; }
-        var field = Field(e.Column);
-        if (field is null || row.IsGroup) { e.Cancel = true; return; }
-        if (row.IsTransport)
-        {
-            if (field != "purchase_price") e.Cancel = true;   // у транспорта правится только наш расход
-            return;
-        }
-        if (row.Id <= 0 && field == "supplier") { e.Cancel = true; return; }
-        if (row.Id <= 0) { e.Cancel = true; return; }
-        if (field == "price" && row.IsWork)
-        {
-            MessageBox.Show(Window.GetWindow(this), "Это строки работ — их цену клиенту правят во вкладке «Смета».",
-                "Сводная", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (e.Row.Item is not CostSummaryPreviewRow row || !SummaryEditAllowed(row, Field(e.Column)))
             e.Cancel = true;
-        }
     }
 
     private async void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (_readOnly || !CanUseSnapshot || e.EditAction != DataGridEditAction.Commit) return;
-        if (e.Row.Item is not CostSummaryPreviewRow row) return;
+        if (e.EditAction != DataGridEditAction.Commit) return;
         var field = Field(e.Column);
-        if (field is null || e.EditingElement is not TextBox editor) return;
+        if (e.Row.Item is not CostSummaryPreviewRow row || field is null ||
+            !SummaryEditAllowed(row, field) || e.EditingElement is not TextBox editor)
+        {
+            e.Cancel = true;
+            return;
+        }
         var input = editor.Text.Trim();
         var positionId = row.IsTransport ? 0L : row.Id;
         var contractField = row.IsTransport && field == "purchase_price" ? "transport_cost" : field;

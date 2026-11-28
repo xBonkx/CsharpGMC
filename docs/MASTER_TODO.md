@@ -1,3 +1,5 @@
+29.11: CTX-008.02 / CTX-027.01 PARTIAL — [supplier and standalone edit guards](SUMMARY_COMMAND_GUARDS_20261129.md#supplier-scope-20261129).
+
 29.11: DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL — [pointer safety](DEMO_MODE_TODO_20261128.md#launcher-pointer-safety-20261129); current build/Windows/SQL not run.
 
 29.11: PERF-056.01 PARTIAL — [offline GitHub and delayed read cases, PR #24](PERF_05601_OFFLINE_HTTP_20261129.md); integrated delayed WPF harness pending.

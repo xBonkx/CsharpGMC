@@ -24,10 +24,20 @@ public sealed class SummaryCommandPolicyTests
         bool work, int count, long id, bool locked, bool expected) =>
         Assert.Equal(expected, SummaryCommandPolicy.CanEdit(kind, column, transport, work, count, id, locked));
 
+    [Fact]
+    public void SupplierSelectionDeduplicatesWithoutSilentlyDroppingInvalidIds()
+    {
+        Assert.Equal(new long[] { 4, 9 }, SummaryCommandPolicy.SupplierSelection(new long[] { 4, 9, 4 }));
+        Assert.Empty(SummaryCommandPolicy.SupplierSelection(Array.Empty<long>()));
+        Assert.Throws<ArgumentException>(() => SummaryCommandPolicy.SupplierSelection(new long[] { 4, 0 }));
+        Assert.Throws<ArgumentException>(() => SummaryCommandPolicy.SupplierSelection(new long[] { -1, 4 }));
+    }
+
     [Theory]
     [InlineData("purchase_price", true)]
     [InlineData("work_cost", true)]
     [InlineData("transport_cost", true)]
+    [InlineData("supplier", true)]
     [InlineData("work_sell", false)]
     [InlineData("price", false)]
     [InlineData("name", false)]
