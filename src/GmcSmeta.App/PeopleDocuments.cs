@@ -23,19 +23,19 @@ public static class PeopleDocuments
         "ул. Адмирала Горшкова, д. 85, кв. 28 Р/С: 40702810450000009433 Банк: АО «Дальневосточный банк»\n" +
         "К/С: 30101810900000000705 БИК  040507705";
 
-    public static string TemplatesFolder => Path.Combine(
+    public static string TemplatesFolder => GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(
         GmcSmeta.Core.Demo.DemoMode.ApplicationData,
-        "GMC-Smeta-Next", "Шаблоны приказов");
+        "GMC-Smeta-Next", "Шаблоны приказов"));
 
     public static IReadOnlyList<string> Templates()
     {
-        Directory.CreateDirectory(TemplatesFolder);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(TemplatesFolder);
         var assembly = typeof(PeopleDocuments).Assembly;
         foreach (var name in assembly.GetManifestResourceNames().Where(x =>
             x.StartsWith("GmcSmeta.App.OrderTemplates.", StringComparison.Ordinal) &&
             x.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)))
         {
-            var file = Path.Combine(TemplatesFolder, name["GmcSmeta.App.OrderTemplates.".Length..]);
+            var file = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(TemplatesFolder, name["GmcSmeta.App.OrderTemplates.".Length..]));
             if (File.Exists(file)) continue; // Never overwrite user-edited Word templates.
             using var source = assembly.GetManifestResourceStream(name)
                 ?? throw new InvalidDataException("Не найден встроенный Word-шаблон.");
@@ -44,6 +44,7 @@ public static class PeopleDocuments
         }
         return Directory.EnumerateFiles(TemplatesFolder, "*.docx")
             .Where(x => !Path.GetFileName(x).StartsWith("~$", StringComparison.Ordinal))
+            .Select(GmcSmeta.Core.Demo.DemoMode.ProfilePath)
             .OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
     public static string TemplateTitle(string path) =>

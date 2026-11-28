@@ -31,8 +31,9 @@ public partial class LettersWindow : Window
         if (!string.IsNullOrWhiteSpace(fromEnvironment)) return fromEnvironment;
         try
         {
-            if (File.Exists(SettingsFile))
-                return JsonDocument.Parse(File.ReadAllText(SettingsFile)).RootElement
+            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsFile);
+            if (File.Exists(path))
+                return JsonDocument.Parse(File.ReadAllText(path)).RootElement
                     .GetProperty("root").GetString();
         }
         catch (Exception) { /* Corrupt user preference must not affect SQL or archive files. */ }
@@ -41,8 +42,10 @@ public partial class LettersWindow : Window
 
     private static void PersistRoot(string root)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-        File.WriteAllText(SettingsFile, JsonSerializer.Serialize(new { root }));
+        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsFile);
+        GmcSmeta.Core.Demo.DemoMode.ProfilePath(root);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(new { root }));
     }
 
     public LettersWindow(string connectionString, ObjectRow? objectContext = null,

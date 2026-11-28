@@ -48,3 +48,6 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: WpfSettingsStore, ErrorLog, RemoteSqlProfileStore, EstimateUiSettings and NameWrapPreference now guard local read/write destinations including .bak, quarantine, .previous and temporary files. Best-effort UI/log routes handle DEMO path refusal without retrying SQL. No ordinary-mode preference behavior or connection policy changed. Two tests added (non-Windows symlink case and source coverage), not run. Remaining full file inventory, explicit export paths, hardlinks/concurrent replacement, Windows junction and SQL acceptance still open. No DB/schema/launcher/release change. Reservation released.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: PTO and letters module preferences, order template preferences/resources, table column layouts and letter PDF conversion temporary paths now guard DEMO-owned files. Order output defaults inside the DEMO workspace, folder selection and history opening are checked; ordinary mode stays unchanged. One source-route regression test authored, not run. Remaining: full direct file operation inventory (including user-selected export policy and underlying order publication), hardlinks/concurrent replacement, Windows junction and SQL acceptance. No DB/schema/launcher/release change. Reservation released.

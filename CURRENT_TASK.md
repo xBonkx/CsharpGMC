@@ -795,3 +795,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: five local preference/log stores, backup/temporary path guards; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: six application files; module preferences, order output/templates, layouts and letter conversion; source-route test added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
