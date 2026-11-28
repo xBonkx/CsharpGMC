@@ -1,5 +1,7 @@
 29.11: CTX-009.03 PARTIAL — [restore FK integrity](CONTEXT_MENU_TODO_20261124.md#ctx-00903-restore-fk-20261129).
 
+29.11: ARCH-SIZE-07.01 / PERF-050.02 PARTIAL — [stage distribution projection](ARCHITECTURE_SIZE_TODO_20261126.md#stage-distribution-projection-20261129).
+
 29.11: PERF-053.04 PARTIAL — [write/readback/retention matrix adapter](PERFORMANCE_TODO_20261124.md#perf-05304-write-retention-matrix-20261129); offline 6/6 PASS, other write scenarios and retained bytes pending.
 
 29.11: PERF-053.03 PARTIAL — [Python read-only reference producer, merged PR #19](PERF_05303_PYTHON_BASELINE_20261129.md); actual GUI/memory/parity pending.
