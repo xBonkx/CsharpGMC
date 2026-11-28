@@ -44,7 +44,7 @@ public partial class CompareDialog : Window
         ExportButton.IsEnabled = false;
         InfoText.Text = "Загрузка сравнения…";
         _initializing = false;
-        Loaded += async (_, _) => await RefreshAsync();
+        Loaded += async (_, _) => { ComboA.Focus(); await RefreshAsync(); };
         Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };
         Closed += (_, _) =>
         {

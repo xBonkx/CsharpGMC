@@ -110,15 +110,19 @@ internal sealed class ProcurementShopOrderPreview : Window
         root.Children.Add(_grid);
         var actions = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         actions.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFooterGap");
-        var print = new Button { Content = "Сохранить PDF", MinWidth = 144, IsDefault = true };
+        var print = new Button { Content = "Сохранить PDF", MinWidth = 144, TabIndex = 3 };
         print.Click += Accept;
-        var cancel = new Button { Content = "Отмена", MinWidth = 90, IsCancel = true };
+        var cancel = new Button { Content = "Отмена", MinWidth = 90, IsCancel = true, TabIndex = 4 };
         print.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        ProcurementDialogChrome.Buttons(print, cancel);
+        ProcurementDialogChrome.Buttons(print, cancel, allowDefault: false);
+        _number.TabIndex = 0;
+        _due.TabIndex = 1;
+        _grid.TabIndex = 2;
         actions.Children.Add(print);
         actions.Children.Add(cancel);
         Grid.SetRow(actions, 3);
         root.Children.Add(actions);
+        Loaded += (_, _) => _number.Focus();
     }
 
     private void Accept(object sender, RoutedEventArgs e)

@@ -91,14 +91,19 @@ public sealed class CatalogPickerWindow : Window
         var nav = WorkspaceWindowUi.Buttons(
             _prev = WorkspaceWindowUi.Button("Назад", (_, _) => Navigate(-1)),
             _next = WorkspaceWindowUi.Button("Далее", (_, _) => Navigate(1)));
+        _filter.TabIndex = 0;
+        _prev.TabIndex = 1;
+        _next.TabIndex = 2;
         _prev.IsEnabled = _next.IsEnabled = false;
         DockPanel.SetDock(nav, Dock.Right); pager.Children.Add(nav);
         pager.Children.Add(_count);
 
         // Массовое выделение затрагивает только загруженную страницу, не все результаты поиска.
-        var pageSelection = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Отметить страницу", (_, _) => SelectCurrentPage(true)),
-            WorkspaceWindowUi.Button("Снять на странице", (_, _) => SelectCurrentPage(false)));
+        var selectPage = WorkspaceWindowUi.Button("Отметить страницу", (_, _) => SelectCurrentPage(true));
+        var clearPage = WorkspaceWindowUi.Button("Снять на странице", (_, _) => SelectCurrentPage(false));
+        selectPage.TabIndex = 3;
+        clearPage.TabIndex = 4;
+        var pageSelection = WorkspaceWindowUi.Buttons(selectPage, clearPage);
         pageSelection.HorizontalAlignment = HorizontalAlignment.Left;
         pageSelection.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
         DockPanel.SetDock(pageSelection, Dock.Top);
@@ -106,13 +111,16 @@ public sealed class CatalogPickerWindow : Window
 
         _add = WorkspaceWindowUi.Button("Добавить в КП", (_, _) => Accept());
         WorkspaceWindowUi.StyleButton(_add, primary: true, icon: "IconLabelPlus");
-        _add.IsDefault = true;
+        _add.TabIndex = 6;
         _add.IsEnabled = false;
-        var footer = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Отмена", (_, _) => DialogResult = false),_add);
+        var cancel = WorkspaceWindowUi.Button("Отмена", (_, _) => DialogResult = false);
+        cancel.IsCancel = true;
+        cancel.TabIndex = 7;
+        var footer = WorkspaceWindowUi.Buttons(cancel,_add);
         footer.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
+        _items.TabIndex = 5;
         _items.IsReadOnly = false;
         _items.Columns.Add(new DataGridCheckBoxColumn
         {
@@ -157,12 +165,6 @@ public sealed class CatalogPickerWindow : Window
             _pageReady = false;
             ReleasePage();
             _chosen.Clear();
-        };
-        PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != System.Windows.Input.Key.Escape) return;
-            DialogResult = false;
-            e.Handled = true;
         };
     }
 

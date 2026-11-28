@@ -89,15 +89,21 @@ public sealed class MaterialsMarkupDialog : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 7 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        var apply = new Button { Content = "Применить", IsDefault = true };
+        var apply = new Button { Content = "Применить", TabIndex = 6 };
         apply.Click += (_, _) => Apply();
         row.Children.Add(cancel);
         row.Children.Add(apply);
         DynamicFormLayout.StyleActions(apply, cancel);
         Content = DynamicFormLayout.WithFooter(root, row);
-        Loaded += (_, _) => _factor.Focus();
+        _toPrice.TabIndex = 0;
+        _toCost.TabIndex = 1;
+        _factor.TabIndex = 2;
+        _percent.TabIndex = 3;
+        _onlyEmpty.TabIndex = 4;
+        _round.TabIndex = 5;
+        Loaded += (_, _) => { _factor.Focus(); _factor.SelectAll(); };
     }
 
     private static decimal? Parse(string text) =>

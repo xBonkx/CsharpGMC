@@ -25,11 +25,11 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <TextBlock Text="Было:" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-            <ComboBox x:Name="ComboA" Grid.Column="1" MinWidth="0" SelectionChanged="Combo_Changed"/>
-            <Button x:Name="SwapButton" Style="{StaticResource PythonToolbarButton}" Grid.Column="2" Content="" ContentTemplate="{StaticResource IconLabelRefresh}" MinWidth="34" MinHeight="34" AutomationProperties.Name="Поменять местами" Click="Swap_Click" Margin="8,0"
+            <ComboBox x:Name="ComboA" TabIndex="0" Grid.Column="1" MinWidth="0" SelectionChanged="Combo_Changed"/>
+            <Button x:Name="SwapButton" TabIndex="1" Style="{StaticResource PythonToolbarButton}" Grid.Column="2" Content="" ContentTemplate="{StaticResource IconLabelRefresh}" MinWidth="34" MinHeight="34" AutomationProperties.Name="Поменять местами" Click="Swap_Click" Margin="8,0"
                     ToolTip="Поменять местами" Padding="8,2"/>
             <TextBlock Text="Стало:" Foreground="{StaticResource UiMutedTextBrush}" Grid.Column="3" VerticalAlignment="Center" Margin="0,0,6,0"/>
-            <ComboBox x:Name="ComboB" Grid.Column="4" MinWidth="0" SelectionChanged="Combo_Changed"/>
+            <ComboBox x:Name="ComboB" TabIndex="2" Grid.Column="4" MinWidth="0" SelectionChanged="Combo_Changed"/>
         </Grid>
         <UniformGrid Grid.Row="2" Columns="4" Margin="0,10,0,0">
             <Border x:Name="TileCount" Margin="0,0,10,0" Style="{StaticResource PythonTile}">
@@ -64,7 +64,7 @@
             </Border>
         </UniformGrid>
         <WrapPanel Grid.Row="3" Margin="0,10,0,0">
-            <CheckBox x:Name="ShowSameCheck" Style="{StaticResource PythonFilterChip}" Content="Показывать строки без изменений" Checked="Refresh_Changed" Unchecked="Refresh_Changed" VerticalAlignment="Center" Margin="0,0,20,0"/>
+            <CheckBox x:Name="ShowSameCheck" TabIndex="3" Style="{StaticResource PythonFilterChip}" Content="Показывать строки без изменений" Checked="Refresh_Changed" Unchecked="Refresh_Changed" VerticalAlignment="Center" Margin="0,0,20,0"/>
             <TextBlock Text="■ добавлено" Foreground="#047857" FontWeight="SemiBold" Margin="0,0,10,0" VerticalAlignment="Center"/>
             <TextBlock Text="■ убрано" Foreground="#B91C1C" FontWeight="SemiBold" Margin="0,0,10,0" VerticalAlignment="Center"/>
             <TextBlock Text="■ изменено" Foreground="#B45309" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -72,7 +72,7 @@
         <DataGrid local:TableColumnMenu.Key="compare" local:TableColumnMenu.Protect="Наименование" MinRowHeight="27"
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto" HorizontalGridLinesBrush="#E4E8EF"
-                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="CompareGrid" Grid.Row="4" Margin="0,10,0,0"
+                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="CompareGrid" TabIndex="4" Grid.Row="4" Margin="0,10,0,0"
                   AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="All" RowHeaderWidth="0"
                   SelectionMode="Extended" SelectionUnit="FullRow" Style="{StaticResource DocumentTable}">
@@ -99,8 +99,8 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="InfoText" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-            <Button x:Name="ExportButton" Grid.Column="1" Content="Сохранить в Excel" ContentTemplate="{StaticResource IconLabelDownload}" Click="Export_Click" Style="{StaticResource PythonToolbarButton}" Margin="0,0,8,0"/>
-            <Button Grid.Column="2" Style="{StaticResource PythonToolbarPrimary}" Content="Закрыть" IsCancel="True" Padding="18,6" FontWeight="SemiBold"/>
+            <Button x:Name="ExportButton" TabIndex="5" Grid.Column="1" Content="Сохранить в Excel" ContentTemplate="{StaticResource IconLabelDownload}" Click="Export_Click" Style="{StaticResource PythonToolbarButton}" Margin="0,0,8,0"/>
+            <Button Grid.Column="2" Style="{StaticResource PythonToolbarPrimary}" Content="Закрыть" IsCancel="True" TabIndex="6" Padding="18,6" FontWeight="SemiBold"/>
         </Grid>
     </Grid>
 </Window>

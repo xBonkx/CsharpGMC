@@ -50,12 +50,14 @@ public partial class StagesDialog : Window
     private async void InitialLoadAsync(object sender, RoutedEventArgs e)
     {
         Loaded -= InitialLoadAsync;
+        CloseButton.Focus();
         try
         {
             await ReloadAsync();
             if (!_closed && !string.IsNullOrWhiteSpace(_revision))
             {
                 SetStatus("");
+                if (SearchBox.IsEnabled && !IsKeyboardFocusWithin && IsActive) SearchBox.Focus();
                 InitialSnapshotReady?.Invoke();
             }
         }

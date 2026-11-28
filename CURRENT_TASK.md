@@ -34,6 +34,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-046.02 PARTIAL: six more dialogs hardened; 7 source regression cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: integrated PR22 source/test; five additional SQL shipment mutations check expected object in Serializable transaction, six WPF call sites supply it. 13 source cases not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-shipment-object-scope-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: five stage/transfer dialogs hardened; failed system-money grid commit guarded; 6 source cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

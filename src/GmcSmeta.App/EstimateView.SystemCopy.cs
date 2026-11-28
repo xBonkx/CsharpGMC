@@ -135,9 +135,9 @@ internal sealed class SystemCopyDialog : Window
         panel.Children.Add(_name);
         panel.Children.Add(WorkspaceWindowUi.Hint("Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."));
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        var ok = new Button { Content = "Копировать", IsDefault = true };
+        var ok = new Button { Content = "Копировать", TabIndex = 2 };
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(ok, primary: true);
         void Validate() => ok.IsEnabled = Target is not null && NewName.Length is >= 1 and <= 255;
@@ -146,6 +146,9 @@ internal sealed class SystemCopyDialog : Window
         ok.Click += (_, _) => { if (ok.IsEnabled) DialogResult = true; };
         buttons.Children.Add(cancel); buttons.Children.Add(ok);
         Content = DynamicFormLayout.WithFooter(panel, buttons);
+        _targets.TabIndex = 0;
+        _name.TabIndex = 1;
+        Loaded += (_, _) => { _name.Focus(); _name.SelectAll(); };
         Validate();
     }
 }

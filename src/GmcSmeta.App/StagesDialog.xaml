@@ -21,7 +21,7 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <Grid MaxWidth="220" HorizontalAlignment="Left" MinWidth="180">
-                <TextBox x:Name="SearchBox" Style="{StaticResource PythonSearch}" TextChanged="Search_Changed"
+                <TextBox x:Name="SearchBox" TabIndex="0" Style="{StaticResource PythonSearch}" TextChanged="Search_Changed"
                          Padding="32,5,32,5" AutomationProperties.Name="Найти строку…" ToolTip="Найти строку…"/>
                 <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                 <TextBlock Text="Найти строку…" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,32,0" VerticalAlignment="Center"
@@ -37,7 +37,7 @@
                 </TextBlock>
                 <Button Content="Очистить" ContentTemplate="{StaticResource IconOnlyX}" ToolTip="Очистить поиск"
                         AutomationProperties.Name="Очистить поиск" Width="26" Height="26" MinWidth="0" MinHeight="0"
-                        Padding="0" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ClearStageSearch_Click">
+                        Padding="0" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ClearStageSearch_Click" TabIndex="5">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
                             <Setter Property="Background" Value="Transparent"/>
@@ -49,17 +49,17 @@
                     </Button.Style>
                 </Button>
             </Grid>
-            <Button x:Name="AddStageButton" Grid.Column="1" Content="Новый этап" ContentTemplate="{StaticResource IconLabelPlus}" Click="AddStage_Click"
+            <Button x:Name="AddStageButton" TabIndex="1" Grid.Column="1" Content="Новый этап" ContentTemplate="{StaticResource IconLabelPlus}" Click="AddStage_Click"
                     Margin="10,0,0,0" FontWeight="SemiBold" Padding="12,4" Style="{StaticResource PrimaryButton}"/>
-            <Button x:Name="CreateRestButton" Grid.Column="2" Style="{StaticResource PythonToolbarButton}" Content="Документ «Остаток»" MinHeight="34" ContentTemplate="{StaticResource IconLabelFile}" Click="CreateRest_Click" Margin="8,0,0,0"
+            <Button x:Name="CreateRestButton" TabIndex="2" Grid.Column="2" Style="{StaticResource PythonToolbarButton}" Content="Документ «Остаток»" MinHeight="34" ContentTemplate="{StaticResource IconLabelFile}" Click="CreateRest_Click" Margin="8,0,0,0"
                     ToolTip="Создать или обновить документ «Остаток»: полное КП − этапы"/>
-            <Button Grid.Column="3" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" MinHeight="34" IsCancel="True" Margin="8,0,0,0" Padding="12,4"/>
+            <Button Grid.Column="3" Style="{StaticResource PythonToolbarButton}" x:Name="CloseButton" Content="Закрыть" MinHeight="34" IsCancel="True" TabIndex="4" Margin="8,0,0,0" Padding="12,4"/>
         </Grid>
         <DataGrid MinRowHeight="{StaticResource LayoutDocumentRowMinHeight}" CanUserResizeRows="False"
                  
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto" HorizontalGridLinesBrush="#E4E8EF"
-                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="StagesGrid" Grid.Row="2" Margin="0,10,0,0"
+                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="StagesGrid" TabIndex="3" Grid.Row="2" Margin="0,10,0,0"
                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
                   BeginningEdit="StagesGrid_BeginningEdit" CellEditEnding="StagesGrid_CellEditEnding" RowEditEnding="StagesGrid_RowEditEnding"
