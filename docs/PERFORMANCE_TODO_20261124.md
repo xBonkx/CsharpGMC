@@ -674,3 +674,5 @@ Codex / main, проверенный срез `f75d466`. PERF-007/012/043/045/04
 ### PERF-044 column fit 20261129
 
 PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without computing per-type CLR property descriptors or falling back to an unrelated property when a table field is absent. LegacyCostColumnFit skips posting dispatcher callbacks if its measurement identity is current, and avoids source enumeration when no columns are eligible. No layout/template or financial logic changes. Two source regression tests added, not run; full binding/render profiling and Windows acceptance remain open. No SQL or GUI execution.
+
+- 29.11.2026 — PERF-053.02 PARTIAL: [WPF startup checkpoints and matrix adapter](PERF_05302_WPF_STARTUP_20261129.md); document-open wrapper and real Windows run pending.
