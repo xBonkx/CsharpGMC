@@ -1,3 +1,5 @@
+29.11.2026 ChatGPT/main — SPACE-15 and SPACE-18 CODE READY (+2); SPACE-19 partial: 88 equal-value spacing replacements across 8 C# files, shared layout metrics. Actual-monitor window policy in 29 XAML windows, shared dynamic chrome and bounded People/SystemCopy forms, main maximize untouched. Source and WPF regressions authored; current build/tests/DPI not executed. Design 248/253 CODE READY, 3 PARTIAL, 2 BLOCKED. No SQL, DB, finances, schema or release changes. [Report](docs/DESIGN_PASS_20261129_MONITOR_SPACING.md).
+
 # Текущая работа GMC-Смета — 28.11.2026
 
 - 29.11.2026 — PERF-053.04/056.01 PARTIAL: validated raw monotonic evidence and opt-in cancellation recovery diagnostic; 12 xUnit cases added, not run; [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129). Бронь снята.
