@@ -20,7 +20,7 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("_editingFixedId == editingFixed && _revision == revision", ui);
         Assert.Equal(2, ui.Split("if (!CurrentTarget()) return new OperationOutcome").Length - 1);
         Assert.Contains("selected.Any(row => !row.InShipment || !row.CanChange)", ui);
-        Assert.Contains("LinesGrid.SelectedItems.Count == 0 && CurrentShipmentFilterEntries(onlyStock, entries)", ui);
+        Assert.Contains("!GridSelectionScope.HasSelection(LinesGrid) && CurrentShipmentFilterEntries(onlyStock, entries)", ui);
         Assert.Contains("targetCurrent: () => CurrentShipmentSelection(selected)", ui);
         Assert.Contains("MessageBoxImage.Question, MessageBoxResult.No", ui);
         Assert.Contains("_connectionString, current.Id, revision, _objectId", ui);
