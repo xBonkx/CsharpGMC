@@ -47,7 +47,7 @@ public partial class EstimateView
         heading.Children.Add(new Border
         {
             Width = 8, Height = 8, CornerRadius = new CornerRadius(4),
-            Background = StageBrush(ink), Margin = new Thickness(0, 0, 7, 0),
+            Background = StageBrush(ink), Margin = LayoutSpacing.Get("LayoutStageStatusDotGap"),
             VerticalAlignment = VerticalAlignment.Center
         });
         heading.Children.Add(new TextBlock
@@ -79,8 +79,8 @@ public partial class EstimateView
             Style = (Style)FindResource("PythonToolbarButton"),
             Content = body, Background = StageBrush(tint),
             BorderBrush = StageBrush(warning ? "#FCA5A5" : "#E4E8EF"),
-            BorderThickness = new Thickness(1), Padding = new Thickness(9, 5, 9, 5),
-            Margin = new Thickness(0, 0, 6, 4), Width = 218,
+            BorderThickness = new Thickness(1), Padding = LayoutSpacing.Get("LayoutStageCardPadding"),
+            Margin = LayoutSpacing.Get("LayoutCompactToolbarItemGap"), Width = 218,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             ToolTip = $"{name}\n{amount}\n{status}\nМеню этапа"
         };
