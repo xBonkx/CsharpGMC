@@ -164,6 +164,54 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("GMC-Smeta-Next.exe", false)]
+    [InlineData("extra.dll", false)]
+    [InlineData(PackageIntegrity.SchemaFile, false)]
+    [InlineData(PackageIntegrity.ManifestFile, false)]
+    [InlineData("missing-metadata", false)]
+    public void CandidateSealCannotBeRedefinedBySmoke(string? changed, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-candidate-seal-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "GMC-Smeta-Next.exe"), "original");
+            if (changed != "missing-metadata")
+            {
+                File.WriteAllText(Path.Combine(root, PackageIntegrity.VersionFile), "1.2.3");
+                File.WriteAllText(Path.Combine(root, PackageIntegrity.SchemaFile), "32");
+            }
+            var called = false;
+            void Smoke(string directory)
+            {
+                called = true;
+                Assert.True(File.Exists(Path.Combine(directory, PackageIntegrity.ManifestFile)));
+                if (changed is not null) File.WriteAllText(Path.Combine(directory, changed), "changed");
+            }
+            if (valid)
+            {
+                var seal = PackageIntegrity.SealAndValidateCandidate(root, "1.2.3", Smoke);
+                Assert.True(PackageIntegrity.Verify(root, "1.2.3", 32, seal.ManifestHash));
+            }
+            else
+                Assert.Throws<InvalidOperationException>(() => PackageIntegrity.SealAndValidateCandidate(root, "1.2.3", Smoke));
+            Assert.Equal(changed != "missing-metadata", called);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void OfficeInstallNeverFallsBackToTemporaryProfile()
+    {
+        Assert.Throws<InvalidOperationException>(() => AppPaths.ResolveInstallBase("", office: true));
+        Assert.Throws<InvalidOperationException>(() => AppPaths.ResolveInstallBase(" ", office: true));
+        Assert.Equal(Path.GetTempPath(), AppPaths.ResolveInstallBase("", office: false));
+        var profile = Path.Combine(Path.GetTempPath(), "profile");
+        Assert.Equal(profile, AppPaths.ResolveInstallBase(profile, office: true));
+    }
+
     [Fact]
     public void LauncherDirectoriesAreCreatedOnlyUnderOwnedSegments()
     {
