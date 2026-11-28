@@ -17,7 +17,7 @@ public sealed class PtoCertificatesWindow : Window
 {
     private readonly PtoArchive _archive;
     private readonly bool _pick;
-    private readonly TextBox _search=new(){Margin=new Thickness(0,0,0,8),Padding=new Thickness(8,5,8,5)};
+    private readonly TextBox _search=new(){Margin=LayoutSpacing.Get("LayoutCompactSectionGap"),Padding=LayoutSpacing.Get("LayoutCompactInputPadding")};
     private readonly DataGrid _grid=new()
     {
         AutoGenerateColumns=false,IsReadOnly=true,MinRowHeight=27,AlternationCount=0,SelectionMode=DataGridSelectionMode.Single,Background=System.Windows.Media.Brushes.White,
@@ -25,7 +25,7 @@ public sealed class PtoCertificatesWindow : Window
     };
     private IReadOnlyList<PtoCertificateSearch.Row> _rows=Array.Empty<PtoCertificateSearch.Row>();
     private readonly DispatcherTimer _filterTimer=new(){Interval=TimeSpan.FromMilliseconds(150)};
-    private readonly WrapPanel _actions=new(){Margin=new Thickness(0,0,0,8)};
+    private readonly WrapPanel _actions=new(){Margin=LayoutSpacing.Get("LayoutCompactSectionGap")};
     private bool _busy,_closed,_ready;
     private CancellationTokenSource? _refreshCancellation;
     private Button? _refreshButton;
@@ -40,12 +40,12 @@ public sealed class PtoCertificatesWindow : Window
         DynamicFormLayout.Apply(this);
         _grid.SetResourceReference(FrameworkElement.StyleProperty, "DocumentTable");
         _grid.SetResourceReference(DataGrid.RowStyleProperty,"PythonTableRow");
-        var panel=new DockPanel{Margin=new Thickness(12)};
+        var panel=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         var header=new StackPanel();DockPanel.SetDock(header,Dock.Top);panel.Children.Add(header);
         header.Children.Add(_actions);
         void Button(string caption,Func<Task> run,string? icon=null)
         {
-            var b=new Button{Content=caption,Padding=new Thickness(10,4,10,4),Margin=new Thickness(0,0,6,4)};
+            var b=new Button{Content=caption,Padding=LayoutSpacing.Get("LayoutToolbarPadding"),Margin=LayoutSpacing.Get("LayoutCompactToolbarItemGap")};
             b.SetResourceReference(FrameworkElement.StyleProperty, "PythonToolbarButton");
             if(icon is not null)b.SetResourceReference(ContentControl.ContentTemplateProperty, icon);
             b.Click+=async (_,_)=>await RunAsync(run);_actions.Children.Add(b);
@@ -56,13 +56,13 @@ public sealed class PtoCertificatesWindow : Window
         Button("Открыть PDF",Open);
         if(pick)
         {
-            var choose=new Button{Content="Добавить выбранный в акт",Padding=new Thickness(10,4,10,4),Margin=new Thickness(0,0,6,4)};
+            var choose=new Button{Content="Добавить выбранный в акт",Padding=LayoutSpacing.Get("LayoutToolbarPadding"),Margin=LayoutSpacing.Get("LayoutCompactToolbarItemGap")};
             choose.SetResourceReference(FrameworkElement.StyleProperty,"PythonToolbarButton");
             choose.Click+=(_,_)=>{if(!_busy&&_ready)Choose();};
             _actions.Children.Add(choose);
         }
         Button("Обновить",RefreshAsync,"IconLabelRefresh");
-        _search.Margin=new Thickness(0);
+        _search.Margin=LayoutSpacing.Get("LayoutNoInset");
         DynamicFormLayout.Field(_search);
         _search.SetResourceReference(FrameworkElement.StyleProperty,"PythonSearch");
         _search.Background=System.Windows.Media.Brushes.White;
@@ -235,12 +235,12 @@ public sealed class PtoCertificatesWindow : Window
         var dlg=new Window {Owner=this,Title="Реквизиты документа о качестве",Width=720,Height=540,MinWidth=550,MinHeight=430,
             WindowStartupLocation=WindowStartupLocation.CenterOwner};
         WorkspaceWindowUi.ApplyChrome(dlg);
-        var panel=new DockPanel{Margin=new Thickness(14)};
+        var panel=new DockPanel{Margin=LayoutSpacing.Get("LayoutCompactDialogInset")};
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,
-            Margin=new Thickness(0,10,0,0)};
-        var save=new Button{Content="Сохранить реквизиты",Padding=new Thickness(14,6,14,6),Margin=new Thickness(0,0,8,0)};
+            Margin=LayoutSpacing.Get("LayoutFormFooterGap")};
+        var save=new Button{Content="Сохранить реквизиты",Padding=LayoutSpacing.Get("LayoutDialogActionPadding"),Margin=LayoutSpacing.Get("LayoutDialogActionGap")};
         save.SetResourceReference(FrameworkElement.StyleProperty,"PythonToolbarButton");
-        var cancel=new Button{Content="Отмена",IsCancel=true,Padding=new Thickness(14,6,14,6)};
+        var cancel=new Button{Content="Отмена",IsCancel=true,Padding=LayoutSpacing.Get("LayoutDialogActionPadding")};
         cancel.SetResourceReference(FrameworkElement.StyleProperty,"PythonToolbarButton");
         actions.Children.Add(save);actions.Children.Add(cancel);
         DockPanel.SetDock(actions,Dock.Bottom);panel.Children.Add(actions);
@@ -257,7 +257,7 @@ public sealed class PtoCertificatesWindow : Window
             ("expires","Окончание действия ДД.ММ.ГГГГ",c.Expires),
             ("materials","Материалы / примечания для поиска",c.Materials)})
         {
-            var edit=new TextBox{Text=value,Padding=new Thickness(8,5,8,5),
+            var edit=new TextBox{Text=value,Padding=LayoutSpacing.Get("LayoutCompactInputPadding"),
                 TextWrapping=TextWrapping.Wrap,MinHeight=32};
             PtoFormUi.AddRow(stack,label,edit,230);fields[key]=edit;
         }
