@@ -22,6 +22,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-008.04 PARTIAL: all seven shipment mutation routes validate expected object within Serializable transaction when supplied; WPF passes object ID to five additional SQL methods (six call sites). 13 source regression cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-shipment-object-scope-20261129). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: shipment success waits for published full readback, hidden tab cannot initiate/confirm write; supplier request status updates constrained to original eligible IDs. 4 source tests added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-shipment-readback-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: integrated eight KS/metal dialogs; 6 source test cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

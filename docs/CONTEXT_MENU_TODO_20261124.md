@@ -390,3 +390,9 @@ CTX-009.03 PARTIAL: SQL restore resolves column names case-insensitively while J
 ### CTX-022 dynamic identity 20261129
 
 CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile IDs during a same-key rebuild. New columns receive unused occurrence suffixes in collection order, independent of user DisplayIndex, avoiding reassignment of saved width/visibility to a retained sibling with equal binding identity. Added isolated WPF column-menu regression covering hide, remove earlier duplicate, append another duplicate, independent toggles; not run. Persistent identity for recreated indistinguishable columns still requires explicit StableId. Full inventory/runtime and physical header right-click acceptance remain open. No SQL or design changes.
+
+
+### CTX-008.04 shipment object scope — 2026-11-29
+
+- SetQty, AddRowsBatch, Fix, Unfix and SaveDetails accept expectedObjectId and use the existing IsActiveShipment check inside the same Serializable transaction after locking the revision. Six WPF calls now supply the pane's _objectId; RemoveRowsBatch and DeleteList already supplied it. Create already uses objectId directly. Optional parameter preserves legacy callers; this is not a claim that those callers all enforce object scope. No SQL statement or monetary rule changed, no schema changes.
+- Added ShipmentObjectScopeSourceTests: seven transactional guard and six WPF call site cases; exact replacement anchors checked, xUnit not run. Full mutation inventory and Windows/Pilot acceptance remain. No live SQL/WPF, build or release.

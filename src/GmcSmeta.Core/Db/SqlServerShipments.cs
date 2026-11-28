@@ -351,7 +351,8 @@ public static class SqlServerShipments
     /// <summary>Установить количество строки в ведомости (shipments.set_qty): сверх остатка
     /// нельзя (allow_over — для фиксированных перепроведений); пусто — убрать строку.</summary>
     public static SqlServerDatabase.SaveResult SetQty(string connectionString, long shipmentId,
-        long positionId, decimal qty, bool allowOver, string expectedRevision, bool? expectedFixed = null)
+        long positionId, decimal qty, bool allowOver, string expectedRevision, bool? expectedFixed = null,
+        long? expectedObjectId = null)
     {
         if (!ShipmentQuantityPolicy.IsValidEdit(qty))
             return SqlServerDatabase.SaveResult.Fail("Недопустимое количество: 0 или больше 0,000001, до 1 млрд, точность до 6 знаков.", expectedRevision);
@@ -362,7 +363,7 @@ public static class SqlServerShipments
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
-        if (!IsActiveShipment(conn, tx, shipmentId, null))
+        if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
         bool fixedList;
         string number = "", objectName = "";
@@ -448,7 +449,8 @@ public static class SqlServerShipments
     /// </summary>
     public static SqlServerDatabase.SaveResult AddRowsBatch(
         string connectionString, long shipmentId,
-        IReadOnlyList<(long PositionId, decimal Qty)> rows, string expectedRevision, bool expectedFixed = false)
+        IReadOnlyList<(long PositionId, decimal Qty)> rows, string expectedRevision, bool expectedFixed = false,
+        long? expectedObjectId = null)
     {
         if (rows is null || rows.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нет строк для добавления.", expectedRevision);
@@ -464,7 +466,7 @@ public static class SqlServerShipments
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите выдачу.", rev);
-        if (!IsActiveShipment(conn, tx, shipmentId, null))
+        if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
 
         long objectId;
@@ -601,7 +603,7 @@ public static class SqlServerShipments
 
     /// <summary>Провести ведомость (shipments.fix): каждая строка становится «выдано на объект».</summary>
     public static SqlServerDatabase.SaveResult Fix(string connectionString, long shipmentId,
-        string expectedRevision)
+        string expectedRevision, long? expectedObjectId = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -610,7 +612,7 @@ public static class SqlServerShipments
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
-        if (!IsActiveShipment(conn, tx, shipmentId, null))
+        if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
         bool alreadyFixed;
         string number = "", objectName = "", recipient = "";
@@ -712,7 +714,7 @@ public static class SqlServerShipments
 
     /// <summary>Отменить выдачу (shipments.unfix): движения ведомости удаляются.</summary>
     public static SqlServerDatabase.SaveResult Unfix(string connectionString, long shipmentId,
-        string expectedRevision)
+        string expectedRevision, long? expectedObjectId = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -721,7 +723,7 @@ public static class SqlServerShipments
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
-        if (!IsActiveShipment(conn, tx, shipmentId, null))
+        if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
         string number = "", objectName = "";
         using (var read = new SqlCommand(
@@ -881,7 +883,8 @@ public static class SqlServerShipments
     /// <summary>Все реквизиты и связанные движения сохраняются атомарно.
     /// Номер и дата имеют типы и пределы исходной SQL Server схемы Python.</summary>
     public static SqlServerDatabase.SaveResult SaveDetails(string connectionString, long shipmentId,
-        string number, DateTime date, string recipient, string issuedBy, bool expectedFixed, string expectedRevision)
+        string number, DateTime date, string recipient, string issuedBy, bool expectedFixed, string expectedRevision,
+        long? expectedObjectId = null)
     {
         number = number.Trim();
         recipient = recipient.Trim();
@@ -895,7 +898,7 @@ public static class SqlServerShipments
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите ведомость.", rev);
-        if (!IsActiveShipment(conn, tx, shipmentId, null))
+        if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
         long objectId;
         using (var read = new SqlCommand("SELECT object_id,fixed FROM dbo.shipments WHERE id=@id", conn, tx))
