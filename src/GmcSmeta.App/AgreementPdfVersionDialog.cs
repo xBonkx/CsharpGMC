@@ -20,12 +20,12 @@ internal static class AgreementPdfVersionDialog
         };
         if (owner is not null) dialog.Owner = owner;
         WorkspaceWindowUi.ApplyChrome(dialog);
-        var root = new DockPanel { Margin = new Thickness(12) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutSmallPickerInset") };
         var actions = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,10,0,0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         DockPanel.SetDock(actions, Dock.Bottom);
         var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 90, TabIndex = 2 };
-        var open = new Button { Content = "Открыть", IsEnabled = false, MinWidth = 90, TabIndex = 1, Margin = new Thickness(8,0,0,0) };
+        var open = new Button { Content = "Открыть", IsEnabled = false, MinWidth = 90, TabIndex = 1, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(open, primary: true);
         actions.Children.Add(cancel);
