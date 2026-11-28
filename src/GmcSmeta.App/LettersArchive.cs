@@ -203,7 +203,7 @@ public sealed class LettersArchive
                 JsonSerializer.Serialize(letter, LettersRules.Json), LettersRules.Json)!;
             snapshot.Releases.Add(relative);
             var list = new List<object>();
-            foreach (var file in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
+            foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(staging))
             {
                 using var stream = File.OpenRead(file);
                 list.Add(new
@@ -235,16 +235,16 @@ public sealed class LettersArchive
         catch
         {
             while (letter.Releases.Count > releaseCount) letter.Releases.RemoveAt(letter.Releases.Count - 1);
-            if (published && Directory.Exists(destination)) Directory.Delete(destination, true);
+            if (published && Directory.Exists(destination)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(destination);
             throw;
         }
-        finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(staging); }
     }
 
     public string ReleasePath(string relative)
     {
         var folder = Resolve(relative, "exports");
-        var manifest = Path.Combine(folder, "Состав.json");
+        var manifest = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder, "Состав.json"));
         if (!File.Exists(manifest)) throw new InvalidDataException("Опись выпуска отсутствует.");
         using var doc = JsonDocument.Parse(File.ReadAllText(manifest, Encoding.UTF8));
         foreach (var entry in doc.RootElement.GetProperty("files").EnumerateArray())
@@ -259,7 +259,7 @@ public sealed class LettersArchive
             var file = Path.GetFullPath(Path.Combine(folder, normalized.Replace('/', Path.DirectorySeparatorChar)));
             if (!file.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Опись выходит из выпуска.");
-            using var stream = File.OpenRead(file);
+            using var stream = File.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(file));
             if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Файл выпуска изменён: " + path);
         }
@@ -291,7 +291,7 @@ public sealed class LettersArchive
         AddJson(zip, "history.json", SqlServerLettersBackup.ExportHistory(_connectionString));
         foreach (var folder in new[] { "files", "exports" })
         {
-            foreach (var file in Directory.EnumerateFiles(Path.Combine(Root, folder), "*", SearchOption.AllDirectories))
+            foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(Path.Combine(Root, folder)))
             {
                 var name = Path.GetRelativePath(Root, file).Replace('\\', '/');
                 if (name.Split('/').Any(x => x.StartsWith(".stage-", StringComparison.Ordinal) ||
@@ -335,7 +335,7 @@ public sealed class LettersArchive
     {
         ValidateRestoreZip(zipPath);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        destination = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar);
+        destination = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar));
         var executableDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
         if (destination.Equals(executableDir, StringComparison.OrdinalIgnoreCase) ||
             destination.StartsWith(executableDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -349,7 +349,7 @@ public sealed class LettersArchive
         var restoredSql = false;
         try
         {
-            Directory.CreateDirectory(staging);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(staging);
             using var zip = ZipFile.OpenRead(zipPath);
             // Validation above rejected traversal, absolute paths, NTFS drive paths and links.
             foreach (var entry in zip.Entries)
@@ -359,8 +359,8 @@ public sealed class LettersArchive
                 var target = Path.GetFullPath(Path.Combine(staging, relative));
                 if (!target.StartsWith(staging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Путь ZIP выходит из каталога.");
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                entry.ExtractToFile(target);
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
+                entry.ExtractToFile(GmcSmeta.Core.Demo.DemoMode.ProfilePath(target));
             }
             var docs = JsonSerializer.Deserialize<List<LetterDocument>>(
                 File.ReadAllText(Path.Combine(staging, "letters.json")), LettersRules.Json)
@@ -440,11 +440,11 @@ public sealed class LettersArchive
         }
         catch
         {
-            if (published && Directory.Exists(destination)) Directory.Delete(destination, true);
+            if (published && Directory.Exists(destination)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(destination);
             Directory.CreateDirectory(destination);
             throw;
         }
-        finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(staging); }
     }
 
 }

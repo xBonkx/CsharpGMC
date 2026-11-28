@@ -56,9 +56,9 @@ public static class PtoBackup
         long total=0;int count=0;
         foreach(var directory in new[]{"files","templates","exports"})
         {
-            var folder=Path.Combine(root,directory);
+            var folder=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(root,directory));
             if(!Directory.Exists(folder))continue;
-            foreach(var path in Directory.EnumerateFiles(folder,"*",SearchOption.AllDirectories))
+            foreach(var path in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(folder))
             {
                 if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
                     throw new InvalidDataException("Ссылки в архиве не допускаются: "+path);
@@ -129,7 +129,7 @@ public static class PtoBackup
     public static void Restore(string connection,string backup,string target)
     {
         SqlServerWorkspace.RequirePilotDatabase(connection);
-        var dest=Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar);
+        var dest=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar));
         var app=Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
         if(dest.Equals(app,StringComparison.OrdinalIgnoreCase)||
            dest.StartsWith(app+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
@@ -150,9 +150,9 @@ public static class PtoBackup
             snapshot=JsonSerializer.Deserialize<PtoSqlSnapshot>(reader.ReadToEnd(),PtoRules.Json)
                 ?? throw new InvalidDataException("Повреждён JSON SQL Server.");
         var parent=Path.GetDirectoryName(dest)??throw new InvalidOperationException("Нет корня.");
-        Directory.CreateDirectory(parent);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(parent);
         var stage=Path.Combine(parent,".pto-restore-"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stage);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(stage);
         var published=false;
         try
         {
@@ -164,7 +164,8 @@ public static class PtoBackup
                     entry.FullName.Replace('/',Path.DirectorySeparatorChar)));
                 if(!file.StartsWith(stage+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("ZIP содержит путь за пределами восстановления.");
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(file)!);
+                GmcSmeta.Core.Demo.DemoMode.ProfilePath(file);
                 using var input=entry.Open();
                 using var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 input.CopyTo(output);
@@ -186,13 +187,13 @@ public static class PtoBackup
             }
             catch
             {
-                if(Directory.Exists(dest))Directory.Delete(dest,true);
+                if(Directory.Exists(dest))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(dest);
                 throw;
             }
         }
         finally
         {
-            if(!published && Directory.Exists(stage))Directory.Delete(stage,true);
+            if(!published && Directory.Exists(stage))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(stage);
         }
     }
 }
