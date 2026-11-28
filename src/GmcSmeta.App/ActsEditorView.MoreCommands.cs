@@ -82,7 +82,7 @@ public partial class ActsEditorView
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(this),
         };
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         panel.Children.Add(new TextBlock
         {
             Text = "Работа или материал, которых нет в подписанной смете. Строка войдёт только в этот акт; " +
@@ -95,25 +95,25 @@ public partial class ActsEditorView
             ItemsSource = systems.Select(s => new ComboPair(s.Id, s.Label)).ToList(),
             DisplayMemberPath = "Label",
             SelectedIndex = Math.Max(0, systems.FindIndex(s => s.Id == defaultSystem)),
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutCompactFooterGap"),
         };
-        var nameBox = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
+        var nameBox = new TextBox { Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
         var unitBox = new TextBox { Text = "шт", MaxWidth = 120, HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 4, 0, 0) };
-        var qtyBox = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
-        var priceBox = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
-        var sumLabel = new TextBlock { Text = "0,00 ₽", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 0) };
-        panel.Children.Add(new TextBlock { Text = "Система", Margin = new Thickness(0, 10, 0, 0) });
+            Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        var qtyBox = new TextBox { Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        var priceBox = new TextBox { Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        var sumLabel = new TextBlock { Text = "0,00 ₽", FontWeight = FontWeights.Bold, Margin = LayoutSpacing.Get("LayoutCompactTopGap") };
+        panel.Children.Add(new TextBlock { Text = "Система", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(systemCombo);
-        panel.Children.Add(new TextBlock { Text = "Наименование", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Наименование", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(nameBox);
-        panel.Children.Add(new TextBlock { Text = "Единица", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Единица", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(unitBox);
-        panel.Children.Add(new TextBlock { Text = "Фактический объём", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Фактический объём", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(qtyBox);
-        panel.Children.Add(new TextBlock { Text = "Цена за единицу, ₽", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Цена за единицу, ₽", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(priceBox);
-        panel.Children.Add(new TextBlock { Text = "Сумма строки", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Сумма строки", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(sumLabel);
         void UpdateSum()
         {
@@ -130,16 +130,16 @@ public partial class ActsEditorView
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 16, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutDialogLargeFooterGap"),
         };
         var ok = new Button
         {
             Content = "Добавить в акт",
             Style = (Style)FindResource("PythonToolbarPrimary"),
-            Padding = new Thickness(14, 5, 14, 5),
+            Padding = LayoutSpacing.Get("LayoutActActionPadding"),
         };
         var cancel = new Button { Content = "Отмена", Style = (Style)FindResource("PythonToolbarButton"),
-            Margin = new Thickness(8, 0, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
