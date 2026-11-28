@@ -1,3 +1,5 @@
+- 29.11.2026 — ARCH-SIZE-07.02 PARTIAL: extracted pure KS progress/extras projection; four authored cases not run. [Evidence](docs/ARCHITECTURE_SIZE_TODO_20261126.md#acts-progress-projection-20261129). Бронь снята.
+
 - 29.11.2026 — PERF-056.01 PARTIAL: PR #24 merged, controlled offline GitHub and delayed reload gate tests; 13 cases authored, not run. [Evidence](docs/PERF_05601_OFFLINE_HTTP_20261129.md). Бронь снята.
 
 - 29.11.2026 — CTX-041.01/.02/.03 PARTIAL: [F4 и защита активного редактора](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-f4-editor-20261129); 2 source-теста добавлены, не запускались. Бронь снята.
