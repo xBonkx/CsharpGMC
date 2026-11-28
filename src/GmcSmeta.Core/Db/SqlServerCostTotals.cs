@@ -48,6 +48,15 @@ public static class SqlServerCostTotals
         return BuildTotals(conn, contractId, summary, documentTotals, rules, token);
     }
 
+    // Read the contract metadata and the existence of a real allocated stage
+    // in the same statement. The write-side locked check is intentionally independent.
+    internal const string TotalsMetadataReadSql =
+        "SELECT c.locked, c.stage_of, c.smr_mode, c.form, c.pnr_cost, c.pnr_amount, c.transport_cost, " +
+        "c.transport_amount, c.consumables_cost, c.other_cost, c.reserve_cost, " +
+        "CONVERT(bigint, CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts stage " +
+        "WHERE stage.stage_of=c.id AND stage.stage_sum IS NOT NULL AND ISNULL(stage.stage_rest,0)=0) " +
+        "THEN 1 ELSE 0 END) FROM dbo.contracts c WHERE c.id=@id";
+
     private static CostTotalsData BuildTotals(SqlConnection conn, int contractId,
         CostSummaryData summary, ContractTotals? totals, TagRules rules, CancellationToken token)
     {
@@ -76,9 +85,7 @@ public static class SqlServerCostTotals
             consumables = 0m, other = 0m, reserve = 0m;
         {
             bool fromStages;
-            using (var read = new SqlCommand(
-                "SELECT locked, stage_of, smr_mode, form, pnr_cost, pnr_amount, transport_cost, " +
-                "transport_amount, consumables_cost, other_cost, reserve_cost FROM dbo.contracts WHERE id=@id", conn))
+            using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
                 using var cancellation = SqlReadCancellation.Register(read, token);
@@ -97,16 +104,7 @@ public static class SqlServerCostTotals
                 consumables = r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture));
                 other = r.IsDBNull(9) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(9), CultureInfo.InvariantCulture));
                 reserve = r.IsDBNull(10) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(10), CultureInfo.InvariantCulture));
-            }
-            using (var check = new SqlCommand(
-                "SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id AND stage_sum IS NOT NULL " +
-                "AND ISNULL(stage_rest,0)=0", conn))
-            {
-                check.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                token.ThrowIfCancellationRequested();
-                fromStages = (token.CanBeCanceled
-                    ? check.ExecuteScalarAsync(token).GetAwaiter().GetResult()
-                    : check.ExecuteScalar()) is not null;
+                fromStages = SqlFlag.Read(r, 11);
                 token.ThrowIfCancellationRequested();
             }
             var smrEditable = !locked && smrMode == "sum" && (stageOf is not null || !fromStages);

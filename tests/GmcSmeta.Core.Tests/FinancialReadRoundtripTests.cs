@@ -1,0 +1,51 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class FinancialReadRoundtripTests
+{
+    [Fact]
+    public void MetadataProjectionKeepsContractScopeAndAllocatedStagePredicate()
+    {
+        var sql = SqlServerCostTotals.TotalsMetadataReadSql;
+        Assert.Contains("FROM dbo.contracts c WHERE c.id=@id", sql);
+        Assert.Contains("stage.stage_of=c.id", sql);
+        Assert.Contains("stage.stage_sum IS NOT NULL", sql);
+        Assert.Contains("ISNULL(stage.stage_rest,0)=0", sql);
+        Assert.Contains("CONVERT(bigint, CASE WHEN EXISTS", sql);
+        Assert.DoesNotContain("SELECT *", sql);
+    }
+
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", name));
+    }
+
+    [Fact]
+    public void ReadTotalsUsesOneMetadataCommandAndPreservesWriteGuard()
+    {
+        var code = Source("Db/SqlServerCostTotals.cs");
+        var read = code[..code.IndexOf("private static readonly string[] NumericFields", StringComparison.Ordinal)];
+        Assert.Contains("new SqlCommand(TotalsMetadataReadSql, conn)", read);
+        Assert.Contains("fromStages = SqlFlag.Read(r, 11)", read);
+        Assert.Contains("!locked && smrMode == \"sum\" && (stageOf is not null || !fromStages)", read);
+        Assert.DoesNotContain("ExecuteScalarAsync", read);
+        var write = code[code.IndexOf("public static SqlServerDatabase.SaveResult SaveTotalsField", StringComparison.Ordinal)..];
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", write);
+        Assert.Contains("SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id", write);
+    }
+
+    [Fact]
+    public void SqlActsWithoutKnownTotalsReusesRulesAndRetainsOtherRoutes()
+    {
+        var code = Source("Domain/Finance.Acts.cs");
+        Assert.Contains("knownTotals is null && conn is Microsoft.Data.SqlClient.SqlConnection", code);
+        Assert.Contains("Totals.ReadSqlBatch(conn, null, out var rules)", code);
+        Assert.Contains("ReadActsCore(conn, totals, rules, null)", code);
+        Assert.Contains("knownTotals ?? Totals.ReadAll(conn), TagRules.Load(conn), null", code);
+    }
+}

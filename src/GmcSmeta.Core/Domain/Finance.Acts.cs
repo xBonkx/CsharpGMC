@@ -22,6 +22,15 @@ public static partial class FinanceReader
 
     public static IReadOnlyList<ActSummary> ReadActs(DbConnection conn, IReadOnlyList<ContractTotals>? knownTotals = null)
     {
+        // The SQL totals batch already returns its exact tag-rule snapshot.
+        // Reuse it instead of reading rules a second time for the same act calculation.
+        if (knownTotals is null && conn is Microsoft.Data.SqlClient.SqlConnection)
+        {
+            var totals = Totals.ReadSqlBatch(conn, null, out var rules);
+            return ReadActsCore(conn, totals, rules, null);
+        }
+        // A caller-supplied totals list does not carry its rules, and the
+        // existing offline fixture path keeps its original behavior.
         return ReadActsCore(conn, knownTotals ?? Totals.ReadAll(conn), TagRules.Load(conn), null);
     }
 
