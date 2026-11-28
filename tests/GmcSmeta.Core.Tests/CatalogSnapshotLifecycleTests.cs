@@ -50,7 +50,12 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("_pageCancellation?.Cancel();", catalog);
         Assert.Contains("_historyCancellation?.Cancel();", catalog);
         Assert.Contains("search, skip, 201, token: token), token)", catalog);
-        Assert.Contains("PriceHistory(_connectionString, id, token), token)", catalog);
+        Assert.Contains("PriceHistory(_connectionString, id, revision, token), token)", catalog);
+        Assert.Contains("catch (System.Data.DBConcurrencyException)", catalog);
+        Assert.Contains("Каталог изменился. Нажмите", catalog);
+        var history = sql[sql.IndexOf("string? expectedRevision, CancellationToken token = default)", StringComparison.Ordinal)..];
+        Assert.Contains("before != expectedRevision", history);
+        Assert.Contains("before != Revision()", history);
         Assert.Contains("ReferenceEquals(_pageCancellation, cancellation)", catalog);
         Assert.Contains("ReferenceEquals(_historyCancellation, cancellation)", catalog);
         Assert.Contains("request == _historyRequest && revision == _revision && Selected?.Id == id", catalog);

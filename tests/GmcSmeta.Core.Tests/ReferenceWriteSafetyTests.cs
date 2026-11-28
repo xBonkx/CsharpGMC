@@ -25,12 +25,16 @@ public sealed class ReferenceWriteSafetyTests
         var end = all.IndexOf("public sealed class ", start + 1, StringComparison.Ordinal);
         var source = end < 0 ? all[start..] : all[start..end];
         Assert.Equal(window == "CompanyWindow" ? 4 : 3, source.Split("_operation.TryEnter(this)").Length - 1);
-        Assert.Contains("if (_operation.IsBusy) { e.Cancel = true; return; }", source);
+        Assert.Contains("if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }", source);
+        Assert.Contains("_readCancellation?.Cancel();", source);
+        Assert.Contains("await LoadCoreAsync(selectId, cancellation.Token)", source);
+        Assert.Contains("if (_closed || token.IsCancellationRequested) return;", source);
+        Assert.Contains("if (!_closed && !token.IsCancellationRequested) WorkspaceWindowUi.Error", source);
         Assert.Contains("var revision = _revision;", source);
         Assert.Contains(save + "(_connectionString,", source);
         Assert.Contains(delete + "(", source);
         Assert.Contains("await LoadCoreAsync(saved);", source);
-        Assert.Contains("SqlServerWorkspaceNavigation." + read + "(conn)", source);
+        Assert.Contains("SqlServerWorkspaceNavigation." + read + "(conn, token)", source);
         Assert.Contains("string.IsNullOrWhiteSpace(before)", source);
         Assert.DoesNotContain("MessageBoxButton.YesNo, MessageBoxImage.Warning)", source);
         Assert.Contains("Запись не подтверждена.", source);

@@ -335,6 +335,7 @@ public sealed class CatalogWindow : Window
         var nav = WorkspaceWindowUi.Buttons(
             _prev = WorkspaceWindowUi.Button("Назад", (_, _) => { _page = Math.Max(0, _page - 1); _ = ReloadAsync(); }),
             _next = WorkspaceWindowUi.Button("Далее", (_, _) => { _page++; _ = ReloadAsync(); }));
+        _prev.IsEnabled = _next.IsEnabled = false;
         DockPanel.SetDock(nav, Dock.Right); pager.Children.Add(nav);
         pager.Children.Add(_count);
 
@@ -415,6 +416,7 @@ public sealed class CatalogWindow : Window
         if (_closed || _writing) return;
         _delay.Stop();
         InvalidatePage();
+        _items.ItemsSource = null;
         var generation = _request;
         using var cancellation = new CancellationTokenSource();
         _pageCancellation = cancellation;
@@ -464,8 +466,17 @@ public sealed class CatalogWindow : Window
             request == _historyRequest && revision == _revision && Selected?.Id == id;
         try
         {
-            var rows = await Task.Run(() => SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, token), token);
+            var rows = await Task.Run(() => SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
             if (IsCurrent()) _history.ItemsSource = rows;
+        }
+        catch (System.Data.DBConcurrencyException)
+        {
+            if (IsCurrent())
+            {
+                InvalidatePage();
+                _items.ItemsSource = null;
+                _count.Text = "Каталог изменился. Нажмите «Обновить».";
+            }
         }
         catch (Exception ex)
         {

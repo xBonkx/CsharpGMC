@@ -259,13 +259,23 @@ public static class SqlServerWorkspaceNavigation
     /// the separate price_history cache. This preserves system/quantity and current prices.
     /// </summary>
     public static IReadOnlyList<PriceHistoryEntry> PriceHistory(string connectionString, long catalogId,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        PriceHistory(connectionString, catalogId, null, token);
+
+    public static IReadOnlyList<PriceHistoryEntry> PriceHistory(string connectionString, long catalogId,
+        string? expectedRevision, CancellationToken token = default)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         token.ThrowIfCancellationRequested();
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
+        string Revision() => token.CanBeCanceled
+            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
+            : SqlServerDatabase.Revision(conn);
+        var before = Revision();
+        if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
+            throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
         using var cmd = new SqlCommand(
             "SELECT TOP (500) p.id,COALESCE(o.name,N'')," +
             "CONCAT(CASE c.kind WHEN N'main' THEN N'Договор' WHEN N'dop' THEN N'ДС' ELSE N'КП' END," +
@@ -278,8 +288,8 @@ public static class SqlServerWorkspaceNavigation
             "WHERE p.catalog_item_id=@id ORDER BY p.id DESC", conn) { CommandTimeout = 30 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = catalogId;
         using var registration = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<PriceHistoryEntry>();
+        using (var r = SqlReadCancellation.ExecuteReader(cmd, token))
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -290,6 +300,9 @@ public static class SqlServerWorkspaceNavigation
                 Convert.ToDecimal(r.GetValue(6), CultureInfo.InvariantCulture),
                 Convert.ToDecimal(r.GetValue(7), CultureInfo.InvariantCulture)));
         }
+        token.ThrowIfCancellationRequested();
+        if (before != Revision())
+            throw new DBConcurrencyException("История цен изменилась. Обновите страницу.");
         token.ThrowIfCancellationRequested();
         return rows;
     }
@@ -314,8 +327,12 @@ public static class SqlServerWorkspaceNavigation
     }
 
     // Caller owns the already guarded connection and revision fence.
-    public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn)
+    public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn) =>
+        ReadCompanies(conn, CancellationToken.None);
+
+    public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var legalUses = SqlServerAgreements.Enabled(conn)
             ? "(SELECT COUNT_BIG(*) FROM dbo.agreements WHERE company_id=c.id)"
             : "CAST(0 AS bigint)";
@@ -324,10 +341,15 @@ public static class SqlServerWorkspaceNavigation
             "c.legal_full,c.signer_post,c.signer_name,c.[order]," +
             "(SELECT COUNT_BIG(*) FROM dbo.contracts WHERE company_id=c.id),c.logo," + legalUses + " " +
             "FROM dbo.companies c ORDER BY c.[order],c.id", conn);
-        using var r = cmd.ExecuteReader();
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<CompanyEntry>();
         while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
             rows.Add(ReadCompany(r));
+        }
+        token.ThrowIfCancellationRequested();
         return rows;
     }
 
@@ -348,19 +370,26 @@ public static class SqlServerWorkspaceNavigation
     public static IReadOnlyList<TagEntry> Tags(string connectionString) =>
         ReadFreshReference(connectionString, ReadTags);
 
-    public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn)
+    public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn) =>
+        ReadTags(conn, CancellationToken.None);
+
+    public static IReadOnlyList<TagEntry> ReadTags(SqlConnection conn, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
             "SELECT t.id,t.[key],t.name,t.rules,t.note," +
             "(SELECT COUNT_BIG(*) FROM dbo.contracts WHERE form=t.[key])," +
             "(SELECT COUNT_BIG(*) FROM dbo.objects WHERE form=t.[key]) FROM dbo.tags t ORDER BY t.name,t.id", conn);
-        using var r = cmd.ExecuteReader();
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<TagEntry>();
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             string S(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
             rows.Add(new TagEntry(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), S(1), S(2), S(3), S(4), Convert.ToInt64(r.GetValue(5), CultureInfo.InvariantCulture), Convert.ToInt64(r.GetValue(6), CultureInfo.InvariantCulture)));
         }
+        token.ThrowIfCancellationRequested();
         return rows;
     }
 }

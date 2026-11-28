@@ -23,6 +23,8 @@ public sealed class CompanyWindow : Window
     private bool _loading;
     private bool _dirty;
     private readonly ReferenceWindowOperation _operation = new();
+    private CancellationTokenSource? _readCancellation;
+    private bool _closed;
 
     private static readonly (string Id, string Title, bool Multiline)[] Columns =
     [
@@ -122,22 +124,31 @@ public sealed class CompanyWindow : Window
         };
         Closing += (_, e) =>
         {
-            if (_operation.IsBusy) { e.Cancel = true; return; }
+            if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }
             if (_dirty && MessageBox.Show(this, "Закрыть без сохранения изменённых реквизитов?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 e.Cancel = true;
+        };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _readCancellation?.Cancel();
         };
         Loaded += async (_, _) => await LoadAsync();
     }
 
     private async Task LoadAsync(long? selectId = null)
     {
+        if (_closed) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
-        await LoadCoreAsync(selectId);
+        using var cancellation = new CancellationTokenSource();
+        _readCancellation = cancellation;
+        try { await LoadCoreAsync(selectId, cancellation.Token); }
+        finally { _readCancellation = null; }
     }
 
-    private async Task LoadCoreAsync(long? selectId = null)
+    private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
         if (_dirty)
         {
@@ -150,13 +161,21 @@ public sealed class CompanyWindow : Window
             var tuple = await Task.Run(() =>
             {
                 SqlServerWorkspace.RequirePilotDatabase(_connectionString);
-                using var conn = SqlServerDatabase.Open(_connectionString);
-                var before = SqlServerDatabase.Revision(conn);
-                var rows = SqlServerWorkspaceNavigation.ReadCompanies(conn);
-                if (string.IsNullOrWhiteSpace(before) || before != SqlServerDatabase.Revision(conn))
+                token.ThrowIfCancellationRequested();
+                using var conn = token.CanBeCanceled
+                    ? SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult()
+                    : SqlServerDatabase.Open(_connectionString);
+                string Revision() => token.CanBeCanceled
+                    ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
+                    : SqlServerDatabase.Revision(conn);
+                var before = Revision();
+                var rows = SqlServerWorkspaceNavigation.ReadCompanies(conn, token);
+                if (string.IsNullOrWhiteSpace(before) || before != Revision())
                     throw new System.Data.DBConcurrencyException("Организации изменены другим клиентом. Обновите список.");
+                token.ThrowIfCancellationRequested();
                 return (Rows: rows, Revision: before);
-            });
+            }, token);
+            if (_closed || token.IsCancellationRequested) return;
             _loading = true;
             _dirty = false;
             _companies = tuple.Rows;
@@ -168,7 +187,11 @@ public sealed class CompanyWindow : Window
             if (_list.SelectedItem is SqlServerWorkspaceNavigation.CompanyEntry selected) Show(selected);
             else New();
         }
-        catch (Exception ex) { _loading = false; _revision = ""; WorkspaceWindowUi.Error(this, ex, "Организации"); }
+        catch (Exception ex)
+        {
+            _loading = false; _revision = "";
+            if (!_closed && !token.IsCancellationRequested) WorkspaceWindowUi.Error(this, ex, "Организации");
+        }
     }
 
     private void Show(SqlServerWorkspaceNavigation.CompanyEntry entry)
@@ -355,6 +378,8 @@ public sealed class TagsWindow : Window
     private bool _loading;
     private bool _dirty;
     private readonly ReferenceWindowOperation _operation = new();
+    private CancellationTokenSource? _readCancellation;
+    private bool _closed;
 
     private static readonly (string Key, string Caption)[] Rules =
     [
@@ -439,22 +464,31 @@ public sealed class TagsWindow : Window
         };
         Closing += (_, e) =>
         {
-            if (_operation.IsBusy) { e.Cancel = true; return; }
+            if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }
             if (_dirty && MessageBox.Show(this, "Закрыть без сохранения изменений тега?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 e.Cancel = true;
+        };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _readCancellation?.Cancel();
         };
         Loaded += async (_, _) => await LoadAsync();
     }
 
     private async Task LoadAsync(long? selectId = null)
     {
+        if (_closed) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
-        await LoadCoreAsync(selectId);
+        using var cancellation = new CancellationTokenSource();
+        _readCancellation = cancellation;
+        try { await LoadCoreAsync(selectId, cancellation.Token); }
+        finally { _readCancellation = null; }
     }
 
-    private async Task LoadCoreAsync(long? selectId = null)
+    private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
         if (_dirty)
         {
@@ -467,13 +501,21 @@ public sealed class TagsWindow : Window
             var tuple = await Task.Run(() =>
             {
                 SqlServerWorkspace.RequirePilotDatabase(_connectionString);
-                using var conn = SqlServerDatabase.Open(_connectionString);
-                var before = SqlServerDatabase.Revision(conn);
-                var rows = SqlServerWorkspaceNavigation.ReadTags(conn);
-                if (string.IsNullOrWhiteSpace(before) || before != SqlServerDatabase.Revision(conn))
+                token.ThrowIfCancellationRequested();
+                using var conn = token.CanBeCanceled
+                    ? SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult()
+                    : SqlServerDatabase.Open(_connectionString);
+                string Revision() => token.CanBeCanceled
+                    ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
+                    : SqlServerDatabase.Revision(conn);
+                var before = Revision();
+                var rows = SqlServerWorkspaceNavigation.ReadTags(conn, token);
+                if (string.IsNullOrWhiteSpace(before) || before != Revision())
                     throw new System.Data.DBConcurrencyException("Теги изменены другим клиентом. Обновите список.");
+                token.ThrowIfCancellationRequested();
                 return (Rows: rows, Revision: before);
-            });
+            }, token);
+            if (_closed || token.IsCancellationRequested) return;
             _loading = true;
             _dirty = false;
             _tags = tuple.Rows; _revision = tuple.Revision;
@@ -484,7 +526,11 @@ public sealed class TagsWindow : Window
             if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
             else New();
         }
-        catch (Exception ex) { _loading = false; _revision = ""; WorkspaceWindowUi.Error(this, ex, "Теги"); }
+        catch (Exception ex)
+        {
+            _loading = false; _revision = "";
+            if (!_closed && !token.IsCancellationRequested) WorkspaceWindowUi.Error(this, ex, "Теги");
+        }
     }
 
     private void Show(SqlServerWorkspaceNavigation.TagEntry tag)
