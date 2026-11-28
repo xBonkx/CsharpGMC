@@ -73,7 +73,7 @@ public sealed class PeopleImportPreviewWindow : Window
             Text = "Укажите номера колонок Excel (A = 1, B = 2). Пустые поля означают автоматическое распознавание. " +
                    "Ни один сотрудник не будет изменён до нажатия «Импортировать».",
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 4, 0, 8),
+            Margin = LayoutSpacing.Get("LayoutPreviewMappingHintGap"),
             Foreground = System.Windows.Media.Brushes.DimGray
         });
         var mapping = new WrapPanel();
@@ -83,7 +83,7 @@ public sealed class PeopleImportPreviewWindow : Window
         mapping.Children.Add(Labeled("Марка/модель", _model));
         mapping.Children.Add(Labeled("Госномер", _plate));
         var apply = new Button { Content = "Перечитать с указанными колонками",
-            Padding = LayoutSpacing.Get("LayoutCompactActionPadding"), Margin = new Thickness(8, 6, 0, 0),
+            Padding = LayoutSpacing.Get("LayoutCompactActionPadding"), Margin = LayoutSpacing.Get("LayoutPreviewMappingActionGap"),
             VerticalAlignment = VerticalAlignment.Bottom };
         WorkspaceWindowUi.StyleButton(apply, icon: "IconLabelRefresh");
         apply.Click += (_, _) => ReloadMapping();
