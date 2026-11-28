@@ -446,8 +446,13 @@ internal static class VisualAuditChecks
         var caption = new CheckBox { Content = "Длинное описание параметра с переносом на несколько строк" };
         DynamicFormLayout.WrapCaption(caption);
         Require(caption.Content is TextBlock { TextWrapping: TextWrapping.Wrap }, "Wrap long check captions");
+        Require(WindowWorkArea.Cap(340, double.PositiveInfinity, 900) == 900 &&
+            WindowWorkArea.Cap(340, 620, 900) == 620 &&
+            WindowWorkArea.Cap(700, 1000, 500) == 700,
+            "Monitor cap must preserve caller limits and minimum content size.");
         var window = new Window();
         DynamicFormLayout.Apply(window);
+        Require(WindowWorkArea.GetFit(window), "Dynamic form must opt in to monitor bounds.");
         Require(window.FontFamily.Source == ((FontFamily)Application.Current.FindResource("UiFontFamily")).Source &&
             TextOptions.GetTextFormattingMode(window) == TextFormattingMode.Display &&
             window.UseLayoutRounding, "Dynamic window uses application typography");
