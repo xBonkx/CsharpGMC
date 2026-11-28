@@ -204,7 +204,7 @@ public sealed class CompanyWindow : Window
         _fields["LegalFull"].Text = entry.LegalFull; _fields["SignerPost"].Text = entry.SignerPost;
         _fields["SignerName"].Text = entry.SignerName;
         _logo = entry.Logo?.ToArray();
-        RenderLogo();
+        _ = RenderLogoAsync();
         _dirty = false;
         _loading = false;
     }
@@ -226,25 +226,33 @@ public sealed class CompanyWindow : Window
         _fields["Name"].Focus();
     }
 
-    private void RenderLogo()
+    private async Task RenderLogoAsync()
     {
         _logoView.Source = null;
-        if (_logo is not { Length: > 0 }) return;
+        if (_closed || _logo is not { Length: > 0 } bytes) return;
         try
         {
-            using var stream = new MemoryStream(_logo, writable: false);
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = stream;
-            bitmap.EndInit();
-            bitmap.Freeze();
-            _logoView.Source = bitmap;
+            var preview = await Task.Run(() =>
+            {
+                using var stream = new MemoryStream(bytes, writable: false);
+                var bitmap = new BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = 500; // Preview only; keep original bytes for documents.
+                bitmap.StreamSource = stream;
+                bitmap.EndInit();
+                bitmap.Freeze();
+                return bitmap;
+            });
+            // A new selection, import, clear or close supersedes this preview.
+            if (!_closed && ReferenceEquals(_logo, bytes))
+                _logoView.Source = preview;
         }
         catch (Exception)
         {
-            // Do not destroy original binary bytes when a legacy logo is malformed.
-            _logoView.Source = null;
+            // A malformed legacy logo is not a reason to destroy its original bytes.
+            if (!_closed && ReferenceEquals(_logo, bytes))
+                _logoView.Source = null;
         }
     }
 

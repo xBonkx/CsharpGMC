@@ -41,6 +41,20 @@ public sealed class ReferenceWriteSafetyTests
     }
 
     [Fact]
+    public void SavedLogoPreviewRunsOnWorkerAndIgnoresSupersededSelection()
+    {
+        var source = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        var preview = source[source.IndexOf("private async Task RenderLogoAsync()", StringComparison.Ordinal)..
+            source.IndexOf("private async Task PickLogoAsync()", StringComparison.Ordinal)];
+        Assert.Contains("await Task.Run", preview);
+        Assert.Contains("bitmap.DecodePixelWidth = 500", preview);
+        Assert.Contains("bitmap.Freeze()", preview);
+        Assert.Contains("if (!_closed && ReferenceEquals(_logo, bytes))", preview);
+        Assert.Contains("_logoView.Source = preview;", preview);
+        Assert.DoesNotContain("_logo = null", preview);
+    }
+
+    [Fact]
     public void LogoImportUsesExclusiveWorkerAndPublishesOnlyValidatedFrozenBitmap()
     {
         var source = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");

@@ -48,6 +48,12 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("CatalogSnapshot(", manager);
         var catalog = manager[manager.IndexOf("public sealed class CatalogWindow", StringComparison.Ordinal)..];
         Assert.Contains("_pageCancellation?.Cancel();", catalog);
+        var search = catalog[catalog.IndexOf("_filter.TextChanged +=", StringComparison.Ordinal)..
+            catalog.IndexOf("_items.SelectionChanged +=", StringComparison.Ordinal)];
+        Assert.Contains("InvalidatePage();", search);
+        Assert.Contains("_items.ItemsSource = null;", search);
+        Assert.True(search.IndexOf("_items.ItemsSource = null;", StringComparison.Ordinal) <
+            search.IndexOf("_delay.Start();", StringComparison.Ordinal));
         Assert.Contains("_historyCancellation?.Cancel();", catalog);
         Assert.Contains("search, skip, 201, token: token), token)", catalog);
         Assert.Contains("PriceHistory(_connectionString, id, revision, token), token)", catalog);

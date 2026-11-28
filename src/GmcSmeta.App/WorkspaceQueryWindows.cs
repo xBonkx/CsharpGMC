@@ -384,6 +384,8 @@ public sealed class CatalogWindow : Window
         {
             if (_closed) return;
             InvalidatePage();
+            _items.ItemsSource = null;
+            _count.Text = "Поиск…";
             _page = 0;
             _delay.Stop();
             _delay.Start();
