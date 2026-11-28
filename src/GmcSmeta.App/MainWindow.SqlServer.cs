@@ -47,8 +47,10 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(revision) || revision != SqlServerDatabase.Revision(_serverConn))
             throw new InvalidOperationException("Данные изменились во время чтения свойств.");
         if (dialog.ShowDialog() != true || dialog.Values is not { } values ||
+            _startupClosed || _workspaceDeletionBusy || _workspaceDeletionUncertain ||
             !SqlWritesEnabled || connection != _sqlConnectionString || mode != CurrentMode ||
-            (targetObject is not null && !_objects.Any(o => Equals(o, targetObject)))) return;
+            (targetObject is not null && (captured is not { } snapshot ||
+                !ObjectMutationCurrent(targetObject, snapshot)))) return;
 
         var saved = SaveSqlServerObjectProperties(values, id, revision);
         ReloadAndSelect(saved);

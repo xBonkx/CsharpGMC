@@ -603,6 +603,19 @@ public partial class MainWindow : Window
         return false;
     }
 
+    // A cached editor may still own pending writes or active nested editors.
+    // Unknown document ownership must not make an unsettled editor safe.
+    private bool CanChangeObjectArchive(ObjectRow obj)
+    {
+        if (_startupClosed || !SqlWritesEnabled || _workspaceDeletionBusy || _workspaceDeletionUncertain)
+            return false;
+        if (_estimateCache.All(pair => pair.Value.CanTransferDocument ||
+            _docs.Any(d => d.Id == pair.Key && d.ObjectId != obj.Id)))
+            return true;
+        StatusText.Text = "Сначала завершите редактирование и сохранение документов карточки.";
+        return false;
+    }
+
     /// <summary>Завершить объект (в архив) или вернуть в работу — finish_object эталона.</summary>
     private void FinishSqlServerObject(ObjectRow obj)
     {
@@ -611,7 +624,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Изменения разрешены только в GmcSmetaPilot_*.";
             return;
         }
-        if (CaptureObjectMutation(obj) is not { } target) return;
+        if (!CanChangeObjectArchive(obj) || CaptureObjectMutation(obj) is not { } target) return;
         if (!obj.Archived)
         {
             var question = $"Завершить карточку «{obj.Name}» и отправить все её документы в архив?\n\nОн уйдёт в «Архив» (вкладка над списком объектов), " +
@@ -619,7 +632,7 @@ public partial class MainWindow : Window
             if (MessageBox.Show(this, question, "Завершить карточку", MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
-        if (!ObjectMutationCurrent(obj, target)) return;
+        if (!ObjectMutationCurrent(obj, target) || !CanChangeObjectArchive(obj)) return;
         try
         {
             SqlServerWorkspace.SetObjectArchived(
@@ -644,12 +657,12 @@ public partial class MainWindow : Window
             StatusText.Text = "Изменения разрешены только в GmcSmetaPilot_*.";
             return;
         }
-        if (CaptureObjectMutation(obj) is not { } target) return;
+        if (!CanChangeObjectArchive(obj) || CaptureObjectMutation(obj) is not { } target) return;
         var current = obj.ArchivedOn.Length >= 4 && int.TryParse(obj.ArchivedOn[..4], out var year)
             ? year : DateTime.Today.Year;
         var dialog = new ArchiveYearDialog(obj.Name, current, DateTime.Today.Year) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Year == current ||
-            !ObjectMutationCurrent(obj, target)) return;
+            !ObjectMutationCurrent(obj, target) || !CanChangeObjectArchive(obj)) return;
         try
         {
             SqlServerWorkspace.ChangeArchiveYear(
@@ -983,7 +996,8 @@ public partial class MainWindow : Window
     private void RenameObject(ObjectRow? target)
     {
         if (!SqlWritesEnabled || target is null ||
-            _objects.FirstOrDefault(obj => obj.Id == target.Id && !obj.Archived) is not { } obj) return;
+            _objects.FirstOrDefault(obj => obj.Id == target.Id && !obj.Archived) is not { } obj ||
+            !Equals(obj, target)) return;
         if (CaptureObjectMutation(obj) is not { } captured) return;
         var dialog = new PromptDialog("Переименовать объект", "Название объекта", obj.Name) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.Value.Trim().Length > 0 &&

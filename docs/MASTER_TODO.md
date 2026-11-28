@@ -1,3 +1,5 @@
+29.11: CTX-008.01 PARTIAL — [workspace archive mutation and captured identity](CONTEXT_MENU_TODO_20261124.md).
+
 29.11: PERF-056.01 PARTIAL — [controlled read-only SQL timeout and loopback pre-login fault harness](PERFORMANCE_TODO_20261124.md#perf-05601-faults-20261129); no execution, broader WPF/offline coverage open.
 
 29.11: CTX-009.03 PARTIAL — [trash parent ordering, exact decimals and retention](CONTEXT_MENU_TODO_20261124.md).

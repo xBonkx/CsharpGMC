@@ -1,5 +1,7 @@
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-008.01 PARTIAL: archive/year guard for unsettled cached editors, stale rename rejection and property dialog identity fence. 2 source tests added, not run; [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — PERF-047.02 CODE READY: завершены picker/manager, организации/теги, допуски; сохранённый логотип worker preview, немедленный сброс устаревшей страницы. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-04702-final-20261129). PERF-047 CODE READY, приёмка .08 остаётся. Тесты не запускались, бронь снята.
 
 - 29.11.2026 — CTX-008.04/CTX-009.03 PARTIAL: подтверждение возврата, scope/date и запрет неизвестного движения; обязательная публикация readback после COMMIT. 3 source tests added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
