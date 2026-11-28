@@ -28,9 +28,9 @@ public sealed class PtoArchive
             StringComparison.OrdinalIgnoreCase) ||
            string.Equals(Root.TrimEnd(Path.DirectorySeparatorChar),app,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Архив ПТО должен находиться вне папки приложения.");
-        Directory.CreateDirectory(Path.Combine(Root,"files"));
-        Directory.CreateDirectory(Path.Combine(Root,"templates"));
-        Directory.CreateDirectory(Path.Combine(Root,"exports"));
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"files"));
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"templates"));
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"exports"));
     }
     public string FilePath(string relative)
     {
@@ -45,7 +45,7 @@ public sealed class PtoArchive
         var full=Path.GetFullPath(Path.Combine(baseDir,relative.Replace('/',Path.DirectorySeparatorChar)));
         if(!full.StartsWith(baseDir+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Файл находится за границей архива.");
-        return full;
+        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(full);
     }
     public static string Sha(string path)
     {
