@@ -15,7 +15,7 @@ public sealed class CostSummaryCommandScopeSourceTests
     public void StandaloneMarkupDoesNotTreatIneligibleSelectionAsAllRows()
     {
         var source = Source("CostSummaryPane.xaml.cs");
-        Assert.Contains("var allRows = SummaryGrid.SelectedItems.Count == 0;", source);
+        Assert.Contains("var allRows = !GridSelectionScope.HasSelection(SummaryGrid);", source);
         Assert.Contains("MarkupIds(allRows ? _allRows : selected)", source);
         Assert.Contains("if (ids.Count == 0)", source);
         Assert.Contains("!r.IsTransport && !r.IsGroup && r.Id > 0", source);

@@ -612,10 +612,10 @@ public partial class CostSummaryPane : UserControl
         if (_readOnly || !CanUseSnapshot || CostTabs.SelectedIndex != 2) return;
         var revision = _revision;
         var attachment = Interlocked.Read(ref _attachmentGeneration);
-        var selected = SummaryGrid.SelectedItems.OfType<CostSummaryPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(SummaryGrid).OfType<CostSummaryPreviewRow>().ToArray();
         // An explicit selection containing only transport/extra/group rows is
         // not permission to change every position in the estimate.
-        var allRows = SummaryGrid.SelectedItems.Count == 0;
+        var allRows = !GridSelectionScope.HasSelection(SummaryGrid);
         var ids = MarkupIds(allRows ? _allRows : selected);
         if (ids.Count == 0)
         {
@@ -629,9 +629,9 @@ public partial class CostSummaryPane : UserControl
         if (dialog.ShowDialog() != true) return;
         if (_readOnly || !CanUseSnapshot || CostTabs.SelectedIndex != 2 ||
             revision != _revision || attachment != Interlocked.Read(ref _attachmentGeneration) ||
-            allRows != (SummaryGrid.SelectedItems.Count == 0) ||
+            allRows != !GridSelectionScope.HasSelection(SummaryGrid) ||
             !new HashSet<long>(ids).SetEquals(MarkupIds(allRows ? _allRows :
-                SummaryGrid.SelectedItems.OfType<CostSummaryPreviewRow>())))
+                GridSelectionScope.Rows(SummaryGrid).OfType<CostSummaryPreviewRow>())))
         {
             SetStatus("Выбор или данные изменились. Откройте диалог снова.");
             return;

@@ -147,7 +147,7 @@ public partial class CostSummaryPane
 
     private IReadOnlyList<long> SelectedMaterials()
     {
-        var selected = MaterialsGrid.SelectedItems.OfType<CostSummaryPreviewRow>()
+        var selected = GridSelectionScope.Rows(MaterialsGrid).OfType<CostSummaryPreviewRow>()
             .SelectMany(x => x.MemberIds).Where(id => id > 0).Distinct().ToArray();
         if (selected.Length > 0) return selected;
         return Array.Empty<long>();

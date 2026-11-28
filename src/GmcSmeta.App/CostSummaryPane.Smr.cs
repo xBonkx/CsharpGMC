@@ -34,11 +34,11 @@ public partial class CostSummaryPane
             if ((string?)item.Tag == mode) SmrModePicker.SelectedItem = item;
     }
 
-    private IReadOnlyList<long> SelectedWorkIds(bool allWhenEmpty = false)
+    private IReadOnlyList<long> SelectedWorkIds(bool allWhenEmpty = false, DataGridColumn? column = null)
     {
-        var ids = SmrWorkGrid.SelectedItems.OfType<CostSummaryPreviewRow>()
+        var ids = GridSelectionScope.Rows(SmrWorkGrid, column).OfType<CostSummaryPreviewRow>()
             .Where(x => x.Id > 0).Select(x => x.Id).Distinct().ToArray();
-        if (ids.Length == 0 && allWhenEmpty)
+        if (!GridSelectionScope.HasSelection(SmrWorkGrid) && allWhenEmpty)
             return _summaryRows.Select(r => r.Id).ToArray();
         return ids;
     }
@@ -105,7 +105,9 @@ public partial class CostSummaryPane
         };
         if (field is null) return;
         e.Handled = true;
-        await ClearWork(field); // asks for confirmation and enforces revision/SQL guard
+        if (SmrWorkGrid.CurrentCell.Column is { } column &&
+            GridSelectionScope.ContainsCell(SmrWorkGrid, SmrWorkGrid.CurrentCell))
+            await ClearWork(field, column); // only selected rows in the current price column
     }
 
     private void SmrExpenseGrid_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -115,11 +117,11 @@ public partial class CostSummaryPane
         ExpenseDelete_Click(sender, e); // same confirmed delete path as toolbar
     }
 
-    private async Task ClearWork(string field)
+    private async Task ClearWork(string field, DataGridColumn? column = null)
     {
         using var operation = BeginCostOperation();
         if (operation is null) return;
-        var ids = SelectedWorkIds();
+        var ids = SelectedWorkIds(column: column);
         if (ids.Count == 0)
         {
             SetStatus("Выделите позиции, у которых очистить цену СМР.");
@@ -164,7 +166,9 @@ public partial class CostSummaryPane
                 .FirstOrDefault(x => x.Id == added.Id);
             if (entry is not null)
             {
-                SmrExpenseGrid.SelectedItem = entry;
+                var column = SmrExpenseGrid.Columns.FirstOrDefault(c => c.Visibility == Visibility.Visible);
+                if (column is not null)
+                    GridSelectionScope.SelectSingleCell(SmrExpenseGrid, new DataGridCellInfo(entry, column));
                 SmrExpenseGrid.ScrollIntoView(entry);
             }
             SetStatus("Затрата СМР добавлена — заполните сумму, статью и исполнителя.");
@@ -179,7 +183,7 @@ public partial class CostSummaryPane
     {
         using var operation = BeginCostOperation();
         if (operation is null) return;
-        var ids = SmrExpenseGrid.SelectedItems.OfType<SmrExpensePreviewRow>()
+        var ids = GridSelectionScope.Rows(SmrExpenseGrid).OfType<SmrExpensePreviewRow>()
             .Select(x => x.Id).Distinct().ToArray();
         if (ids.Length == 0) { SetStatus("Выделите затраты для удаления."); return; }
         if (MessageBox.Show(Window.GetWindow(this), $"Удалить затраты: {ids.Length} строк?",

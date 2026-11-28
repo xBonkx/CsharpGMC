@@ -123,8 +123,8 @@ public partial class CostSummaryPane
             {
                 var cell = new DataGridCellInfo(restored, column);
                 grid.CurrentCell = cell;
-                if (grid.SelectionUnit == DataGridSelectionUnit.Cell && selectedCells.Length == 0 && !grid.SelectedCells.Contains(cell))
-                    grid.SelectedCells.Add(cell);
+                // A former current cell alone is not consent to reselect a row.
+                // Restore only the cells explicitly captured before replacement.
             }
         }
 
