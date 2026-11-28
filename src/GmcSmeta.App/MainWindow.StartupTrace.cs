@@ -21,7 +21,10 @@ public partial class MainWindow
         {
             Detach();
             if (_ready && !_startupClosed && RootLayout.IsEnabled)
+            {
                 StartupTrace.Mark("main_workspace_ready_rendering");
+                WpfStartupEvidence.Checkpoint("editable_ready_render");
+            }
         };
         closed = (_, _) => Detach();
         CompositionTarget.Rendering += render;

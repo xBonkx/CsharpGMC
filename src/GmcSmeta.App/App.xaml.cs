@@ -150,6 +150,7 @@ public partial class App : Application
         {
             window.ContentRendered -= rendered;
             StartupTrace.Mark("app_main_content_rendered");
+            WpfStartupEvidence.Checkpoint("first_render");
             if (!demoSmoke)
             {
                 await window.InitializeWorkspaceAsync();
