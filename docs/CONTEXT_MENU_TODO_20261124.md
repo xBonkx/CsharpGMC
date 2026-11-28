@@ -421,3 +421,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 <a id="ctx-041-f4-editor-20261129"></a>
 
 29.11 — CTX-041.01/.02/.03 PARTIAL: F4 procurement order route rejects repeat, active editor and stale selection/revision/attachment/reload after commit; the exact anchor remains selected. Shared editor detection resolves nested controls; active template editor consumes structural estimate commands during focus transfer, preserving the existing paste route. Two additional source tests added, not run. Full route inventory and physical keyboard acceptance pending. No SQL or release changes. Reservation released.
+
+
+### CTX-008.04 procurement write integrity — 2026-11-29
+
+- Integrated prepared PR26. SetProc now rejects duplicate requested IDs before opening SQL, refuses ambiguous existing procurement records and requires an exact single-row insert. All changes remain in the existing Serializable transaction.
+- IssueViaListBatch checks the complete existing fixed shipment ledger before reusing a shipment, not just selected lines. Direct-to-site rejects duplicate stored procurement rows and supplies required responsible/buy_name fields on insert, matching the existing SetProc insert contract. No changes to quantity/price formula, schema or production DB.
+- Four ProcurementWriteIntegrityTests authored, including offline duplicate input test; not run. Exact source base hashes verified. Full route and access inventory still open; PARTIAL, no CODE READY claim. No build, Windows or live SQL execution.

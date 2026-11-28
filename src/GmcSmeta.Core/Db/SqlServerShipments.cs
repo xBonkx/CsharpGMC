@@ -768,7 +768,7 @@ public static class SqlServerShipments
 
     /// <summary>Every fixed line must have exactly one matching outgoing movement,
     /// and no extra movement may be deleted by Unfix. Validate in the writer's transaction.</summary>
-    private static string? FixedLedgerProblem(SqlConnection conn, SqlTransaction tx, long shipmentId)
+    internal static string? FixedLedgerProblem(SqlConnection conn, SqlTransaction tx, long shipmentId)
     {
         const string message = "Строки проведённой ведомости не соответствуют движениям. Требуется сверка.";
         using var cmd = new SqlCommand(
