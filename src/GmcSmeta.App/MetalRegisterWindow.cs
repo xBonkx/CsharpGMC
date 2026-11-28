@@ -19,7 +19,7 @@ internal sealed class MetalRegisterWindow : Window
 {
     private readonly string _connectionString;
     private SqlServerMetalWarehouse? _warehouse;
-    private readonly WrapPanel _header = new() { Margin = new Thickness(0,0,0,9) };
+    private readonly WrapPanel _header = new() { Margin = LayoutSpacing.Get("LayoutFormFieldMargin") };
     private MetalRegisterSheet? _activePage;
     private bool _busy, _switchingTabs;
     private readonly TabControl _tabs = new();
@@ -40,13 +40,13 @@ internal sealed class MetalRegisterWindow : Window
         _tabs.SetResourceReference(FrameworkElement.StyleProperty,"PythonTabbedPane");
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         _connectionString = connectionString;
-        var dock = new DockPanel { Margin = new Thickness(12) };
+        var dock = new DockPanel { Margin = LayoutSpacing.Get("LayoutSmallPickerInset") };
         Content = dock;
         DockPanel.SetDock(_header,Dock.Top);
         dock.Children.Add(_header);
         void Button(string title, RoutedEventHandler action)
         {
-            var button = new Button { Content=title,Padding=new Thickness(14,6,14,6),Margin=new Thickness(0,0,6,6) };
+            var button = new Button { Content=title,Padding=LayoutSpacing.Get("LayoutDialogActionPadding"),Margin=LayoutSpacing.Get("LayoutAuxActionGap") };
             button.SetResourceReference(FrameworkElement.StyleProperty,"PythonToolbarButton");
             button.Click += action; _header.Children.Add(button);
         }
@@ -57,7 +57,7 @@ internal sealed class MetalRegisterWindow : Window
         Button("Обновить",Refresh_Click);
         _status.SetResourceReference(TextBlock.ForegroundProperty, "UiMutedTextBrush");
         _status.TextWrapping = TextWrapping.Wrap;
-        _status.Margin = new Thickness(0,8,0,0);
+        _status.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(_status,Dock.Bottom);
         dock.Children.Add(_status);
         dock.Children.Add(_tabs);
@@ -366,7 +366,7 @@ internal sealed class MetalRegisterSheet : UserControl
         GridLinesVisibility = DataGridGridLinesVisibility.All, MinRowHeight = 27,
         HeadersVisibility = DataGridHeadersVisibility.All, RowHeaderWidth = 48
     };
-    private readonly ComboBox _sections = new() { MinWidth = 230, Margin = new Thickness(6,0,0,4) };
+    private readonly ComboBox _sections = new() { MinWidth = 230, Margin = LayoutSpacing.Get("LayoutMetalSectionGap") };
     private readonly List<(int Header,string Name)> _sectionRows = [];
     private readonly int _rowLimit;
     private readonly int _colLimit;
@@ -413,7 +413,7 @@ internal sealed class MetalRegisterSheet : UserControl
         Content = dock;
         if (HasSections)
         {
-            var tools = new StackPanel { Orientation = Orientation.Horizontal,Margin = new Thickness(3,8,0,5) };
+            var tools = new StackPanel { Orientation = Orientation.Horizontal,Margin = LayoutSpacing.Get("LayoutMetalSectionToolbarGap") };
             DockPanel.SetDock(tools,Dock.Top);
             tools.Children.Add(new TextBlock { Text="Раздел",VerticalAlignment=VerticalAlignment.Center });
             foreach (var section in _sectionRows) _sections.Items.Add(section.Name);
