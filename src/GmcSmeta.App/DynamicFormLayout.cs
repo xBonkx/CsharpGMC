@@ -13,35 +13,7 @@ internal static class DynamicFormLayout
     internal static void Apply(Window window)
     {
         WorkspaceWindowUi.ApplyChrome(window);
-        var requestedMaxHeight = window.MaxHeight;
-        var requestedMaxWidth = window.MaxWidth;
-        var lastAppliedHeight = requestedMaxHeight;
-        var lastAppliedWidth = requestedMaxWidth;
-        var fitting = false;
-        void FitWorkArea()
-        {
-            if (fitting) return;
-            // Callers may set an intentional local cap after Apply.
-            if (window.MaxHeight != lastAppliedHeight) requestedMaxHeight = window.MaxHeight;
-            if (window.MaxWidth != lastAppliedWidth) requestedMaxWidth = window.MaxWidth;
-            var workArea = WorkAreaFor(window);
-            var maxHeight = Math.Max(window.MinHeight, Math.Min(requestedMaxHeight, workArea.Height));
-            var maxWidth = Math.Max(window.MinWidth, Math.Min(requestedMaxWidth, workArea.Width));
-            fitting = true;
-            try
-            {
-                if (window.MaxHeight != maxHeight) window.MaxHeight = maxHeight;
-                if (window.MaxWidth != maxWidth) window.MaxWidth = maxWidth;
-                lastAppliedHeight = maxHeight;
-                lastAppliedWidth = maxWidth;
-            }
-            finally { fitting = false; }
-        }
-        FitWorkArea();
-        window.SourceInitialized += (_, _) => FitWorkArea();
-        window.Loaded += (_, _) => FitWorkArea();
-        window.LocationChanged += (_, _) => FitWorkArea();
-        window.DpiChanged += (_, _) => FitWorkArea();
+        WindowWorkArea.SetFit(window, true);
     }
 
     /// <summary>Monitor containing the supplied visual, in its effective DIPs.

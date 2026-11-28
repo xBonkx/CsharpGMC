@@ -21,8 +21,7 @@ internal static class ProcurementDialogChrome
         TextOptions.SetTextFormattingMode(window, TextFormattingMode.Display);
         TextOptions.SetTextRenderingMode(window, TextRenderingMode.ClearType);
         window.ShowInTaskbar = false;
-        window.MaxWidth = SystemParameters.WorkArea.Width;
-        window.MaxHeight = SystemParameters.WorkArea.Height;
+        WindowWorkArea.SetFit(window, true);
         window.Background = Brushes.White;
     }
     public static TextBlock Heading(string text)

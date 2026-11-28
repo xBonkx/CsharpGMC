@@ -90,13 +90,17 @@ public sealed class DynamicFormLayoutSourceTests
         Assert.Contains("MonitorFromWindow(handle, MonitorDefaultToNearest)", source);
         Assert.Contains("GetMonitorInfo(monitor, ref info)", source);
         Assert.Contains("VisualTreeHelper.GetDpi(visual)", source);
-        Assert.Contains("WorkAreaFor(window)", source);
-        Assert.Contains("window.SourceInitialized +=", source);
-        Assert.Contains("window.LocationChanged +=", source);
-        Assert.Contains("window.DpiChanged +=", source);
-        Assert.Contains("Math.Min(requestedMaxHeight, workArea.Height)", source);
-        Assert.Contains("Math.Min(requestedMaxWidth, workArea.Width)", source);
-        Assert.Contains("if (fitting) return;", source);
+        Assert.Contains("WindowWorkArea.SetFit(window, true)", source);
+        var policy = Source("WindowWorkArea.cs");
+        Assert.Contains("DynamicFormLayout.WorkAreaFor(window)", policy);
+        Assert.Contains("window.SourceInitialized +=", policy);
+        Assert.Contains("window.LocationChanged +=", policy);
+        Assert.Contains("window.DpiChanged +=", policy);
+        Assert.Contains("window.StateChanged +=", policy);
+        Assert.Contains("Math.Min(requested, available)", policy);
+        Assert.Contains("if (fitting || detached", policy);
+        Assert.Contains("window.SetCurrentValue(FrameworkElement.MaxHeightProperty", policy);
+        Assert.Contains("window.Closed -=", policy);
     }
 
     [Fact]
