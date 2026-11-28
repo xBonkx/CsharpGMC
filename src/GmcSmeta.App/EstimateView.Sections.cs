@@ -970,7 +970,7 @@ public partial class EstimateView
         if (rows.Count > 5)
             preview.Children.Add(new TextBlock
             {
-                Text = $"…и ещё {rows.Count - 5}", Margin = new Thickness(0, 6, 0, 0),
+                Text = $"…и ещё {rows.Count - 5}", Margin = LayoutSpacing.Get("LayoutCompactTopGap"),
                 Foreground = (Brush)FindResource("UiMutedTextBrush")
             });
         body.Children.Add(new Border
@@ -1005,7 +1005,7 @@ public partial class EstimateView
         {
             MaxHeight = 220, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Margin = new Thickness(0, 12, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutPreviewSectionGap"),
             Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
         });
         AddExcelPasteButtons(window, body, "Закрыть", false);
@@ -1058,14 +1058,14 @@ public partial class EstimateView
             var cancel = new Button
             {
                 Content = "Отмена", IsCancel = true, MinWidth = 100,
-                Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 10, 0)
+                Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), Margin = new Thickness(0, 0, 10, 0)
             };
             footer.Children.Add(cancel);
         }
         var accept = new Button
         {
             Content = action, Style = (Style)window.FindResource("PrimaryButton"),
-            MinWidth = 128, Padding = new Thickness(16, 8, 16, 8), IsDefault = true
+            MinWidth = 128, Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), IsDefault = true
         };
         accept.Click += (_, _) => window.DialogResult = true;
         footer.Children.Add(accept);
