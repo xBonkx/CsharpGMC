@@ -27,10 +27,22 @@ public sealed record CostMaterialsData(
 
 public static partial class SqlServerCostSummary
 {
+    internal const string MaterialsReadBatchSql =
+        "SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order], id;" +
+        "SELECT p.id, p.system_id, p.parent_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
+        "pr.cost_price, sup.name, p.cost_color, p.cost_note, p.extra_json " +
+        "FROM dbo.positions p " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
+        "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
+        "WHERE sy.contract_id=@id AND ISNULL(p.out_of_kp,0)=0 " +
+        "ORDER BY sy.[order], sy.id, p.[order], p.id;" +
+        "SELECT transport_amount, transport_cost, transport_note, locked FROM dbo.contracts WHERE id=@id;";
+
     /// <summary>
     /// Загрузка «Материалов» (cost_view.load + B.preload_contract): системы с подразделами,
     /// все верхние строки и комплектующие (вне КП пропущены), закуп (факт/план), поставщик,
-    /// цвет строки, пометки, транспорт договора. Один метод — три запроса.
+    /// цвет строки, пометки, транспорт договора. Один SQL-пакет, три набора результатов.
     /// </summary>
     public static CostMaterialsData MaterialsData(string connectionString, int contractId)
     {
@@ -44,13 +56,20 @@ public static partial class SqlServerCostSummary
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var systems = new List<(long Id, string Name, bool IsSub, long? ParentId)>();
-        using (var read = new SqlCommand(
-            "SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order], id", conn))
+        using var read = new SqlCommand(MaterialsReadBatchSql, conn);
+        read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var cancellation = SqlReadCancellation.Register(read, token);
+        using var r = SqlReadCancellation.ExecuteReader(read, token);
+        void Next()
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
+            token.ThrowIfCancellationRequested();
+            var hasNext = r.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (!hasNext) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
+        }
+
+        var systems = new List<(long Id, string Name, bool IsSub, long? ParentId)>();
+        {
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -63,19 +82,8 @@ public static partial class SqlServerCostSummary
         }
 
         var positions = new List<CostMaterialsPosition>();
-        using (var read = new SqlCommand(
-            "SELECT p.id, p.system_id, p.parent_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
-            "pr.cost_price, sup.name, p.cost_color, p.cost_note, p.extra_json " +
-            "FROM dbo.positions p " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@id AND ISNULL(p.out_of_kp,0)=0 " +
-            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn))
+        Next();
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
             decimal? Dec(int i) => r.IsDBNull(i)
                 ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
@@ -102,12 +110,8 @@ public static partial class SqlServerCostSummary
         decimal? transportCost = null;
         bool locked = false;
         string noteJson = "";
-        using (var read = new SqlCommand(
-            "SELECT transport_amount, transport_cost, transport_note, locked FROM dbo.contracts WHERE id=@id", conn))
+        Next();
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             if (r.Read())
             {
                 transportAmount = r.IsDBNull(0)

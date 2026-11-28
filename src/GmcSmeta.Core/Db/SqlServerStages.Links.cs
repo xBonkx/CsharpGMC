@@ -10,22 +10,27 @@ public static partial class SqlServerStages
     public sealed record StageDocumentLink(long Id, string Kind, string Name,
         long? ParentId, string ParentName, bool Protected, string State);
 
+    internal const string StageLinksReadBatchSql =
+        "SELECT c.id,c.kind,c.name,c.stage_of,c.base_contract_id,c.locked,c.stage_rest " +
+        "FROM dbo.contracts c WHERE c.object_id= " +
+        "(SELECT object_id FROM dbo.contracts WHERE id=@full) AND " +
+        "(c.id=@full OR c.stage_of=@full OR c.base_contract_id=@full OR " +
+        "c.base_contract_id IN (SELECT id FROM dbo.contracts WHERE stage_of=@full)) " +
+        "ORDER BY c.id;" +
+        "SELECT a.id,a.number,a.signed,a.contract_id FROM dbo.acts a " +
+        "WHERE a.contract_id=@full OR a.contract_id IN " +
+        "(SELECT id FROM dbo.contracts WHERE stage_of=@full) ORDER BY a.id;";
+
     public static IReadOnlyList<StageDocumentLink> ReadStageDocumentLinks(
         string connectionString, long fullId)
     {
         using var conn = SqlServerDatabase.Open(connectionString);
+        using var cmd = new SqlCommand(StageLinksReadBatchSql, conn);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        using var r = cmd.ExecuteReader();
         var docs = new List<(long Id, string Kind, string Name, long? Parent,
             bool Locked, bool IsRest)>();
-        using (var cmd = new SqlCommand(
-            "SELECT c.id,c.kind,c.name,c.stage_of,c.base_contract_id,c.locked,c.stage_rest " +
-            "FROM dbo.contracts c WHERE c.object_id= " +
-            "(SELECT object_id FROM dbo.contracts WHERE id=@full) AND " +
-            "(c.id=@full OR c.stage_of=@full OR c.base_contract_id=@full OR " +
-            "c.base_contract_id IN (SELECT id FROM dbo.contracts WHERE stage_of=@full)) " +
-            "ORDER BY c.id", conn))
         {
-            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            using var r = cmd.ExecuteReader();
             while (r.Read())
                 docs.Add((
                     SqlInteger.ReadInt64(r, 0),
@@ -45,13 +50,9 @@ public static partial class SqlServerStages
                 ? names.GetValueOrDefault(parent, $"ID {parent}") : "—",
             d.Locked, d.Locked ? "Заблокирован" : "Редактируемый")).ToList();
 
-        using (var cmd = new SqlCommand(
-            "SELECT a.id,a.number,a.signed,a.contract_id FROM dbo.acts a " +
-            "WHERE a.contract_id=@full OR a.contract_id IN " +
-            "(SELECT id FROM dbo.contracts WHERE stage_of=@full) ORDER BY a.id", conn))
+        if (!r.NextResult())
+            throw new InvalidOperationException("Неполный пакет связей этапов SQL Server.");
         {
-            cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            using var r = cmd.ExecuteReader();
             while (r.Read())
             {
                 var owner = SqlInteger.ReadInt64(r, 3);
