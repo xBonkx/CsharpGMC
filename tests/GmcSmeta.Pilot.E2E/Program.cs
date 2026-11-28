@@ -28,7 +28,7 @@ internal sealed class PilotRunner
     private sealed record WriteEvidence(string Operation, int Iteration, string Status, string Phase,
         long StartedTimestamp, long FinishedTimestamp, double ElapsedMs,
         long? ReadbackStartedTimestamp, long? ReadbackFinishedTimestamp,
-        bool CommitAcknowledged, bool ReadbackVerified, string ErrorType);
+        bool CommitAcknowledged, bool ReadbackVerified, string ErrorType, int Rows);
     private readonly List<WriteEvidence> _writeEvidence = [];
     private readonly string _runId = Guid.NewGuid().ToString("N");
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
@@ -209,14 +209,14 @@ internal sealed class PilotRunner
 
     internal void RecordWriteEvidence(string operation, int iteration, string status, string phase,
         long started, long finished, long? readbackStarted, long? readbackFinished,
-        bool acknowledged, bool verified, string errorType)
+        bool acknowledged, bool verified, string errorType, int rows = 1)
     {
-        Check(finished >= started && (readbackStarted is null) == (readbackFinished is null) &&
+        Check(rows > 0 && finished >= started && (readbackStarted is null) == (readbackFinished is null) &&
             (readbackStarted is null || (readbackStarted >= finished && readbackFinished >= readbackStarted)),
             "Invalid monotonic write evidence interval");
         _writeEvidence.Add(new(operation, iteration, status, phase, started, finished,
             (finished - started) * 1000d / Stopwatch.Frequency, readbackStarted, readbackFinished,
-            acknowledged, verified, errorType));
+            acknowledged, verified, errorType, rows));
     }
 
     internal void MetricSamples(string operation, int rows, List<double> samples, string scope)

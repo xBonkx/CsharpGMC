@@ -70,6 +70,43 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "write")
 
+    def test_batch_modes_separate_from_single_writes_and_validate_scope(self):
+        data = write_report()
+        batch = [dict(row, Operation="public_set_work_price_batch", Rows=120)
+                 for row in data["write_evidence"]]
+        data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
+        data["write_evidence"] = batch + data["write_evidence"]
+        for mode, ms in [("batch-write", 10), ("batch-readback", 20), ("write", 10)]:
+            with self.subTest(mode=mode):
+                _, _, rows, correctness, _, _ = adapter.writes(json.dumps(data), mode)
+                self.assertEqual(len(rows), 31)
+                self.assertEqual(rows[1]["elapsed_ms"], ms)
+                self.assertEqual(correctness, "PASS")
+        batch[1]["Rows"] = 119
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "batch-write")
+
+    def test_batch_matrix_scope_and_readback_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = write_report()
+            data["scenarios"] = [dict(Scenario="batch-120-work-prices-public-api", Status="PASS")]
+            for row in data["write_evidence"]:
+                row.update(Operation="public_set_work_price_batch", Rows=120)
+            source, config = root / "source.json", root / "context.json"
+            source.write_text(json.dumps(data))
+            context = {k: "fixture" for k in matrix.KEYS}
+            context.update(scenario="public_set_work_price_batch_readback", client="CSharp",
+                           topology="LOCAL", build="Release", rows=119, contracts=1)
+            config.write_text(json.dumps(context))
+            with self.assertRaises(ValueError):
+                adapter.convert("batch-readback", source, config, root / "bad")
+            context["rows"] = 120
+            config.write_text(json.dumps(context))
+            meta = adapter.convert("batch-readback", source, config, root / "good")
+            result = matrix.load_run(root, str(meta.relative_to(root)))
+            self.assertEqual(result["metrics"]["elapsed_ms"]["p50"], 20)
+
     def test_retention_uses_whole_cycle_and_never_claims_retained_bytes(self):
         _, _, rows, correctness, contracts, metrics = adapter.retention(jsonl(retention_report()))
         self.assertEqual(len(rows), 61)
