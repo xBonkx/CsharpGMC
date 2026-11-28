@@ -1,3 +1,5 @@
+29.11: PERF-053.03 PARTIAL — [Python read-only reference producer](PERFORMANCE_TODO_20261124.md#perf-05303-python-baseline-20261129); GUI/independent parity pending.
+
 29.11: PERF-053.04 / PERF-056.01 PARTIAL — [raw clock validation and guarded read cancellation](PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129); write/retention and broader fault coverage pending.
 
 29.11: PERF-056.01 PARTIAL — [controlled read-only SQL timeout and loopback pre-login fault harness](PERFORMANCE_TODO_20261124.md#perf-05601-faults-20261129); no execution, broader WPF/offline coverage open.
