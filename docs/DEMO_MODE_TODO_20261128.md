@@ -51,3 +51,6 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: PTO and letters module preferences, order template preferences/resources, table column layouts and letter PDF conversion temporary paths now guard DEMO-owned files. Order output defaults inside the DEMO workspace, folder selection and history opening are checked; ordinary mode stays unchanged. One source-route regression test authored, not run. Remaining: full direct file operation inventory (including user-selected export policy and underlying order publication), hardlinks/concurrent replacement, Windows junction and SQL acceptance. No DB/schema/launcher/release change. Reservation released.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: common ExportFilePublication checks temporary and destination paths before staging and publication; new explicit local external files allowed, overwrite of existing external files forbidden even on late collision. Own unredirected profile files retain overwrite behavior. Order file generation, template paths, cleanup and history probes guarded inside DEMO profile; ordinary mode unchanged. Four filesystem tests and one source-route test authored, not run. Remaining: other direct export writers, hardlinks/concurrent ancestor substitution, special Windows paths and junction acceptance, full Windows/SQL acceptance. No DB/schema/launcher/release change. Reservation released.

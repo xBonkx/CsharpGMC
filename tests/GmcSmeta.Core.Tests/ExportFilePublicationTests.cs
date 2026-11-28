@@ -169,4 +169,67 @@ public sealed class ExportFilePublicationTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    [Fact]
+    public void DemoExportDoesNotReplaceExistingExternalFile()
+    {
+        var profile = Path.Combine(_folder, "demo");
+        Directory.CreateDirectory(profile);
+        var external = Path.Combine(_folder, "office.xlsx");
+        File.WriteAllText(external, "office");
+        Assert.Throws<IOException>(() =>
+            ExportFilePublication.StageForDemoProfile(profile, external, s => s.WriteByte(1)));
+        Assert.Equal("office", File.ReadAllText(external));
+        Assert.Empty(Directory.GetFiles(_folder, ".gmc-export-*"));
+    }
+
+    [Fact]
+    public void DemoExportCreatesNewExternalFileButRejectsLateCollision()
+    {
+        var profile = Path.Combine(_folder, "demo");
+        Directory.CreateDirectory(profile);
+        var created = Path.Combine(_folder, "new.xlsx");
+        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, created, s => s.WriteByte(42)))
+            prepared.Publish();
+        Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(created));
+
+        var collision = Path.Combine(_folder, "collision.xlsx");
+        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, collision, s => s.WriteByte(1)))
+        {
+            File.WriteAllText(collision, "other");
+            Assert.Throws<IOException>(prepared.Publish);
+        }
+        Assert.Equal("other", File.ReadAllText(collision));
+        Assert.Empty(Directory.GetFiles(_folder, ".gmc-export-*"));
+    }
+
+    [Fact]
+    public void DemoExportCanReplaceOwnUnredirectedFile()
+    {
+        var profile = Path.Combine(_folder, "demo");
+        Directory.CreateDirectory(profile);
+        var path = Path.Combine(profile, "own.xlsx");
+        File.WriteAllText(path, "old");
+        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, path, s => s.WriteByte(42)))
+            prepared.Publish();
+        Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void DemoExportRejectsRedirectedExternalAndInternalTargets()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows junction fixture requires local acceptance.
+        var profile = Path.Combine(_folder, "demo");
+        var office = Path.Combine(_folder, "office");
+        Directory.CreateDirectory(profile);
+        Directory.CreateDirectory(office);
+        foreach (var link in new[] { Path.Combine(profile, "redirect"), Path.Combine(_folder, "redirect") })
+        {
+            Directory.CreateSymbolicLink(link, office);
+            Assert.Throws<InvalidOperationException>(() =>
+                ExportFilePublication.StageForDemoProfile(profile, Path.Combine(link, "new.xlsx"), s => s.WriteByte(1)));
+        }
+        Assert.Empty(Directory.GetFiles(office));
+    }
+
 }
