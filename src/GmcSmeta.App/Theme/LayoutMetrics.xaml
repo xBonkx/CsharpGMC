@@ -115,4 +115,36 @@
     <sys:Double x:Key="LayoutFieldMinHeight">32</sys:Double>
     <sys:Double x:Key="LayoutComboArrowWidth">22</sys:Double>
     <sys:Double x:Key="LayoutDocumentRowMinHeight">27</sys:Double>
+    <!-- Code-created auxiliary dialogs: named roles preserve reviewed logical DIP geometry.
+         Do not replace specialized document/tree geometry with these generic spacing roles. -->
+    <Thickness x:Key="LayoutSmallPickerInset">12</Thickness>
+    <Thickness x:Key="LayoutCompactDialogInset">14</Thickness>
+    <Thickness x:Key="LayoutPreviewInset">16</Thickness>
+    <Thickness x:Key="LayoutReviewInset">20</Thickness>
+    <Thickness x:Key="LayoutCompactSectionGap">0,0,0,8</Thickness>
+    <Thickness x:Key="LayoutCompactCaptionGap">0,0,0,6</Thickness>
+    <Thickness x:Key="LayoutCompactTopGap">0,6,0,0</Thickness>
+    <Thickness x:Key="LayoutCompactFooterGap">0,8,0,0</Thickness>
+    <Thickness x:Key="LayoutReviewFooterGap">0,14,0,0</Thickness>
+    <Thickness x:Key="LayoutPreviewSectionGap">0,12,0,0</Thickness>
+    <Thickness x:Key="LayoutDialogTrailingActionGap">8,0,0,0</Thickness>
+    <Thickness x:Key="LayoutFormPairGap">0,0,12,0</Thickness>
+    <Thickness x:Key="LayoutPreviewNoticeInset">0,8,0,8</Thickness>
+    <Thickness x:Key="LayoutListItemPadding">8,6</Thickness>
+    <Thickness x:Key="LayoutCompactInputPadding">8,5</Thickness>
+    <Thickness x:Key="LayoutCompactActionPadding">10,6</Thickness>
+    <Thickness x:Key="LayoutPickerActionPadding">12,7</Thickness>
+    <Thickness x:Key="LayoutDialogActionPadding">14,6</Thickness>
+    <Thickness x:Key="LayoutLargeActionPadding">16,8</Thickness>
+    <Thickness x:Key="LayoutCompactToolbarItemGap">0,0,6,4</Thickness>
+    <Thickness x:Key="LayoutCompactFieldPadding">7,5</Thickness>
+    <Thickness x:Key="LayoutEditCaptionGap">0,10,0,4</Thickness>
+    <Thickness x:Key="LayoutHelpDocumentPadding">16,10</Thickness>
+    <Thickness x:Key="LayoutHelpParagraphGap">0,0,0,8</Thickness>
+    <Thickness x:Key="LayoutWorkspaceDialogMargin">20,16,20,16</Thickness>
+    <Thickness x:Key="LayoutActionLeadingGap">6,0,0,0</Thickness>
+    <Thickness x:Key="LayoutPreviewInlineCaptionGap">12,0,8,0</Thickness>
+    <Thickness x:Key="LayoutPreviewControlCaptionGap">10,0,6,0</Thickness>
+    <Thickness x:Key="LayoutPreviewControlGap">10,0,0,0</Thickness>
+    <Thickness x:Key="LayoutPreviewLabelGap">0,6,8,0</Thickness>
 </ResourceDictionary>
