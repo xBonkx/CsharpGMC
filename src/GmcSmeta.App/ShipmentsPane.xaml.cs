@@ -81,7 +81,7 @@ public partial class ShipmentsPane : UserControl
     private readonly HashSet<(long Contract, long System)> _collapsedGroups = new();
     private bool _restoringGroup;
     private int _viewportGeneration;
-    private sealed record GridState(HashSet<long> SelectedIds, long? CurrentId,
+    private sealed record GridState((long Id, DataGridColumn Column)[] Cells, long? CurrentId,
         DataGridColumn? Column, double VerticalOffset, double HorizontalOffset);
 
     private static T? FindVisual<T>(DependencyObject root) where T : DependencyObject
@@ -100,8 +100,7 @@ public partial class ShipmentsPane : UserControl
     private GridState CaptureGridState()
     {
         var scroll = GridScrollViewer();
-        return new GridState(LinesGrid.SelectedItems.OfType<ShipmentPreviewRow>()
-            .Select(row => row.PositionId).ToHashSet(),
+        return new GridState(GridSelectionScope.CaptureCells<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
             (LinesGrid.CurrentCell.Item as ShipmentPreviewRow)?.PositionId,
             LinesGrid.CurrentCell.Column, scroll?.VerticalOffset ?? 0, scroll?.HorizontalOffset ?? 0);
     }
@@ -109,24 +108,21 @@ public partial class ShipmentsPane : UserControl
     private void RestoreGridState(GridState state)
     {
         if (LinesGrid.ItemsSource is not ListCollectionView view) return;
-        var selected = new List<ShipmentPreviewRow>();
-        ShipmentPreviewRow? current = null;
-        var restoreCurrent = state.CurrentId.HasValue && state.Column is not null &&
+        var restoreCurrent = state.CurrentId.HasValue && state.Column is { Visibility: Visibility.Visible } &&
             LinesGrid.Columns.Contains(state.Column);
-        // No targets means no enumeration; otherwise locate selection and
-        // current row in one pass over the visible view, not the backing list.
-        if (state.SelectedIds.Count > 0 || restoreCurrent)
+        // Enumerate the visible view once, not the backing list.
+        if (state.Cells.Length > 0 || restoreCurrent)
         {
-            foreach (var row in view.OfType<ShipmentPreviewRow>())
+            var visible = view.OfType<ShipmentPreviewRow>().ToArray();
+            GridSelectionScope.RestoreCells(LinesGrid, visible, state.Cells, row => row.PositionId);
+            if (restoreCurrent)
             {
-                if (state.SelectedIds.Contains(row.PositionId)) selected.Add(row);
-                if (restoreCurrent && current is null && row.PositionId == state.CurrentId)
-                    current = row;
+                var current = visible.Where(row => row.PositionId == state.CurrentId).Take(2).ToArray();
+                if (current.Length == 1)
+                    LinesGrid.CurrentCell = new DataGridCellInfo(current[0], state.Column!);
             }
         }
-        GridSelectionDelta.Restore(LinesGrid.SelectedItems, selected);
-        if (current is not null && state.Column is not null)
-            LinesGrid.CurrentCell = new DataGridCellInfo(current, state.Column);
+        else LinesGrid.UnselectAllCells();
         var generation = ++_viewportGeneration;
         var shipmentId = _shipmentId;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
@@ -647,7 +643,7 @@ public partial class ShipmentsPane : UserControl
         if (_building || _quantityBusy || sender is not Button { DataContext: CollectionViewGroup group }) return;
         var rows = group.Items.OfType<ShipmentPreviewRow>().Where(RowVisible).ToList();
         if (rows.Count == 0) return;
-        GridSelectionDelta.Restore(LinesGrid.SelectedItems, rows);
+        if (!GridSelectionScope.SelectRows(LinesGrid, rows)) return;
         SetStatus($"Выбрана система: {rows.Count} поз. Можно добавить или убрать выбранные строки.");
     }
 
@@ -657,7 +653,7 @@ public partial class ShipmentsPane : UserControl
     private async void RemoveRows_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() || Current is not { } current) return;
-        var selected = LinesGrid.SelectedItems.OfType<ShipmentPreviewRow>().ToArray();
+        var selected = GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>().ToArray();
         if (!CurrentShipmentSelection(selected) ||
             selected.Any(row => !row.InShipment || !row.CanChange))
         {
@@ -684,8 +680,8 @@ public partial class ShipmentsPane : UserControl
     private async Task AddVisibleRows(bool onlyStock)
     {
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() || Current is not { } current) return;
-        var selected = LinesGrid.SelectedItems.OfType<ShipmentPreviewRow>().ToArray();
-        if (LinesGrid.SelectedItems.Count > 0 && !CurrentShipmentSelection(selected))
+        var selected = GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>().ToArray();
+        if (GridSelectionScope.HasSelection(LinesGrid) && !CurrentShipmentSelection(selected))
         {
             SetStatus("Выбор изменился или содержит скрытые строки. Выделите позиции заново.");
             return;
@@ -712,7 +708,7 @@ public partial class ShipmentsPane : UserControl
                 $"Добавить {entries.Count} позиций из всех отфильтрованных строк?"),
             changedPositions: entries.Select(entry => entry.PositionId).ToArray(),
             targetCurrent: () => selected.Length > 0 ? CurrentShipmentSelection(selected) :
-                LinesGrid.SelectedItems.Count == 0 && CurrentShipmentFilterEntries(onlyStock, entries));
+                !GridSelectionScope.HasSelection(LinesGrid) && CurrentShipmentFilterEntries(onlyStock, entries));
     }
 
     private async void MarkRow_Click(object sender, RoutedEventArgs e)
@@ -778,8 +774,8 @@ public partial class ShipmentsPane : UserControl
 
     private bool CurrentShipmentSelection(IReadOnlyList<ShipmentPreviewRow> selected)
     {
-        if (selected.Count == 0 || selected.Count != LinesGrid.SelectedItems.Count ||
-            !LinesGrid.SelectedItems.OfType<ShipmentPreviewRow>()
+        if (selected.Count == 0 || selected.Count != GridSelectionScope.Rows(LinesGrid).Length ||
+            !GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>()
                 .SequenceEqual(selected, ReferenceEqualityComparer.Instance)) return false;
         if (selected.Count <= 32) return selected.All(CurrentShipmentRow);
         var rows = _rows.ToHashSet(ReferenceEqualityComparer.Instance);
