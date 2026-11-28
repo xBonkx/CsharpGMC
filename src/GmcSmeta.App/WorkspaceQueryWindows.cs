@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 
 internal static class WorkspaceWindowUi
 {
-    public static readonly Thickness Pad = new(20, 16, 20, 16);
+    public static Thickness Pad => LayoutSpacing.Get("LayoutWorkspaceDialogMargin");
 
     public static void ApplyChrome(Window window)
     {
@@ -75,7 +75,7 @@ internal static class WorkspaceWindowUi
 
     public static Button Button(string label, RoutedEventHandler action)
     {
-        var button = new Button { Content = label, MinWidth = 80, Margin = new Thickness(6, 0, 0, 0) };
+        var button = new Button { Content = label, MinWidth = 80, Margin = LayoutSpacing.Get("LayoutActionLeadingGap") };
         StyleButton(button, icon: label switch
         {
             "Назад" => "IconLabelArrowBack",
@@ -166,14 +166,14 @@ public sealed class GlobalSearchWindow : Window
         resultText.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
         _results.ItemTemplate = new DataTemplate { VisualTree = resultText };
         ScrollViewer.SetHorizontalScrollBarVisibility(_results, ScrollBarVisibility.Disabled);
-        resultStyle.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(8,6,8,6)));
+        resultStyle.Setters.Add(new Setter(Control.PaddingProperty,LayoutSpacing.Get("LayoutListItemPadding")));
         resultStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Display")));
         _results.ItemContainerStyle = resultStyle;
-        _status.Margin = new Thickness(0, 8, 0, 8);
+        _status.Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset");
         DockPanel.SetDock(_status, Dock.Top);
         panel.Children.Add(_status);
         var help = WorkspaceWindowUi.Hint("↑ ↓ — выбрать, Enter — открыть, Esc — закрыть");
-        help.Margin = new Thickness(0, 8, 0, 0);
+        help.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(help, Dock.Bottom);
         panel.Children.Add(help);
         panel.Children.Add(_results);
@@ -328,10 +328,10 @@ public sealed class CatalogWindow : Window
         var hint = WorkspaceWindowUi.Hint("Наполняется из КП. Цена — последняя записанная; история содержит источник и дату.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
         var search = ReferenceWindowUi.Search(_filter,"Поиск: несколько слов в любом порядке, например «клапан 500 250»");
-        DockPanel.SetDock(search, Dock.Top); search.Margin = new Thickness(0,0,0,8);
+        DockPanel.SetDock(search, Dock.Top); search.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
         root.Children.Add(search);
 
-        var pager = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var pager = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         DockPanel.SetDock(pager, Dock.Top); root.Children.Add(pager);
         var nav = WorkspaceWindowUi.Buttons(
             _prev = WorkspaceWindowUi.Button("Назад", (_, _) => { _page = Math.Max(0, _page - 1); _ = ReloadAsync(); }),
@@ -343,7 +343,7 @@ public sealed class CatalogWindow : Window
         var footer = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Обновить", async (_, _) => await ReloadAsync()),
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
-        footer.Margin = new Thickness(0, 8, 0, 0);
+        footer.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
         var sections = new Grid();
@@ -358,8 +358,8 @@ public sealed class CatalogWindow : Window
         sections.Children.Add(_items); Grid.SetRow(_items, 0);
         var splitter=ReferenceWindowUi.HistorySplitter();
         sections.Children.Add(splitter); Grid.SetRow(splitter,1);
-        var historyPanel=new DockPanel{Margin=new Thickness(0,6,0,0)};
-        var historyBar=new DockPanel{Margin=new Thickness(0,0,0,6)};
+        var historyPanel=new DockPanel{Margin=LayoutSpacing.Get("LayoutCompactTopGap")};
+        var historyBar=new DockPanel{Margin=LayoutSpacing.Get("LayoutCompactCaptionGap")};
         var historyActions=WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Переименовать / объединить", async (_,_)=>await RenameAsync()),
             WorkspaceWindowUi.Button("Удалить", async (_,_)=>await DeleteAsync()));
