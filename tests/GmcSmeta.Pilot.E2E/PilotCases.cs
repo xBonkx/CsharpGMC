@@ -35,6 +35,10 @@ internal static class PilotCases
             () => PilotConcurrencyReadCases.CancelBlockedRevision(p));
         p.RunCase("public-read-apis-pre-cancellation",
             () => PilotConcurrencyReadCases.PreCancelledReads(p));
+        p.RunCase("controlled-sql-command-timeout-and-fresh-read",
+            () => PilotConcurrencyReadCases.CommandTimeoutAndRecovery(p));
+        p.RunCase("controlled-loopback-prelogin-fault-and-fresh-read",
+            () => PilotConcurrencyReadCases.UnavailableTransportAndRecovery(p));
         p.RunCase("signed-acts-prices-and-linked-lines", () => SignedActs(p));
         p.RunCase("2500-atomic-numeric-paste-and-rollback",
             () => PilotAtomicNumericPasteCases.Run(p));

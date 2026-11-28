@@ -11,6 +11,25 @@ public sealed class PilotConcurrencyCoverageTests
     }
 
     [Fact]
+    public void ControlledFaultsAreRegisteredAndUseReadOnlyOwnedFixtureOrDummyLoopback()
+    {
+        var cases = Source("tests/GmcSmeta.Pilot.E2E/PilotCases.cs");
+        var source = Source("tests/GmcSmeta.Pilot.E2E/PilotConcurrencyReadCases.cs");
+        Assert.Contains("PilotConcurrencyReadCases.CommandTimeoutAndRecovery(p)", cases);
+        Assert.Contains("PilotConcurrencyReadCases.UnavailableTransportAndRecovery(p)", cases);
+        Assert.Contains("CommandTimeout = 1", source);
+        Assert.Contains("ex.Number == -2", source);
+        Assert.Contains("new TcpListener(IPAddress.Loopback, 0)", source);
+        Assert.Contains("InitialCatalog = \"GmcSmetaPilot_OfflineProbe\"", source);
+        Assert.Contains("ConnectRetryCount = 0", source);
+        Assert.Contains("new LingerOption(true, 0)", source);
+        Assert.Contains("ProbeTransport(p, drop: false)", source);
+        Assert.Contains("ProbeTransport(p, drop: true)", source);
+        Assert.Contains("SqlServerDatabase.OpenAsync(dummy.ConnectionString, deadline.Token)", source);
+        Assert.Contains("SqlServerDatabase.Revision(fresh) == original", source);
+    }
+
+    [Fact]
     public void ThreeClientCaseUsesOwnedFixtureAndChecksRejectedWrites()
     {
         var source = Source("tests/GmcSmeta.Pilot.E2E/PilotConcurrencyReadCases.cs");

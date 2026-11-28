@@ -1,3 +1,5 @@
+29.11: PERF-056.01 PARTIAL — [controlled read-only SQL timeout and loopback pre-login fault harness](PERFORMANCE_TODO_20261124.md#perf-05601-faults-20261129); no execution, broader WPF/offline coverage open.
+
 29.11: CTX-009.03 PARTIAL — [trash parent ordering, exact decimals and retention](CONTEXT_MENU_TODO_20261124.md).
 
 29.11: ARCH-SIZE-01.01/.02 PARTIAL — [pinned metadata, 30-file line sample, family map](ARCH_SIZE_PINNED_SAMPLE_20261129.md); full local inventory remains.

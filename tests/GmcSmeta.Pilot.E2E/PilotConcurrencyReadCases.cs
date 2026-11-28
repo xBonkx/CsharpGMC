@@ -1,5 +1,7 @@
 using System.Data;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -186,6 +188,91 @@ internal static class PilotConcurrencyReadCases
             checked((int)p.SmallContract), "", null, token));
         PilotRunner.Check(SqlServerDatabase.Revision(conn) == before,
             "Pre-cancelled reads changed database revision");
+    }
+
+    // Real provider timeout, read-only on a separate nonce-owned connection.
+    internal static void CommandTimeoutAndRecovery(PilotRunner p)
+    {
+        using var conn = p.Conn();
+        p.RequireOwned(conn);
+        var original = SqlServerDatabase.Revision(conn);
+        using var cmd = new SqlCommand("WAITFOR DELAY '00:00:05'; SELECT 1;", conn)
+        {
+            CommandTimeout = 1
+        };
+        bool timedOut = false;
+        var watch = Stopwatch.StartNew();
+        try { _ = cmd.ExecuteScalar(); }
+        catch (SqlException ex) when (ex.Number == -2) { timedOut = true; }
+        PilotRunner.Check(timedOut, "Expected provider command timeout");
+        p.MetricOne("controlled_sql_command_timeout", 1, watch.Elapsed.TotalMilliseconds,
+            "Read-only WAITFOR on owned fixture; provider timeout, not a physical network drop");
+        using var fresh = p.Conn();
+        p.RequireOwned(fresh);
+        PilotRunner.Check(SqlServerDatabase.Revision(fresh) == original,
+            "Command timeout changed revision or prevented fresh read");
+    }
+
+    // Private loopback endpoint, not SQL Server. Never send real credentials.
+    internal static void UnavailableTransportAndRecovery(PilotRunner p)
+    {
+        using var originalConnection = p.Conn();
+        p.RequireOwned(originalConnection);
+        var original = SqlServerDatabase.Revision(originalConnection);
+        ProbeTransport(p, drop: false);
+        ProbeTransport(p, drop: true);
+        using var fresh = p.Conn();
+        p.RequireOwned(fresh);
+        PilotRunner.Check(SqlServerDatabase.Revision(fresh) == original,
+            "Failed transport probe changed revision or prevented fresh read");
+    }
+
+    private static void ProbeTransport(PilotRunner p, bool drop)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var stop = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var peer = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync(stop.Token);
+            if (drop)
+                client.Client.LingerState = new LingerOption(true, 0);
+            else
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, stop.Token); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            }
+        });
+        var dummy = new SqlConnectionStringBuilder
+        {
+            DataSource = $"tcp:127.0.0.1,{port}",
+            InitialCatalog = "GmcSmetaPilot_OfflineProbe",
+            UserID = "offline-probe",
+            Password = "dummy-not-a-real-credential",
+            Pooling = false,
+            ConnectRetryCount = 0
+        };
+        bool failed = false;
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            using var unexpected = SqlServerDatabase.OpenAsync(dummy.ConnectionString, deadline.Token)
+                .GetAwaiter().GetResult();
+        }
+        catch (SqlException) { failed = true; }
+        finally
+        {
+            stop.Cancel();
+            // Cancel accept/delay and join the peer. No accepted connection means no proof.
+            try { peer.GetAwaiter().GetResult(); }
+            finally { listener.Stop(); }
+        }
+        PilotRunner.Check(failed, "Guarded open did not fail against the controlled loopback peer");
+        p.MetricOne(drop ? "controlled_prelogin_reset" : "controlled_prelogin_timeout", 1,
+            watch.Elapsed.TotalMilliseconds,
+            "Private loopback pre-login fault with dummy credentials; no production connection or COMMIT");
     }
 
     private static void RequireCancelled(Action action)

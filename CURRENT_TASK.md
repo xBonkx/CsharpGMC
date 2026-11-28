@@ -1,5 +1,7 @@
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — PERF-056.01 PARTIAL: registered read-only SQL timeout and private loopback pre-login stall/reset probes, fresh revision readback; one source test added, not run. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05601-faults-20261129). Бронь снята; WPF/offline coverage remains.
+
 - 29.11.2026 — PERF-047.02 PARTIAL: история цен по ревизии страницы, отмена обычного чтения организаций/тегов, защищённый readback; source tests updated, not run. [Evidence](docs/PERFORMANCE_TODO_20261124.md). Бронь снята.
 
 - 29.11.2026 — CTX-009.02 CODE READY: подтверждение удаления вне сметы, повторная сверка выбранных строк и договора, SQL guard архив/остаток, предупреждение этапов; 3 source tests added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

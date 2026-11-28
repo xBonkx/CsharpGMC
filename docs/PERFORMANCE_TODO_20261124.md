@@ -1,3 +1,7 @@
+<a id="perf-05601-faults-20261129"></a>
+
+- 29.11.2026 ChatGPT/main (base f7ae805e) — PERF-056.01 PARTIAL. Two registered Pilot cases: real provider timeout (read-only WAITFOR, one-second timeout, error -2), private loopback pre-login peer stalls or resets TCP with dummy credentials and synthetic database name; both verify fresh guarded read and unchanged revision on nonce-owned fixture. Existing blocked revision cancellation, pre-cancelled read APIs, stale revision, and unknown-COMMIT simulation remain. One source coverage test added. No build, xUnit, SQL or network test executed. Not a real mid-query/COMMIT disconnect, full offline GitHub/WPF acceptance, or measured recovery. No production code, SQL schema, business rules or release changes.
+
 - 29.11.2026 ChatGPT/main (base 2127effa) — PERF-047.02 PARTIAL: catalog price history uses the selected page revision, same guarded connection before/after, rejects stale results and invalidates page; navigation disabled until page loaded. Company/tag ordinary refresh can close, cancellation propagates to guarded SQL open/revision/reader and late rows/errors suppressed; save/delete mandatory readback remains noncancellable and close-protected. Existing query columns/order, writes and Pilot guard retained. Source tests updated, not executed. Remaining full auxiliary-route inventory/other gaps and Windows/SQL acceptance open. No database/schema/release changes.
 
 <a id="perf-05301-monotonic-20261129"></a>
