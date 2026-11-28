@@ -51,7 +51,7 @@ internal sealed class ExcelImportPreviewWindow : Window
     private readonly IReadOnlyList<CompanyInfo> _companies;
     private readonly IReadOnlyList<ExcelImportLegalTarget>? _legalTargets;
     private readonly ComboBox _legalAgreement = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(ExcelImportLegalTarget.Caption) };
-    private readonly TextBlock _legalLabel = new() { Text = "Договор приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12,0,8,0) };
+    private readonly TextBlock _legalLabel = new() { Text = "Договор приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") };
     private readonly ComboBox _annexCompany = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(CompanyInfo.Name) };
     private readonly Button _agreementDefaults = new() { Content = "Реквизиты договора", MinHeight = 32 };
     private readonly ComboBox _objects = new() { MinWidth = 240, MinHeight = 32 };
@@ -61,7 +61,7 @@ internal sealed class ExcelImportPreviewWindow : Window
     {
         IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-        Padding = new Thickness(12)
+        Padding = LayoutSpacing.Get("LayoutFormScrollInset")
     };
     private readonly DataGrid _table = new()
     {
@@ -71,7 +71,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         SelectionUnit = DataGridSelectionUnit.FullRow
     };
     private readonly List<PreviewRow> _rows = new();
-    private readonly Button _confirm = new() { Content = "Импортировать", MinWidth = 145, MinHeight = 32, Margin = new Thickness(8, 0, 0, 0) };
+    private readonly Button _confirm = new() { Content = "Импортировать", MinWidth = 145, MinHeight = 32, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
 
     public long? ObjectId => (_objects.SelectedItem as Target)?.Id;
     public string NewObjectName => _newName.Text.Trim();
@@ -110,7 +110,7 @@ internal sealed class ExcelImportPreviewWindow : Window
 
         WorkspaceWindowUi.ApplyChrome(this);
         WorkspaceWindowUi.StyleTable(_table);
-        var layout = new Grid { Margin = new Thickness(16) };
+        var layout = new Grid { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 150 });
@@ -118,7 +118,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 90 });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var target = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        var target = new Grid { Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap") };
         target.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         target.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         target.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -133,27 +133,27 @@ internal sealed class ExcelImportPreviewWindow : Window
         target.Children.Add(_objects);
         var nameLabel = Label("Название новой карточки:");
         Grid.SetRow(nameLabel, 1);
-        nameLabel.Margin = new Thickness(0, 6, 8, 0);
+        nameLabel.Margin = LayoutSpacing.Get("LayoutPreviewLabelGap");
         target.Children.Add(nameLabel);
         Grid.SetRow(_newName, 1);
         Grid.SetColumn(_newName, 1);
-        _newName.Margin = new Thickness(0, 6, 0, 0);
+        _newName.Margin = LayoutSpacing.Get("LayoutCompactTopGap");
         target.Children.Add(_newName);
         _newName.Text = Path.GetFileNameWithoutExtension(result.FileName).Replace("КП ", "").Trim();
         Grid.SetRow(target, 0); layout.Children.Add(target);
 
-        var meta = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var meta = new WrapPanel { Margin = LayoutSpacing.Get("LayoutCompactCaptionGap") };
         meta.Children.Add(Label("Найденные документы (отметьте, что загружать):"));
-        meta.Children.Add(new TextBlock { Text = "Общее основание выбранных ДС:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) });
+        meta.Children.Add(new TextBlock { Text = "Общее основание выбранных ДС:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
         _baseDocs.ToolTip = "Выберите основание явно. Все отмеченные ДС будут связаны с одним выбранным документом. Для разных оснований импортируйте отдельно.";
         meta.Children.Add(_baseDocs);
-        meta.Children.Add(new TextBlock { Text = "Организация приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) });
+        meta.Children.Add(new TextBlock { Text = "Организация приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
         _annexCompany.ToolTip = "Общая организация для выбранных приложений. ДС наследуют организацию своего основания, КП — прежнее значение по умолчанию.";
         meta.Children.Add(_annexCompany);
         meta.Children.Add(_legalLabel);
         meta.Children.Add(_legalAgreement);
         _legalAgreement.SelectionChanged += (_, _) => UpdateAgreementDefaultsEnabled();
-        _agreementDefaults.Margin = new Thickness(8, 0, 0, 0);
+        _agreementDefaults.Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap");
         _agreementDefaults.ToolTip = "Подставить номер, дату и организацию договора в отмеченные приложения. Не меняет КП и ДС.";
         WorkspaceWindowUi.StyleButton(_agreementDefaults);
         _agreementDefaults.Click += (_, _) => ApplyAgreementDefaults();
@@ -199,7 +199,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         Grid.SetRow(_report, 4); layout.Children.Add(_report);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 12, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
         var cancel = new Button { Content = "Отмена", Width = 105, Height = 32 };
         cancel.Click += (_, _) => DialogResult = false;
         WorkspaceWindowUi.StyleButton(cancel);
@@ -227,7 +227,7 @@ internal sealed class ExcelImportPreviewWindow : Window
     }
 
     private static TextBlock Label(string title) => new()
-    { Text = title, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+    { Text = title, VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
 
     private void AddColumn(string title, string binding, double width, bool readOnly) =>
         AddColumn(title, binding, new DataGridLength(width), readOnly);
