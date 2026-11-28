@@ -588,8 +588,9 @@ public static partial class SqlServerActs
     /// </summary>
     public static SqlServerDatabase.SaveResult SetQuantitiesBatch(
         string connectionString, long actId,
-        IReadOnlyList<(long PositionId, decimal Qty)> changes, string expectedRevision) =>
-        SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, null, null);
+        IReadOnlyList<(long PositionId, decimal Qty)> changes, string expectedRevision,
+        long? expectedContractId = null) =>
+        SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, expectedContractId, null);
 
     /// <summary>Null SMR means calculated by positions, not a manual amount.</summary>
     public sealed record ActBatchCharges(decimal? Smr, decimal Transport, decimal Pnr);
@@ -628,8 +629,10 @@ public static partial class SqlServerActs
         long contractId;
         string smrMode;
         using (var command = new SqlCommand(
-            "SELECT a.contract_id,a.signed,c.locked,ISNULL(c.smr_mode,N'') FROM dbo.acts a " +
-            "JOIN dbo.contracts c ON c.id=a.contract_id WHERE a.id=@id", conn, tx))
+            "SELECT a.contract_id,a.signed,c.locked,ISNULL(c.smr_mode,N'') FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             command.Parameters.AddWithValue("@id", actId);
             using var reader = command.ExecuteReader();

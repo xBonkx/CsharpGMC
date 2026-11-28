@@ -1044,8 +1044,20 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Убрать выделенное» (acts.clear): удалить выделенные строки из акта.</summary>
     private async void ClearSelected_Click(object sender, RoutedEventArgs e)
     {
+        var target = CaptureActCommand();
+        var sheet = _sheet;
         var current = Current;
-        if (current is null || current.Signed) return;
+        var selection = ActGrid.SelectedItems.OfType<KsRowVm>().ToArray();
+        if (target is null || sheet is null || current is null || current.Signed || _contractLocked) return;
+        bool CurrentSelection() => IsCurrentActCommand(target) && ReferenceEquals(sheet, _sheet) &&
+            Equals(Current, current) && !_signed && !_contractLocked &&
+            ActGrid.SelectedItems.OfType<KsRowVm>().SequenceEqual(selection);
+        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CurrentSelection())
+        {
+            SetStatus("Сначала завершите сохранение текущего акта.", true);
+            return;
+        }
         var states = SelectedPositionStates();
         var edits = KsBatchQuantities.Clear(states);
         if (edits.Count == 0)
@@ -1053,7 +1065,20 @@ public partial class ActsEditorView : UserControl
             SetStatus("В выделенных строках нет объёмов");
             return;
         }
-        await SaveBatchAsync(edits, $"Убрано строк: {edits.Count}");
+        var extras = states.Count(s => s.OutOfKp && s.LineQty != 0m);
+        // Ordinary quantity clearing remains the same quick operation. An extra
+        // line can remove its orphan position entirely, so confirm that scope.
+        if (extras > 0 && !Confirm("Удаление строк из КС-2",
+                $"Убрать {edits.Count} строк из КС-2 № {current.Number} от {current.Date:dd.MM.yyyy}? " +
+                $"В том числе вне сметы: {extras}. Позиции без других ссылок будут удалены; " +
+                "остальные сохранятся для связанных документов."))
+            return;
+        if (!CurrentSelection())
+        {
+            SetStatus("Акт или выделение изменились. Повторите команду.", true);
+            return;
+        }
+        await SaveBatchAsync(edits, $"Убрано строк: {edits.Count}", target);
     }
 
     /// <summary>«Сдать то, что выдано на объект» (acts.fill mode=issued).</summary>
@@ -1141,15 +1166,16 @@ public partial class ActsEditorView : UserControl
     }
 
     /// <summary>Пакет объёмов одной транзакцией (acts.apply_quantities).</summary>
-    private async Task SaveBatchAsync(List<(long PositionId, decimal Qty)> edits, string doneMessage)
+    private async Task SaveBatchAsync(List<(long PositionId, decimal Qty)> edits, string doneMessage,
+        ActCommandTarget? confirmedTarget = null)
     {
-        var target = CaptureActCommand();
-        if (target is null || edits.Count == 0 || _signed || _contractLocked) return;
+        var target = confirmedTarget ?? CaptureActCommand();
+        if (target is null || !IsCurrentActCommand(target) || edits.Count == 0 || _signed || _contractLocked) return;
         SetStatus($"Сохранение {edits.Count} строк…");
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SetQuantitiesBatch(
-                target.ConnectionString, target.ActId, edits, target.Revision));
+                target.ConnectionString, target.ActId, edits, target.Revision, target.ContractId));
             if (!saved.Saved)
             {
                 SetStatus("Ошибка: " + saved.Error, true);

@@ -1,5 +1,7 @@
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-009.02 CODE READY: подтверждение удаления вне сметы, повторная сверка выбранных строк и договора, SQL guard архив/остаток, предупреждение этапов; 3 source tests added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — PERF-050.01 PARTIAL: combine totals metadata/stage check and reuse act tag rules; 12 static checks, 3 xUnit tests added (not run). [Evidence](docs/PERFORMANCE_TODO_20261124.md). Бронь снята.
 
 - 29.11.2026 — CTX-009.03 PARTIAL: восстановление вложенных строк по графу родителей, отказ при цикле, точные decimal без double, корректное описание хранения. 8 test cases added, not run; [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

@@ -111,7 +111,9 @@ public partial class EstimateView
                     });
                     break;
                 case "delete":
-                    if (!ConfirmStageCommand($"Удалить «{stage.Name}»? Копия сохранится в корзине (30 дней).")) return;
+                    if (!ConfirmStageCommand($"Удалить «{stage.Name}»? Копия сохранится в корзине (30 дней).\n" +
+                        "Распределение количеств и денег полного КП будет пересчитано. " +
+                        "При наличии зависимых документов удаление запрещено.")) return;
                     await RunInlineStageCommandAsync(snapshot, "Документ этапа удалён", () =>
                         SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId));
                     break;
