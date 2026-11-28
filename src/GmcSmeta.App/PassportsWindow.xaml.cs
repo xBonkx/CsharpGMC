@@ -482,7 +482,7 @@ public partial class PassportsWindow : Window
             {
                 ItemsSource = entries.Select(x => $"{x.RelativePath}  ·  " +
                     (x.Draft ? "ЧЕРНОВИК" : "Заполнено") + $" · {x.Pages} стр.").ToArray(),
-                Margin = new Thickness(12)
+                Margin = LayoutSpacing.Get("LayoutSmallPickerInset")
             };
             picker.Content = list;
             bool opening = false, pickerClosed = false;
