@@ -23,7 +23,7 @@ internal sealed partial record InstalledApp
     {
         try
         {
-            if (!File.Exists(stateFile)) return null;
+            if (IsUnsafeStateFile(stateFile) || !File.Exists(stateFile)) return null;
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             using var stream = new FileStream(stateFile, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
@@ -100,10 +100,13 @@ internal sealed partial record InstalledApp
 
     // DEMO recovery is confined to the same apps root and schema. Never publish
     // a damaged current pointer over the verified previous pointer.
-    internal static InstalledApp RecoverDemoPrevious(string apps, string stateFile, string previousStateFile)
+    internal static InstalledApp RecoverDemoPrevious(string apps, string stateFile, string previousStateFile,
+        string? failedExe = null)
     {
         var previous = Read(apps, previousStateFile, allowDemoSeed: true)
             ?? throw new InvalidOperationException("Нет предыдущей тестовой сборки для восстановления.");
+        if (failedExe is not null && Same(previous.Exe, failedExe))
+            throw new InvalidOperationException("Предыдущий указатель ведёт к той же тестовой сборке, запуск которой не удался.");
         DemoReleasePolicy.RequireInstalledIntegrity(previous, verifyFiles: true);
         previous.Write(stateFile);
         return previous;
@@ -140,6 +143,8 @@ internal sealed partial record InstalledApp
     private void Write(string path)
     {
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (IsUnsafeStateFile(path))
+            throw new InvalidOperationException("Файл состояния лаунчера не может быть каталогом или перенаправленным путём.");
         var lines = new[]
         {
             "version=" + Version, "flavor=" + Flavor, "directory=" + Directory, "exe=" + Exe,
@@ -157,6 +162,8 @@ internal sealed partial record InstalledApp
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
             }
+            if (IsUnsafeStateFile(path))
+                throw new InvalidOperationException("Файл состояния лаунчера изменился на перенаправленный путь.");
             File.Move(temporary, path, overwrite: true);
         }
         finally
@@ -165,6 +172,16 @@ internal sealed partial record InstalledApp
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static bool IsUnsafeStateFile(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private static bool IsReparse(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;

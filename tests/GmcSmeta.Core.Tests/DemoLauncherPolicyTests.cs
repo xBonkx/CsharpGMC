@@ -156,6 +156,8 @@ public sealed class DemoLauncherPolicyTests
             }
             else
             {
+                Assert.Throws<InvalidOperationException>(() => InstalledApp.RecoverDemoPrevious(apps, state, previous, exe));
+                Assert.Equal("damaged", File.ReadAllText(state));
                 Assert.Equal(exe, InstalledApp.RecoverDemoPrevious(apps, state, previous).Exe);
                 Assert.Equal(exe, InstalledApp.Read(apps, state, allowDemoSeed: true)?.Exe);
             }
@@ -222,6 +224,38 @@ public sealed class DemoLauncherPolicyTests
             var app = new InstalledApp { Version = "0.0.0", Flavor = "sc", Directory = directory, Exe = exe };
             if (valid) DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true);
             else Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StatePointerRefusesDirectoryOrRedirect(bool redirected)
+    {
+        if (redirected && OperatingSystem.IsWindows()) return; // Windows link privileges vary.
+        var root = Path.Combine(Path.GetTempPath(), "gmc-launcher-pointer-" + Guid.NewGuid().ToString("N"));
+        var apps = Path.Combine(root, "apps");
+        var directory = Path.Combine(apps, "1.2.3-sc");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var exe = Path.Combine(directory, "GMC-Smeta-Next.exe");
+            File.WriteAllText(exe, "placeholder");
+            var app = new InstalledApp { Version = "1.2.3", Flavor = "sc", Directory = directory, Exe = exe };
+            var target = Path.Combine(root, "target.txt");
+            var state = Path.Combine(root, "installed.txt");
+            var previous = Path.Combine(root, "previous-installed.txt");
+            app.Publish(apps, target, previous);
+            var original = File.ReadAllBytes(target);
+            if (redirected) File.CreateSymbolicLink(state, target);
+            else Directory.CreateDirectory(state);
+            Assert.Null(InstalledApp.Read(apps, state));
+            Assert.Throws<InvalidOperationException>(() => app.Publish(apps, state, previous));
+            Assert.Equal(original, File.ReadAllBytes(target));
+            Assert.False(File.Exists(previous));
+            if (redirected) Assert.True((File.GetAttributes(state) & FileAttributes.ReparsePoint) != 0);
+            else Assert.True(Directory.Exists(state));
         }
         finally { Directory.Delete(root, true); }
     }

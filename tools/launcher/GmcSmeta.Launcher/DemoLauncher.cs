@@ -81,7 +81,7 @@ internal static class DemoLauncher
                     (ex is System.ComponentModel.Win32Exception or InvalidOperationException))
                 {
                     journal.Write("Ошибка запуска текущей версии", ex.Message);
-                    installed = InstalledApp.RecoverDemoPrevious(paths.Apps, paths.StateFile, paths.PreviousStateFile);
+                    installed = InstalledApp.RecoverDemoPrevious(paths.Apps, paths.StateFile, paths.PreviousStateFile, installed.Exe);
                     using var previousProcess = Process.Start(StartInfo(installed.Exe, database, smoke: false)) ??
                         throw new InvalidOperationException("Не удалось запустить предыдущую тестовую сборку.");
                     journal.Write("Восстановление указателя", installed.Version);

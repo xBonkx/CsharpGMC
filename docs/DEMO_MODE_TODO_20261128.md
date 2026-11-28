@@ -54,3 +54,7 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: common ExportFilePublication checks temporary and destination paths before staging and publication; new explicit local external files allowed, overwrite of existing external files forbidden even on late collision. Own unredirected profile files retain overwrite behavior. Order file generation, template paths, cleanup and history probes guarded inside DEMO profile; ordinary mode unchanged. Four filesystem tests and one source-route test authored, not run. Remaining: other direct export writers, hardlinks/concurrent ancestor substitution, special Windows paths and junction acceptance, full Windows/SQL acceptance. No DB/schema/launcher/release change. Reservation released.
+
+## Launcher pointer safety 20261129
+
+29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: InstalledApp rejects directory and reparse-point state files before reading/publishing and rechecks before atomic move; DEMO immediate launch failure cannot retry the identical EXE from previous pointer. Existing recovery regression extended; two state-file cases authored (symlink case non-Windows only), not run. Original release smoke, actual Windows restart, junctions/concurrent path replacement and SQL acceptance remain open. No DB/schema/release changes. Бронь снята.
