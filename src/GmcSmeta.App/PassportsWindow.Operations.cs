@@ -124,12 +124,12 @@ public partial class PassportsWindow
             Title = "Добавить системы", Owner = this, Width = 550, Height = 420,
             MinWidth = 380, MinHeight = 260, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        var panel = new DockPanel { Margin = new Thickness(16) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         var label = new TextBlock { Text = "По одной системе на строку (можно вставить столбец Excel)",
-            Margin = new Thickness(0, 0, 0, 9) };
+            Margin = LayoutSpacing.Get("LayoutFormFieldMargin") };
         DockPanel.SetDock(label, Dock.Top); panel.Children.Add(label);
-        var ok = new Button { Content = "Добавить", Padding = new Thickness(12, 7, 12, 7),
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        var ok = new Button { Content = "Добавить", Padding = LayoutSpacing.Get("LayoutPickerActionPadding"),
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         DockPanel.SetDock(ok, Dock.Bottom); panel.Children.Add(ok);
         var multiline = new TextBox { AcceptsReturn = true, AcceptsTab = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
