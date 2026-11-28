@@ -574,12 +574,25 @@ public partial class ProcurementPane : UserControl
         SetStatus("");
     }
 
-    private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e) => PublishBuySelection();
+    private bool _buySelectionQueued;
+
+    private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        if (_restoringBuySelection || _buySelectionQueued) return;
+        _buySelectionQueued = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            if (_buySelectionQueued && IsLoaded) PublishBuySelection();
+            else _buySelectionQueued = false;
+        }));
+    }
 
     private void PublishBuySelection()
     {
-        if (_restoringBuySelection || ProcurementSelectionText is null) return;
-        var count = GridSelectionScope.Rows(BuyGrid).Length;
+        _buySelectionQueued = false;
+        if (_restoringBuySelection || ProcurementSelectionText is null || BuyGrid is null) return;
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+        var count = selected.Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = count > 0;
@@ -590,7 +603,7 @@ public partial class ProcurementPane : UserControl
         if (MovementEditButton is not null) MovementEditButton.IsEnabled = false;
         if (MovementDeleteButton is not null) MovementDeleteButton.IsEnabled = false;
         if (MovementHistoryGrid is not null) MovementHistoryGrid.ItemsSource = null;
-        var row = SelectedHistoryRow();
+        var row = count == 1 ? selected[0] : null;
         if (MovementHistoryExpander is not null)
             MovementHistoryExpander.Header = row is null
                 ? "Движение и замена — выберите одну позицию"
