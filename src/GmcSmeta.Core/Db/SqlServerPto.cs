@@ -438,20 +438,23 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
         CommitPreservingFiles(tx);
     }
 
-    public void RegisterRelease(PtoReleaseRecord release, long? expectedRevision = null)
+    public void RegisterRelease(PtoReleaseRecord release, long expectedRevision)
     {
+        if(expectedRevision<=0)throw new DBConcurrencyException("Для выпуска требуется сохранённая ревизия комплекта.");
         if(!release.RelativePath.StartsWith("exports/",StringComparison.Ordinal) ||
            release.RelativePath.Contains("..") || release.RelativePath.Contains('\\') ||
            release.RelativePath.Contains(':') || release.ManifestSha256.Length!=64 ||
            !release.ManifestSha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Недопустимый путь или хеш выпуска.");
         using var conn=Open();using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
+        Lock(conn,tx,"GMC.PTO.Object."+release.ObjectId);
+        CheckObject(conn,tx,release.ObjectId);
         using(var verify=new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) WHERE id=@pid AND object_id=@obj AND (@rev IS NULL OR revision=@rev)",conn,tx))
+            "SELECT COUNT_BIG(*) FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) WHERE id=@pid AND object_id=@obj AND revision=@rev",conn,tx))
         {
             verify.Parameters.AddWithValue("@pid",release.PackageId);
             verify.Parameters.AddWithValue("@obj",release.ObjectId);
-            verify.Parameters.Add("@rev",SqlDbType.BigInt).Value=expectedRevision is long rev?rev:DBNull.Value;
+            verify.Parameters.Add("@rev",SqlDbType.BigInt).Value=expectedRevision;
             if(SqlInteger.RequireInt64(verify.ExecuteScalar())!=1)
                 throw new InvalidOperationException("Комплект изменён, удалён или принадлежит другому объекту.");
         }
