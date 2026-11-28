@@ -116,6 +116,11 @@ public sealed class SummaryViewSourceTests
         Assert.Single(panel.Descendants(Wpf + "Button").Where(e =>
             (string?)e.Attribute("Click") == "SummaryToggleSystem_Click"));
         var grid = panel.Descendants(Wpf + "DataGrid").Single();
+        Assert.Equal("Cell", (string?)grid.Attribute("SelectionUnit"));
+        Assert.Equal("Extended", (string?)grid.Attribute("SelectionMode"));
+        Assert.Equal("ExcludeHeader", (string?)grid.Attribute("ClipboardCopyMode"));
+        Assert.All(grid.Descendants(Wpf + "DataGridTemplateColumn"), c =>
+            Assert.NotNull(c.Attribute("ClipboardContentBinding")));
         Assert.Equal("SummaryGrid_BeginningEdit", (string?)grid.Attribute("BeginningEdit"));
         Assert.Equal("SummaryGrid_PreparingCellForEdit", (string?)grid.Attribute("PreparingCellForEdit"));
         Assert.Equal("SummaryGrid_CellEditEnding", (string?)grid.Attribute("CellEditEnding"));
