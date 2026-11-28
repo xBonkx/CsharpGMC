@@ -1,9 +1,9 @@
-<Window x:Class="GmcSmeta.App.OrdersWindow" MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}" MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
+<Window x:Class="GmcSmeta.App.OrdersWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Приказы на объект" Width="820" Height="790" MinWidth="780" MinHeight="600"
         WindowStartupLocation="CenterOwner" FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        Background="#F4F6FA" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        Background="#F4F6FA" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" xmlns:layout="clr-namespace:GmcSmeta.App" layout:WindowWorkArea.Fit="True">
     <Window.Resources>
         <Style x:Key="OrderMakeButtonStyle" TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
             <Setter Property="Background" Value="#F97316"/>

@@ -5,9 +5,7 @@
         Title="КС-3 — расчёт" Width="920" Height="640" MinWidth="740" MinHeight="500"
         WindowStartupLocation="CenterOwner" Background="#F4F6FA"
         FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        UseLayoutRounding="True" SnapsToDevicePixels="True"
-        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
-        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}" Foreground="#0F172A" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        UseLayoutRounding="True" SnapsToDevicePixels="True" Foreground="#0F172A" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" local:WindowWorkArea.Fit="True">
     <Grid Margin="20,18,20,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>

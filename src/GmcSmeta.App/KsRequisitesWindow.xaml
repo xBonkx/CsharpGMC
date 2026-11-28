@@ -4,9 +4,7 @@
         Title="Реквизиты для КС-2 / КС-3"
         Width="780" Height="700" MinHeight="540" MinWidth="650"
         WindowStartupLocation="CenterOwner" Background="#F4F6FA"
-        FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
-        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" xmlns:layout="clr-namespace:GmcSmeta.App" layout:WindowWorkArea.Fit="True">
     <Grid Margin="{StaticResource LayoutDialogMargin}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>

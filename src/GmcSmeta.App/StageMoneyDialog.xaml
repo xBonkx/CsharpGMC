@@ -4,8 +4,8 @@
         Title="СМР и транспорт этапа" Width="490" Height="410" MinWidth="440"
         WindowStartupLocation="CenterOwner" Background="#F4F6FA"
         FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        ResizeMode="CanResize" MinHeight="300" MaxHeight="{Binding Height, Source={x:Static SystemParameters.WorkArea}}" UseLayoutRounding="True" SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        ResizeMode="CanResize" MinHeight="300" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" xmlns:layout="clr-namespace:GmcSmeta.App" layout:WindowWorkArea.Fit="True">
     <DockPanel Margin="{StaticResource LayoutDialogMargin}">
         <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"
                     Margin="{StaticResource LayoutFormFooterGap}">

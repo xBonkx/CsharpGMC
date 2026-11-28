@@ -5,9 +5,7 @@
         Title="Сравнить документы" Width="1240" Height="780" MinWidth="960" MinHeight="520"
         WindowStartupLocation="CenterOwner" Background="#F4F6FA"
         FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}"
-        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
-        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
-        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}" Foreground="#0F172A">
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" Foreground="#0F172A" local:WindowWorkArea.Fit="True">
     <Grid Margin="{StaticResource LayoutCompareDialogMargin}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
