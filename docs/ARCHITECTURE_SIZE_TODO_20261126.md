@@ -170,3 +170,8 @@ SqlServerStages.cs, SqlServerActs.cs, SqlServerWorkspace.cs: проверить 
 ### Stage distribution projection 20261129
 
 ARCH-SIZE-07.01 / PERF-050.02 PARTIAL: extracted deterministic read projection into independent StageDistributionProjection; SqlServerStages.cs 1247 -> 1237 physical lines. Align formula maps once per read, keep order, exact decimal subtraction, negative remainder and absent cells. Both SQL read paths now reject duplicate stage/source rows rather than letting transactional path overwrite them. Existing batch read and transaction-bound per-stage queries unchanged, no write or financial formula changes. Four xUnit tests authored, not run; broader read inventory, allocation/write responsibility separation, build and Pilot acceptance remain open.
+
+
+### Stage row lookup 20261129
+
+ARCH-SIZE-07.01 / PERF-050.02 PARTIAL: independent StageExistingRowReader replaces the duplicated scalar lookups with a single transaction-bound ID/quantity query for an existing allocation. SQL scope unchanged (stage, source, parent only, in-KP); TOP(2) rejects duplicates. NULL quantity is zero on an existing ID, not a missing row. Shared StageRowId also delegates to the same reader. SqlServerStages.cs 1237 -> 1208 physical lines. Four offline reader tests authored, not run; remaining read inventory, allocation/write separation and Pilot acceptance open. Existing arithmetic and protected-document checks unchanged.

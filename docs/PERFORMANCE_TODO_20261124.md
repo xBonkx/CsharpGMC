@@ -694,3 +694,6 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 
 
 29.11: PERF-050.02 PARTIAL — [stage read projection and duplicate source guard](ARCHITECTURE_SIZE_TODO_20261126.md#stage-distribution-projection-20261129); no new SQL queries, existing transaction behavior preserved for valid rows; four tests authored, not run.
+
+
+29.11: PERF-050.02 PARTIAL — [stage existing row lookup](ARCHITECTURE_SIZE_TODO_20261126.md#stage-row-lookup-20261129); one fewer SQL roundtrip on existing nonnull stage row per source inspection; four tests authored, not run.

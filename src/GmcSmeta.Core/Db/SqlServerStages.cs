@@ -235,18 +235,9 @@ public static partial class SqlServerStages
         srcSystemPath = SystemPath(conn, tx, srcSystemId);
 
         // Существующая строка этапа по stage_src.
-        long? currentId = null;
-        using (var current = new SqlCommand(
-            "SELECT qty FROM dbo.positions WHERE stage_src=@src AND parent_id IS NULL AND out_of_kp=0 " +
-            "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@stage)", conn, tx))
-        {
-            current.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
-            current.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-            var value = current.ExecuteScalar();
-            if (value is not null and not DBNull)
-                oldQty = Money.FromDouble(Convert.ToDouble(value, CultureInfo.InvariantCulture));
-            if (value is not null and not DBNull) currentId = FindStageRow(conn, tx, stageId, srcPositionId);
-        }
+        var current = StageExistingRowReader.Read(conn, tx, stageId, srcPositionId);
+        long? currentId = current?.Id;
+        oldQty = current?.Quantity ?? 0m;
 
         if (expectedStageQty is decimal seen &&
             Math.Abs(oldQty - seen) > (decimal)Eps)
@@ -383,18 +374,6 @@ public static partial class SqlServerStages
         var parent = r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1);
         r.Close();
         return parent is null ? name : SystemPath(conn, tx, parent.Value) + " › " + name;
-    }
-
-    private static long? FindStageRow(SqlConnection conn, SqlTransaction tx, long stageId, long srcPositionId)
-    {
-        using var cmd = new SqlCommand(
-            "SELECT TOP(1) p.id FROM dbo.positions p " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE p.stage_src=@src AND p.parent_id IS NULL AND p.out_of_kp=0 AND sy.contract_id=@stage", conn, tx);
-        cmd.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }
 
     private static List<long> ChildrenOfStage(SqlConnection conn, SqlTransaction tx, long stageRowId)
@@ -1061,16 +1040,8 @@ public static partial class SqlServerStages
         return value is null or DBNull ? 0m : Money.FromDouble(Convert.ToDouble(value, CultureInfo.InvariantCulture));
     }
 
-    private static long? StageRowId(SqlConnection conn, SqlTransaction tx, long stageId, long srcId)
-    {
-        using var cmd = new SqlCommand(
-            "SELECT TOP(1) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@stage AND p.stage_src=@src AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        cmd.Parameters.Add("@src", SqlDbType.BigInt).Value = srcId;
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
-    }
+    private static long? StageRowId(SqlConnection conn, SqlTransaction tx, long stageId, long srcId) =>
+        StageExistingRowReader.Read(conn, tx, stageId, srcId)?.Id;
 
     private static List<(long RowId, long SrcId)> StageRowsOf(SqlConnection conn, SqlTransaction tx, long stageId)
     {
