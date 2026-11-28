@@ -48,7 +48,7 @@ public sealed class SharedTextRoleCoverageTests
         var doc = XDocument.Load(Path.Combine(AppDirectory(), file));
         XElement Named(string name) =>
             Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
-        Assert.NotNull(doc.Root!.Attribute("MaxHeight"));
+        Assert.Equal("True", (string?)doc.Root!.Attribute(XName.Get("WindowWorkArea.Fit", "clr-namespace:GmcSmeta.App")));
         Assert.Empty(Named(action).Ancestors(W + "ScrollViewer"));
         Assert.Contains(Named(body).Ancestors(W + "ScrollViewer"), scroll =>
             (string?)scroll.Attribute("VerticalScrollBarVisibility") == "Auto" &&
