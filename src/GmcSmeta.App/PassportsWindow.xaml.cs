@@ -146,14 +146,15 @@ public partial class PassportsWindow : Window
     private static string LoadRoot()
     {
         var env = Environment.GetEnvironmentVariable("GMC_SMETA_PASSPORTS_ROOT");
-        if (!string.IsNullOrWhiteSpace(env)) return Path.GetFullPath(env);
+        if (!string.IsNullOrWhiteSpace(env)) return GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(env));
         try
         {
-            if (File.Exists(SettingsPath))
+            var settingsPath = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsPath);
+            if (File.Exists(settingsPath))
             {
-                using var settings = JsonDocument.Parse(File.ReadAllText(SettingsPath));
+                using var settings = JsonDocument.Parse(File.ReadAllText(settingsPath));
                 var value = settings.RootElement.GetProperty("root").GetString();
-                if (!string.IsNullOrWhiteSpace(value)) return Path.GetFullPath(value);
+                if (!string.IsNullOrWhiteSpace(value)) return GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(value));
             }
         }
         catch (Exception) { /* A corrupted local UI setting cannot modify passport data. */ }
@@ -435,7 +436,7 @@ public partial class PassportsWindow : Window
         await SaveCurrentCoreAsync();
         var dlg = new OpenFolderDialog { Title = "Общий каталог PDF паспортов" };
         if (dlg.ShowDialog(this) != true) return;
-        var root = Path.GetFullPath(dlg.FolderName);
+        var root = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(dlg.FolderName));
         var previousRoot = _root;
         await Task.Run(() =>
         {
@@ -446,9 +447,9 @@ public partial class PassportsWindow : Window
                 throw new InvalidOperationException(
                     "Экспортированные PDF уже привязаны к предыдущему архиву. " +
                     "Переключение каталога без согласованного переноса файлов запрещено.");
-            Directory.CreateDirectory(root);
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new { root }));
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(root);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsPath), JsonSerializer.Serialize(new { root }));
         });
         _root = root;
         ArchiveLabel.Text = "Архив PDF (рекомендуется общий сетевой каталог): " + root;
@@ -538,7 +539,7 @@ public partial class PassportsWindow : Window
             relative.Replace('/', Path.DirectorySeparatorChar)));
         if (!path.StartsWith(basePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("PDF вне каталога архива.");
-        return path;
+        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
     }
 
     private async Task ExportAsync(IReadOnlyList<VentPassport> selected)
@@ -575,8 +576,8 @@ public partial class PassportsWindow : Window
                 var result = VentPassportPdf.Create(p);
                 var relative = $"passports/{_objectId}/{Sanitize(p.System)}-{p.Id:N}-{DateTime.UtcNow:yyyyMMddHHmmssfffffff}-{Guid.NewGuid():N}.pdf";
                 var path = PdfFilePath(root, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+                var temp = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".tmp-" + Guid.NewGuid().ToString("N"));
                 var published = false;
                 var ownsTemporary = false;
                 try
@@ -587,6 +588,8 @@ public partial class PassportsWindow : Window
                         fs.Write(result.Bytes);
                         fs.Flush(true);
                     }
+                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
                     File.Move(temp, path, overwrite: false);
                     published = true;
                     var digest = Convert.ToHexString(SHA256.HashData(result.Bytes)).ToLowerInvariant();
@@ -600,14 +603,14 @@ public partial class PassportsWindow : Window
                 }
                 catch
                 {
-                    if (published && File.Exists(path)) File.Delete(path);
+                    if (published && File.Exists(path)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path));
                     throw;
                 }
                 finally
                 {
                     if (ownsTemporary)
                     {
-                        try { File.Delete(temp); }
+                        try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp)); }
                         catch { /* Do not hide the registration outcome. */ }
                     }
                 }

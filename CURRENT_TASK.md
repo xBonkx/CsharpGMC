@@ -767,3 +767,6 @@
 - 29.11.2026 — DEMO-05.01 PARTIAL: profile reparse guards, private TEMP/TMP, settings/PTO/letters; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
 
 - 29.11 — CTX-041.01/.02/.03 PARTIAL: [keyboard target/repeat guard](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-repeat-20261129); two source tests not run. Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: passport PDF paths, PTO/letters backup traversal, restore roots and guarded cleanup; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.

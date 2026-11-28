@@ -635,3 +635,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 
 29.11: DEMO-05.01 PARTIAL — [profile path and TEMP/TMP hardening](DEMO_MODE_TODO_20261128.md); full path inventory/Windows acceptance open.
+
+
+29.11: DEMO-05.01 PARTIAL — [passport and archive traversal guards](DEMO_MODE_TODO_20261128.md); full path inventory/Windows acceptance open.

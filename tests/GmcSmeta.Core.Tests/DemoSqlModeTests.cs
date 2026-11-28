@@ -171,6 +171,43 @@ public sealed class DemoSqlModeTests
     }
 
     [Fact]
+    public void ArchiveTraversalChecksNestedDirectoriesBeforeReadingFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var archive = Path.Combine(root, "archive");
+        Directory.CreateDirectory(Path.Combine(archive, "nested"));
+        try
+        {
+            var file = Path.Combine(archive, "nested", "private.pdf");
+            File.WriteAllText(file, "private");
+            Assert.Equal(new[] { file }, DemoArchivePaths.EnumerateUnredirectedFiles(root, archive).ToArray());
+            Assert.Throws<InvalidOperationException>(() =>
+                DemoArchivePaths.EnumerateUnredirectedFiles(root, root + "-office").ToArray());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ArchiveTraversalRejectsNestedRedirectInsteadOfReadingOfficeFiles()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows junction fixture requires local acceptance.
+        var parent = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(parent, "demo");
+        var office = Path.Combine(parent, "office");
+        Directory.CreateDirectory(Path.Combine(root, "archive"));
+        Directory.CreateDirectory(office);
+        try
+        {
+            File.WriteAllText(Path.Combine(office, "office.pdf"), "office");
+            Directory.CreateSymbolicLink(Path.Combine(root, "archive", "redirect"), office);
+            Assert.Throws<InvalidOperationException>(() =>
+                DemoArchivePaths.EnumerateUnredirectedFiles(root, Path.Combine(root, "archive")).ToArray());
+            Assert.Equal("office", File.ReadAllText(Path.Combine(office, "office.pdf")));
+        }
+        finally { Directory.Delete(parent, true); }
+    }
+
+    [Fact]
     public void StartupConfiguresDemoBeforeApplicationOrTraceInitialization()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -71,8 +71,9 @@ public sealed class PtoArchive
     }
     private static void SafeCopy(string source,string target)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        var tmp=target+".tmp-"+Guid.NewGuid().ToString("N");
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
+        GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
+        var tmp=GmcSmeta.Core.Demo.DemoMode.ProfilePath(target+".tmp-"+Guid.NewGuid().ToString("N"));
         try
         {
             using(var input=File.Open(source,FileMode.Open,FileAccess.Read,FileShare.Read))
@@ -280,8 +281,8 @@ public sealed class PtoArchive
         var relative="exports/"+id+"/"+name;
         var published=FilePath(relative);
         var stage=FilePath("exports/"+id+"/.delivery-"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.GetDirectoryName(stage)!);
-        Directory.CreateDirectory(stage);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(stage)!);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(stage);
         var files=new List<object>();
         var names=new List<string>();
         void Note(string path,int? pages=null,string? role=null)
@@ -337,12 +338,12 @@ public sealed class PtoArchive
             }
             catch
             {
-                if(Directory.Exists(published))Directory.Delete(published,true);
+                if(Directory.Exists(published))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(published);
                 throw;
             }
             return new Delivery(published,hash,names);
         }
-        finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
+        finally{if(Directory.Exists(stage))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(stage);}
     }
 
     public Dictionary<string,string> CustomTemplates()

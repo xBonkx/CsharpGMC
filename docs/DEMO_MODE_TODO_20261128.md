@@ -42,3 +42,6 @@
 ## Launcher seal 20261129
 
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: passport root setting and PDF path publication/history, PTO and letters archive recursive traversal and restore destinations now use the DEMO path guard. Nested directory redirects are rejected before descent; recursive cleanup validates the tree first. Ordinary mode retains existing traversal and archive choices. Added two xUnit methods (not run; symlink fixture non-Windows only). Explicit user-selected exports remain allowed; other settings/module paths, hardlinks/concurrent replacement, Windows junction and SQL acceptance still open. No DB/schema/launcher/release changes. Reservation released.
