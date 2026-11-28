@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.03 PARTIAL: [Python reference SQL/client producer](PERF_05303_PYTHON_BASELINE_20261129.md) merged in PR #19 (`6e0a723f`); previously recorded seven offline tests, no new run; real SQL/GUI/memory and parity pending.
+
 ## PERF-047.02 final 20261129
 
 - 29.11.2026 ChatGPT/main — PERF-050.02 PARTIAL: audited CostSummary.Materials/Delta, EstimateReader.Cards/Sparse and Stages.Batch/SelectedRows/Links. Materials now three ordered results in one command, stage links two results in one command; all five original SELECT statements compared exactly to new batch components (except delimiter). Existing conversion, order, scope, cancellation and caller revision policy preserved; missing result sets fail closed. Three roundtrips removed across two routes by source inspection, not measured. 10 static checks and exact five-query comparison passed; 2 source/query-shape tests added, not run. Remaining full estimate/stage inventory, actual SQL measurements/independent parity acceptance. No SQL writes, DB, money formula, design or release changes. Parent PERF-050 remains PARTIAL. Reservation released.
