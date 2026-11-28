@@ -126,11 +126,11 @@ internal sealed class SystemCopyDialog : Window
         var panel = new StackPanel();
         panel.Children.Add(WorkspaceWindowUi.Heading("Копирование системы"));
         panel.Children.Add(WorkspaceWindowUi.Hint("Источник: " + sourceName));
-        panel.Children.Add(new TextBlock { Text = "Документ назначения", Margin = new Thickness(0, 12, 0, 4) });
+        panel.Children.Add(new TextBlock { Text = "Документ назначения", Margin = LayoutSpacing.Get("LayoutFormFieldCaptionGap") });
         _targets.ItemsSource = destinations;
         _targets.SelectedItem = destinations.FirstOrDefault(d => d.Id == sourceContractId) ?? destinations.FirstOrDefault();
         panel.Children.Add(_targets);
-        panel.Children.Add(new TextBlock { Text = "Название новой системы", Margin = new Thickness(0, 12, 0, 4) });
+        panel.Children.Add(new TextBlock { Text = "Название новой системы", Margin = LayoutSpacing.Get("LayoutFormFieldCaptionGap") });
         _name.Text = suggested;
         panel.Children.Add(_name);
         panel.Children.Add(WorkspaceWindowUi.Hint("Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."));
