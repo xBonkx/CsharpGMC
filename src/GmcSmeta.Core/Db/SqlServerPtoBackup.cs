@@ -82,6 +82,21 @@ public static class SqlServerPtoBackup
                     "SQL Server уже содержит данные ПТО. Восстановление допускается только в пустое пилотное хранилище.");
         }
     }
+    internal static void ValidateReleaseScope(PtoSqlSnapshot snapshot)
+    {
+        var packages=snapshot.Packages.ToDictionary(p=>p.Id,p=>p.ObjectId);
+        foreach(var release in snapshot.Releases)
+        {
+            if(!packages.TryGetValue(release.PackageId,out var objectId) || objectId!=release.ObjectId)
+                throw new InvalidDataException("Восстановление: выпуск относится к отсутствующему АОСР или другому объекту.");
+            if(!release.RelativePath.StartsWith("exports/",StringComparison.Ordinal) ||
+               release.RelativePath.Contains("..") || release.RelativePath.Contains('\\') ||
+               release.RelativePath.Contains(':') || release.Sha256.Length!=64 ||
+               !release.Sha256.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Восстановление: недопустимый путь или хеш выпуска.");
+        }
+    }
+
     public static void Import(string connection,PtoSqlSnapshot snapshot)
     {
         if(snapshot is null)throw new ArgumentNullException(nameof(snapshot));
@@ -90,15 +105,14 @@ public static class SqlServerPtoBackup
            snapshot.Certificates.Select(c=>c.Id).Distinct().Count()!=snapshot.Certificates.Count ||
            snapshot.Releases.Select(r=>r.Id).Distinct().Count()!=snapshot.Releases.Count)
             throw new InvalidDataException("Резервная копия содержит дубли ID.");
-        var packageIds=snapshot.Packages.Select(p=>p.Id).ToHashSet();
-        if(snapshot.Releases.Any(r=>!packageIds.Contains(r.PackageId)))
-            throw new InvalidDataException("Восстановление: выпуск ссылается на отсутствующий АОСР.");
+        ValidateReleaseScope(snapshot);
         foreach(var row in snapshot.Packages)
         {
             var p=System.Text.Json.JsonSerializer.Deserialize<PtoPackage>(row.Json,PtoRules.Json)
                 ?? throw new InvalidDataException("Повреждён JSON АОСР.");
             PtoRules.ValidateShape(p);
-            if(p.Id!=row.Id || p.ObjectId!=row.ObjectId ||
+            if(p.Id!=row.Id || p.ObjectId!=row.ObjectId || p.ContractId!=row.ContractId ||
+               !string.Equals(p.Status,row.Status,StringComparison.Ordinal) ||
                PtoRules.NumberKey(PtoRules.Text(p,"number"))!=row.Number)
                 throw new InvalidDataException("Несогласованная привязка JSON/SQL АОСР.");
         }

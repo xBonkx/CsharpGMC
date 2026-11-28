@@ -321,6 +321,20 @@ END;
             document.Releases.Add(release.Path);
         }
         LettersRules.Validate(document);
+        if (existing?.Sent is null && document.Sent is not null)
+        {
+            if (existing is null || release is not null || !existing.Releases.Contains(document.Sent.Release))
+                throw new InvalidOperationException("Нельзя отметить отправку без ранее собранного выпуска.");
+            // The release receipt, revision and sending update belong to this transaction.
+            // Generic Save must not bypass the same fingerprint check as MarkSent.
+            using var receipt = new SqlCommand(
+                "SELECT fingerprint FROM dbo.gmc_letter_releases WITH (UPDLOCK,HOLDLOCK) WHERE letter_id=@id AND relative_path=@path", conn, tx);
+            receipt.Parameters.AddWithValue("@id", document.Id);
+            receipt.Parameters.AddWithValue("@path", document.Sent.Release);
+            var fingerprint = receipt.ExecuteScalar() as string;
+            if (fingerprint is null || fingerprint.TrimEnd() != LettersRules.Fingerprint(document))
+                throw new InvalidOperationException("Письмо изменилось после выпуска. Соберите его заново.");
+        }
         var json = JsonSerializer.Serialize(document, LettersRules.Json);
         if (existing is not null &&
             JsonSerializer.Serialize(existing, LettersRules.Json) == json && release is null)
@@ -408,8 +422,6 @@ END;
         }
         if (existing?.Sent is null && document.Sent is not null)
         {
-            if (release is not null || !document.Releases.Contains(document.Sent.Release))
-                throw new InvalidOperationException("Нельзя отметить отправку без ранее собранного выпуска.");
             using var cmd = new SqlCommand("INSERT INTO dbo.gmc_letter_sending " +
                 "(letter_id,date_sent,channel,destination,release_path) " +
                 "VALUES (@id,@date,@channel,@destination,@release)", conn, tx);
@@ -430,16 +442,6 @@ END;
         LettersRules.ParseDate(date);
         if (string.IsNullOrWhiteSpace(channel) || string.IsNullOrWhiteSpace(destination))
             throw new ArgumentException("Укажите способ отправки и получателя.");
-        using (var conn = Open())
-        using (var cmd = new SqlCommand(
-            "SELECT fingerprint FROM dbo.gmc_letter_releases WHERE letter_id=@id AND relative_path=@path", conn))
-        {
-            cmd.Parameters.AddWithValue("@id", document.Id);
-            cmd.Parameters.AddWithValue("@path", releasePath);
-            var fingerprint = cmd.ExecuteScalar() as string;
-            if (fingerprint is null || fingerprint.TrimEnd() != LettersRules.Fingerprint(document))
-                throw new InvalidOperationException("Письмо изменилось после выпуска. Соберите его заново.");
-        }
         var previousStatus = document.Status;
         document.Status = "Отправлено";
         document.Sent = new LetterSending
