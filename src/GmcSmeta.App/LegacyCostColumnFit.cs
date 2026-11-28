@@ -35,10 +35,7 @@ internal sealed class LegacyCostColumnFit
         {
             if (e.EditAction == DataGridEditAction.Commit) Invalidate();
         };
-        grid.LayoutUpdated += (_, _) =>
-        {
-            if (Ready() && !Current()) Request();
-        };
+        grid.LayoutUpdated += (_, _) => Request();
     }
 
     private bool Ready() => !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
@@ -80,7 +77,7 @@ internal sealed class LegacyCostColumnFit
 
     internal void Request()
     {
-        if (!Ready()) return;
+        if (!Ready() || Current()) return;
         _queued = true;
         _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
@@ -113,7 +110,7 @@ internal sealed class LegacyCostColumnFit
     {
         var measure = new GridDisplayWidthMeasure(grid);
         var widths = columns.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
-        if (grid.ItemsSource is { } source)
+        if (columns.Length != 0 && grid.ItemsSource is { } source)
             foreach (var row in source)
                 if (row is not null)
                     for (int i = 0; i < columns.Length; i++)

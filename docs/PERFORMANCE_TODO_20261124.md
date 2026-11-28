@@ -669,3 +669,8 @@ Codex / main, проверенный срез `f75d466`. PERF-007/012/043/045/04
 - RemoteSqlBench comparison now validates raw clock version/frequency, complete sequential intervals, overflow, exact derived elapsed value, and refuses mixed legacy/raw reports. Legacy v2 comparisons explicitly label lack of raw clock. Read-only comparison is not write/retention evidence.
 - Opt-in diagnostics (`--diagnostics yes`) execute bounded read-only WAITFOR on an isolated nonpooled Pilot session, request cancellation, distinguish cancellation from timeout/failure, and require a fresh guarded connection, unchanged revision and successful SELECT 1. Writes no rows or DDL. JSON records monotonic timing and outcome; expected cancellation is not a successful timed sample.
 - Added 12 xUnit cases (6 raw clock, 6 cancellation outcome). Static anchor/queue checks only; .NET/SQL/WPF unavailable in this environment, tests not run. PERF-053.04 remains PARTIAL: write/COMMIT and retention producer missing; PERF-056.01 remains PARTIAL: actual execution, WPF/offline and broader fault coverage outstanding. No parent promotions or release.
+
+
+### PERF-044 column fit 20261129
+
+PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without computing per-type CLR property descriptors or falling back to an unrelated property when a table field is absent. LegacyCostColumnFit skips posting dispatcher callbacks if its measurement identity is current, and avoids source enumeration when no columns are eligible. No layout/template or financial logic changes. Two source regression tests added, not run; full binding/render profiling and Windows acceptance remain open. No SQL or GUI execution.
