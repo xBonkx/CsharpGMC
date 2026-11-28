@@ -543,7 +543,7 @@ public partial class ShipmentsPane : UserControl
         }
         var revision = ServerRevision();
         await WriteQuantityAsync(() => SqlServerShipments.SaveDetails(
-            _connectionString, current.Id, number, date, recipient, issuedBy, current.Fixed, revision),
+            _connectionString, current.Id, number, date, recipient, issuedBy, current.Fixed, revision, _objectId),
             "Реквизиты сохранены.");
     }
 
@@ -594,14 +594,14 @@ public partial class ShipmentsPane : UserControl
                 $"({current.Date:dd.MM.yyyy})?\n\nПозиции спишутся со склада и отразятся в закупках.";
             if (over > 0) message += $"\n\nВнимание: {over} поз. — больше, чем есть на складе.";
             await WriteQuantityAsync(() => SqlServerShipments.Fix(
-                _connectionString, current.Id, revision), "Ведомость проведена.",
+                _connectionString, current.Id, revision, _objectId), "Ведомость проведена.",
                 confirm: () => (!string.IsNullOrWhiteSpace(current.Recipient) ||
                     Ask("Кому выдаём?", "Получатель не указан. Всё равно выдать?")) &&
                     Ask("Выдать на объект", message));
         }
         else
             await WriteQuantityAsync(() => SqlServerShipments.Unfix(
-                _connectionString, current.Id, revision), "Выдача отменена: позиции возвращены на склад.",
+                _connectionString, current.Id, revision, _objectId), "Выдача отменена: позиции возвращены на склад.",
                 confirm: () => Ask("Отменить выдачу", "Отменить выдачу по этой ведомости?\n\nПозиции вернутся на склад."));
     }
 
@@ -703,7 +703,7 @@ public partial class ShipmentsPane : UserControl
         }
         var revision = ServerRevision();
         await WriteQuantityAsync(() => SqlServerShipments.AddRowsBatch(
-            _connectionString, current.Id, entries, revision, current.Fixed), $"Добавлено {entries.Count} строк одной транзакцией.",
+            _connectionString, current.Id, entries, revision, current.Fixed, _objectId), $"Добавлено {entries.Count} строк одной транзакцией.",
             confirm: () => selected.Length > 0 || Ask("Добавление в ведомость",
                 $"Добавить {entries.Count} позиций из всех отфильтрованных строк?"),
             changedPositions: entries.Select(entry => entry.PositionId).ToArray(),
@@ -726,7 +726,7 @@ public partial class ShipmentsPane : UserControl
         }
         var revision = ServerRevision();
         await WriteQuantityAsync(() => SqlServerShipments.SetQty(
-            _connectionString, current.Id, row.PositionId, qty, false, revision, current.Fixed),
+            _connectionString, current.Id, row.PositionId, qty, false, revision, current.Fixed, _objectId),
             row.InShipment ? "Позиция убрана из ведомости." : "Позиция добавлена в ведомость.",
             changedPositions: new[] { row.PositionId }, targetCurrent: () => CurrentShipmentRow(row));
     }
@@ -760,7 +760,7 @@ public partial class ShipmentsPane : UserControl
         var allowOver = ShipmentQuantityPolicy.ExceedsRemaining(row.Remaining, qty);
         // Reserve the operation synchronously, then let WPF finish the edit transaction.
         await WriteQuantityAsync(() => SqlServerShipments.SetQty(
-            _connectionString, current.Id, row.PositionId, qty, allowOver, revision, current.Fixed),
+            _connectionString, current.Id, row.PositionId, qty, allowOver, revision, current.Fixed, _objectId),
             "Количество сохранено.",
             confirm: () => !allowOver || Ask("Больше, чем по смете",
                 $"По смете осталось выдать {Num(row.Remaining)}.\nВыдать {Num(qty)} — больше сметы?"),
