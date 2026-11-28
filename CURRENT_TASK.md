@@ -4,6 +4,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-046.02 PARTIAL: integrated four procurement dialogs requiring explicit confirmation; initial focus and tab order corrected; 5 source test cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — PERF-053.04/056.01 PARTIAL: validated raw monotonic evidence and opt-in cancellation recovery diagnostic; 12 xUnit cases added, not run; [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-008.03 PARTIAL: archive/rest guards in KS writers, exact overrun confirmation, expected contract for formula/properties. 8 source cases added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

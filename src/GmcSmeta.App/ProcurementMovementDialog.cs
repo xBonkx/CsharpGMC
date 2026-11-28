@@ -211,7 +211,13 @@ public sealed class ProcurementMovementDialog : Window
             Content = "Отмена", MinWidth = 90
         };
         save.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        ProcurementDialogChrome.Buttons(save, cancel);
+        ProcurementDialogChrome.Buttons(save, cancel, allowDefault: false);
+        _date.TabIndex = 0;
+        _document.TabIndex = 1;
+        _note.TabIndex = 2;
+        _grid.TabIndex = 3;
+        save.TabIndex = 5;
+        cancel.TabIndex = 6;
         buttons.Children.Add(save);
         buttons.Children.Add(cancel);
         DockPanel.SetDock(buttons, Dock.Right);
@@ -225,9 +231,11 @@ public sealed class ProcurementMovementDialog : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         _direct.Content = new TextBlock { Text = "Сразу на объект — приход не требуется", TextWrapping = TextWrapping.Wrap };
+        _direct.TabIndex = 4;
         footer.Children.Add(_direct);
         Grid.SetRow(footer, 3);
         root.Children.Add(footer);
+        Loaded += (_, _) => { _document.Focus(); _document.SelectAll(); };
     }
 
     private void Accept(object sender, RoutedEventArgs e)

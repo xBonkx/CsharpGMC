@@ -183,9 +183,20 @@ public sealed class ProcurementOrderDialog : Window
             DialogResult = true;
         };
         var cancel = new Button { Content = "Отмена", MinWidth = 90 };
-        ProcurementDialogChrome.Buttons(save, cancel);
+        ProcurementDialogChrome.Buttons(save, cancel, allowDefault: false);
+        _source.TabIndex = 0;
+        _supplier.TabIndex = 1;
+        _stage.TabIndex = 2;
+        _order.TabIndex = 3;
+        _invoice.TabIndex = 4;
+        _setPayment.TabIndex = 5;
+        _payment.TabIndex = 6;
+        _clearPayment.TabIndex = 7;
+        save.TabIndex = 8;
+        cancel.TabIndex = 9;
         buttons.Children.Add(save);
         buttons.Children.Add(cancel);
         Content = DynamicFormLayout.WithFooter(root, buttons);
+        Loaded += (_, _) => _source.Focus();
     }
 }

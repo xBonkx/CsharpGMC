@@ -63,13 +63,13 @@ internal static class ProcurementDialogChrome
             binding.Path?.Path is { Length: > 0 } path)
             TableColumnMenu.SetFitDisplayPath(column, path);
     }
-    public static void Buttons(Button primary, Button cancel, string primaryStyle = "PythonToolbarPrimary")
+    public static void Buttons(Button primary, Button cancel, string primaryStyle = "PythonToolbarPrimary", bool allowDefault = true)
     {
         primary.SetResourceReference(FrameworkElement.StyleProperty, primaryStyle);
         cancel.SetResourceReference(FrameworkElement.StyleProperty, "PythonToolbarButton");
         primary.SetResourceReference(FrameworkElement.MinHeightProperty, "LayoutFieldMinHeight");
         cancel.SetResourceReference(FrameworkElement.MinHeightProperty, "LayoutFieldMinHeight");
-        primary.IsDefault = true;
+        primary.IsDefault = allowDefault;
         cancel.IsCancel = true;
     }
 }
