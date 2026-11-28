@@ -626,3 +626,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 - 29.11.2026: ARCH-SIZE-06.01 BLOCKED для дизайн-линии — source-тесты (ButtonFocusVisualSourceTests и др.) требуют ключи стилей в App.xaml; сплит только координированно с обновлением тестов. [Отчёт](DESIGN_PASS_20261129_CTX_MENUS_DIALOGS.md).
 | ARCH-SIZE-07 | P2 | SqlServerStages/Acts/Workspace — аудит границ ответственности | PARTIAL |
 | ARCH-SIZE-08 | P2 | Автоматический отчёт и контроль роста исходников | CODE READY |
+
+
+29.11: DEMO-05.01 PARTIAL — [profile path and TEMP/TMP hardening](DEMO_MODE_TODO_20261128.md); full path inventory/Windows acceptance open.

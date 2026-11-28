@@ -34,8 +34,8 @@ public sealed class LettersArchive
             throw new InvalidOperationException("Архив не должен находиться внутри каталога программы.");
         _connectionString = connectionString;
         Sql = new SqlServerLetters(connectionString);
-        Directory.CreateDirectory(Path.Combine(Root, "files"));
-        Directory.CreateDirectory(Path.Combine(Root, "exports"));
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root, "files"));
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root, "exports"));
     }
 
     public string Resolve(string relative, string folder)
@@ -45,7 +45,7 @@ public sealed class LettersArchive
         var path = Path.GetFullPath(Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar)));
         if (!path.StartsWith(basePath, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Путь выходит за пределы архива.");
-        return path;
+        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
     }
 
     public string FilePath(LetterAttachment file)
@@ -147,8 +147,8 @@ public sealed class LettersArchive
     {
         Sql.Save(letter);
         var dir = Path.Combine(Root, "exports", "preview");
-        Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, letter.Id.ToString("N") + ".pdf");
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(dir);
+        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(dir, letter.Id.ToString("N") + ".pdf"));
         LettersPdf.Render(letter, path, FilePath);
         return path;
     }

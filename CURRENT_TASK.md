@@ -752,3 +752,6 @@
 ## 26.11.2026 — PERF-025, shared revision-fenced cost data — PARTIAL
 [Историческая запись](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/CURRENT_TASK.md#L1334)
 
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: profile reparse guards, private TEMP/TMP, settings/PTO/letters; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
