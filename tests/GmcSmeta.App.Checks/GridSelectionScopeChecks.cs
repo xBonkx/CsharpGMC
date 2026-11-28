@@ -41,6 +41,24 @@ internal static class GridSelectionScopeChecks
         Require(GridSelectionScope.RestoreCell(grid, b, first), "Valid cell restore failed.");
         Require(GridSelectionScope.RestoreCell(grid, b, first) && grid.SelectedCells.Count == 1,
             "Repeated restoration must not duplicate a cell.");
+        var captured = GridSelectionScope.CaptureCells<Row>(grid, row => row.Name == "B" ? 2L : 1L);
+        var replacement = new Row("B2");
+        grid.ItemsSource = new[] { a, replacement, c };
+        GridSelectionScope.RestoreCells(grid, new[] { a, replacement, c }, captured,
+            row => ReferenceEquals(row, replacement) ? 2L : 1L);
+        Require(grid.SelectedCells.Count == 1 &&
+            ReferenceEquals(grid.SelectedCells[0].Item, replacement) && grid.SelectedCells[0].Column == first,
+            "Refresh must restore the exact column on the replacement row.");
+        var duplicate = new Row("B3");
+        grid.ItemsSource = new[] { replacement, duplicate, c };
+        GridSelectionScope.RestoreCells(grid, new[] { replacement, duplicate, c }, captured, _ => 2L);
+        Require(grid.SelectedCells.Count == 0, "Ambiguous identity must not restore any cell.");
+        grid.ItemsSource = new[] { a, b, c };
+        Require(GridSelectionScope.SelectRows(grid, new[] { a, b }), "Group selection failed.");
+        Require(grid.SelectedCells.Count == 4 &&
+            GridSelectionScope.Rows(grid).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),
+            "Group selection must select all visible columns on just the requested rows.");
+        grid.UnselectAllCells();
         second.Visibility = Visibility.Collapsed;
         Require(!GridSelectionScope.RestoreCell(grid, c, second), "Hidden column must not be restored.");
         grid.SelectionUnit = DataGridSelectionUnit.FullRow;
