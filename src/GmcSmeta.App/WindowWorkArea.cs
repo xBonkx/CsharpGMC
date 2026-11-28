@@ -35,6 +35,19 @@ public static class WindowWorkArea
         }
     }
 
+    // Code-created windows that do not use the shared chrome still receive
+    // normal-window bounds once loaded. Explicit XAML opt-ins attach earlier.
+    internal static void Install()
+    {
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, e) =>
+            {
+                if (sender is Window window && window is not MainWindow &&
+                    ReferenceEquals(e.OriginalSource, window) && !GetFit(window))
+                    SetFit(window, true);
+            }));
+    }
+
     internal static double Cap(double minimum, double requested, double available) =>
         Math.Max(minimum, Math.Min(requested, available));
 
