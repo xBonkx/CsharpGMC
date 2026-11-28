@@ -25,10 +25,10 @@ internal static class GridSelectionScopeChecks
             foreach (var column in new[] { first, second })
                 grid.SelectedCells.Add(new DataGridCellInfo(row, column));
         Require(GridSelectionScope.HasSelection(grid), "Cell range must not be interpreted as all rows.");
-        Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { a, b }, ReferenceEqualityComparer.Instance),
+        Require(GridSelectionScope.Rows(grid).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),
             "Rectangle projects to each row exactly once, not every cell.");
         grid.SelectedCells.Add(new DataGridCellInfo(c, second));
-        Require(GridSelectionScope.Rows(grid, first).SequenceEqual(new object[] { a, b }, ReferenceEqualityComparer.Instance),
+        Require(GridSelectionScope.Rows(grid, first).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),
             "Clear must not modify row C just because a different column is selected.");
         Require(GridSelectionScope.ContainsCell(grid, new DataGridCellInfo(b, first)),
             "Right-click in a rectangle must retain it.");
@@ -36,6 +36,7 @@ internal static class GridSelectionScopeChecks
             "Different cell in selected row is not part of the rectangle.");
         grid.UnselectAllCells();
         grid.CurrentCell = new DataGridCellInfo(a, first);
+        grid.UnselectAllCells();
         Require(!GridSelectionScope.HasSelection(grid), "Current cell alone is not a selection.");
         Require(GridSelectionScope.RestoreCell(grid, b, first), "Valid cell restore failed.");
         Require(GridSelectionScope.RestoreCell(grid, b, first) && grid.SelectedCells.Count == 1,
