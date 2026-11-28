@@ -47,7 +47,11 @@ internal static class OfficeLauncher
             (File.GetAttributes(local) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Рабочий лаунчер не может использовать перенаправленный путь.");
 
-        var start = new ProcessStartInfo(local) { UseShellExecute = false };
+        var start = new ProcessStartInfo(local)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(local)!
+        };
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Локальный запуск не удался.");

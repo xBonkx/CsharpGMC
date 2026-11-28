@@ -33,6 +33,18 @@ internal static class PackageIntegrity
         return (schema, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
+    internal static (int? Schema, string? ManifestHash) SealAndValidateCandidate(
+        string directory, string version, Action<string> validateCandidate)
+    {
+        var seal = Seal(directory, version);
+        if (seal.Schema is not int schema || !IsHash(seal.ManifestHash))
+            throw new InvalidOperationException("Кандидат не содержит проверяемые метаданные пакета.");
+        validateCandidate(directory);
+        if (!Verify(directory, version, schema, seal.ManifestHash))
+            throw new InvalidOperationException("Файлы кандидата изменились во время проверки. Установка отменена.");
+        return seal;
+    }
+
     internal static bool Verify(string directory, string version, int schema, string? manifestHash)
     {
         if (!IsHash(manifestHash)) return false;
@@ -65,6 +77,8 @@ internal static class PackageIntegrity
 
     private static SortedDictionary<string, string> HashFiles(string directory)
     {
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Корень пакета не может быть перенаправленным путём.");
         var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
         // Do not traverse or accept junctions/reparse entries in an installation.
         var pending = new Stack<string>();

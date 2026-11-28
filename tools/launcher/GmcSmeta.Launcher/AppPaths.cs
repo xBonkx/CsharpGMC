@@ -26,7 +26,7 @@ internal sealed class AppPaths
     public static AppPaths Create(bool office = false)
     {
         var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(baseDir)) baseDir = Path.GetTempPath();
+        baseDir = ResolveInstallBase(baseDir, office);
         var paths = new AppPaths(Path.Combine(baseDir, office ? "GMC-Smeta-Office" : "GMC-Smeta-Next"));
         if (office)
         {
@@ -39,6 +39,14 @@ internal sealed class AppPaths
             Directory.CreateDirectory(paths.Downloads);
         }
         return paths;
+    }
+
+    internal static string ResolveInstallBase(string baseDir, bool office)
+    {
+        if (!string.IsNullOrWhiteSpace(baseDir)) return baseDir;
+        if (office)
+            throw new InvalidOperationException("Не найден локальный профиль Windows для рабочего лаунчера.");
+        return Path.GetTempPath();
     }
 
     public static AppPaths CreateDemo(string database)
