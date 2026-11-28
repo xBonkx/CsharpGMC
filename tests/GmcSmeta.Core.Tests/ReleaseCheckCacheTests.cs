@@ -93,9 +93,11 @@ public sealed class ReleaseCheckCacheTests
         Assert.Contains("if (launcherReady && installed is not null)", program);
         Assert.True(program.IndexOf("launcher_release_check_ttl_hit", StringComparison.Ordinal) <
             program.IndexOf("GitHubAuth.Resolve", StringComparison.Ordinal));
-        Assert.Contains("request.Headers.IfNoneMatch.Add(conditional)", http);
-        Assert.Contains("HttpStatusCode.NotModified", http);
+        var metadata = File.ReadAllText(Path.Combine(root.FullName, relative, "GitHubReleaseMetadata.cs"));
+        Assert.Contains("GitHubReleaseMetadata.TryGetLatest(_http, _repository, CreateRequest", http);
+        Assert.Contains("request.Headers.IfNoneMatch.Add(conditional)", metadata);
+        Assert.Contains("HttpStatusCode.NotModified", metadata);
         Assert.Contains("headerTimeout.CancelAfter(TimeSpan.FromSeconds(30))", http);
-        Assert.Contains("if (conditional is null) throw", http);
+        Assert.Contains("if (conditional is null) throw", metadata);
     }
 }

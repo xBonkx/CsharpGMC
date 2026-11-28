@@ -15,6 +15,40 @@ public sealed class EstimateReloadGateTests
     }
 
     [Fact]
+    public async Task DelayedAAndBAfterCAndLocalWriteCannotPublish()
+    {
+        var gate = new EstimateReloadGate();
+        var a = gate.NextRequest();
+        var b = gate.NextRequest();
+        var c = gate.NextRequest();
+        var replyA = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replyB = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replyC = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string published = "";
+        string local = "before";
+        async Task<bool> Read(long id, Task<string> reply)
+        {
+            var loaded = await reply.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!gate.CanApply(id, 0, "before", local, loaded)) return false;
+            published = loaded;
+            return true;
+        }
+        var taskA = Read(a, replyA.Task);
+        var taskB = Read(b, replyB.Task);
+        var taskC = Read(c, replyC.Task);
+        replyC.SetResult("C");
+        Assert.True(await taskC);
+        local = "after-write";
+        replyB.SetResult("B");
+        Assert.False(await taskB);
+        replyA.SetResult("A");
+        Assert.False(await taskA);
+        Assert.Equal("C", published);
+        var fresh = gate.NextRequest();
+        Assert.True(gate.CanApply(fresh, 0, local, local, "after-write"));
+    }
+
+    [Fact]
     public void PendingWritesPreventOverwritingOptimisticCell()
     {
         var gate = new EstimateReloadGate();
