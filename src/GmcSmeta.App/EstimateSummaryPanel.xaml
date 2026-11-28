@@ -188,6 +188,7 @@
               VirtualizingPanel.ScrollUnit="Pixel"
               CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
               CanUserReorderColumns="True" RowHeaderWidth="0"
+              SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader"
               HeadersVisibility="Column" GridLinesVisibility="All"
               HorizontalGridLinesBrush="#E9EEF5" VerticalGridLinesBrush="#EDF1F7"
               BorderThickness="0" Background="#FFFFFF"
@@ -344,7 +345,7 @@
         </DataGrid.RowStyle>
         <DataGrid.Columns>
             <!-- ПОЗИЦИЯ: наименование с ▾ сворачиванием систем, ед., кол-во -->
-            <DataGridTemplateColumn Width="*" MinWidth="160" SortMemberPath="name" CanUserReorder="False"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding Name}" Width="*" MinWidth="160" SortMemberPath="name" CanUserReorder="False"
                                     CellStyle="{StaticResource SumCellPos}"
                                     HeaderStyle="{StaticResource SumHdrPos}">
                 <DataGridTemplateColumn.Header>
@@ -413,7 +414,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="44" MinWidth="36" SortMemberPath="unit"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding Unit}" Width="44" MinWidth="36" SortMemberPath="unit"
                                     CellStyle="{StaticResource SumCellPos}"
                                     HeaderStyle="{StaticResource SumHdrPos}">
                 <DataGridTemplateColumn.Header>
@@ -431,7 +432,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="60" MinWidth="44" SortMemberPath="qty"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding QtyText}" Width="60" MinWidth="44" SortMemberPath="qty"
                                     CellStyle="{StaticResource SumCellPos}"
                                     HeaderStyle="{StaticResource SumHdrPos}">
                 <DataGridTemplateColumn.Header>
@@ -451,7 +452,7 @@
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
             <!-- МАТЕРИАЛЫ: закуп за ед. · розн. за ед. · закуп · розница -->
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="m_ucost" local:TableColumnMenu.MenuTitle="Материалы · закупка за ед."
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding CostUnitText}" Width="80" MinWidth="64" SortMemberPath="m_ucost" local:TableColumnMenu.MenuTitle="Материалы · закупка за ед."
                                     CellStyle="{StaticResource SumCellMat}"
                                     HeaderStyle="{StaticResource SumHdrMat}">
                 <DataGridTemplateColumn.Header>
@@ -481,7 +482,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="m_uprice" local:TableColumnMenu.MenuTitle="Материалы · цена клиенту за ед."
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding PriceUnitText}" Width="80" MinWidth="64" SortMemberPath="m_uprice" local:TableColumnMenu.MenuTitle="Материалы · цена клиенту за ед."
                                     CellStyle="{StaticResource SumCellMat}"
                                     HeaderStyle="{StaticResource SumHdrMat}">
                 <DataGridTemplateColumn.Header>
@@ -511,7 +512,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="m_mcost" local:TableColumnMenu.MenuTitle="Материалы · закупка ∑"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding MCostText}" Width="80" MinWidth="64" SortMemberPath="m_mcost" local:TableColumnMenu.MenuTitle="Материалы · закупка ∑"
                                     CellStyle="{StaticResource SumCellMat}"
                                     HeaderStyle="{StaticResource SumHdrMat}">
                 <DataGridTemplateColumn.Header>
@@ -531,7 +532,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="m_msell" local:TableColumnMenu.MenuTitle="Материалы · клиенту ∑"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding MSellText}" Width="80" MinWidth="64" SortMemberPath="m_msell" local:TableColumnMenu.MenuTitle="Материалы · клиенту ∑"
                                     CellStyle="{StaticResource SumCellMat}"
                                     HeaderStyle="{StaticResource SumHdrMat}">
                 <DataGridTemplateColumn.Header>
@@ -569,7 +570,7 @@
                     </Style>
                 </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="w_ucost" local:TableColumnMenu.MenuTitle="СМР · закупка за ед."
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding WorkCostText}" Width="80" MinWidth="64" SortMemberPath="w_ucost" local:TableColumnMenu.MenuTitle="СМР · закупка за ед."
                                     CellStyle="{StaticResource SumCellWork}"
                                     HeaderStyle="{StaticResource SumHdrWork}">
                 <DataGridTemplateColumn.Header>
@@ -599,7 +600,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="w_usell" local:TableColumnMenu.MenuTitle="СМР · цена клиенту за ед."
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding WorkSellText}" Width="80" MinWidth="64" SortMemberPath="w_usell" local:TableColumnMenu.MenuTitle="СМР · цена клиенту за ед."
                                     CellStyle="{StaticResource SumCellWork}"
                                     HeaderStyle="{StaticResource SumHdrWork}">
                 <DataGridTemplateColumn.Header>
@@ -679,7 +680,7 @@
                 </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
             <!-- ИТОГО ПО ПОЗИЦИИ: закуп ∑ · клиенту ∑ -->
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="t_cost" local:TableColumnMenu.MenuTitle="Итого · закупка ∑"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding TotalCostText}" Width="80" MinWidth="64" SortMemberPath="t_cost" local:TableColumnMenu.MenuTitle="Итого · закупка ∑"
                                     CellStyle="{StaticResource SumCellTot}"
                                     HeaderStyle="{StaticResource SumHdrTot}">
                 <DataGridTemplateColumn.Header>
@@ -698,7 +699,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTemplateColumn Width="80" MinWidth="64" SortMemberPath="t_sell" local:TableColumnMenu.MenuTitle="Итого · клиенту ∑"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding TotalSellText}" Width="80" MinWidth="64" SortMemberPath="t_sell" local:TableColumnMenu.MenuTitle="Итого · клиенту ∑"
                                     CellStyle="{StaticResource SumCellTot}"
                                     HeaderStyle="{StaticResource SumHdrTot}">
                 <DataGridTemplateColumn.Header>

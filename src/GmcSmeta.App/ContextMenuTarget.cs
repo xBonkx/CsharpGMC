@@ -33,6 +33,22 @@ internal static class ContextMenuTarget
         return default;
     }
 
+    // Cell grids preserve the exact selected rectangle on right-click within
+    // it; a different cell becomes the sole target. Keyboard invocation may
+    // only use the selected current cell.
+    internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
+    {
+        if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell) return null;
+        if (e.CursorLeft < 0 && e.CursorTop < 0)
+            return grid.IsKeyboardFocusWithin && GridSelectionScope.ContainsCell(grid, grid.CurrentCell)
+                ? grid.CurrentCell.Item as T : null;
+        var cell = TargetCell(grid, e);
+        if (!cell.IsValid || cell.Item is not T item) return null;
+        if (!GridSelectionScope.ContainsCell(grid, cell) && !GridSelectionScope.SelectSingleCell(grid, cell))
+            return null;
+        return item;
+    }
+
     internal static T? SelectRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
     {
         if (e.CursorLeft < 0 && e.CursorTop < 0)

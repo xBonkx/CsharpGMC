@@ -471,7 +471,7 @@ public partial class EstimateView
     private static string? SummarySelectionKey(SummaryRow row) =>
         SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds);
 
-    private sealed record SummaryViewState(HashSet<string> Selected, string? CurrentKey,
+    private sealed record SummaryViewState((string Key, DataGridColumn Column)[] Cells, string? CurrentKey,
         DataGridColumn? Column, double Vertical, double Horizontal,
         SummaryViewportAnchor.Row? CurrentAnchor, SummaryViewportAnchor.Row? TopAnchor);
     private SummaryViewState? _summaryPendingView;
@@ -503,8 +503,11 @@ public partial class EstimateView
 
     private static SummaryViewState CaptureSummaryView(DataGrid grid)
     {
-        var selected = grid.SelectedItems.OfType<SummaryRow>().Select(SummarySelectionKey)
-            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var selected = grid.SelectedCells
+            .Where(cell => cell.IsValid && cell.Item is SummaryRow && cell.Column.Visibility == Visibility.Visible)
+            .Select(cell => (Key: SummarySelectionKey((SummaryRow)cell.Item), cell.Column))
+            .Where(cell => cell.Key is not null)
+            .Select(cell => (cell.Key!, cell.Column)).ToArray();
         var current = grid.CurrentCell;
         var currentKey = current.Item is SummaryRow row ? SummarySelectionKey(row) : null;
         var scroll = SummaryScroll(grid);
@@ -546,10 +549,12 @@ public partial class EstimateView
         if (state is null) return;
 
         // Use exact stable keys; duplicate/ambiguous keys must not carry selection.
-        var byKey = SummaryRowSequence.RestoreCandidates(built, state.Selected, state.CurrentKey,
+        var byKey = SummaryRowSequence.RestoreCandidates(built,
+            state.Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal), state.CurrentKey,
             state.CurrentAnchor?.Key, state.TopAnchor?.Key);
-        foreach (var (key, item) in byKey)
-            if (state.Selected.Contains(key)) grid.SelectedItems.Add(item);
+        foreach (var (key, selectedColumn) in state.Cells)
+            if (byKey.TryGetValue(key, out var item))
+                GridSelectionScope.RestoreCell(grid, item, selectedColumn);
         if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent) &&
             state.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);
@@ -1053,7 +1058,7 @@ public partial class EstimateView
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (!SummaryWriteReady ||
-            ContextMenuTarget.SelectRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" })
+            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" })
         {
             e.Handled = true;
             return;
@@ -1087,7 +1092,7 @@ public partial class EstimateView
     {
         var ids = new List<long>();
         var seen = new HashSet<long>();
-        foreach (var item in SummaryGrid.SelectedItems)
+        foreach (var item in GridSelectionScope.Rows(SummaryGrid))
         {
             if (item is not SummaryRow { Kind: "pos" } row ||
                 row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))
