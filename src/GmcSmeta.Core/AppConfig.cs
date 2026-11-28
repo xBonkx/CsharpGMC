@@ -42,8 +42,8 @@ public static class AppConfig
         if (string.IsNullOrWhiteSpace(root))
             root = GmcSmeta.Core.Demo.DemoMode.ApplicationData;
         var dir = Path.Combine(root!, AppId);
-        Directory.CreateDirectory(dir);
-        return Path.Combine(dir, "settings.json");
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(dir);
+        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(dir, "settings.json"));
     }
 
     /// <summary>
@@ -74,8 +74,8 @@ public static class AppConfig
         if (GmcSmeta.Core.Demo.DemoMode.Active)
         {
             var workspace = Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, "workspace");
-            Directory.CreateDirectory(workspace);
-            data["db_path"] = ToElement(Path.Combine(workspace, "workspace.marker"));
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(workspace);
+            data["db_path"] = ToElement(GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(workspace, "workspace.marker")));
             docs = workspace;
         }
         else if (!data.ContainsKey("db_path"))
@@ -88,7 +88,8 @@ public static class AppConfig
                 // Stored office/UNC paths are not suggested automatically in DEMO.
                 // A user can still explicitly choose an export destination.
                 if (!data.TryGetValue(key, out var demoValue) || demoValue.ValueKind != JsonValueKind.String ||
-                    !GmcSmeta.Core.Demo.DemoMode.IsWithin(docs, demoValue.GetString()))
+                    !GmcSmeta.Core.Demo.DemoMode.IsWithin(docs, demoValue.GetString()) ||
+                    !GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(docs, demoValue.GetString()!))
                     data[key] = ToElement(docs);
             }
             else if (data.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.String
@@ -112,7 +113,7 @@ public static class AppConfig
 
     public static string DbPath(Dictionary<string, JsonElement> settings) =>
         GmcSmeta.Core.Demo.DemoMode.Active
-            ? Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, "workspace", "workspace.marker")
+            ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, "workspace", "workspace.marker"))
             : settings.TryGetValue("db_path", out var v) && v.ValueKind == JsonValueKind.String
                 ? v.GetString() ?? DefaultDbPath()
                 : DefaultDbPath();
