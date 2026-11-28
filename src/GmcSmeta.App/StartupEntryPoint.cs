@@ -39,6 +39,7 @@ internal static class StartupEntryPoint
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int RunApplication()
     {
+        using var startupEvidence = WpfStartupEvidence.Begin();
         StartupTrace.Mark("app_process_entry");
         StartupTrace.Mark("app_application_ctor_begin");
         App app;

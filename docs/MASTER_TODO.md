@@ -1,3 +1,5 @@
+29.11: PERF-053.02 PARTIAL — [startup producer and offline matrix adapter](PERF_05302_WPF_STARTUP_20261129.md); document-open wrapper and actual Windows runs pending; no parent promotion.
+
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change. [Evidence](DEMO_MODE_TODO_20261128.md#launcher-seal-20261129).
 
 29.11.2026 ChatGPT/main — SPACE-19 CODE READY (+1): 219 further exact-value spacing substitutions in 39 C# files, all values verified, 61 additional semantic roles, source regression authored; computed tree/tile geometry, borders and printed output intentionally unchanged. Design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED. Current build/tests/GUI/DPI not executed; no DB/SQL/finance changes. [Отчёт](DESIGN_PASS_20261129_DYNAMIC_SPACING_CLOSURE.md).
