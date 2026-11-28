@@ -50,4 +50,17 @@ public sealed class OrderIssueLifecycleTests
         Assert.Contains("new Result(true, generated.Count, null, null,", after);
         Assert.Contains("db.History(request.ObjectId, "+(char)34+"order"+(char)34+")", after);
     }
+
+    [Fact]
+    public void DemoOrderPublicationChecksFolderTemplateAndCleanup()
+    {
+        var source = Source("OrderIssueService.cs");
+        Assert.Contains("DemoMode.EnsureProfileDirectory(request.Folder)", source);
+        Assert.Contains("DemoMode.ProfilePath(choice.Path)", source);
+        Assert.Contains("DemoMode.ProfilePath(path); if (File.Exists(path)) File.Delete(path)", source);
+        var documents = Source("PeopleDocuments.cs");
+        Assert.Contains("DemoMode.ProfilePath(template)", documents);
+        Assert.Contains("DemoMode.ProfilePath(temporary)", documents);
+    }
+
 }

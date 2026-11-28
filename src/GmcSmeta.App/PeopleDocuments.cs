@@ -344,11 +344,13 @@ public static class PeopleDocuments
     }
     public static void FillDocx(string template, string path, IReadOnlyDictionary<string, string> mapping)
     {
+        template = GmcSmeta.Core.Demo.DemoMode.ProfilePath(template);
+        path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
         if (!File.Exists(template)) throw new FileNotFoundException("Отсутствует Word-шаблон.", template);
         using var source = ZipFile.OpenRead(template);
         if (source.GetEntry("word/document.xml") is null)
             throw new InvalidDataException("Шаблон не является DOCX-документом Word.");
-        var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        var temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".tmp-" + Guid.NewGuid().ToString("N"));
         bool ownsTemporary = false;
         try
         {
@@ -382,22 +384,22 @@ public static class PeopleDocuments
         }
                 output.Flush(true);
             }
-            File.Move(temporary, path, overwrite: false);
+            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: false);
         }
         finally
         {
             if (ownsTemporary && File.Exists(temporary))
-                try { File.Delete(temporary); } catch (IOException) { /* preserve original failure */ }
+                try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); } catch (IOException) { /* preserve original failure */ }
         }
     }
     public static string UniquePath(string folder, string stem, string ext)
     {
-        Directory.CreateDirectory(folder);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
         var safe = PeopleRules.SafeFileName(stem);
         if (safe.Length == 0) safe = "Документ";
         for (var i = 1; i < 10000; i++)
         {
-            var path = Path.Combine(folder, safe + (i == 1 ? "" : " (" + i + ")") + ext);
+            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder, safe + (i == 1 ? "" : " (" + i + ")") + ext));
             if (!File.Exists(path)) return path;
         }
         throw new IOException("Слишком много файлов с одним именем.");
