@@ -8,11 +8,11 @@ namespace GmcSmeta.App;
 internal sealed class ActDiscountDialog : Window
 {
     internal sealed record Input(string Mode,decimal? Value);
-    private readonly ComboBox _mode=new();
-    private readonly TextBox _percent=new(){HorizontalContentAlignment=HorizontalAlignment.Right};
-    private readonly TextBox _amount=new(){HorizontalContentAlignment=HorizontalAlignment.Right};
+    private readonly ComboBox _mode=new(){TabIndex=0};
+    private readonly TextBox _percent=new(){TabIndex=1,HorizontalContentAlignment=HorizontalAlignment.Right};
+    private readonly TextBox _amount=new(){TabIndex=2,HorizontalContentAlignment=HorizontalAlignment.Right};
     private readonly TextBlock _preview=new(){TextWrapping=TextWrapping.Wrap};
-    private readonly Button _save=new(){Content="Сохранить",IsDefault=true};
+    private readonly Button _save=new(){Content="Сохранить",TabIndex=3};
     private readonly decimal _gross,_contractRate;
     private readonly DiscountPolicy.ActDiscount _original;
     public Input? Result{get;private set;}
@@ -47,7 +47,7 @@ internal sealed class ActDiscountDialog : Window
         Field("Скидка, %",_percent);Field("Итог с НДС, ₽",_amount);
         panel.Children.Add(_preview);
         var buttons=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
-        var cancel=new Button{Content="Отмена",IsCancel=true};
+        var cancel=new Button{Content="Отмена",IsCancel=true,TabIndex=4};
         cancel.SetResourceReference(FrameworkElement.MarginProperty,"LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(_save,cancel);
         buttons.Children.Add(cancel);
@@ -57,6 +57,7 @@ internal sealed class ActDiscountDialog : Window
         _amount.TextChanged+=(_,_)=>Refresh();
         _save.Click+=(_,_)=>{if(Result is not null&&_save.IsEnabled)DialogResult=true;};
         _mode.SelectedIndex=original.ManualTotalCents>=0?2:original.Override?1:0;
+        Loaded+=(_,_)=>_mode.Focus();
     }
     private static string Fmt(decimal amount)=>amount.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
     private void Refresh()

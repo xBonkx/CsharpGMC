@@ -14,6 +14,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-046.02 PARTIAL: integrated eight KS/metal dialogs; 6 source test cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: five structural procurement writes require published SQL readback before success (create/edit/delete extra, DS, Excel import); 6 source cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-structural-readback-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: integrated four procurement dialogs requiring explicit confirmation; initial focus and tab order corrected; 5 source test cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

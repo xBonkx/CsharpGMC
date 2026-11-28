@@ -32,7 +32,7 @@ internal static class KsCloseSectionsDialog
             var text = rest > 0.005m
                 ? $"{top.Label}   —   остаток {Money.Format(rest)} ₽"
                 : $"{top.Label}   —   уже сдан";
-            var check = new CheckBox { Content = text, IsChecked = rest > 0.005m };
+            var check = new CheckBox { Content = text, IsChecked = rest > 0.005m, TabIndex = list.Children.Count };
             check.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogListItemGap");
             DynamicFormLayout.WrapCaption(check);
             checks[top.SystemId] = check;
@@ -51,6 +51,7 @@ internal static class KsCloseSectionsDialog
             var button = new Button
             {
                 Content = caption,
+                TabIndex = list.Children.Count + row.Children.Count,
                 Style = (Style)owner.FindResource("PythonToolbarButton"),
             };
             button.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
@@ -72,13 +73,19 @@ internal static class KsCloseSectionsDialog
         {
             Content = "Сохранить",
             Style = (Style)owner.FindResource("PythonToolbarPrimary"),
-            IsDefault = true,
+            TabIndex = list.Children.Count + row.Children.Count,
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, Style = (Style)owner.FindResource("PythonToolbarButton") };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = ok.TabIndex + 1, Style = (Style)owner.FindResource("PythonToolbarButton") };
         ok.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         dialog.Content = DynamicFormLayout.WithFooter(panel, buttons);
+        dialog.Loaded += (_, _) =>
+        {
+            var first = list.Children.OfType<CheckBox>().FirstOrDefault();
+            if (first is not null) first.Focus();
+            else cancel.Focus();
+        };
         bool? accepted = null;
         ok.Click += (_, _) => { accepted = true; dialog.DialogResult = true; };
         cancel.Click += (_, _) => { accepted = false; dialog.DialogResult = false; };
