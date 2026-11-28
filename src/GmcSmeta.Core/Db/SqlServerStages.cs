@@ -711,11 +711,14 @@ public static partial class SqlServerStages
             {
                 token.ThrowIfCancellationRequested();
                 var srcId = SqlInteger.ReadInt64(r, 0);
-                map[srcId] = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                var qty = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                if (!map.TryAdd(srcId, qty))
+                    throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
                 var formula = EstimateCellFormula.Read(r.IsDBNull(2) ? "" : r.GetString(2), "qty");
                 if (formula.Length > 0) formulas[stage.Id][srcId] = formula;
             }
         }
+        var projection = new StageDistributionProjection(stages, maps, formulas);
         var rows = new List<StageTableRow>();
         using (var read = new SqlCommand(
             "SELECT p.id, p.name, p.unit, p.qty, p.price, sy.id, sy.name " +
@@ -731,27 +734,14 @@ public static partial class SqlServerStages
                 token.ThrowIfCancellationRequested();
                 var srcId = SqlInteger.ReadInt64(r, 0);
                 var qty = r.IsDBNull(3) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
-                var perStage = new decimal[stages.Count];
-                var stageFormulas = new string[stages.Count];
-                var taken = 0m;
-                for (var i = 0; i < stages.Count; i++)
-                {
-                    perStage[i] = maps[i].GetValueOrDefault(srcId);
-                    taken += perStage[i];
-                    stageFormulas[i] = formulas[stages[i].Id].GetValueOrDefault(srcId, "");
-                }
-                rows.Add(new StageTableRow(
+                rows.Add(projection.Project(
                     SqlInteger.ReadInt64(r, 5),
                     r.IsDBNull(6) ? "" : r.GetString(6),
                     srcId,
                     r.IsDBNull(1) ? "" : r.GetString(1),
                     r.IsDBNull(2) ? "" : r.GetString(2),
                     qty,
-                    r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture)),
-                    perStage, qty - taken)
-                {
-                    StageFormulas = stageFormulas
-                });
+                    r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture))));
             }
         }
         token.ThrowIfCancellationRequested();
