@@ -83,10 +83,10 @@ public sealed class CatalogPickerWindow : Window
             "Отметки сохраняются при поиске и листании.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
         var search = ReferenceWindowUi.Search(_filter,"Поиск: несколько слов в любом порядке, например «клапан 500 250»");
-        DockPanel.SetDock(search, Dock.Top);search.Margin = new Thickness(0,0,0,8);
+        DockPanel.SetDock(search, Dock.Top);search.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
         root.Children.Add(search);
 
-        var pager = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var pager = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         DockPanel.SetDock(pager, Dock.Top); root.Children.Add(pager);
         var nav = WorkspaceWindowUi.Buttons(
             _prev = WorkspaceWindowUi.Button("Назад", (_, _) => Navigate(-1)),
@@ -100,7 +100,7 @@ public sealed class CatalogPickerWindow : Window
             WorkspaceWindowUi.Button("Отметить страницу", (_, _) => SelectCurrentPage(true)),
             WorkspaceWindowUi.Button("Снять на странице", (_, _) => SelectCurrentPage(false)));
         pageSelection.HorizontalAlignment = HorizontalAlignment.Left;
-        pageSelection.Margin = new Thickness(0, 0, 0, 8);
+        pageSelection.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
         DockPanel.SetDock(pageSelection, Dock.Top);
         root.Children.Add(pageSelection);
 
@@ -110,7 +110,7 @@ public sealed class CatalogPickerWindow : Window
         _add.IsEnabled = false;
         var footer = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Отмена", (_, _) => DialogResult = false),_add);
-        footer.Margin = new Thickness(0, 8, 0, 0);
+        footer.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
         _items.IsReadOnly = false;
