@@ -165,9 +165,9 @@ internal sealed class ExcelAppendPreviewDialog : Window
         var bar = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         bar.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFooterGap");
         var cancel = new Button { Content = "Отмена", MinWidth = 105, MinHeight = 32, IsCancel = true };
-        cancel.Click += (_, _) => { DialogResult = false; Close(); };
+        cancel.Click += (_, _) => DialogResult = false;
         bar.Children.Add(cancel);
-        var accept = new Button { Content = "Добавить разделы", MinWidth = 155, MinHeight = 32, IsDefault = true,
+        var accept = new Button { Content = "Добавить разделы", MinWidth = 155, MinHeight = 32,
             Margin = LayoutSpacing.Get("LayoutPreviewControlGap") };
         accept.Click += (_, _) =>
         {
@@ -187,7 +187,6 @@ internal sealed class ExcelAppendPreviewDialog : Window
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
             DialogResult = true;
-            Close();
         };
         DynamicFormLayout.StyleActions(accept, cancel);
         bar.Children.Add(accept);
@@ -203,7 +202,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
             var label = b.Title.Length > 0 ? b.Title : b.Sheet;
             var check = new CheckBox
             {
-                IsChecked = b.Ok && (b.VolumesOnly || b.MaterialSum > 0),
+                IsChecked = b.Ok && (b.VolumesOnly || b.MaterialSum > 0), TabIndex = _items.Count,
                 Content = $"{label} · лист {b.Sheet}, строки {b.FirstRow}–{b.LastRow} " +
                     $"· {b.PositionCount} поз. · {b.Sections.Count} разделов",
                 FontWeight = FontWeights.SemiBold, Margin = LayoutSpacing.Get("LayoutStructuredBlockTitleGap")
@@ -241,5 +240,12 @@ internal sealed class ExcelAppendPreviewDialog : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         layout.Children.Add(scroller);
         Content = layout;
+        accept.TabIndex = _items.Count;
+        cancel.TabIndex = _items.Count + 1;
+        Loaded += (_, _) =>
+        {
+            if (_items.Count > 0) _items[0].Check.Focus();
+            else cancel.Focus();
+        };
     }
 }
