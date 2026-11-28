@@ -19,7 +19,7 @@ public sealed class ContextTargetReadinessTests
         var end = source.IndexOf("private void BuildStageRowsMenu", start, StringComparison.Ordinal);
         var menu = source[start..end];
         Assert.Contains("keyboard ? StagesGrid.CurrentColumn : ColumnUnderMouse(out header)", menu);
-        Assert.Contains("ContextMenuTarget.SelectRow<DataRowView>(StagesGrid, e)", menu);
+        Assert.Contains("ContextMenuTarget.SelectCellRow<DataRowView>(StagesGrid, e)", menu);
         Assert.Contains("!_columnStages.TryGetValue", menu);
         Assert.Contains("stage.Id == stageId && !stage.Rest", menu);
         Assert.Contains("if (selectedStage is null)", menu);
