@@ -29,6 +29,45 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Theory]
+    [InlineData("1.5", "bigint")]
+    [InlineData("7.5", "int")]
+    [InlineData("2.5", "smallint")]
+    [InlineData("1.1", "tinyint")]
+    [InlineData("2", "bit")]
+    [InlineData("-1", "bit")]
+    [InlineData("0.5", "bit")]
+    [InlineData("\"1\"", "bigint")]
+    public void JsonToSql_DoesNotRoundOrCoerceInvalidScalar(string json, string type)
+    {
+        Assert.Throws<InvalidDataException>(() => SqlServerTrash.JsonToSql(Json(json), type));
+    }
+
+    [Fact]
+    public void SnapshotCaptureOnlyOmitsKnownServerGeneratedRowVersion()
+    {
+        Assert.False(TrashRestoreSafety.ShouldStoreColumn("agreements", "row_version", new byte[8]));
+        Assert.True(TrashRestoreSafety.ShouldStoreColumn("contracts", "name", "КП"));
+        Assert.True(TrashRestoreSafety.ShouldStoreColumn("contracts", "payload", null));
+        Assert.Throws<InvalidOperationException>(() =>
+            TrashRestoreSafety.ShouldStoreColumn("contracts", "payload", new byte[] { 1 }));
+        Assert.Throws<InvalidOperationException>(() =>
+            TrashRestoreSafety.ShouldStoreColumn("objects", "row_version", new byte[8]));
+    }
+
+    [Fact]
+    public void SnapshotRestoreRejectsUnknownColumnsAndNonNullBinaryPayload()
+    {
+        Assert.Throws<InvalidDataException>(() =>
+            TrashRestoreSafety.RequireRestorableColumn("contracts", "removed", null, Json("null")));
+        Assert.Throws<InvalidDataException>(() =>
+            TrashRestoreSafety.RequireRestorableColumn("contracts", "removed", null, Json("123")));
+        Assert.Throws<InvalidOperationException>(() =>
+            TrashRestoreSafety.RequireRestorableColumn("contracts", "payload", "varbinary", Json("\"AQ==\"")));
+        TrashRestoreSafety.RequireRestorableColumn("contracts", "payload", "varbinary", Json("null"));
+        TrashRestoreSafety.RequireRestorableColumn("contracts", "name", "nvarchar", Json("\"КП\""));
+    }
+
+    [Theory]
     [InlineData("decimal", "123456789012345.6789")]
     [InlineData("numeric", "123456789012345.6789")]
     [InlineData("money", "123456789012345.6789")]

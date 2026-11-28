@@ -166,6 +166,29 @@ public static class TrashRestoreSafety
             row => HasReference(row, "parent_id") ? row.GetProperty("parent_id").GetInt64() : null);
     }
 
+    // A rowversion is generated again by SQL Server; unlike a binary file
+    // or other payload it is not user data. No other byte array may vanish.
+    public static bool ShouldStoreColumn(string table, string column, object? value)
+    {
+        if (table == "agreements" && column == "row_version" && value is byte[])
+            return false;
+        if (value is byte[])
+            throw new InvalidOperationException("Снимок не сохраняет двоичное поле: " + table + "." + column);
+        return true;
+    }
+
+    // Do not ignore old fields after a schema change or silently discard
+    // non-null binary content that the current decoder cannot restore.
+    public static void RequireRestorableColumn(string table, string column,
+        string? dataType, JsonElement value)
+    {
+        if (dataType is null)
+            throw new InvalidDataException("Неизвестное поле снимка корзины: " + table + "." + column);
+        if (dataType is "varbinary" or "binary" or "image" &&
+            value.ValueKind != JsonValueKind.Null)
+            throw new InvalidOperationException("Неподдерживаемое двоичное поле снимка: " + table + "." + column);
+    }
+
     // Prefer a remapped row over an existing row with the old ID. If a
     // mandatory copied target has not been inserted yet, abort rather than
     // accidentally linking to an unrelated existing row.

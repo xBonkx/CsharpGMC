@@ -11,8 +11,9 @@ namespace GmcSmeta.Core.Db;
 /// «Корзина» SQL Server — перенос trash.py: перед удалением объекта или документа его
 /// строки целиком (JSON-снимок) копируются в dbo.trash: документы, разделы, позиции
 /// с комплектующими, закупки и движения, акты КС-2 и их строки, выдача, СМР-затраты,
-/// файлы, спецификации; для объекта — сам объект, допуски и ведомости. Бинарные
-/// значения исключаются, как в Python trash._store. Восстановление со сменой id —
+/// файлы, спецификации; для объекта — сам объект, допуски и ведомости.
+/// Двоичные данные, кроме служебной версии строки договора, блокируют удаление.
+/// Восстановление со сменой id —
 /// в SqlServerTrashRestore (partial этого же класса).
 /// </summary>
 public static partial class SqlServerTrash
@@ -186,9 +187,9 @@ public static partial class SqlServerTrash
             for (var i = 0; i < r.FieldCount; i++)
             {
                 var value = r.IsDBNull(i) ? null : r.GetValue(i);
-                // Python trash._store исключает бинарные значения (логотипы и т.п.).
-                if (value is byte[]) continue;
-                row[r.GetName(i)] = value;
+                var name = r.GetName(i);
+                if (TrashRestoreSafety.ShouldStoreColumn(table, name, value))
+                    row[name] = value;
             }
             rows.Add(row);
         }

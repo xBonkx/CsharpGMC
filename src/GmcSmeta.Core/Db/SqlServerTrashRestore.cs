@@ -450,11 +450,11 @@ public static partial class SqlServerTrash
             var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in item.EnumerateObject())
             {
-                if (!known.TryGetValue(property.Name, out var meta)) continue;   // колонки нет в схеме
-                if (meta.DataType is "varbinary" or "binary" or "image") continue; // бинарь исключён при снимке
+                known.TryGetValue(property.Name, out var meta);
+                TrashRestoreSafety.RequireRestorableColumn(table, property.Name, meta?.DataType, property.Value);
                 // null хранится как null: DBNull появится только при привязке параметров
                 // (проверки ссылок в restore различают null и DBNull).
-                var value = JsonToSql(property.Value, meta.DataType);
+                var value = JsonToSql(property.Value, meta!.DataType);
                 row[meta.Name] = value is DBNull ? null : value;
             }
             rows.Add(row);
@@ -468,13 +468,21 @@ public static partial class SqlServerTrash
         if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return DBNull.Value;
         return dataType switch
         {
-            "bit" => value.ValueKind == JsonValueKind.True ? true
-                : value.ValueKind == JsonValueKind.False ? false
-                : Convert.ToBoolean(ToDouble(value), CultureInfo.InvariantCulture),
-            "bigint" => value.TryGetInt64(out var big) ? big : Convert.ToInt64(ToDouble(value)),
-            "int" => checked((int)(value.TryGetInt64(out var n) ? n : Convert.ToInt64(ToDouble(value)))),
-            "smallint" => checked((short)(value.TryGetInt64(out var s) ? s : Convert.ToInt64(ToDouble(value)))),
-            "tinyint" => checked((byte)(value.TryGetInt64(out var t) ? t : Convert.ToInt64(ToDouble(value)))),
+            "bit" => value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => ExactInteger(value) switch
+                {
+                    0 => false,
+                    1 => true,
+                    _ => throw new InvalidDataException("Недопустимый флаг bit в снимке корзины.")
+                }
+            },
+            "bigint" => ExactInteger(value),
+            "int" => checked((int)ExactInteger(value)),
+            "smallint" => checked((short)ExactInteger(value)),
+            "tinyint" => checked((byte)ExactInteger(value)),
             "float" or "real" => ToDouble(value),
             "decimal" or "numeric" or "money" or "smallmoney" =>
                 value.ValueKind == JsonValueKind.Number ? value.GetDecimal()
@@ -483,6 +491,13 @@ public static partial class SqlServerTrash
             "uniqueidentifier" => Guid.Parse(value.GetString() ?? ""),
             _ => value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText(),
         };
+    }
+
+    private static long ExactInteger(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var number))
+            throw new InvalidDataException("Нецелое или недопустимое числовое поле в снимке корзины.");
+        return number;
     }
 
     private static double ToDouble(JsonElement value) => value.ValueKind == JsonValueKind.Number

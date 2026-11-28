@@ -405,3 +405,8 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 
 - Integrated prepared PR22 source and test. SetQty, AddRowsBatch, Fix, Unfix and SaveDetails accept expectedObjectId and use the existing IsActiveShipment check inside the same Serializable transaction after locking the revision. Six WPF calls now supply the pane's _objectId; RemoveRowsBatch and DeleteList already supplied it. Create already uses objectId directly. Optional parameter preserves legacy callers; not all legacy callers necessarily enforce object scope. No SQL statement or monetary rule changed, no schema changes.
 - ShipmentObjectScopeSourceTests: seven transactional guard and six WPF call site cases; exact original source blob hashes checked, xUnit not run. Full mutation inventory and Windows/Pilot acceptance remain. No live SQL/WPF, build or release.
+
+
+## CTX-00903 snapshot payload 20261129
+
+29.11.2026 — CTX-009.03 PARTIAL: capture rejects binary payload before destructive transaction commits; sole exception agreements.row_version confirmed as SQL-generated rowversion in expand_v32.sql. Restore rejects unknown fields and non-null unsupported binary values instead of dropping them; integral/bit conversion rejects fractions, out-of-range flags and string coercion. Ten offline regression cases authored, not run; prior FK, scope, revision and Pilot protections retained. Return and file dependency inventory plus Windows/SQL acceptance remain. No database or release changes.

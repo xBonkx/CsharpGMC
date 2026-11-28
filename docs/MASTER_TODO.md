@@ -1,3 +1,5 @@
+29.11: CTX-009.03 PARTIAL — [snapshot payload integrity](CONTEXT_MENU_TODO_20261124.md#ctx-00903-snapshot-payload-20261129).
+
 29.11: PERF-050.03 PARTIAL — [KS movement projection integrated, independent Pilot case](PERF_05003_KS_MOVEMENT_20261129.md); full read inventory and live acceptance pending.
 
 29.11: ARCH-SIZE-07.01 / PERF-050.02 PARTIAL — [stage distribution projection](ARCHITECTURE_SIZE_TODO_20261126.md#stage-distribution-projection-20261129).
