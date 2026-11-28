@@ -75,7 +75,7 @@ public sealed class ProcurementMovementDialog : Window
                 "back" => "Введите количество, возвращённое с объекта.",
                 _ => "Введите количество, возвращённое поставщику."
             },
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutCompactTopGap"),
             TextWrapping = TextWrapping.Wrap
         });
         root.Children.Add(head);
