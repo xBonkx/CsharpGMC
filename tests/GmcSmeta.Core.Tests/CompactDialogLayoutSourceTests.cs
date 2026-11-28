@@ -53,7 +53,7 @@ public sealed class CompactDialogLayoutSourceTests
         Assert.Equal("1", (string?)source.Attribute("Grid.Column"));
         Assert.Equal("*", (string?)source.Parent!.Descendants(W + "ColumnDefinition").Last().Attribute("Width"));
         Assert.Equal("CanResize", (string?)doc.Root!.Attribute("ResizeMode"));
-        Assert.NotNull(doc.Root.Attribute("MaxHeight"));
+        Assert.Equal("True", (string?)doc.Root.Attribute(XName.Get("WindowWorkArea.Fit", "clr-namespace:GmcSmeta.App")));
         Assert.Equal("Collapsed", (string?)Named(doc, "ImportExcelButton").Attribute("Visibility"));
     }
 
