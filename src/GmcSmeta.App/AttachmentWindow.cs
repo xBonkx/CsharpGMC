@@ -93,20 +93,20 @@ public sealed class AttachmentWindow : Window
                 await OpenSelectedAsync();
         };
 
-        var root = new DockPanel { Margin = new Thickness(22,18,22,18) };
+        var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormDialogMargin") };
         Content = root;
         var heading = WorkspaceWindowUi.Heading(Title);
         DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
-        var hint = new TextBlock { Text = "Файлы относятся только к выбранному сметному документу (приложению, ДС или КП), а не ко всему договору. Новые файлы — в общей UNC-папке (отдельный каталог тестовой базы). Отметка PDF не проверяет электронную подпись. Старые относительные пути требуют переноса. Удаление из списка не удаляет файл.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+        var hint = new TextBlock { Text = "Файлы относятся только к выбранному сметному документу (приложению, ДС или КП), а не ко всему договору. Новые файлы — в общей UNC-папке (отдельный каталог тестовой базы). Отметка PDF не проверяет электронную подпись. Старые относительные пути требуют переноса. Удаление из списка не удаляет файл.", TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap") };
         hint.SetResourceReference(TextBlock.ForegroundProperty, "UiMutedTextBrush");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
 
-        var footer = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var add = new Button { Content = "Добавить файл…", Width = 110, Height = 30, Margin = new Thickness(0, 0, 6, 0) };
+        var footer = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutCompactFooterGap") };
+        var add = new Button { Content = "Добавить файл…", Width = 110, Height = 30, Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
         add.Click += (_, _) => AddFiles();
-        var open = new Button { Content = "Открыть", Width = 100, Height = 30, Margin = new Thickness(0, 0, 6, 0) };
+        var open = new Button { Content = "Открыть", Width = 100, Height = 30, Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
         open.Click += async (_, _) => await OpenSelectedAsync();
-        var del = new Button { Content = "Убрать из списка", Width = 100, Height = 30, Margin = new Thickness(0, 0, 6, 0) };
+        var del = new Button { Content = "Убрать из списка", Width = 100, Height = 30, Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
         del.Click += (_, _) => DeleteSelected();
         var close = new Button { Content = "Закрыть", Width = 100, Height = 30, IsCancel = true };
         close.Click += (_, _) => DialogResult = true;
@@ -114,7 +114,7 @@ public sealed class AttachmentWindow : Window
         footer.Children.Add(open);
         if (_signedOnly)
         {
-            var existing = new Button { Content = "Из прикреплённых…", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 6, 0) };
+            var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
                 if (_loading) return;
@@ -131,7 +131,7 @@ public sealed class AttachmentWindow : Window
             button.ContentTemplate = (DataTemplate)FindResource("IconLabel" + icon);
             button.Width = double.NaN;
             button.Height = double.NaN;
-            button.Margin = new Thickness(0, 0, 6, 4);
+            button.Margin = LayoutSpacing.Get("LayoutCompactToolbarItemGap");
         }
         StyleButton(add, "Plus", primary: true);
         StyleButton(open, "File");
@@ -142,7 +142,7 @@ public sealed class AttachmentWindow : Window
         _commands.Add((del, () => CanWrite && !_signedOnly && _grid.SelectedItems.Count > 0));
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
-        var roleBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var roleBar = new WrapPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         void AddRole(string label, string icon, bool signed, bool primary, Func<AttachmentRow, bool> available)
         {
             var button = new Button { Content = label };
