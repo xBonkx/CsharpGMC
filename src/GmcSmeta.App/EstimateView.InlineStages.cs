@@ -283,7 +283,7 @@ public partial class EstimateView
             style.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right));
             style.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch));
             style.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center));
-            style.Setters.Add(new Setter(TextBlock.MarginProperty, new Thickness(0)));
+            style.Setters.Add(new Setter(TextBlock.MarginProperty, LayoutSpacing.Get("LayoutNoInset")));
             style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
             style.Setters.Add(new Setter(TextBlock.ForegroundProperty,
                 StageBrush(rest ? "#334155" : StageInk[i % StageInk.Length])));
