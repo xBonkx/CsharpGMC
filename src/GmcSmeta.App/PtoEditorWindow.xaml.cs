@@ -315,7 +315,7 @@ public partial class PtoEditorWindow : Window
             WindowStartupLocation=WindowStartupLocation.CenterOwner};
         var dock=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         var button=new Button{Content="Выбрать",Padding=LayoutSpacing.Get("LayoutPickerActionPadding"),
-            HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,7,0,0)};
+            HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutCompactPickerFooterGap")};
         DockPanel.SetDock(button,Dock.Bottom);dock.Children.Add(button);
         var list=new ListBox{ItemsSource=data};
         list.MouseDoubleClick+=(_,e)=>
@@ -470,7 +470,7 @@ public partial class PtoEditorWindow : Window
         TextBox Add(string title,string value)
         {
             stack.Children.Add(new TextBlock{Text=title,Margin=LayoutSpacing.Get("LayoutEditCaptionGap")});
-            var edit=new TextBox{Text=value,Padding=new Thickness(6)};
+            var edit=new TextBox{Text=value,Padding=LayoutSpacing.Get("LayoutSmallFieldPadding")};
             stack.Children.Add(edit);return edit;
         }
         var title=Add("Название",file.Title);
