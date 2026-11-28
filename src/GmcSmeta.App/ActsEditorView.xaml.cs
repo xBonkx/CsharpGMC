@@ -1605,7 +1605,7 @@ public partial class ActsEditorView : UserControl
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(this),
         };
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         panel.Children.Add(new TextBlock
         {
             Text = "Наименование, единица и цена строки этого акта. Строка, общая с другими актами, " +
@@ -1613,31 +1613,31 @@ public partial class ActsEditorView : UserControl
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)),
         });
-        var nameBox = new TextBox { Text = line.Name, Margin = new Thickness(0, 4, 0, 0) };
+        var nameBox = new TextBox { Text = line.Name, Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
         var unitBox = new TextBox { Text = line.Unit, MaxWidth = 120, HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 4, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
         var priceBox = new TextBox { Text = line.LinePrice.ToString("0.######", CultureInfo.CurrentCulture),
-            Margin = new Thickness(0, 4, 0, 0) };
-        panel.Children.Add(new TextBlock { Text = "Наименование", Margin = new Thickness(0, 10, 0, 0) });
+            Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        panel.Children.Add(new TextBlock { Text = "Наименование", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(nameBox);
-        panel.Children.Add(new TextBlock { Text = "Единица", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Единица", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(unitBox);
-        panel.Children.Add(new TextBlock { Text = "Цена за единицу, ₽", Margin = new Thickness(0, 10, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Цена за единицу, ₽", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(priceBox);
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 16, 0, 0),
+            Margin = LayoutSpacing.Get("LayoutDialogLargeFooterGap"),
         };
         var ok = new Button
         {
             Content = "Сохранить",
             Style = (Style)FindResource("PythonToolbarPrimary"),
-            Padding = new Thickness(14, 5, 14, 5),
+            Padding = LayoutSpacing.Get("LayoutActActionPadding"),
         };
         var cancel = new Button { Content = "Отмена", Style = (Style)FindResource("PythonToolbarButton"),
-            Margin = new Thickness(8, 0, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
