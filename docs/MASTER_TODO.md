@@ -1,3 +1,5 @@
+29.11: PERF-053.04 / PERF-056.01 PARTIAL — [write/ack readback and rapid retention navigation](PERFORMANCE_TODO_20261124.md#perf-05304-05601-write-retention-20261129); shared matrix adapter and deterministic faults still pending.
+
 29.11.2026 ChatGPT/main — SPACE-15 and SPACE-18 CODE READY (+2); SPACE-19 further implementation (88 exact-value role substitutions in eight C# files). 29 auxiliary XAML windows now use actual-monitor cap policy; main excluded, shared dynamic chrome and bounded People/SystemCopy dialogs. Prior full style inventory complete; shared-style collision source guard added. Design 248/253 CODE READY, 3 PARTIAL, 2 BLOCKED. Current .NET/xUnit/WPF/DPI not executed; no production DB/SQL/finance/release changes. [Отчёт](DESIGN_PASS_20261129_MONITOR_SPACING.md).
 
 29.11: PERF-053.04 / PERF-056.01 PARTIAL — [raw clock validation and guarded read cancellation](PERFORMANCE_TODO_20261124.md#perf-05304-05601-cancellation-evidence-20261129); write/retention and broader fault coverage pending.

@@ -25,6 +25,12 @@ internal sealed class PilotRunner
         double P50Ms, double P95Ms, double P99Ms, string Scope);
     private readonly List<Outcome> _outcomes = [];
     private readonly List<Metric> _metrics = [];
+    private sealed record WriteEvidence(string Operation, int Iteration, string Status, string Phase,
+        long StartedTimestamp, long FinishedTimestamp, double ElapsedMs,
+        long? ReadbackStartedTimestamp, long? ReadbackFinishedTimestamp,
+        bool CommitAcknowledged, bool ReadbackVerified, string ErrorType);
+    private readonly List<WriteEvidence> _writeEvidence = [];
+    private readonly string _runId = Guid.NewGuid().ToString("N");
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly TimeSpan _initialCpu = Process.GetCurrentProcess().TotalProcessorTime;
     internal readonly string Token = Guid.NewGuid().ToString("N");
@@ -201,6 +207,18 @@ internal sealed class PilotRunner
         cmd.ExecuteNonQuery();
     }
 
+    internal void RecordWriteEvidence(string operation, int iteration, string status, string phase,
+        long started, long finished, long? readbackStarted, long? readbackFinished,
+        bool acknowledged, bool verified, string errorType)
+    {
+        Check(finished >= started && (readbackStarted is null) == (readbackFinished is null) &&
+            (readbackStarted is null || (readbackStarted >= finished && readbackFinished >= readbackStarted)),
+            "Invalid monotonic write evidence interval");
+        _writeEvidence.Add(new(operation, iteration, status, phase, started, finished,
+            (finished - started) * 1000d / Stopwatch.Frequency, readbackStarted, readbackFinished,
+            acknowledged, verified, errorType));
+    }
+
     internal void MetricSamples(string operation, int rows, List<double> samples, string scope)
     {
         Check(samples.Count > 0, "Cannot calculate percentiles from empty timing sample");
@@ -312,7 +330,9 @@ internal sealed class PilotRunner
                 sql_server = ServerName, sql_version = _version,
                 database = _created ? DatabaseName : "(not created)",
                 fixture_kind = "synthetic partial schema v28, not production migration",
-                pass, fail, skip, scenarios = _outcomes, measurements = _metrics
+                run_id = _runId, raw_timing_version = 1, stopwatch_frequency = Stopwatch.Frequency,
+                pass, fail, skip, scenarios = _outcomes, measurements = _metrics,
+                write_evidence = _writeEvidence
             };
             File.WriteAllText(Path.Combine(dir, "report.json"),
                 JsonSerializer.Serialize(output, new JsonSerializerOptions { WriteIndented = true }));

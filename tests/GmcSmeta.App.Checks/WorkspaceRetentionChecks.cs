@@ -7,6 +7,8 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 internal static class WorkspaceRetentionChecks
 {
@@ -27,8 +29,27 @@ internal static class WorkspaceRetentionChecks
     {
         RequireIsolatedPilot();
         Directory.CreateDirectory(outputDirectory);
-        var path = Path.Combine(outputDirectory, "workspace-retention-" + Guid.NewGuid().ToString("N") + ".jsonl");
-        using var output = new StreamWriter(path) { AutoFlush = true };
+        var runId = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(outputDirectory, "workspace-retention-" + runId + ".jsonl");
+        using var output = new StreamWriter(new FileStream(path, FileMode.CreateNew)) { AutoFlush = true };
+        var sha = Environment.GetEnvironmentVariable("GITHUB_SHA") ??
+            Environment.GetEnvironmentVariable("GMC_SMETA_EVIDENCE_SHA") ?? "UNSPECIFIED";
+        var cs = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")!;
+        var independentCs = new SqlConnectionStringBuilder(cs) { Pooling = false }.ConnectionString;
+        string ReadRevision()
+        {
+            using var connection = SqlServerDatabase.Open(independentCs);
+            return SqlServerDatabase.Revision(connection);
+        }
+        var originalRevision = ReadRevision();
+        if (string.IsNullOrWhiteSpace(originalRevision))
+            throw new InvalidOperationException("Missing initial Pilot revision.");
+        output.WriteLine(JsonSerializer.Serialize(new
+        {
+            run_id = runId, sha, raw_timing_version = 1, stopwatch_frequency = Stopwatch.Frequency,
+            scenario = "workspace-retention", plannedCycles = Cycles,
+            scope = "read-only WPF navigation; no controlled response ordering"
+        }));
         var seen = new List<WeakReference<EstimateView>>();
         var previous = StartupTrace.CaptureMemory();
         var window = new MainWindow { ShowActivated = false, ShowInTaskbar = false };
@@ -43,6 +64,15 @@ internal static class WorkspaceRetentionChecks
             var ids = window.RetentionDocumentIds();
             if (ids.Length < 4)
                 throw new InvalidOperationException("Retention fixture requires at least four distinct non-stage documents.");
+            var expected = new Dictionary<int, DocRow>();
+            using (var read = SqlServerDatabase.Open(independentCs))
+            {
+                foreach (var id in ids)
+                    expected.Add(id, Workspace.ReadDocumentMetadata(read, id) ??
+                        throw new InvalidOperationException("Missing retention fixture document."));
+            }
+            if (ReadRevision() != originalRevision)
+                throw new InvalidOperationException("Pilot revision changed while preparing retention fixture.");
             var host = (ContentControl)window.FindName("PageHost");
             Sample(0, "baseline");
             for (var i = 1; i <= Cycles; i++)
@@ -51,16 +81,26 @@ internal static class WorkspaceRetentionChecks
                 // its read/revision probe can complete. Never invoke a write.
                 if (i % 5 == 0)
                 {
-                    window.RetentionOpen(ids[i % ids.Length]);
-                    Remember(host, seen);
+                    // A -> B -> C without pumping between calls. Independently
+                    // check the final document identity and all observed detached views.
+                    var finalId = ids[(i + 2) % ids.Length];
+                    for (var offset = 0; offset < 3; offset++)
+                    {
+                        window.RetentionOpen(ids[(i + offset) % ids.Length]);
+                        Remember(host, seen);
+                    }
+                    Program.PumpUntil(() => ReadyFor(host, expected[finalId], originalRevision) &&
+                        seen.All(w => !w.TryGetTarget(out var v) || ReferenceEquals(v, host.Content) ||
+                            v.CanReleaseCachedView), "rapid A/B/C final identity and detached reads");
                     window.RetentionClose();
                     WaitDetached(window, host);
                     Sample(i, "superseded_open");
                 }
 
-                window.RetentionOpen(ids[(i - 1) % ids.Length]);
-                Program.PumpUntil(() => host.Content is EstimateView view &&
-                    view.IsEnabled && view.CanReuseCacheRevision(view.ServerRevision), DescribeEstimateWait(host));
+                var expectedId = ids[(i - 1) % ids.Length];
+                window.RetentionOpen(expectedId);
+                Program.PumpUntil(() => ReadyFor(host, expected[expectedId], originalRevision),
+                    DescribeEstimateWait(host));
                 Remember(host, seen);
                 VisitTabs(host, cancelImmediately: i % 3 == 0);
                 window.RetentionClose();
@@ -77,13 +117,26 @@ internal static class WorkspaceRetentionChecks
             GC.WaitForPendingFinalizers();
             GC.Collect();
             Sample(Cycles, "post_gc_probe");
+            var stable = ReadRevision() == originalRevision;
             output.WriteLine(JsonSerializer.Serialize(new
             {
-                completedCycles = Cycles, distinctDocuments = ids.Length,
+                run_id = runId, completedCycles = Cycles, distinctDocuments = ids.Length,
                 observedViews = seen.Count, evicted, evictedStillAlive = CountEvictedAlive(window, seen),
-                status = "MEASURED", note = "Retention counts are evidence, not a leak-free verdict."
+                revisionStable = stable, rapidSwitchesVerified = Cycles / 5,
+                status = stable ? "MEASURED" : "INCOMPLETE",
+                note = "Retention counts are evidence, not a leak-free verdict."
             }));
+            if (!stable) throw new InvalidOperationException("Pilot revision changed during retention check.");
             Console.WriteLine("Retention evidence: " + path);
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                run_id = runId, status = "FAIL", errorType = ex.GetType().Name,
+                finishedTimestamp = Stopwatch.GetTimestamp()
+            }));
+            throw;
         }
         finally { window.Close(); }
 
@@ -94,7 +147,9 @@ internal static class WorkspaceRetentionChecks
             var state = window.RetentionCacheState();
             output.WriteLine(JsonSerializer.Serialize(new
             {
-                cycle, phase, memory = m,
+                run_id = runId, cycle, phase, memory = m,
+                startedTimestamp = previous.MonotonicTicks, finishedTimestamp = m.MonotonicTicks,
+                stopwatchFrequency = m.Frequency, elapsedMs = elapsed * 1000d,
                 allocationBytesPerSecond = elapsed > 0 ? (m.AllocatedBytes - previous.AllocatedBytes) / elapsed : 0,
                 gcPauseDeltaMs = m.GcPauseMs - previous.GcPauseMs,
                 cacheEntries = state.Entries, cacheRowWeight = state.Weight,
@@ -104,6 +159,10 @@ internal static class WorkspaceRetentionChecks
             previous = m;
         }
     }
+
+    private static bool ReadyFor(ContentControl host, DocRow expected, string revision) =>
+        host.Content is EstimateView view && view.IsEnabled &&
+        view.MatchesDocumentIdentity(expected) && view.CanReuseCacheRevision(revision);
 
     private static void WaitDetached(MainWindow window, ContentControl host)
     {

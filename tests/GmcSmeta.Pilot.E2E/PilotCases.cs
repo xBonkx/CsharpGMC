@@ -50,7 +50,7 @@ internal static class PilotCases
         p.RunCase("large-parent-kp-single-and-batch-delete", () => LargeParentDelete(p));
         p.RunCase("batch-120-work-prices-public-api", () => WorkPrices(p));
         p.RunCase("restart-as-fresh-dotnet-process", p.VerifyViaNewProcess);
-        p.RunCase("20-public-save-cell-latencies", () => WriteLatencies(p));
+        p.RunCase("public-save-cell-latencies", () => WriteLatencies(p));
         p.RunCase("subset-schema-inventory", () => PilotExtendedCases.SchemaInventory(p));
         p.RunCase("zero-negative-quantities-and-stale-client",
             () => PilotExtendedCases.ZeroNegativeAndStaleWrites(p));
@@ -644,16 +644,60 @@ internal static class PilotCases
     private static void WriteLatencies(PilotRunner p)
     {
         var timings = new List<double>();
-        for (var i = 0; i < 20; i++)
+        const int runs = 30;
+        const string operation = "public_save_cell";
+        // An independent physical connection for every readback; never use a
+        // mutable office fixture or retry an ambiguous write.
+        var readbackCs = new SqlConnectionStringBuilder(p.PilotConnection) { Pooling = false }.ConnectionString;
+        for (var i = 0; i <= runs; i++)
         {
-            var timer = Stopwatch.StartNew();
-            var result = SqlServerDatabase.SaveCell(p.PilotConnection, p.FirstPosition,
-                "note", "perf-write-" + i.ToString(CultureInfo.InvariantCulture), p.Revision());
-            timer.Stop();
-            PilotRunner.Check(result.Saved, "Public SaveCell failed during benchmark");
-            timings.Add(timer.Elapsed.TotalMilliseconds);
+            var revision = p.Revision(); // Explicitly outside the timed save.
+            PilotRunner.Check(!string.IsNullOrWhiteSpace(revision), "Missing write revision");
+            var marker = "perf-write-" + Guid.NewGuid().ToString("N");
+            var started = Stopwatch.GetTimestamp();
+            long? finished = null, readbackStarted = null, readbackFinished = null;
+            bool acknowledged = false, verified = false;
+            var phase = "save";
+            try
+            {
+                var result = SqlServerDatabase.SaveCell(p.PilotConnection, p.FirstPosition,
+                    "note", marker, revision);
+                finished = Stopwatch.GetTimestamp();
+                acknowledged = result.Saved;
+                PilotRunner.Check(acknowledged && !string.IsNullOrWhiteSpace(result.Revision) &&
+                    result.Revision != revision, "Public SaveCell failed or did not advance revision");
+                phase = "readback";
+                readbackStarted = Stopwatch.GetTimestamp();
+                using (var independent = SqlServerDatabase.Open(readbackCs))
+                {
+                    p.RequireOwned(independent);
+                    var value = PilotRunner.Text(independent, "SELECT note FROM dbo.positions WHERE id=@id",
+                        ("@id", p.FirstPosition));
+                    var entries = PilotRunner.Long(independent,
+                        "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'position' " +
+                        "AND entity_id=@id AND details LIKE @marker",
+                        ("@id", p.FirstPosition), ("@marker", "%" + marker + "%"));
+                    verified = value == marker && SqlServerDatabase.Revision(independent) == result.Revision &&
+                        entries == 1;
+                }
+                readbackFinished = Stopwatch.GetTimestamp();
+                PilotRunner.Check(verified, "Independent write/readback or single journal entry mismatch");
+                p.RecordWriteEvidence(operation, i, i == 0 ? "WARMUP" : "OK", "complete",
+                    started, finished.Value, readbackStarted, readbackFinished, acknowledged, verified, "");
+                if (i > 0) timings.Add((finished.Value - started) * 1000d / Stopwatch.Frequency);
+            }
+            catch (Exception ex)
+            {
+                var stopped = Stopwatch.GetTimestamp();
+                var status = ex is OperationCanceledException ? "CANCELLED" :
+                    ex is TimeoutException or SqlException { Number: -2 } ? "TIMEOUT" : "FAIL";
+                p.RecordWriteEvidence(operation, i, status, phase, started, finished ?? stopped,
+                    readbackStarted, readbackStarted is null ? null : readbackFinished ?? stopped,
+                    acknowledged, verified, ex.GetType().Name);
+                throw;
+            }
         }
-        p.MetricSamples("public_save_cell", 1, timings,
-            "20 writes with SQL round-trip + COMMIT + fresh connection");
+        p.MetricSamples(operation, 1, timings,
+            "30 measured writes after warmup; API return includes COMMIT acknowledgement, revision lookup and independent readback excluded; raw readback timing recorded separately");
     }
 }
