@@ -717,14 +717,24 @@ public partial class ActsEditorView : UserControl
     /// <summary>Сохранить объём (acts.set_qty) и обновить ОДНУ строку + итоги, не пересобирая грид.
     /// «Сверх КП» — подтверждение как в Python (_confirm_over).</summary>
     private async Task SaveQtyAsync(long positionId, decimal qty, string formula, int step,
-        bool allowOver = false, string? positionName = null)
+        bool allowOver = false, string? positionName = null, ActCommandTarget? confirmedTarget = null)
     {
+        var target = confirmedTarget ?? CaptureActCommand();
+        if (target is null || !IsCurrentActCommand(target) || _signed || _contractLocked) return;
+        var sheet = _sheet;
+        bool SameTarget() => IsLoaded && _connectionString == target.ConnectionString &&
+            _contractId == target.ContractId && _actId == target.ActId &&
+            _revision == target.Revision && ReferenceEquals(sheet, _sheet) &&
+            KsReadRevisionPolicy.IsSameGeneration(target.ReadGeneration, target.AttachmentGeneration,
+                _actLoadGeneration, _exportAttachmentGeneration);
         var advance = false;
         _inSave = true;
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
-                _connectionString, _actId, positionId, qty, formula, ServerRevision(), allowOver));
+                target.ConnectionString, target.ActId, positionId, qty, formula, target.Revision, allowOver,
+                target.ContractId));
+            if (!SameTarget()) return;
             if (!saved.Saved)
             {
                 if (!allowOver && (saved.Error ?? "").StartsWith("Сверх КП"))
@@ -735,8 +745,13 @@ public partial class ActsEditorView : UserControl
                             $"Вписать {Qty(qty)}?"))
                     {
                         _inSave = false;
+                        if (!SameTarget() || !IsCurrentActCommand(target) || _signed || _contractLocked)
+                        {
+                            SetStatus("Акт изменился. Повторите ввод объёма.", true);
+                            return;
+                        }
                         await SaveQtyAsync(positionId, qty, formula, step, allowOver: true,
-                            positionName: positionName);
+                            positionName: positionName, confirmedTarget: target);
                         return;
                     }
                 }
@@ -1712,7 +1727,7 @@ public partial class ActsEditorView : UserControl
 
     private async Task SavePropsAsync(ActCommandTarget target, SqlServerActs.ActDraftEdit edit, string message)
     {
-        if (!IsCurrentActCommand(target))
+        if (!IsCurrentActCommand(target) || _signed || _contractLocked)
         {
             SetStatus("Акт или данные изменились. Откройте свойства заново.", true);
             return;
@@ -1721,7 +1736,7 @@ public partial class ActsEditorView : UserControl
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                target.ConnectionString, target.ActId, edit, target.Revision));
+                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
             if (!saved.Saved)
             {
                 SetStatus("Не сохранено: " + saved.Error, true);

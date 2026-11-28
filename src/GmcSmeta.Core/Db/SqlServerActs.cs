@@ -225,7 +225,8 @@ public static partial class SqlServerActs
         bool locked;
         using (var read = new SqlCommand(
             "SELECT c.locked, c.kind, c.form, o.name, o.works_start " +
-            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
+            "FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             read.Parameters.AddWithValue("@id", contractId);
             using var r = read.ExecuteReader();
@@ -414,8 +415,10 @@ public static partial class SqlServerActs
         bool signed, contractLocked;
         long contractId;
         using (var read = new SqlCommand(
-            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a " +
-            "JOIN dbo.contracts c ON c.id=a.contract_id WHERE a.id=@id", conn, tx))
+            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             read.Parameters.AddWithValue("@id", actId);
             using var r = read.ExecuteReader();
@@ -546,7 +549,7 @@ public static partial class SqlServerActs
     /// </summary>
     public static SqlServerDatabase.SaveResult SetQtyWithFormula(string connectionString,
         long actId, long positionId, decimal qty, string formula, string expectedRevision,
-        bool allowOver = false)
+        bool allowOver = false, long? expectedContractId = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -559,8 +562,10 @@ public static partial class SqlServerActs
         bool signed, contractLocked;
         long contractId;
         using (var read = new SqlCommand(
-            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a " +
-            "JOIN dbo.contracts c ON c.id=a.contract_id WHERE a.id=@id", conn, tx))
+            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             read.Parameters.AddWithValue("@id", actId);
             using var r = read.ExecuteReader();
@@ -569,6 +574,8 @@ public static partial class SqlServerActs
             contractId = Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture);
             contractLocked = Convert.ToBoolean(r.GetValue(2), CultureInfo.InvariantCulture);
         }
+        if (expectedContractId.HasValue && expectedContractId.Value != contractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (signed || contractLocked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
 

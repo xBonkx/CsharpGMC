@@ -79,7 +79,8 @@ public static partial class SqlServerActs
             FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
-            LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE a.id=@id
+            LEFT JOIN dbo.tags t ON t.[key]=c.form
+            WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
             """, conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;

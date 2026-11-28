@@ -98,7 +98,7 @@ public static partial class SqlServerActs
     /// In 'pos' mode SMR derives from row work prices, and manual overrides are rejected.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveDraft(string connectionString,
-        long actId, ActDraftEdit edit, string expectedRevision)
+        long actId, ActDraftEdit edit, string expectedRevision, long? expectedContractId = null)
     {
         edit=NormalizeDraft(edit);
         RequirePilotWrite(connectionString);
@@ -119,7 +119,10 @@ public static partial class SqlServerActs
         using (var read=new SqlCommand(
             "SELECT a.contract_id,a.signed,c.locked,ISNULL(c.smr_mode,N''),ISNULL(a.smr_amount,0) " +
             (schema31?",a.transport_amount,a.smr_by_system,a.section_amounts_json ":"")+
-            "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id WHERE a.id=@id",conn,tx))
+            "FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0",conn,tx))
         {
             read.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             using var r=read.ExecuteReader();
@@ -136,6 +139,8 @@ public static partial class SqlServerActs
                 manualSections=!r.IsDBNull(7)&&!string.IsNullOrEmpty(r.GetString(7));
             }
         }
+        if (expectedContractId.HasValue && expectedContractId.Value != contractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.",rev);
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
         if (smrMode=="pos" && edit.Smr!=oldSmr)

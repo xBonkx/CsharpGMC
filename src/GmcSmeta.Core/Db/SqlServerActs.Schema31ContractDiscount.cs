@@ -42,7 +42,8 @@ public static partial class SqlServerActs
             SELECT c.locked,c.stage_of,c.discount_percent,c.form,o.name,t.rules
             FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.objects o ON o.id=c.object_id
-            LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id=@id
+            LEFT JOIN dbo.tags t ON t.[key]=c.form
+            WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
             """,conn,tx))
         {
             read.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
