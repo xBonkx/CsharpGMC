@@ -1,3 +1,5 @@
+29.11: PERF-056.01 PARTIAL — [offline GitHub and delayed read cases, PR #24](PERF_05601_OFFLINE_HTTP_20261129.md); integrated delayed WPF harness pending.
+
 29.11.2026 ChatGPT/main — GRID-28 PARTIAL: 10 additional grids use native cell range selection, 18 explicit clipboard bindings; row-command scope and current price-column clearing guarded, selection coordinates restored by valid identity, no-selection vs ineligible distinction. Structural estimate/BuyGrid/LinesGrid/ActGrid/stages and SQL paste remain; current build/WPF/Pilot not executed. Design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED. [Отчёт](DESIGN_PASS_20261129_CELL_RANGES_COST_REPORTS.md).
 
 29.11: CTX-009.03 PARTIAL — [snapshot ownership](CONTEXT_MENU_TODO_20261124.md#ctx-00903-snapshot-ownership-20261129).
