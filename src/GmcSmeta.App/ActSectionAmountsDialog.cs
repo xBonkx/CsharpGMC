@@ -16,7 +16,7 @@ internal sealed class ActSectionAmountsDialog : Window
     private readonly List<Entry> _rows=new();
     private readonly DataGrid _grid=new(){AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,
         HeadersVisibility=DataGridHeadersVisibility.Column,MinRowHeight=36,EnableRowVirtualization=true};
-    private readonly TextBlock _summary=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,12)};
+    private readonly TextBlock _summary=new(){TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogSummaryGap")};
     private readonly Button _save=new(){Content="Сохранить",MinWidth=110,MinHeight=34,IsDefault=true};
     public KsActAllocation.SectionAmounts? Result{get;private set;}
 
@@ -43,18 +43,18 @@ internal sealed class ActSectionAmountsDialog : Window
         ScrollViewer.SetVerticalScrollBarVisibility(_grid,ScrollBarVisibility.Auto);
         var root=new DockPanel();
         root.SetResourceReference(FrameworkElement.MarginProperty,"LayoutCompareDialogMargin");
-        var top=new StackPanel{Margin=new Thickness(0,0,0,12)};
+        var top=new StackPanel{Margin=LayoutSpacing.Get("LayoutDialogIntroGap")};
         top.Children.Add(new TextBlock{Text=$"Доступно в этом акте: СМР {Fmt(snapshot.Remaining.Smr)} ₽ · транспорт {Fmt(snapshot.Remaining.Transport)} ₽.",
             FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
         top.Children.Add(new TextBlock{Text="Введите суммы вручную или рассчитайте пропорционально закрытым объёмам по ценам сметы. Объёмы не изменяются.",
-            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,8)});
+            TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogCompactHintGap")});
         if(_pos)top.Children.Add(new TextBlock{Text="СМР по позициям вычисляются автоматически. Редактируется только транспорт.",TextWrapping=TextWrapping.Wrap});
-        var auto=new Button{Content="Рассчитать СМР и транспорт по % выполнения",HorizontalAlignment=HorizontalAlignment.Left,MinHeight=34,Padding=new Thickness(12,4,12,4)};
+        var auto=new Button{Content="Рассчитать СМР и транспорт по % выполнения",HorizontalAlignment=HorizontalAlignment.Left,MinHeight=34,Padding=LayoutSpacing.Get("LayoutWideToolbarPadding")};
         top.Children.Add(auto);DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
         var bottom=new StackPanel();
         bottom.Children.Add(_summary);
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
-        var cancel=new Button{Content="Отмена",MinWidth=100,MinHeight=34,IsCancel=true,Margin=new Thickness(0,0,8,0)};
+        var cancel=new Button{Content="Отмена",MinWidth=100,MinHeight=34,IsCancel=true,Margin=LayoutSpacing.Get("LayoutDialogActionGap")};
         DynamicFormLayout.StyleActions(_save,cancel);
         buttons.Children.Add(cancel);
         buttons.Children.Add(_save);bottom.Children.Add(buttons);
