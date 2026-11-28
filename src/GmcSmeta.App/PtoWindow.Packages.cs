@@ -64,14 +64,14 @@ public partial class PtoWindow
             Owner=this,Title="Создать комплект ПТО",Width=610,Height=285,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize
         };
-        var panel=new StackPanel{Margin=new Thickness(18)};
-        panel.Children.Add(new TextBlock{Text="Объект:",Margin=new Thickness(0,0,0,4)});
-        var objBox=new ComboBox{ItemsSource=objects,SelectedIndex=0,Margin=new Thickness(0,0,0,10),
+        var panel=new StackPanel{Margin=LayoutSpacing.Get("LayoutComfortableDialogInset")};
+        panel.Children.Add(new TextBlock{Text="Объект:",Margin=LayoutSpacing.Get("LayoutDialogListItemGap")});
+        var objBox=new ComboBox{ItemsSource=objects,SelectedIndex=0,Margin=LayoutSpacing.Get("LayoutFormGroupSeparatorGap"),
             DisplayMemberPath="Name"};
         panel.Children.Add(objBox);
         panel.Children.Add(new TextBlock{Text="Источник объёмов (можно создать комплект без договора):",
-            Margin=new Thickness(0,0,0,4)});
-        var contractBox=new ComboBox { Margin=new Thickness(0,0,0,12) };
+            Margin=LayoutSpacing.Get("LayoutDialogListItemGap")});
+        var contractBox=new ComboBox { Margin=LayoutSpacing.Get("LayoutDialogIntroGap") };
         panel.Children.Add(contractBox);
         void UpdateContracts()
         {
@@ -82,7 +82,7 @@ public partial class PtoWindow
         }
         objBox.SelectionChanged+=(_,_)=>UpdateContracts();
         UpdateContracts();
-        var create=new Button {Content="Создать",Padding=new Thickness(16,7,16,7),
+        var create=new Button {Content="Создать",Padding=LayoutSpacing.Get("LayoutWideActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right};
         create.Click+=(_,_)=>picker.DialogResult=true;
         panel.Children.Add(create);
@@ -172,21 +172,21 @@ public partial class PtoWindow
             Owner=this,Title="Карточка объекта — заготовка ПТО · "+obj.Name,
             Width=750,Height=650,WindowStartupLocation=WindowStartupLocation.CenterOwner
         };
-        var panel=new DockPanel{Margin=new Thickness(12)};
+        var panel=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         var note=new TextBlock { Text="Общие реквизиты объекта берутся из SQL Server только для чтения. "+
             "Здесь редактируются исключительно ПТО-заготовки новых актов, старые снимки не изменяются.\n"+
             "Объект: "+obj.Name+" · Адрес: "+obj.Address+" · Заказчик: "+obj.Customer,
-            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
+            TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutCompactSectionGap")};
         DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
-        var save=new Button{Content="Сохранить заготовку ПТО",Padding=new Thickness(12,7,12,7),
-            HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};
+        var save=new Button{Content="Сохранить заготовку ПТО",Padding=LayoutSpacing.Get("LayoutPickerActionPadding"),
+            HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutCompactFooterGap")};
         DockPanel.SetDock(save,Dock.Bottom);panel.Children.Add(save);
         var fields=new Dictionary<string,TextBox>();
         var stack=new StackPanel();
         foreach(var key in new[]{"designer","designer_rep","contractor_rep","control_rep",
             "worker_rep","project","standards","next_works","copies","handed_by"})
         {
-            stack.Children.Add(new TextBlock{Text=PtoRules.Fields[key],Margin=new Thickness(0,8,0,2)});
+            stack.Children.Add(new TextBlock{Text=PtoRules.Fields[key],Margin=LayoutSpacing.Get("LayoutReferenceFieldCaptionGap")});
             var edit=new TextBox{Text=current.GetValueOrDefault(key,""),AcceptsReturn=true,
                 TextWrapping=TextWrapping.Wrap,MinHeight=35,MaxHeight=90,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
