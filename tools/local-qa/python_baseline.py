@@ -54,9 +54,14 @@ def clean_sha(repo):
 
 
 def read_only_sql(statement):
-    # Reject anything except a single SELECT, including a SELECT followed by
-    # another statement. Only the pinned reference code is loaded.
-    return bool(re.match(r"\s*SELECT\b", statement, re.I)) and ";" not in statement
+    # Conservative guard for trusted reference-generated SQL, not a general
+    # T-SQL parser or replacement for the local demo database identity guard.
+    if not re.match(r"\s*SELECT\b", statement, re.I) or ";" in statement:
+        return False
+    return not re.search(
+        r"\b(?:INTO|INSERT|UPDATE|DELETE|MERGE|EXEC(?:UTE)?|CREATE|ALTER|DROP|"
+        r"TRUNCATE|GRANT|DENY|REVOKE|BACKUP|RESTORE|DBCC|USE|SET)\b",
+        statement, re.I)
 
 
 def fingerprint(value):
@@ -190,6 +195,10 @@ def produce(args):
 
     try:
         with engine.connect() as conn:
+            # The reference factory uses SERIALIZABLE for its ORM sessions.
+            # Do not keep a revision-row read lock across the entire benchmark:
+            # each metadata/sample SELECT must observe committed state anew.
+            conn = conn.execution_options(isolation_level="AUTOCOMMIT")
             if conn.exec_driver_sql("SELECT DB_NAME()").scalar_one() != args.database:
                 raise ValueError("Unexpected database")
             rev = revision(conn)
@@ -206,7 +215,8 @@ def produce(args):
                             os=platform.platform(), sql_version=sql_version,
                             schema=schema, dpi="N/A", resolution="N/A", runs=args.runs,
                             contract_id=args.contract, fixture_positions=size,
-                            driver_version=pyodbc.version)
+                            driver_version=pyodbc.version,
+                            sample_isolation="AUTOCOMMIT", orm_isolation="reference_factory")
             all_complete = True
             def record(name, action, rows, contracts=1, **extra):
                 nonlocal all_complete

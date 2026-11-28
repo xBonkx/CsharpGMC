@@ -25,6 +25,13 @@ class PythonBaselineTests(unittest.TestCase):
                     "EXEC procedure", "INSERT INTO t VALUES (1)"):
             self.assertFalse(read_only_sql(sql))
 
+    def test_select_into_and_unseparated_mutation_are_rejected(self):
+        for sql in ("SELECT id INTO dbo.copy FROM dbo.positions",
+                    "SELECT 1 UPDATE dbo.meta SET value='x'",
+                    "SELECT 1 EXEC dbo.mutate"):
+            self.assertFalse(read_only_sql(sql))
+        self.assertTrue(read_only_sql("SELECT updated_at FROM dbo.history"))
+
     def test_warmup_and_exact_monotonic_samples(self):
         samples = run_case(lambda: (3, "stable"), 30, 3, lambda: 0)
         self.assertEqual(31, len(samples))
