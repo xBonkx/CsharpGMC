@@ -1,0 +1,129 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import performance_matrix as matrix
+import write_retention_matrix as adapter
+
+SHA = "a" * 40
+
+
+def write_report(run="write-a"):
+    rows = []
+    for i in range(31):
+        start = i * 100
+        rows.append(dict(Operation="public_save_cell", Iteration=i, Status="WARMUP" if not i else "OK",
+                         Phase="complete", ErrorType="", CommitAcknowledged=True, ReadbackVerified=True,
+                         StartedTimestamp=start, FinishedTimestamp=start + 10, ElapsedMs=10,
+                         ReadbackStartedTimestamp=start + 12, ReadbackFinishedTimestamp=start + 32))
+    return dict(raw_timing_version=1, stopwatch_frequency=1000, git_sha=SHA, run_id=run, fail=0,
+                fixture_kind="synthetic partial schema v28, not production migration",
+                scenarios=[dict(Scenario="public-save-cell-latencies", Status="PASS")], write_evidence=rows)
+
+
+def retention_report(run="retention-a"):
+    rows = [dict(raw_timing_version=1, stopwatch_frequency=1000, sha=SHA, run_id=run,
+                 scenario="workspace-retention", plannedCycles=60)]
+    phases = [(0, "baseline")]
+    for i in range(1, 61):
+        if i % 5 == 0:
+            phases.append((i, "superseded_open"))
+        phases.append((i, "closed"))
+    phases.append((60, "post_gc_probe"))
+    for i, (cycle, phase) in enumerate(phases):
+        end = (i + 1) * 10
+        rows.append(dict(run_id=run, cycle=cycle, phase=phase, stopwatchFrequency=1000,
+                         startedTimestamp=end - 10, finishedTimestamp=end, elapsedMs=10,
+                         settled=True, overBudget=False,
+                         memory=dict(MonotonicTicks=end, Frequency=1000, PrivateBytes=1000,
+                                     WorkingSetBytes=900, ManagedLiveBytes=500)))
+    rows.append(dict(run_id=run, status="MEASURED", revisionStable=True, completedCycles=60,
+                     rapidSwitchesVerified=12, distinctDocuments=4, evicted=6,
+                     evictedStillAlive=1, observedViews=10))
+    return rows
+
+
+def jsonl(rows):
+    return "\n".join(json.dumps(r) for r in rows)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_write_and_readback_separate(self):
+        for mode, ms in [("write", 10), ("readback", 20)]:
+            with self.subTest(mode=mode):
+                _, _, rows, correctness, _, _ = adapter.writes(json.dumps(write_report()), mode)
+                self.assertEqual(len(rows), 31)
+                self.assertEqual(rows[1]["elapsed_ms"], ms)
+                self.assertEqual(correctness, "PASS")
+
+    def test_bad_writes_rejected(self):
+        for key, value in [("CommitAcknowledged", False), ("ReadbackVerified", False),
+                           ("ElapsedMs", 99), ("ReadbackStartedTimestamp", 0), ("Status", "TIMEOUT")]:
+            with self.subTest(key=key):
+                data = write_report()
+                data["write_evidence"][1][key] = value
+                with self.assertRaises(ValueError):
+                    adapter.writes(json.dumps(data), "write")
+        data = write_report()
+        data["write_evidence"].pop()
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
+
+    def test_retention_uses_whole_cycle_and_never_claims_retained_bytes(self):
+        _, _, rows, correctness, contracts, metrics = adapter.retention(jsonl(retention_report()))
+        self.assertEqual(len(rows), 61)
+        self.assertEqual(rows[0]["elapsed_ms"], "")
+        self.assertEqual(rows[5]["elapsed_ms"], 20)
+        self.assertEqual(rows[6]["elapsed_ms"], 10)
+        self.assertEqual(contracts, 4)
+        self.assertEqual(correctness, "UNVERIFIED")
+        self.assertIn("retained_bytes", metrics)
+        self.assertNotIn("retained_bytes", rows[-1])
+
+    def test_retention_bad_revision_phase_clock_or_run_rejected(self):
+        for index, key, value in [(-1, "revisionStable", False), (2, "phase", "wrong"),
+                                  (2, "startedTimestamp", 0), (2, "run_id", "other"),
+                                  (2, "settled", False), (-1, "rapidSwitchesVerified", 11)]:
+            with self.subTest(key=key):
+                rows = retention_report()
+                rows[index][key] = value
+                with self.assertRaises(ValueError):
+                    adapter.retention(jsonl(rows))
+
+    def test_matrix_end_to_end_and_refuse_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode, scenario in [("write", "public_save_cell"), ("retention", "workspace_retention")]:
+                context = {k: "fixture" for k in matrix.KEYS}
+                context.update(scenario=scenario, client="CSharp", topology="LOCAL", build="Release",
+                               rows=1 if mode == "write" else 300, contracts=1 if mode == "write" else 4)
+                config = root / "context.json"
+                config.write_text(json.dumps(context))
+                for name in ("a", "b"):
+                    source = root / "input.json"
+                    source.write_text(json.dumps(write_report(name)) if mode == "write" else jsonl(retention_report(name)))
+                    output = root / (mode + name)
+                    adapter.convert(mode, source, config, output)
+                    with self.assertRaises(FileExistsError):
+                        adapter.convert(mode, source, config, output)
+                    self.assertEqual((output / "source.json").read_bytes(), source.read_bytes())
+                pair = dict(scenario=scenario, before=mode + "a/metadata.json", after=mode + "b/metadata.json")
+                result = matrix.compare(root, pair, 10)
+                self.assertEqual(result["status"], "DONE" if mode == "write" else "PARTIAL")
+                if mode == "retention":
+                    self.assertIn("retained_bytes", result["missing_metrics"])
+
+    def test_context_mismatch_does_not_create_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, config, output = root / "source", root / "context", root / "output"
+            source.write_text(json.dumps(write_report()))
+            config.write_text(json.dumps(dict(client="CSharp", scenario="public_save_cell", contracts=2, rows=1)))
+            with self.assertRaises(ValueError):
+                adapter.convert("write", source, config, output)
+            self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

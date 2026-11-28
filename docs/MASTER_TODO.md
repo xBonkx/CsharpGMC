@@ -1,3 +1,5 @@
+29.11: PERF-053.04 PARTIAL — [write/readback/retention matrix adapter](PERFORMANCE_TODO_20261124.md#perf-05304-write-retention-matrix-20261129); offline 6/6 PASS, other write scenarios and retained bytes pending.
+
 29.11: PERF-053.03 PARTIAL — [Python read-only reference producer, merged PR #19](PERF_05303_PYTHON_BASELINE_20261129.md); actual GUI/memory/parity pending.
 
 29.11: CTX-022.01 PARTIAL — [dynamic column profile identity](CONTEXT_MENU_TODO_20261124.md#ctx-022-dynamic-identity-20261129).
