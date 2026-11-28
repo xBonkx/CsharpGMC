@@ -220,6 +220,8 @@ public static partial class SqlServerProcurement
             if (result is not null and not DBNull)
                 shipmentId = Convert.ToInt64(result, CultureInfo.InvariantCulture);
         }
+        if (shipmentId != 0 && SqlServerShipments.FixedLedgerProblem(conn, tx, shipmentId) is { } problem)
+            throw new InvalidOperationException(problem);
         if (shipmentId == 0)
         {
             var number = 1;
@@ -276,13 +278,21 @@ public static partial class SqlServerProcurement
             SqlServerShipments.SyncFixedLine(conn, tx, shipmentId, row.PositionId, total);
             if (directToSite)
             {
+                using (var count = new SqlCommand(
+                    "SELECT COUNT_BIG(*) FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id", conn, tx))
+                {
+                    count.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
+                    if (SqlInteger.RequireInt64(count.ExecuteScalar()) > 1)
+                        throw new InvalidOperationException("У позиции несколько записей закупки. Требуется сверка.");
+                }
                 using var mark = new SqlCommand(
                     "UPDATE dbo.procurement SET direct_to_site=1,updated_at=SYSDATETIME(),updated_by=@user " +
                     "WHERE position_id=@id; " +
                     "IF @@ROWCOUNT=0 INSERT dbo.procurement " +
                     "(position_id,supplier_id,stage,order_ref,invoice_ref,cost_price,due_date," +
-                    "replacement,note,direct_to_site,source,updated_at,updated_by) " +
-                    "VALUES (@id,NULL,N'',N'',N'',NULL,NULL,N'',N'',1,N'buy',SYSDATETIME(),@user)", conn, tx);
+                    "replacement,note,direct_to_site,source,responsible,buy_name,updated_at,updated_by) " +
+                    "VALUES (@id,NULL,N'',N'',N'',NULL,NULL,N'',N'',1,N'buy',N''," +
+                    "(SELECT name FROM dbo.positions WHERE id=@id),SYSDATETIME(),@user)", conn, tx);
                 mark.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
                 mark.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
                 mark.ExecuteNonQuery();

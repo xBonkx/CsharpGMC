@@ -421,8 +421,8 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail("Неизвестный источник закупки.", expectedRevision);
         RequirePilotWrite(connectionString);
         if (contractId <= 0 || positionIds is null || positionIds.Count == 0 ||
-            positionIds.Any(id => id <= 0))
-            return SqlServerDatabase.SaveResult.Fail("Не выбраны корректные позиции закупки.", expectedRevision);
+            positionIds.Any(id => id <= 0) || positionIds.Distinct().Count() != positionIds.Count)
+            return SqlServerDatabase.SaveResult.Fail("Не выбраны корректные уникальные позиции закупки.", expectedRevision);
         if (positionIds.Count > 2500)
             return SqlServerDatabase.SaveResult.Fail("За раз можно изменить не более 2500 позиций.", expectedRevision);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -510,6 +510,8 @@ public static partial class SqlServerProcurement
                         r.IsDBNull(10) ? "" : r.GetString(10),
                         r.IsDBNull(11) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(11), CultureInfo.InvariantCulture),
                         r.IsDBNull(12) ? "" : r.GetString(12));
+                    if (r.Read())
+                        return SqlServerDatabase.SaveResult.Fail("У позиции несколько записей закупки. Требуется сверка.", rev);
                 }
             }
             var same = existing;
@@ -600,7 +602,8 @@ public static partial class SqlServerProcurement
                     supplier is not null && supplier.Trim().ToLowerInvariant().StartsWith("цех") ? "shop" : "buy"));
                 create.Parameters.AddWithValue("@paid", paidDate is null ? DBNull.Value : paidDate.Value.Date);
                 create.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-                create.ExecuteNonQuery();
+                if (create.ExecuteNonQuery() != 1)
+                    throw new DBConcurrencyException("Не удалось создать ровно одну запись закупки.");
                 changes.Add("создана запись закупки");
                 if (supplier is not null && supplier.Trim().Length > 0)
                     changes.Add($"поставщик → {supplier.Trim()}");
