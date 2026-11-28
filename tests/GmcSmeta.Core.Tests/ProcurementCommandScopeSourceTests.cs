@@ -17,7 +17,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var ui = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("_generation == _owner._reloadGeneration", ui);
         Assert.Contains("ReferenceEquals(_rows, _owner._allRows) && _owner._revision == Revision", ui);
-        Assert.Contains("ReferenceEquals(_primary, _owner.BuyGrid.SelectedItem)", ui);
+        Assert.Contains("ReferenceEquals(_primary, GridSelectionScope.Primary(_owner.BuyGrid))", ui);
         Assert.Contains("!IsCurrent() || !_owner._snapshotCanWrite", ui);
         Assert.Contains("_writeStarted = true;", ui);
         Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", ui);
@@ -34,7 +34,7 @@ public sealed class ProcurementCommandScopeSourceTests
     public void MovementAndExtraCommandsRejectMixedOrChangedSelection()
     {
         var selection = Source("GmcSmeta.App/ProcurementPane.CommandScope.cs");
-        Assert.Contains("selected.Count != BuyGrid.SelectedItems.Count", selection);
+        Assert.Contains("selected.Count != GridSelectionScope.Rows(BuyGrid).Length", selection);
         Assert.Contains("selected.All(row => all.Contains(row) && visible.Contains(row))", selection);
         var movement = Source("GmcSmeta.App/ProcurementPane.MovementFlows.cs");
         Assert.Contains("items.Any(item => !allowed.Contains(item.PositionId))", movement);
