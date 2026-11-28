@@ -337,6 +337,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_gmc_passport_exports_obj
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         Lock(conn, tx, "GMC.Passports.Object." + objectId);
+        CheckObject(conn, tx, objectId);
         using (var check = new SqlCommand(
             "SELECT COUNT_BIG(*) FROM dbo.gmc_passports WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND object_id=@obj AND revision=@rev", conn, tx))
         {

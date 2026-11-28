@@ -145,8 +145,13 @@ internal static class Program
             catch(System.Data.DBConcurrencyException){profileConflict=true;}
             Check(profileConflict,"Stale PTO profile must be rejected");
             Check(sql.ObjectProfile(1)["project"]=="ОВ-2026","PTO profile retained separately");
-            sql.RegisterRelease(new PtoReleaseRecord(Guid.NewGuid(),p.Id,1,
-                "exports/"+p.Id.ToString("N")+"/dummy",new string('f',64),DateTime.UtcNow));
+            var releaseRecord=new PtoReleaseRecord(Guid.NewGuid(),p.Id,1,
+                "exports/"+p.Id.ToString("N")+"/dummy",new string('f',64),DateTime.UtcNow);
+            var releaseRevision=sql.Get(p.Id).Revision;
+            Expect<DBConcurrencyException>(()=>sql.RegisterRelease(releaseRecord,0));
+            Expect<InvalidOperationException>(()=>sql.RegisterRelease(releaseRecord,releaseRevision-1));
+            Check(sql.Releases(p.Id).Count==0,"Invalid revisions must not register releases");
+            sql.RegisterRelease(releaseRecord,releaseRevision);
             Check(sql.Releases(p.Id).Count==1,"Release registry not persisted");
 
             // Force an actual SQL failure AFTER package update but before history insert:

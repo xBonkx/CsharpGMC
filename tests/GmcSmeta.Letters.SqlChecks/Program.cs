@@ -158,6 +158,12 @@ internal static class Program
             var relPath = $"exports/{primary.Id:N}/sql-integration-test";
             var release = new LetterRelease(relPath, snapshot, false, new string('a', 64));
             sql.Save(releaseDocument, release);
+            var forged = sql.Get(primary.Id);
+            forged.Subject += " changed after release";
+            forged.Status = "Отправлено";
+            forged.Sent = new LetterSending { Date = forged.Date, Channel = "ЭДО", Destination = "Заказчик", Release = relPath };
+            Expect<InvalidOperationException>(() => sql.Save(forged), "direct Save must not bypass release fingerprint");
+            Check(sql.Get(primary.Id).Sent is null, "invalid send must not reach DB");
             sql.MarkSent(releaseDocument, releaseDocument.Date, "ЭДО", "Заказчик", relPath);
             Check(sql.Get(primary.Id).Status == "Отправлено", "sending status was not committed");
             passed++;

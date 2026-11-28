@@ -1,5 +1,7 @@
 - 29.11.2026 — PERF-053.03 PARTIAL: PR #19 merged, exact hardened source/test blob hashes verified in main; [report](docs/PERF_05303_PYTHON_BASELINE_20261129.md). Бронь снята, GUI/parity pending.
 
+- 29.11.2026 — CTX-008.05 PARTIAL: combined auxiliary receipt patch + PTO restore object/contract/status/path/hash guards; new tests authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00805-auxiliary-restore-20261129). Бронь снята.
+
 - 29.11.2026 — PERF-053.02 PARTIAL: интеграция PR #13, startup checkpoints and offline matrix adapter; 4 offline tests added, not run. [Evidence](docs/PERF_05302_WPF_STARTUP_20261129.md). Бронь снята.
 
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change. [Evidence](docs/DEMO_MODE_TODO_20261128.md#launcher-seal-20261129).
