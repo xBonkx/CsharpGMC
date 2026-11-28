@@ -1,5 +1,7 @@
 - 29.11.2026 — PERF-053.04 PARTIAL: new offline adapter converts write, readback and retention evidence; 6/6 Python tests PASS, actual SQL/WPF not run; [evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-write-retention-matrix-20261129). Бронь снята.
 
+- 29.11.2026 — CTX-008.05 PARTIAL: [PR #20, auxiliary receipts and restore guards](docs/CTX_008_05_AUXILIARY_RECEIPTS_20261129.md), merged 057cc7e; source/SQL checks authored, not run; UI/role/backup inventory open. Shared queues reconciled after merge due to concurrent edits. Бронь снята.
+
 - 29.11.2026 — CTX-022.01 PARTIAL: интегрирован патч сохранения ID динамических столбцов, WPF regression added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-022-dynamic-identity-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-053.03 PARTIAL: PR #19 merged, exact hardened source/test blob hashes verified in main; [report](docs/PERF_05303_PYTHON_BASELINE_20261129.md). Бронь снята, GUI/parity pending.
