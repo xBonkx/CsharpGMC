@@ -858,88 +858,24 @@ public partial class EstimateView
     /// <summary>Имя колонки «Сводной» — из SortMemberPath (шапка — визуальный объект).</summary>
     private static string SummaryColumnKey(DataGridColumn column) => column.SortMemberPath ?? "";
 
+    private bool SummaryWriteReady => SummarySnapshotReady && ActiveEstimateWriter() &&
+        !_cellSaveQueue.Blocked && _saveError is null;
+
+    private bool SummaryCellAllowed(SummaryRow row, string column)
+    {
+        if (!SummaryWriteReady || _estimate is null ||
+            SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current ||
+            !current.Any(candidate => ReferenceEquals(candidate, row))) return false;
+        return SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
+            row.MemberIds.Length, row.PositionId, _estimate.Locked);
+    }
+
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (!SummarySnapshotReady || e.Row.Item is not SummaryRow row)
+        if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, SummaryColumnKey(e.Column)))
         {
             e.Cancel = true;
-            if (!SummarySnapshotReady) SetStatus("Обнови сводную перед редактированием.", true);
-            return;
-        }
-        var column = SummaryColumnKey(e.Column);
-        var locked = _estimate?.Locked == true;
-
-        if (row.Kind == "total")
-        {
-            e.Cancel = true;
-            return;
-        }
-        if (row.Kind == "extra")
-        {
-            // транспорт: только закуп/клиент (в блоках «Материалы» и «Итого»)
-            if (!row.IsTransport)
-            {
-                e.Cancel = true;
-                return;
-            }
-            if (column is "m_msell" or "t_sell" && locked)
-            {
-                SetStatus("Смета подписана — цена клиенту заблокирована", true);
-                e.Cancel = true;
-                return;
-            }
-            if (column is "m_mcost" or "m_msell" or "t_cost" or "t_sell") return;
-            e.Cancel = true;
-            return;
-        }
-        if (row.Kind == "system")
-        {
-            // свёрнутая группа: правятся только цены за ед. (войдут во все строки)
-            if (column is "m_ucost" or "m_uprice" or "w_ucost" or "w_usell") return;
-            e.Cancel = true;
-            return;
-        }
-        // позиция / «одинаковые вместе»
-        switch (column)
-        {
-            case "name":
-            case "unit":
-                return;
-            case "qty":
-                if (row.MemberIds.Length > 1)
-                {
-                    SetStatus("Здесь сумма одинаковых строк — количество правьте в обычном виде («Как в КП»)", true);
-                    e.Cancel = true;
-                    return;
-                }
-                if (locked)
-                {
-                    SetStatus("Смета подписана и заблокирована: цену, количество и название здесь не поменять. " +
-                              "Снять блокировку — во вкладке «Смета»", true);
-                    e.Cancel = true;
-                }
-                return;
-            case "m_ucost":
-            case "w_ucost":
-                return;
-            case "m_uprice":
-            case "w_usell":
-                if (row.IsWork && column == "m_uprice")
-                {
-                    SetStatus("Строка работ («Монтаж …»): её цену клиенту правят во вкладке «Смета»", true);
-                    e.Cancel = true;
-                    return;
-                }
-                if (locked)
-                {
-                    SetStatus("Смета подписана и заблокирована: цену, количество и название здесь не поменять. " +
-                              "Снять блокировку — во вкладке «Смета»", true);
-                    e.Cancel = true;
-                }
-                return;
-            default:
-                e.Cancel = true;
-                return;
+            SetStatus("Ячейка недоступна: проверьте актуальность сводной, тип строки и блокировку сметы.", true);
         }
     }
 
@@ -956,6 +892,7 @@ public partial class EstimateView
         var editor = MaterialsEditorTextBox(e.EditingElement);
         if (editor is null) return;
         var column = SummaryColumnKey(e.Column);
+        if (!SummaryCellAllowed(row, column)) { e.Cancel = true; return; }
         var text = editor.Text;
         if (text == (column switch
         {
@@ -1026,7 +963,7 @@ public partial class EstimateView
     private async Task RunSummaryWriteAsync(string revision,
         Func<string, Task<(string Revision, string Message)>> write)
     {
-        if (!SummarySnapshotReady || revision != _summaryRevision)
+        if (!SummaryWriteReady || revision != _summaryRevision)
         {
             SetStatus("Сводная устарела. Обнови смету перед записью.", true);
             return;
@@ -1040,7 +977,8 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || _serverRevision != revision)
+            if (_serverConflict || _detached || _serverRevision != revision ||
+                !ActiveEstimateWriter() || _cellSaveQueue.Blocked || _saveError is not null)
                 throw new InvalidOperationException("Сводная изменилась до записи.");
             var result = await write(revision);
             _serverRevision = result.Revision;
@@ -1114,7 +1052,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (!SummarySnapshotReady ||
+        if (!SummaryWriteReady ||
             ContextMenuTarget.SelectRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" })
         {
             e.Handled = true;
@@ -1136,7 +1074,7 @@ public partial class EstimateView
         {
             if (SummarySnapshotReady && _estimate?.Locked == false &&
                 _contractId == contractId && _summaryRevision == revision &&
-                new HashSet<long>(ids).SetEquals(SummarySelectedIds()))
+                new HashSet<long>(ids).SetEquals(SummarySelectedIds()) && SummaryWriteReady)
                 _ = SummaryMarkupAsync(ids, allRows: false);
             else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
         };
@@ -1149,9 +1087,11 @@ public partial class EstimateView
     {
         var ids = new List<long>();
         var seen = new HashSet<long>();
-        foreach (var row in SummaryGrid.SelectedItems.OfType<SummaryRow>())
+        foreach (var item in SummaryGrid.SelectedItems)
         {
-            if (row.Kind != "pos") continue;
+            if (item is not SummaryRow { Kind: "pos" } row ||
+                row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))
+                return new List<long>();
             foreach (var id in row.MemberIds)
                 if (seen.Add(id)) ids.Add(id);
         }
@@ -1160,7 +1100,7 @@ public partial class EstimateView
 
     private async Task SummaryMarkupAsync(List<long> ids, bool allRows)
     {
-        if (!SummarySnapshotReady) return;
+        if (!SummaryWriteReady) return;
         if (ids.Count == 0)
         {
             SetStatus("В смете нет позиций для наценки", true);
@@ -1177,6 +1117,7 @@ public partial class EstimateView
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         if (!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision ||
+            !SummaryWriteReady ||
             !new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(r => r.Id) : SummarySelectedIds()))
         {
             SetStatus("Выбор или данные изменились. Откройте диалог снова.", true);
@@ -1193,7 +1134,7 @@ public partial class EstimateView
 
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
     {
-        if (!SummarySnapshotReady || _estimate?.Locked != false) return;
+        if (!SummaryWriteReady || _estimate?.Locked != false) return;
         var revision = _summaryRevision;
         var answer = MessageBox.Show(Window.GetWindow(this),
             "Смета перейдёт в режим «По системам». Розница СМР по всем позициям, " +

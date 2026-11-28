@@ -126,6 +126,8 @@ public static partial class SqlServerCostSummary
                 if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
                 if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
                     return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови сводную.", rev);
+                if (!SummaryDocumentWritable(conn, tx, contractId, "transport_cost"))
+                    return SqlServerDatabase.SaveResult.Fail("Документ архивирован, является остатком или недоступен.", rev);
                 using (var update = new SqlCommand(
                     "UPDATE dbo.contracts SET transport_cost=@v, transport_note=N'' WHERE id=@id", conn, tx))
                 {
@@ -198,6 +200,8 @@ public static partial class SqlServerCostSummary
         if (string.IsNullOrEmpty(revision) || revision != expectedRevision)
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови себестоимость.",
                 revision ?? expectedRevision);
+        if (!SummaryDocumentWritable(conn, tx, contractId, field))
+            return SqlServerDatabase.SaveResult.Fail("Документ подписан, архивирован, является остатком или недоступен.", revision);
         var changed = false;
         var linkedPriceSources = new List<long>();
         foreach (var edit in prepared)
@@ -208,7 +212,8 @@ public static partial class SqlServerCostSummary
                 // reference. Keep the existing direct-write semantics, now in one transaction.
                 using var update = new SqlCommand(
                     $"UPDATE p SET [{field}]=@v FROM dbo.positions p " +
-                    "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id AND sy.contract_id=@contract",
+                    "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id AND sy.contract_id=@contract " +
+                    "AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",
                     conn, tx);
                 update.Parameters.Add("@v", SqlDbType.Float).Value =
                     edit.Value is null ? DBNull.Value : (object)(double)edit.Value.Value;
@@ -241,6 +246,18 @@ public static partial class SqlServerCostSummary
         var committedRevision = changed ? SqlServerDatabase.BumpPositionRevision(conn, tx) : revision;
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, committedRevision);
+    }
+
+    private static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)
+    {
+        using var guard = new SqlCommand(
+            "SELECT c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx);
+        guard.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        var result = guard.ExecuteScalar();
+        return result is not null and not DBNull &&
+            SummaryCommandPolicy.CanWriteField(field, Convert.ToBoolean(result, CultureInfo.InvariantCulture));
     }
 
     private static void RequirePilotWrite(string connectionString)
