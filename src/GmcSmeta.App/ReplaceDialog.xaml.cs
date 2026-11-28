@@ -73,6 +73,7 @@ public partial class ReplaceDialog : Window
             : "";
         ExcludedText.Visibility = _excluded.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
+        Loaded += (_, _) => TakeName.Focus();
     }
 
     private void OnChanged(object sender, RoutedEventArgs e) => Refresh();

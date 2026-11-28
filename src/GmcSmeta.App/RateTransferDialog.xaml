@@ -25,9 +25,9 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock Text="Из" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <ComboBox x:Name="SourceCombo" Grid.Column="1" MinWidth="0" SelectionChanged="Source_Changed"/>
+            <ComboBox x:Name="SourceCombo" TabIndex="0" Grid.Column="1" MinWidth="0" SelectionChanged="Source_Changed"/>
             <Grid Grid.Column="2" Width="220" Margin="10,0,0,0">
-                <TextBox x:Name="SourceSearch" Style="{StaticResource PythonSearch}" TextChanged="Search_Changed"
+                <TextBox x:Name="SourceSearch" TabIndex="1" Style="{StaticResource PythonSearch}" TextChanged="Search_Changed"
                          Padding="32,5,32,5" AutomationProperties.Name="Поиск КП" ToolTip="Поиск КП"/>
                 
                 <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
@@ -42,7 +42,7 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <Button Content="Очистить" ContentTemplate="{StaticResource IconOnlyX}" ToolTip="Очистить поиск"
+                <Button Content="Очистить" TabIndex="13" ContentTemplate="{StaticResource IconOnlyX}" ToolTip="Очистить поиск"
                         AutomationProperties.Name="Очистить поиск" Width="26" Height="26" MinWidth="0" MinHeight="0"
                         Padding="0" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ClearRateSearch_Click">
                     <Button.Style>
@@ -56,20 +56,20 @@
                     </Button.Style>
                 </Button>
             </Grid>
-            <CheckBox x:Name="AllObjects" Style="{StaticResource PythonFilterChip}" Grid.Column="3" Content="Все объекты" Margin="10,0,0,0"
+            <CheckBox x:Name="AllObjects" TabIndex="2" Style="{StaticResource PythonFilterChip}" Grid.Column="3" Content="Все объекты" Margin="10,0,0,0"
                       Checked="Source_Changed" Unchecked="Source_Changed"/>
         </Grid>
         <WrapPanel Grid.Row="2" Margin="0,10,0,0">
-            <CheckBox x:Name="SmrCheck" Style="{StaticResource PythonFilterChip}" Content="СМР" IsChecked="True" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="MaterialsCheck" Style="{StaticResource PythonFilterChip}" Content="Материалы" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="OverwriteCheck" Content="Заменять заполненные цены" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,20,0" VerticalAlignment="Center"/>
-            <Button x:Name="CheckButton" Content="Проверить совпадения" ContentTemplate="{StaticResource IconLabelSearch}" Click="Check_Click" Padding="12,4" Style="{StaticResource PythonToolbarButton}"/>
+            <CheckBox x:Name="SmrCheck" TabIndex="3" Style="{StaticResource PythonFilterChip}" Content="СМР" IsChecked="True" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="MaterialsCheck" TabIndex="4" Style="{StaticResource PythonFilterChip}" Content="Материалы" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="OverwriteCheck" TabIndex="5" Content="Заменять заполненные цены" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,20,0" VerticalAlignment="Center"/>
+            <Button x:Name="CheckButton" TabIndex="6" Content="Проверить совпадения" ContentTemplate="{StaticResource IconLabelSearch}" Click="Check_Click" Padding="12,4" Style="{StaticResource PythonToolbarButton}"/>
         </WrapPanel>
         <DataGrid local:TableColumnMenu.Key="rate-transfer" local:TableColumnMenu.Protect="Позиция из источника|Позиция в смете|Результат" MinRowHeight="27"
                  
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto" HorizontalGridLinesBrush="#E4E8EF"
-                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="PreviewGrid" Grid.Row="3" Margin="0,10,0,0"
+                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="PreviewGrid" TabIndex="7" Grid.Row="3" Margin="0,10,0,0"
                   AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
                   SelectionMode="Single" SelectionUnit="FullRow" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" Style="{StaticResource DocumentTable}">
@@ -92,9 +92,9 @@
             </DataGrid.Columns>
         </DataGrid>
         <WrapPanel Grid.Row="4" Margin="0,10,0,0">
-            <CheckBox x:Name="OnlyReviewCheck" Style="{StaticResource PythonFilterChip}" Content="Требуют решения" Checked="Refresh_Changed" Unchecked="Refresh_Changed" VerticalAlignment="Center" Margin="0,0,16,0"/>
-            <Button x:Name="ChooseButton" Style="{StaticResource PythonToolbarButton}" Content="Выбрать позицию…" Click="Choose_Click" IsEnabled="False" Margin="0,0,8,0"/>
-            <Button x:Name="ZeroButton" Style="{StaticResource PythonToolbarButton}" Content="Заполнить нулевую цену" Click="Zero_Click" IsEnabled="False"/>
+            <CheckBox x:Name="OnlyReviewCheck" TabIndex="8" Style="{StaticResource PythonFilterChip}" Content="Требуют решения" Checked="Refresh_Changed" Unchecked="Refresh_Changed" VerticalAlignment="Center" Margin="0,0,16,0"/>
+            <Button x:Name="ChooseButton" TabIndex="9" Style="{StaticResource PythonToolbarButton}" Content="Выбрать позицию…" Click="Choose_Click" IsEnabled="False" Margin="0,0,8,0"/>
+            <Button x:Name="ZeroButton" TabIndex="10" Style="{StaticResource PythonToolbarButton}" Content="Заполнить нулевую цену" Click="Zero_Click" IsEnabled="False"/>
         </WrapPanel>
         <TextBlock x:Name="InfoText" Grid.Row="5" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
         <Grid Grid.Row="6" Margin="0,10,0,0">
@@ -103,8 +103,8 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Button Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" IsCancel="True" Padding="18,6" Margin="0,0,8,0"/>
-            <Button x:Name="ApplyButton" Grid.Column="2" Content="Скопировать" IsEnabled="False"
+            <Button Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" IsCancel="True" TabIndex="12" Padding="18,6" Margin="0,0,8,0"/>
+            <Button x:Name="ApplyButton" TabIndex="11" Grid.Column="2" Content="Скопировать" IsEnabled="False"
                     Click="Apply_Click" Padding="18,6" Style="{StaticResource PrimaryButton}" FontWeight="SemiBold"/>
         </Grid>
     </Grid>

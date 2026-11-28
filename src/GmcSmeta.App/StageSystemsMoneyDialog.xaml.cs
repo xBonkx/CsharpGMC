@@ -33,13 +33,18 @@ public partial class StageSystemsMoneyDialog : Window
                 AmountText = system.Amount.ToString("0.##", CultureInfo.CurrentCulture)
             });
         SystemsGrid.ItemsSource = _rows;
+        Loaded += (_, _) => SystemsGrid.Focus();
         SummaryText.Text = $"Систем: {_rows.Count}. После сохранения сумма систем станет СМР этапа.";
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        SystemsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
-        SystemsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (!SystemsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+            !SystemsGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        {
+            SummaryText.Text = "Исправьте ошибки в таблице. Ничего не сохранено.";
+            return;
+        }
         var values = new Dictionary<long, decimal>();
         foreach (var row in _rows)
         {

@@ -20,21 +20,21 @@
         <TextBlock x:Name="HintText" Grid.Row="1" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
         <WrapPanel Grid.Row="2" VerticalAlignment="Center" Margin="0,10,0,0">
             <TextBlock Text="Взять из буфера: " VerticalAlignment="Center" Margin="0,0,6,6"/>
-            <CheckBox x:Name="TakeName" Style="{StaticResource PythonFilterChip}" Content="наименование" IsChecked="True" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
-            <CheckBox x:Name="TakeUnit" Style="{StaticResource PythonFilterChip}" Content="ед." IsChecked="True" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
-            <CheckBox x:Name="TakeQty" Style="{StaticResource PythonFilterChip}" Content="кол-во" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,20,6"/>
+            <CheckBox x:Name="TakeName" TabIndex="0" Style="{StaticResource PythonFilterChip}" Content="наименование" IsChecked="True" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
+            <CheckBox x:Name="TakeUnit" TabIndex="1" Style="{StaticResource PythonFilterChip}" Content="ед." IsChecked="True" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
+            <CheckBox x:Name="TakeQty" TabIndex="2" Style="{StaticResource PythonFilterChip}" Content="кол-во" Checked="OnChanged" Unchecked="OnChanged" VerticalAlignment="Center" Margin="0,0,20,6"/>
             <TextBlock Text="Цену из буфера — " VerticalAlignment="Center" Margin="0,0,6,6"/>
-            <RadioButton x:Name="ModePurch" Content="в закупку" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
-            <RadioButton x:Name="ModePrice" Content="в цену клиенту" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
-            <RadioButton x:Name="ModeMarkup" Content="в закупку, цена клиенту = закупка ×" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,4,6"/>
-            <TextBox x:Name="MarkupBox" Style="{StaticResource PythonSearch}" Width="82" TextAlignment="Right" Margin="0,0,8,6" TextChanged="OnChanged"/>
-            <RadioButton x:Name="ModeNone" Content="не брать" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,0,6"/>
+            <RadioButton x:Name="ModePurch" TabIndex="3" Content="в закупку" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
+            <RadioButton x:Name="ModePrice" TabIndex="4" Content="в цену клиенту" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,8,6"/>
+            <RadioButton x:Name="ModeMarkup" TabIndex="5" Content="в закупку, цена клиенту = закупка ×" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,4,6"/>
+            <TextBox x:Name="MarkupBox" TabIndex="6" Style="{StaticResource PythonSearch}" Width="82" TextAlignment="Right" Margin="0,0,8,6" TextChanged="OnChanged"/>
+            <RadioButton x:Name="ModeNone" TabIndex="7" Content="не брать" GroupName="PriceMode" Checked="OnChanged" VerticalAlignment="Center" Margin="0,0,0,6"/>
         </WrapPanel>
         <DataGrid local:TableColumnMenu.Key="replace-preview" local:TableColumnMenu.Protect="Было в КП|Станет" MinRowHeight="27"
                  
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto" HorizontalGridLinesBrush="#E4E8EF"
-                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="PreviewGrid" Grid.Row="3" Margin="0,10,0,0"
+                  Background="#FFFFFF" BorderBrush="#E4E8EF" x:Name="PreviewGrid" TabIndex="8" Grid.Row="3" Margin="0,10,0,0"
                   AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
                   SelectionMode="Single" SelectionUnit="Cell" Style="{StaticResource DocumentTable}">
@@ -70,8 +70,8 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="TotalText" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-            <Button Grid.Column="1" Content="Заменить" ContentTemplate="{StaticResource IconLabelCheck}" Click="Accept_Click" Style="{StaticResource PrimaryButton}" Padding="18,6" FontWeight="SemiBold" Margin="0,0,8,0"/>
-            <Button Grid.Column="2" Style="{StaticResource PythonToolbarButton}" Content="Отмена" IsCancel="True" Padding="18,6"/>
+            <Button Grid.Column="1" Content="Заменить" TabIndex="9" ContentTemplate="{StaticResource IconLabelCheck}" Click="Accept_Click" Style="{StaticResource PrimaryButton}" Padding="18,6" FontWeight="SemiBold" Margin="0,0,8,0"/>
+            <Button Grid.Column="2" Style="{StaticResource PythonToolbarButton}" Content="Отмена" IsCancel="True" TabIndex="10" Padding="18,6"/>
         </Grid>
     </Grid>
 </Window>

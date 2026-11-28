@@ -9,9 +9,9 @@
     <DockPanel Margin="{StaticResource LayoutDialogMargin}">
         <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"
                     Margin="{StaticResource LayoutFormFooterGap}">
-            <Button Content="Отмена" Style="{StaticResource PythonToolbarButton}" IsCancel="True" MinWidth="100" Padding="12,6"
+            <Button x:Name="CancelButton" Content="Отмена" Style="{StaticResource PythonToolbarButton}" IsCancel="True" TabIndex="4" MinWidth="100" Padding="12,6"
                     Margin="0,0,8,0"/>
-            <Button x:Name="SaveButton" Content="Сохранить" IsDefault="True"
+            <Button x:Name="SaveButton" Content="Сохранить" TabIndex="3"
                     MinWidth="118" Padding="12,6" Click="Save_Click"
                     Style="{StaticResource PrimaryButton}"/>
         </WrapPanel>
@@ -32,19 +32,19 @@
         <Grid Grid.Row="2" Margin="0,0,0,12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,9,0" Text="СМР, ₽"/>
-            <TextBox x:Name="SmrBox" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
+            <TextBox x:Name="SmrBox" TabIndex="0" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
                      FontSize="{StaticResource UiMoneyInputSize}" Padding="{StaticResource LayoutFieldPadding}"/>
         </Grid>
         <Grid Grid.Row="3" Margin="0,0,0,12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,9,0" Text="Транспорт, ₽"/>
-            <TextBox x:Name="TransportBox" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
+            <TextBox x:Name="TransportBox" TabIndex="1" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
                      FontSize="{StaticResource UiMoneyInputSize}" Padding="{StaticResource LayoutFieldPadding}"/>
         </Grid>
         <Grid Grid.Row="4" Margin="0,0,0,12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,9,0" Text="По договору, ₽"/>
-            <TextBox x:Name="TargetBox" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
+            <TextBox x:Name="TargetBox" TabIndex="2" Grid.Column="1" HorizontalContentAlignment="Right" TextAlignment="Right" MinHeight="{StaticResource LayoutFieldMinHeight}"
                      FontSize="{StaticResource UiMoneyInputSize}" Padding="{StaticResource LayoutFieldPadding}" TextChanged="TargetChanged"/>
         </Grid>
         <TextBlock x:Name="NoteText" Grid.Row="5" Foreground="{StaticResource UiMutedTextBrush}"

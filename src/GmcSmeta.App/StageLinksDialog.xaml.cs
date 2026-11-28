@@ -9,6 +9,7 @@ public partial class StageLinksDialog : Window
     {
         InitializeComponent();
         LinksGrid.ItemsSource = links;
+        Loaded += (_, _) => LinksGrid.Focus();
         StatusText.Text = $"Документов: {links.Count}. Подписанные КС и дочерние ДС защищены от удаления.";
     }
 }

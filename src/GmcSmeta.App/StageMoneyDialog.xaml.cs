@@ -27,6 +27,12 @@ public partial class StageMoneyDialog : Window
         TargetBox.Text = stage.ContractTarget?.ToString("0.##", CultureInfo.CurrentCulture) ?? "";
         _initializing = false;
         RefreshEditState();
+        Loaded += (_, _) =>
+        {
+            var initial = new[] { SmrBox, TransportBox, TargetBox }.FirstOrDefault(box => box.IsEnabled);
+            if (initial is not null) { initial.Focus(); initial.SelectAll(); }
+            else CancelButton.Focus();
+        };
     }
 
     private void TargetChanged(object sender, TextChangedEventArgs e)

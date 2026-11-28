@@ -15,7 +15,7 @@
         </Grid.RowDefinitions>
         <TextBlock Grid.Row="0" Text="Документы полного КП и их зависимости"
                    FontWeight="SemiBold" FontSize="{StaticResource UiH2Size}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-        <DataGrid local:TableColumnMenu.Key="stage-links" local:TableColumnMenu.Protect="Документ" x:Name="LinksGrid" Grid.Row="1"
+        <DataGrid local:TableColumnMenu.Key="stage-links" local:TableColumnMenu.Protect="Документ" x:Name="LinksGrid" TabIndex="0" Grid.Row="1"
                   AutoGenerateColumns="False" CanUserAddRows="False"
                   CanUserDeleteRows="False" IsReadOnly="True"
                   GridLinesVisibility="Horizontal" HeadersVisibility="Column"
@@ -34,7 +34,7 @@
             <TextBlock x:Name="StatusText" VerticalAlignment="Center"
                        Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap"
                        Text="Удаление этапа с КС, ДС или движениями материалов запрещено."/>
-            <Button Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" IsCancel="True"
+            <Button Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" IsCancel="True" TabIndex="1"
                     MinWidth="95" Padding="12,5" Margin="12,0,0,0"/>
         </Grid>
     </Grid>

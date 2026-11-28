@@ -68,6 +68,7 @@ public partial class RateTransferDialog : Window
         TargetText.Text = "В: " + targetTitle;
         LoadDocs();
         FillSources();
+        Loaded += (_, _) => SourceSearch.Focus();
     }
 
     private void LoadDocs()

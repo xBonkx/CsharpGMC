@@ -26,6 +26,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-046.02 PARTIAL: five stage/transfer dialogs hardened; failed system-money grid commit guarded; 6 source cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: shipment success waits for published full readback, hidden tab cannot initiate/confirm write; supplier request status updates constrained to original eligible IDs. 4 source tests added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-shipment-readback-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: integrated eight KS/metal dialogs; 6 source test cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
