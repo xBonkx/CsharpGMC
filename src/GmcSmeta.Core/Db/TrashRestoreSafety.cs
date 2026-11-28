@@ -94,6 +94,11 @@ public static class TrashRestoreSafety
             {
                 MustReference(contract, "object_id", objectIds);
             }
+            else
+                RequirePositiveReference(contract, "object_id");
+
+            if (linkedStage)
+                RequirePositiveReference(contract, "stage_of");
             // KP and its stages are not legal annexes. A populated legal link or
             // annex number is inconsistent even if the linked card is in this dump.
             if (HasReference(contract, "agreement_id") || HasAnnexNumber(contract))
@@ -121,6 +126,14 @@ public static class TrashRestoreSafety
                 HasReference(position, "supplier_id")))
                 throw new InvalidOperationException("Внешние ссылки позиции требуют проверки.");
         }
+        // A parent inside the dump is not necessarily owned by the same
+        // estimate. Cross-document hierarchy must never be recreated.
+        var systemOwners = systems.ToDictionary(row => row.GetProperty("id").GetInt64(),
+            row => row.GetProperty("contract_id").GetInt64());
+        ValidateParentOwners(systems, systemOwners);
+        var positionOwners = positions.ToDictionary(row => row.GetProperty("id").GetInt64(),
+            row => systemOwners[row.GetProperty("system_id").GetInt64()]);
+        ValidateParentOwners(positions, positionOwners);
         ValidateParentGraph(systems);
         ValidateParentGraph(positions);
     }
@@ -158,6 +171,27 @@ public static class TrashRestoreSafety
         if (result.Count != rows.Count)
             throw new InvalidOperationException("Циклическая связь родительских строк корзины.");
         return result;
+    }
+
+    private static void ValidateParentOwners(IReadOnlyList<JsonElement> rows,
+        IReadOnlyDictionary<long, long> owners)
+    {
+        foreach (var row in rows)
+        {
+            if (!HasReference(row, "parent_id")) continue;
+            var id = row.GetProperty("id").GetInt64();
+            var parentId = row.GetProperty("parent_id").GetInt64();
+            if (owners[id] != owners[parentId])
+                throw new InvalidOperationException("Родительская строка корзины принадлежит другому документу.");
+        }
+    }
+
+    private static void RequirePositiveReference(JsonElement row, string field)
+    {
+        if (!row.TryGetProperty(field, out var value) ||
+            value.ValueKind != JsonValueKind.Number ||
+            !value.TryGetInt64(out var id) || id <= 0)
+            throw new InvalidOperationException("Недопустимая ссылка корзины: " + field);
     }
 
     private static void ValidateParentGraph(IReadOnlyList<JsonElement> rows)

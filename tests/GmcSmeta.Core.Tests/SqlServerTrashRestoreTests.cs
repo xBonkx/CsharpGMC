@@ -78,6 +78,52 @@ public sealed class SqlServerTrashRestoreTests
             SqlServerTrash.JsonToSql(Json(number), type));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ObjectSnapshotRejectsCrossDocumentParent(bool systemParent)
+    {
+        var systems = systemParent
+            ? """[{"id":10,"contract_id":1,"parent_id":11},{"id":11,"contract_id":2}]"""
+            : """[{"id":10,"contract_id":1},{"id":11,"contract_id":2}]""";
+        var positions = systemParent ? "[]" :
+            """[{"id":20,"system_id":10,"parent_id":21},{"id":21,"system_id":11}]""";
+        var snapshot = Json("""
+            {"objects":[{"id":5,"archived":false}],
+             "contracts":[{"id":1,"object_id":5,"kind":"kp","locked":false},
+                          {"id":2,"object_id":5,"kind":"kp","locked":false}],
+             "systems":
+            """ + systems + ",\"positions\":" + positions + "}");
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "object"));
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(snapshot, "object"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("1.5")]
+    [InlineData("\"5\"")]
+    public void StandaloneContractRequiresValidObjectIdentity(string objectId)
+    {
+        var snapshot = Json("{\"contracts\":[{\"id\":1,\"object_id\":" + objectId +
+            ",\"kind\":\"kp\",\"locked\":false}]}");
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateSnapshot(snapshot, "contract"));
+        Assert.Throws<InvalidOperationException>(() => TrashRestoreSafety.ValidateForget(snapshot, "contract"));
+    }
+
+    [Fact]
+    public void SameDocumentParentLinksRemainAllowed()
+    {
+        var snapshot = Json("""
+            {"contracts":[{"id":1,"object_id":5,"kind":"kp","locked":false}],
+             "systems":[{"id":10,"contract_id":1},{"id":11,"contract_id":1,"parent_id":10}],
+             "positions":[{"id":20,"system_id":10},{"id":21,"system_id":11,"parent_id":20}]}
+            """);
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract");
+        TrashRestoreSafety.ValidateForget(snapshot, "contract");
+    }
+
     [Fact]
     public void ParentFirst_OrdersNestedRowsEvenWhenParentIdIsGreater()
     {
