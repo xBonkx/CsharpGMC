@@ -1,5 +1,7 @@
 29.11.2026 ChatGPT/main — SPACE-15 and SPACE-18 CODE READY (+2); SPACE-19 partial: 88 equal-value spacing replacements across 8 C# files, shared layout metrics. Actual-monitor window policy in 29 XAML windows, shared dynamic chrome and bounded People/SystemCopy forms, main maximize untouched. Source and WPF regressions authored; current build/tests/DPI not executed. Design 248/253 CODE READY, 3 PARTIAL, 2 BLOCKED. No SQL, DB, finances, schema or release changes. [Report](docs/DESIGN_PASS_20261129_MONITOR_SPACING.md).
 
+- 29.11.2026 — DEMO-05.01 PARTIAL: profile reparse guards, private TEMP/TMP, settings/PTO/letters; two tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
 - 29.11.2026 — PERF-044.01/.02 PARTIAL: integrated prepared column fit patch; 2 source tests added, not run. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-044-column-fit-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-050.02 PARTIAL: batch materials and stage link reads; identical five SELECTs verified, 10 static checks, 2 tests added (not run). [Evidence](docs/PERFORMANCE_TODO_20261124.md). Бронь снята.

@@ -137,6 +137,40 @@ public sealed class DemoSqlModeTests
     }
 
     [Fact]
+    public void ProfileWritePathRejectsSiblingAndAcceptsMissingPrivateChild()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var child = Path.Combine(root, "profile", "settings.json");
+        Assert.Equal(child, DemoMode.RequireUnredirectedProfilePath(root, child));
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireUnredirectedProfilePath(root, root + "-office"));
+        Assert.False(DemoMode.IsUnredirectedProfilePath(root, "relative"));
+    }
+
+    [Fact]
+    public void ProfileWritePathRejectsRedirectedAncestor()
+    {
+        // Windows symlink creation requires optional developer mode or privilege;
+        // the Windows junction case belongs to the explicit local acceptance run.
+        if (OperatingSystem.IsWindows()) return;
+        var parent = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(parent, "demo");
+        var office = Path.Combine(parent, "office");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(office);
+        try
+        {
+            var link = Path.Combine(root, "profile");
+            Directory.CreateSymbolicLink(link, office);
+            Assert.Throws<InvalidOperationException>(() =>
+                DemoMode.RequireUnredirectedProfilePath(root, Path.Combine(link, "settings.json")));
+            Assert.False(DemoMode.IsUnredirectedProfilePath(root, link));
+            Assert.Empty(Directory.GetFileSystemEntries(office));
+        }
+        finally { Directory.Delete(parent, recursive: true); }
+    }
+
+    [Fact]
     public void StartupConfiguresDemoBeforeApplicationOrTraceInitialization()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

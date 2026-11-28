@@ -25,7 +25,7 @@ public static class DemoMode
     public static void ResetSmokeReport()
     {
         if (!SmokeTest) return;
-        try { File.Delete(Path.Combine(ProfileRoot, "smoke-error.txt")); }
+        try { File.Delete(ProfilePath(Path.Combine(ProfileRoot, "smoke-error.txt"))); }
         catch { /* diagnostic only */ }
     }
 
@@ -35,8 +35,8 @@ public static class DemoMode
         try
         {
             var root = ProfileRoot;
-            Directory.CreateDirectory(root);
-            File.AppendAllText(Path.Combine(root, "smoke-error.txt"),
+            EnsureProfileDirectory(root);
+            File.AppendAllText(ProfilePath(Path.Combine(root, "smoke-error.txt")),
                 $"{DateTime.UtcNow:O} {phase}" +
                 (error is null ? "" : $" · {error.GetType().Name}: {error.Message}") +
                 Environment.NewLine);
@@ -90,6 +90,45 @@ public static class DemoMode
         }
     }
 
+    // Lexical containment alone does not stop NTFS junctions or symlinks.
+    // Reject redirects in every existing component, including the profile root
+    // and its parents. Missing components may be created by the caller.
+    public static string RequireUnredirectedProfilePath(string root, string candidate)
+    {
+        if (!IsWithin(root, candidate))
+            throw new InvalidOperationException("Путь находится вне тестового профиля.");
+        var full = Path.GetFullPath(candidate);
+        for (string? part = full; part is not null; part = Path.GetDirectoryName(part))
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(part); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("Перенаправление файлов тестового профиля запрещено: " + part);
+        }
+        return full;
+    }
+
+    public static string ProfilePath(string path) => Active
+        ? RequireUnredirectedProfilePath(ProfileRoot, path)
+        : path;
+
+    public static bool IsUnredirectedProfilePath(string root, string candidate)
+    {
+        try { RequireUnredirectedProfilePath(root, candidate); return true; }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or
+            UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return false; }
+    }
+
+    public static string EnsureProfileDirectory(string path)
+    {
+        var safe = ProfilePath(path);
+        Directory.CreateDirectory(safe);
+        return ProfilePath(safe);
+    }
+
     private static string CurrentDatabase => DatabaseFromArgs(Environment.GetCommandLineArgs().Skip(1));
 
     // Capture the real Windows root once, before overriding process environment.
@@ -108,11 +147,11 @@ public static class DemoMode
     }
 
     public static string ApplicationData => Active
-        ? Path.Combine(ProfileRoot, "profile")
+        ? ProfilePath(Path.Combine(ProfileRoot, "profile"))
         : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
     public static string LocalData => Active
-        ? Path.Combine(ProfileRoot, "local")
+        ? ProfilePath(Path.Combine(ProfileRoot, "local"))
         : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
     public static string CreateConnectionString(string database)
@@ -136,8 +175,11 @@ public static class DemoMode
         // Before the first startup trace or WPF resource is initialized.
         Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR", null);
         var profile = ProfileRoot;
-        Directory.CreateDirectory(ApplicationData);
-        Directory.CreateDirectory(LocalData);
+        EnsureProfileDirectory(ApplicationData);
+        EnsureProfileDirectory(LocalData);
+        var temp = EnsureProfileDirectory(Path.Combine(profile, "temp"));
+        Environment.SetEnvironmentVariable("TEMP", temp);
+        Environment.SetEnvironmentVariable("TMP", temp);
         Environment.SetEnvironmentVariable("APPDATA", ApplicationData);
         Environment.SetEnvironmentVariable("LOCALAPPDATA", LocalData);
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_DATABASE", null);
@@ -149,7 +191,7 @@ public static class DemoMode
         foreach (var module in new[] { "PTO", "LETTERS", "PASSPORTS" })
         {
             var path = Path.Combine(profile, "workspace", module);
-            Directory.CreateDirectory(path);
+            EnsureProfileDirectory(path);
             Environment.SetEnvironmentVariable("GMC_SMETA_" + module + "_ROOT", path);
         }
     }
