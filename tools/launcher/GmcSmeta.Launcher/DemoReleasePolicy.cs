@@ -62,11 +62,17 @@ internal static class DemoReleasePolicy
     // retain its schema and seal; recovery additionally verifies every file.
     internal static void RequireInstalledIntegrity(InstalledApp app, bool verifyFiles)
     {
+        var seed = app.Version == "0.0.0" && app.Flavor == "sc" &&
+            IsSeedFolder(Path.GetFileName(app.Directory));
+        if (seed)
+        {
+            PackageIntegrity.RequireUnredirectedTree(app.Directory);
+            if (!File.Exists(Path.Combine(app.Directory, "GMC-Smeta-Next.exe")))
+                throw new InvalidOperationException("В начальной тестовой сборке отсутствует EXE программы.");
+        }
         var marker = Path.Combine(app.Directory, CapabilityFile);
         RequireCapability(File.Exists(marker) ? File.ReadAllText(marker) : null);
-        if (app.Version == "0.0.0" && app.Flavor == "sc" &&
-            IsSeedFolder(Path.GetFileName(app.Directory)))
-            return;
+        if (seed) return;
         RequireCandidateMetadata(app.Directory, app.Version);
         if (app.PackageSchema != 32 || !PackageIntegrity.IsHash(app.Sha256) ||
             !PackageIntegrity.IsHash(app.ManifestHash) ||

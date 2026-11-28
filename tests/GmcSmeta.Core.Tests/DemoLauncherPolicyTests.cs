@@ -164,6 +164,86 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("GMC-Smeta-Next.exe", false)]
+    [InlineData("extra.dll", false)]
+    [InlineData(PackageIntegrity.SchemaFile, false)]
+    [InlineData(PackageIntegrity.ManifestFile, false)]
+    [InlineData("missing-metadata", false)]
+    public void CandidateSealCannotBeRedefinedBySmoke(string? changed, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-candidate-seal-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "GMC-Smeta-Next.exe"), "original");
+            if (changed != "missing-metadata")
+            {
+                File.WriteAllText(Path.Combine(root, PackageIntegrity.VersionFile), "1.2.3");
+                File.WriteAllText(Path.Combine(root, PackageIntegrity.SchemaFile), "32");
+            }
+            var called = false;
+            void Smoke(string directory)
+            {
+                called = true;
+                Assert.True(File.Exists(Path.Combine(directory, PackageIntegrity.ManifestFile)));
+                if (changed is not null) File.WriteAllText(Path.Combine(directory, changed), "changed");
+            }
+            if (valid)
+            {
+                var seal = PackageIntegrity.SealAndValidateCandidate(root, "1.2.3", Smoke);
+                Assert.True(PackageIntegrity.Verify(root, "1.2.3", 32, seal.ManifestHash));
+            }
+            else
+                Assert.Throws<InvalidOperationException>(() => PackageIntegrity.SealAndValidateCandidate(root, "1.2.3", Smoke));
+            Assert.Equal(changed != "missing-metadata", called);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(true, "GMC-DEMO-1\nschema=32\n", true)]
+    [InlineData(false, "GMC-DEMO-1\nschema=32\n", false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "GMC-DEMO-1\nschema=33\n", false)]
+    public void LocalSeedRequiresExeAndCompatibleCapability(bool hasExe, string? capability, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-seed-integrity-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(root, "seed-20261128-123456-abcdef12");
+        Directory.CreateDirectory(Path.Combine(directory, "resources"));
+        try
+        {
+            var exe = Path.Combine(directory, "GMC-Smeta-Next.exe");
+            if (hasExe) File.WriteAllText(exe, "seed");
+            if (capability is not null)
+                File.WriteAllText(Path.Combine(directory, DemoReleasePolicy.CapabilityFile), capability);
+            File.WriteAllText(Path.Combine(directory, "resources", "asset.txt"), "asset");
+            var app = new InstalledApp { Version = "0.0.0", Flavor = "sc", Directory = directory, Exe = exe };
+            if (valid) DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true);
+            else Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequireInstalledIntegrity(app, verifyFiles: true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void UnredirectedTreeRejectsFileAsRoot()
+    {
+        var file = Path.GetTempFileName();
+        try { Assert.Throws<InvalidOperationException>(() => PackageIntegrity.RequireUnredirectedTree(file)); }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public void OfficeInstallNeverFallsBackToTemporaryProfile()
+    {
+        Assert.Throws<InvalidOperationException>(() => AppPaths.ResolveInstallBase("", office: true));
+        Assert.Throws<InvalidOperationException>(() => AppPaths.ResolveInstallBase(" ", office: true));
+        Assert.Equal(Path.GetTempPath(), AppPaths.ResolveInstallBase("", office: false));
+        var profile = Path.Combine(Path.GetTempPath(), "profile");
+        Assert.Equal(profile, AppPaths.ResolveInstallBase(profile, office: true));
+    }
+
     [Fact]
     public void LauncherDirectoriesAreCreatedOnlyUnderOwnedSegments()
     {

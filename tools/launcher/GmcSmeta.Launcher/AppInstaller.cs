@@ -130,15 +130,19 @@ internal sealed class AppInstaller
             if (!File.Exists(Path.Combine(staging, AppExeName)))
                 throw new InvalidOperationException($"в архиве нет {AppExeName}.");
 
-            // Demo mode checks its capability marker before execution and smoke-tests
-            // the candidate before the installed pointer can change.
-            if (validateCandidate is not null)
-                using (StartupTrace.MeasureElapsed("launcher_candidate_validation"))
-                    validateCandidate(staging);
-
+            // Establish the seal from the downloaded archive before running a
+            // candidate. A smoke process must not redefine the trusted package.
             (int? Schema, string? ManifestHash) seal;
-            using (StartupTrace.MeasureElapsed("launcher_package_seal"))
-                seal = PackageIntegrity.Seal(staging, release.Version);
+            if (validateCandidate is not null)
+            {
+                using (StartupTrace.MeasureElapsed("launcher_candidate_validation"))
+                    seal = PackageIntegrity.SealAndValidateCandidate(staging, release.Version, validateCandidate);
+            }
+            else
+            {
+                using (StartupTrace.MeasureElapsed("launcher_package_seal"))
+                    seal = PackageIntegrity.Seal(staging, release.Version);
+            }
 
             // Move only to a previously unused folder, then publish the pointer.
             // Never recursively delete an installed version: even a failed

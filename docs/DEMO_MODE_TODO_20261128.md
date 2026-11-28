@@ -37,3 +37,8 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: profile paths reject existing reparse points (including ancestors), isolate TEMP/TMP. Settings, workspace marker, smoke log and PTO/letters root/subpaths use this policy; saved redirected default paths reset to workspace. Ordinary mode unchanged. Two xUnit methods added, not run; symlink fixture is non-Windows only. Other module paths, explicit exports, recursive archive traversal, hardlinks/concurrent replacement and Windows/SQL acceptance remain unverified. No DB, schema, launcher or release change. Reservation released.
+
+
+## Launcher seal 20261129
+
+29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: source and tests from PR #11 reconciled against fresh main; seal before smoke and recheck after, seed redirect/executable checks, office profile and working-directory guard. 12 authored cases not run; original v1.11.0 smoke and real Windows restart/SQL pending. No DB or release change.
