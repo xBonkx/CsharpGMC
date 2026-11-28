@@ -906,16 +906,15 @@ public partial class ActsEditorView : UserControl
         if (target is null) return;
         var column = ActGrid.Columns.FirstOrDefault(c => c.Header?.ToString() == "В этом акте");
         if (column is null) return;
-        ActGrid.SelectedItem = target;
         ActGrid.ScrollIntoView(target);
-        ActGrid.CurrentCell = new DataGridCellInfo(target, column);
+        if (!GridSelectionScope.SelectSingleCell(ActGrid, new DataGridCellInfo(target, column))) return;
         ActGrid.BeginEdit();
     }
 
     private void UpdateSelectionQty()
     {
         if (_rows is null || _building) return;
-        var selected = ActGrid.SelectedItems?.OfType<KsRowVm>().Where(r => !r.IsSection).ToList();
+        var selected = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Where(r => !r.IsSection).ToList();
         if (selected is null || selected.Count == 0)
         {
             SelectionQty.Text = "";
@@ -929,18 +928,20 @@ public partial class ActsEditorView : UserControl
         SelectionQty.Visibility = Visibility.Visible;
     }
 
-    private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateSelectionQty();
+    private void ActGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e) => UpdateSelectionQty();
 
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         // правка позиции вне сметы: двойной щелчок по «Наименование» или «Цена»
         var header = ActGrid.CurrentCell.Column?.Header?.ToString();
         if (header is not ("Наименование" or "Цена")) return;
-        if (ActGrid.SelectedItem is not KsRowVm row || !row.OutOfKp || !row.InAct) return;
+        if (!GridSelectionScope.ContainsCell(ActGrid, ActGrid.CurrentCell) ||
+            ActGrid.CurrentCell.Item is not KsRowVm row || !row.OutOfKp || !row.InAct) return;
         if (_signed || _contractLocked) return;
         var sheet = _sheet;
         bool RowCurrent() => ReferenceEquals(_sheet, sheet) &&
-            ReferenceEquals(ActGrid.SelectedItem, row) && _rows?.Contains(row) == true;
+            ReferenceEquals(ActGrid.CurrentCell.Item, row) &&
+            GridSelectionScope.ContainsCell(ActGrid, ActGrid.CurrentCell) && _rows?.Contains(row) == true;
         EditExtraDialog(row.PositionId, RowCurrent);
     }
 
@@ -948,7 +949,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        var hit = ContextMenuTarget.SelectRow<KsRowVm>(ActGrid, e);
+        var hit = ContextMenuTarget.SelectCellRow<KsRowVm>(ActGrid, e);
         if (_actId == 0 || _sheet is null || hit is null || _loadingAct || _loadFailed)
         {
             e.Handled = true;
@@ -960,13 +961,13 @@ public partial class ActsEditorView : UserControl
         var menuConnection = _connectionString;
         var menuSheet = _sheet;
         var menuRevision = _revision;
-        var menuRows = ActGrid.SelectedItems.OfType<KsRowVm>().ToArray();
+        var menuRows = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
         bool CanRead() => IsLoaded && !_loadingAct && !_loadFailed &&
             !_building && !ActWritePending && _actId == menuActId &&
             _contractId == menuContractId && _connectionString == menuConnection &&
             ReferenceEquals(_sheet, menuSheet) &&
             !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision &&
-            ActGrid.SelectedItems.OfType<KsRowVm>().SequenceEqual(menuRows);
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => CanRead() && !_signed && !_contractLocked;
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
@@ -995,7 +996,7 @@ public partial class ActsEditorView : UserControl
                 menu.Items.Add(item);
             }
             AddCopy("Скопировать ссылку на объём", $"@{hit.PositionId}");
-            var selectedRefs = ActGrid.SelectedItems.OfType<KsRowVm>()
+            var selectedRefs = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()
                 .Where(row => !row.IsSection && refs.ContainsKey(row.PositionId))
                 .Select(row => row.PositionId).Distinct().ToArray();
             if (selectedRefs.Length > 1)
@@ -1033,14 +1034,30 @@ public partial class ActsEditorView : UserControl
             _sheet.Positions.Select(p => new KsBatchPosition(p.PositionId, p.QtyByKp,
                 p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
             _rows.Select(Row),
-            (ActGrid.SelectedItems?.OfType<KsRowVm>() ?? Enumerable.Empty<KsRowVm>()).Select(Row));
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Select(Row));
     }
 
     /// <summary>«Закрыть выделенное» (acts.fill mode=rest): вписать весь остаток выделенных строк.</summary>
     private async void FillRest_Click(object sender, RoutedEventArgs e)
     {
         var current = Current;
-        if (current is null || current.Signed) return;
+        var target = CaptureActCommand();
+        var sheet = _sheet;
+        var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        if (current is null || current.Signed || target is null || sheet is null || _contractLocked) return;
+        if (selection.Length == 0)
+        {
+            SetStatus("Выделите строки или систему", true);
+            return;
+        }
+        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !IsCurrentActCommand(target) ||
+            !ReferenceEquals(sheet, _sheet) ||
+            !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection))
+        {
+            SetStatus("Выбор или данные изменились. Повторите команду.", true);
+            return;
+        }
         var states = SelectedPositionStates();
         if (states.Count == 0)
         {
@@ -1053,7 +1070,7 @@ public partial class ActsEditorView : UserControl
             SetStatus("Нечего добавлять: всё уже сдано или не выдано");
             return;
         }
-        await SaveBatchAsync(edits, $"В акт вписано строк: {edits.Count}");
+        await SaveBatchAsync(edits, $"В акт вписано строк: {edits.Count}", target);
     }
 
     /// <summary>«Убрать выделенное» (acts.clear): удалить выделенные строки из акта.</summary>
@@ -1062,11 +1079,11 @@ public partial class ActsEditorView : UserControl
         var target = CaptureActCommand();
         var sheet = _sheet;
         var current = Current;
-        var selection = ActGrid.SelectedItems.OfType<KsRowVm>().ToArray();
+        var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
         if (target is null || sheet is null || current is null || current.Signed || _contractLocked) return;
         bool CurrentSelection() => IsCurrentActCommand(target) && ReferenceEquals(sheet, _sheet) &&
             Equals(Current, current) && !_signed && !_contractLocked &&
-            ActGrid.SelectedItems.OfType<KsRowVm>().SequenceEqual(selection);
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection);
         if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CurrentSelection())
         {
@@ -1248,18 +1265,24 @@ public partial class ActsEditorView : UserControl
         var actId = _actId;
         var contractId = _contractId;
         var connectionString = _connectionString;
-        var selectedIds = ActGrid.SelectedItems?.OfType<KsRowVm>()
-            .Where(r => !r.IsSection).Select(r => r.PositionId).ToHashSet();
+        static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
+        var selectedCells = GridSelectionScope.CaptureCells<KsRowVm>(ActGrid, Identity)
+            .Where(cell => cell.Id != 0).ToArray();
+        var currentCell = ActGrid.CurrentCell;
+        var currentId = currentCell.Item is KsRowVm old ? Identity(old) : 0L;
         await ReloadAsync(actId, reuseList: false);
         if (_actId != actId || _contractId != contractId || _connectionString != connectionString ||
             _loadFailed || string.IsNullOrEmpty(_revision)) return;
-        if (selectedIds is { Count: > 0 } && _rows is not null)
+        if (selectedCells.Length > 0 && _rows is not null)
         {
-            var restore = _rows.FirstOrDefault(r => !r.IsSection && selectedIds.Contains(r.PositionId));
-            if (restore is not null)
+            var visible = ActGrid.Items.OfType<KsRowVm>().ToArray();
+            GridSelectionScope.RestoreCells(ActGrid, visible, selectedCells, Identity);
+            var restore = visible.Where(row => currentId != 0 && Identity(row) == currentId).Take(2).ToArray();
+            if (restore.Length == 1 && currentCell.Column is { Visibility: Visibility.Visible } column &&
+                ActGrid.Columns.Contains(column))
             {
-                ActGrid.SelectedItem = restore;
-                ActGrid.ScrollIntoView(restore);
+                ActGrid.CurrentCell = new DataGridCellInfo(restore[0], column);
+                ActGrid.ScrollIntoView(restore[0]);
             }
         }
     }
@@ -1700,7 +1723,7 @@ public partial class ActsEditorView : UserControl
         if (!SameAct() || _loadFailed || string.IsNullOrWhiteSpace(_revision)) return;
         if (_rows?.FirstOrDefault(row => !row.IsSection && row.PositionId == savedId && row.InAct) is { } restored)
         {
-            ActGrid.SelectedItem = restored;
+            GridSelectionScope.SelectRows(ActGrid, new[] { restored });
             ActGrid.ScrollIntoView(restored);
             SetStatus("Позиция вне сметы изменена");
         }
@@ -1780,7 +1803,7 @@ public partial class ActsEditorView : UserControl
         {
             var target = ready ? CaptureActCommand() : null;
             var snapshot = target is not null && _sheet is not null
-                ? new ActMoreSnapshot(target, _sheet, ActGrid.SelectedItems.OfType<KsRowVm>().ToArray()) : null;
+                ? new ActMoreSnapshot(target, _sheet, GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray()) : null;
             foreach (var item in menu.Items.OfType<MenuItem>()) item.Tag = snapshot;
         }
         var unsigned = ready && current is { Signed: false };

@@ -112,7 +112,7 @@ public partial class ActsEditorView
             await ReloadAsync(actId, reuseList: false);
             if (_actId == actId && _rows?.FirstOrDefault(r => !r.IsSection && r.PositionId == positionId) is { } restored)
             {
-                ActGrid.SelectedItem = restored;
+                GridSelectionScope.SelectRows(ActGrid, new[] { restored });
                 ActGrid.ScrollIntoView(restored);
             }
         }

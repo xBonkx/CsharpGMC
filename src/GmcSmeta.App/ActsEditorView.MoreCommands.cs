@@ -19,7 +19,7 @@ public partial class ActsEditorView
         if (!item.IsEnabled || item.Tag is not ActMoreSnapshot snapshot) return null;
         bool SameSnapshot() => IsVisible && IsCurrentActCommand(snapshot.Target) &&
             ReferenceEquals(snapshot.Sheet, _sheet) &&
-            (!selectionRequired || ActGrid.SelectedItems.OfType<KsRowVm>().SequenceEqual(snapshot.Selection));
+            (!selectionRequired || GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(snapshot.Selection));
         if (!SameSnapshot() || !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !SameSnapshot())
         {
@@ -37,7 +37,7 @@ public partial class ActsEditorView
         var current = Current;
         if (target is null || current is null || current.Signed || _contractLocked) return;
         var sheet = _sheet;
-        var selectedSystem = ActGrid.SelectedItems.OfType<KsRowVm>().FirstOrDefault()?.SystemId;
+        var selectedSystem = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().FirstOrDefault()?.SystemId;
         List<(long Id, string Label)> systems;
         try
         {
@@ -213,7 +213,7 @@ public partial class ActsEditorView
         if (_actId == target.ActId && _contractId == target.ContractId && _connectionString == target.ConnectionString &&
             _rows?.FirstOrDefault(r => r.PositionId == createdId && r.OutOfKp && r.InAct) is { } row)
         {
-            ActGrid.SelectedItem = row;
+            GridSelectionScope.SelectRows(ActGrid, new[] { row });
             ActGrid.ScrollIntoView(row);
         }
     }
