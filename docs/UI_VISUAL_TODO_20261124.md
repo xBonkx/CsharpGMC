@@ -1,3 +1,5 @@
+29.11.2026 ChatGPT/main — SPACE-15/SPACE-18 CODE READY (+2); SPACE-19 further implementation. Design 248/253 CODE READY, 3 PARTIAL, 2 BLOCKED. Current Windows build/tests/visual acceptance not executed. [Отчёт](DESIGN_PASS_20261129_MONITOR_SPACING.md).
+
 28.11.2026 ChatGPT/main — GRID-19 and SUM-VIS-01 CODE READY (+2), QA-09/QA-19 BLOCKED on actual Windows captures. Width coverage now includes common scalar roles and 108 explicit display annotations across 17 XAML files, dynamic stage and KS matrices, approved metal/KS converters, inline stage manual/default reset, weak source/font/collection invalidation; active summary route and pixel-safe anchor. No original checkboxes closed, no actual build/xUnit/WPF/Pilot/capture; no finance, DB, SQL or release changes by this design pass. Design 246/253 CODE READY, 5 PARTIAL, 2 BLOCKED. Remaining implementation IDs GRID-28, HOME-03, SPACE-15/18/19. [Отчёт](DESIGN_PASS_20261128_WIDTHS_SUMMARY_CLOSURE.md).
 
 # GMC-Смета C# — полный TODO визуального паритета (24.11.2026)
@@ -782,17 +784,17 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Проверить label→field, group→group, поля форм и кнопки футера; одинаковые группы не имеют случайных 3/5/7/9/13 без причины.
 - [ ] **SPACE-14 · P2** — Пустые строки Grid.RowDefinitions.
   - **Реализация и критерий приёмки:** Просмотреть Auto/Star/fixed row, скрытые элементы и MinHeight; пустая строка не резервирует высоту при Collapsed.
-- [ ] **SPACE-15 · P2** — Необоснованные фиксированные Height/Width/MinHeight/MinWidth.
+- [ ] **SPACE-15 · P2** — Необоснованные фиксированные Height/Width/MinHeight/MinWidth. **CODE READY; Windows multi-monitor/DPI acceptance pending.**
   - **Реализация и критерий приёмки:** Фиксированные размеры сверить с Qt и минимумом текста; при resize не обрезать подписи, поддерживать корректное растягивание.
   - 28–29.11.2026 zcode-sess-design: D-дети SPACE-15.01-02 закрыты — инвентарь window-level fixed/min/max всех 46 XAML; 16 окнам без caps добавлены monitor-aware MaxWidth/MaxHeight по WorkArea (всего 23), ConfirmDeleteDialog: Height=360 → SizeToContent=Height, MainWindow остаётся задокументированным исключением (comment в XAML:11); Min-размеры обоснованы, контентные фиксированные 24/12 — иконные роли LayoutMetrics. [Отчёт](DESIGN_PASS_20261129_SEMANTICS_CLOSURE.md). Родитель открыт: SPACE-15.03 (узкое окно/DPI) + multi-monitor ограничение WorkArea-биндинга.
 - [ ] **SPACE-16 · P1** — Отрицательные Margin: оставить только обоснованные.
   - **Реализация и критерий приёмки:** Например SummaryMissingArrow Margin=-1 соединяет split-рамку; отрицательный margin не должен скрывать иконку или компенсировать неверный layout.
 - [ ] **SPACE-17 · P2** — Влияние теней на интервалы.
   - **Реализация и критерий приёмки:** Сравнить визуальные края и фактические границы карточек, DropShadowEffect blur/shadow depth; не считать тень отдельным layout margin.
-- [ ] **SPACE-18 · P1** — Локальные переопределения стилей.
+- [ ] **SPACE-18 · P1** — Локальные переопределения стилей. **CODE READY; physical acceptance pending.**
   - **Реализация и критерий приёмки:** Найти локальные Setter/attribute, которые перекрывают App.xaml; оставить только документированные отличия по Python.
   - 28–29.11.2026 zcode-sess-design: D-дети SPACE-18.01-02 закрыты — пересечение ключей локальных стилей с App.xaml = ∅ (перекрывающих переопределений нет); локальные стили классифицированы как модульные роли (EstimateView 37, EstimateSummaryPanel 36, ShipmentsPane/ProcurementPane 24, MainWindow 20, DirectorView 17…); удалены 3 мёртвых стиля (EstimateMenuHeader, EstimateMenuItem, ShipmentStepArrow) после тройной проверки ссылок; YearChip/EstimateStageEditor сохранены как используемые из кода. [Отчёт](DESIGN_PASS_20261129_SEMANTICS_CLOSURE.md). Родитель открыт: физическая проверка форм на кадрах.
-- [ ] **SPACE-19 · P1** — Динамические new Thickness(...) и изменения Margin.
+- [ ] **SPACE-19 · P1** — Динамические new Thickness(...) и изменения Margin. **PARTIAL: 88 named roles in eight C# files; remaining dynamic UI audit.**
   - **Реализация и критерий приёмки:** Пройти все файлы динамического UI, например MainWindow.xaml.cs:831–844, PtoEditorWindow.xaml.cs:45–55, WorkspaceReferenceWindows.cs:40–88, procurement dialogs; присвоения используют общие метрики.
   - 28–29.11.2026 zcode-sess-design: D-дети SPACE-19.01-02 закрыты — общие метрики живут в Theme/LayoutMetrics.xaml (~120 ролей); корневые поля 4 окон переведены на LayoutDialogMargin; хвост 850 сырых XAML-margin классифицирован как малые Python-зазоры 4–12 DIP (обоснованные локальные); инвентарь ~200 `new Thickness` в 40+ .cs — read-only, конверсия на ключи — код-запрос в DESIGN_NOTES. [Отчёт](DESIGN_PASS_20261129_SEMANTICS_CLOSURE.md). Родитель открыт: .cs-конверсия.
 - [ ] **SPACE-20 · P1** — Скрытые элементы Collapsed, если не должны занимать место.
