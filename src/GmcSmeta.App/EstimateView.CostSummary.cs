@@ -1174,7 +1174,7 @@ public sealed class SummaryMarkupDialog : Window
         root.Children.Add(new TextBlock
         {
             Text = prompt + "\nНаценка, %",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10),
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap"),
         });
         _percent = new TextBox
         {
@@ -1187,7 +1187,7 @@ public sealed class SummaryMarkupDialog : Window
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutReviewFooterGap"),
         };
         var cancel = new Button { Content = "Отмена", IsCancel = true };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
