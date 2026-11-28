@@ -20,7 +20,7 @@
                   CanUserDeleteRows="False" AutoGenerateColumns="False"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                   RowHeaderWidth="0" MinRowHeight="{StaticResource LayoutDocumentRowMinHeight}" CanUserResizeRows="False" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.HorizontalScrollBarVisibility="Auto" EnableRowVirtualization="True" EnableColumnVirtualization="True"
-                  BorderBrush="#E4E8EF" Background="White" Style="{StaticResource DocumentTable}">
+                  BorderBrush="#E4E8EF" Background="White" Style="{StaticResource DocumentTable}" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Система" Binding="{Binding Name}"
                                     Width="*" MinWidth="150" IsReadOnly="True" ElementStyle="{StaticResource CompactCostText}" HeaderStyle="{StaticResource KsTextHeader}"/>

@@ -399,7 +399,7 @@ public partial class StagesDialog : Window
         }
         if (keyboard || !header)
         {
-            var hit = ContextMenuTarget.SelectRow<DataRowView>(StagesGrid, e);
+            var hit = ContextMenuTarget.SelectCellRow<DataRowView>(StagesGrid, e);
             if (hit is null)
             {
                 e.Handled = true;
@@ -490,8 +490,8 @@ public partial class StagesDialog : Window
     private void BuildStageRowsMenu()
     {
         var table = _table;
-        var rows = StagesGrid.SelectedItems.OfType<DataRowView>().ToArray();
-        if (table is null || rows.Length == 0 || rows.Length != StagesGrid.SelectedItems.Count ||
+        var rows = GridSelectionScope.Rows(StagesGrid).OfType<DataRowView>().ToArray();
+        if (table is null || rows.Length == 0 || rows.Length != GridSelectionScope.Rows(StagesGrid).Length ||
             rows.Any(row => !ReferenceEquals(row.Row.Table, table))) return;
         var ids = rows.Select(row => Convert.ToInt64(row.Row["SrcId"])).OrderBy(id => id).ToArray();
         if (ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length) return;
@@ -499,8 +499,8 @@ public partial class StagesDialog : Window
         bool CanExecute() => FullEditable && !_closed && !_building && !_quantityWriteBusy &&
             !string.IsNullOrWhiteSpace(revision) && _revision == revision &&
             ReferenceEquals(_table, table) &&
-            StagesGrid.SelectedItems.Count == rows.Length &&
-            StagesGrid.SelectedItems.OfType<DataRowView>().All(row =>
+            GridSelectionScope.Rows(StagesGrid).Length == rows.Length &&
+            GridSelectionScope.Rows(StagesGrid).OfType<DataRowView>().All(row =>
                 rows.Any(captured => ReferenceEquals(captured.Row, row.Row)));
         void Add(string title, string glyph, RoutedEventHandler click, bool enabled = true)
         {
