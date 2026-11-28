@@ -262,9 +262,9 @@ public sealed class PtoCertificatesWindow : Window
             PtoFormUi.AddRow(stack,label,edit,230);fields[key]=edit;
         }
         var noExpiry=new CheckBox{Content="Срок действия отсутствует (проверено вручную)",
-            IsChecked=c.NoExpiry,Margin=new Thickness(0,12,0,4)};
+            IsChecked=c.NoExpiry,Margin=LayoutSpacing.Get("LayoutFormFieldCaptionGap")};
         var checkedBox=new CheckBox{Content="Реквизиты документа проверены мной вручную",
-            IsChecked=c.Verified,Margin=new Thickness(0,0,0,5)};
+            IsChecked=c.Verified,Margin=LayoutSpacing.Get("LayoutCertificateVerificationGap")};
         stack.Children.Add(noExpiry);stack.Children.Add(checkedBox);
         foreach(var edit in fields.Values)edit.TextChanged+=(_,_)=>checkedBox.IsChecked=false;
         noExpiry.Checked+=(_,_)=>checkedBox.IsChecked=false;
