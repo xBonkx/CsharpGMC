@@ -30,9 +30,9 @@ public partial class MainWindow
             var panel=new StackPanel();
             panel.Children.Add(WorkspaceWindowUi.Heading(AgreementPresentation.FullAnnexTitle(doc)));
             panel.Children.Add(new TextBlock{Text=$"Из карточки «{snapshot.SourceName}». Документов к переносу: {snapshot.DocumentIds.Count}.",
-                Margin=new Thickness(0,8,0,12),TextWrapping=TextWrapping.Wrap});
+                Margin=LayoutSpacing.Get("LayoutDialogActionRowGap"),TextWrapping=TextWrapping.Wrap});
             if(snapshot.LegalCaption.Length>0)
-                panel.Children.Add(new TextBlock{Text="Юридический договор: "+snapshot.LegalCaption,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
+                panel.Children.Add(new TextBlock{Text="Юридический договор: "+snapshot.LegalCaption,TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutCompactSectionGap")});
             panel.Children.Add(DynamicFormLayout.Secondary("Карточка назначения", "LayoutFormGroupHeadingGap"));
             var picker=new ComboBox{ItemsSource=candidates,DisplayMemberPath="Name",SelectedIndex=-1};
             System.Windows.Automation.AutomationProperties.SetName(picker, "Карточка назначения");
@@ -40,9 +40,9 @@ public partial class MainWindow
             picker.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Name") { Source = picker });
             panel.Children.Add(picker);
             panel.Children.Add(new TextBlock{Text="Переносятся только выбранное приложение и связанные с ним ДС. Другие приложения останутся в прежней карточке. КС, сметы, вложения и идентификаторы переносятся вместе с документами, но состав общей КС-3 может измениться: он зависит от карточки и номера договора. При наличии связанных этапов или ведомостей выдачи перенос будет отклонён.",
-                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,12)});
+                TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogSummaryGap")});
             if(snapshot.LegalCaption.Length>0)
-                panel.Children.Add(new TextBlock{Text="При самостоятельных договорах перенос разрешён только в карточку без юридических договоров. Реквизиты копируются, существующие договоры не подменяются. При наличии юридических файлов перенос отклоняется.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
+                panel.Children.Add(new TextBlock{Text="При самостоятельных договорах перенос разрешён только в карточку без юридических договоров. Реквизиты копируются, существующие договоры не подменяются. При наличии юридических файлов перенос отклоняется.",TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogIntroGap")});
             var actions=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
             var cancel=new Button{Content="Отмена",IsCancel=true,MinWidth=100};
             cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
