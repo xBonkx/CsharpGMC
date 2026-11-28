@@ -15,9 +15,9 @@ internal sealed class ActSectionAmountsDialog : Window
     private readonly decimal _actualSmr;
     private readonly List<Entry> _rows=new();
     private readonly DataGrid _grid=new(){AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,
-        HeadersVisibility=DataGridHeadersVisibility.Column,MinRowHeight=36,EnableRowVirtualization=true};
+        TabIndex=1,HeadersVisibility=DataGridHeadersVisibility.Column,MinRowHeight=36,EnableRowVirtualization=true};
     private readonly TextBlock _summary=new(){TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogSummaryGap")};
-    private readonly Button _save=new(){Content="Сохранить",MinWidth=110,MinHeight=34,IsDefault=true};
+    private readonly Button _save=new(){Content="Сохранить",MinWidth=110,MinHeight=34,TabIndex=2};
     public KsActAllocation.SectionAmounts? Result{get;private set;}
 
     public sealed class Entry
@@ -49,12 +49,12 @@ internal sealed class ActSectionAmountsDialog : Window
         top.Children.Add(new TextBlock{Text="Введите суммы вручную или рассчитайте пропорционально закрытым объёмам по ценам сметы. Объёмы не изменяются.",
             TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogCompactHintGap")});
         if(_pos)top.Children.Add(new TextBlock{Text="СМР по позициям вычисляются автоматически. Редактируется только транспорт.",TextWrapping=TextWrapping.Wrap});
-        var auto=new Button{Content="Рассчитать СМР и транспорт по % выполнения",HorizontalAlignment=HorizontalAlignment.Left,MinHeight=34,Padding=LayoutSpacing.Get("LayoutWideToolbarPadding")};
+        var auto=new Button{TabIndex=0,Content="Рассчитать СМР и транспорт по % выполнения",HorizontalAlignment=HorizontalAlignment.Left,MinHeight=34,Padding=LayoutSpacing.Get("LayoutWideToolbarPadding")};
         top.Children.Add(auto);DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
         var bottom=new StackPanel();
         bottom.Children.Add(_summary);
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
-        var cancel=new Button{Content="Отмена",MinWidth=100,MinHeight=34,IsCancel=true,Margin=LayoutSpacing.Get("LayoutDialogActionGap")};
+        var cancel=new Button{Content="Отмена",MinWidth=100,MinHeight=34,IsCancel=true,TabIndex=3,Margin=LayoutSpacing.Get("LayoutDialogActionGap")};
         DynamicFormLayout.StyleActions(_save,cancel);
         buttons.Children.Add(cancel);
         buttons.Children.Add(_save);bottom.Children.Add(buttons);
@@ -84,6 +84,7 @@ internal sealed class ActSectionAmountsDialog : Window
         _save.Click+=(_,_)=>{if(Commit()&&Refresh())DialogResult=true;};
         auto.Click+=(_,_)=>{if(Commit())Fill(snapshot.Suggested);};
         Fill(snapshot.Current);
+        Loaded+=(_,_)=>_grid.Focus();
     }
 
     private static string Fmt(decimal v)=>v.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));

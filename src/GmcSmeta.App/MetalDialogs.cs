@@ -40,6 +40,7 @@ internal abstract class MetalFormDialog : Window
         input.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
         DynamicFormLayout.Field(input);
         System.Windows.Automation.AutomationProperties.SetName(input, caption);
+        input.TabIndex = _nextRow;
         Grid.SetRow(input,_nextRow);
         Grid.SetColumn(input,1);
         _grid.Children.Add(input);
@@ -50,9 +51,9 @@ internal abstract class MetalFormDialog : Window
     {
         var button = new Button
         {
-            Content = caption, MinWidth = 116, IsDefault = true
+            Content = caption, MinWidth = 116, TabIndex = _nextRow
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 100 };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 100, TabIndex = _nextRow + 1 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(button, cancel);
         button.Click += (_, _) =>
@@ -70,6 +71,12 @@ internal abstract class MetalFormDialog : Window
         actions.Children.Add(cancel);
         actions.Children.Add(button);
         Content = DynamicFormLayout.WithFooter(_grid, actions);
+        Loaded += (_, _) =>
+        {
+            var first = _grid.Children.OfType<Control>().FirstOrDefault(c => c.IsEnabled && c.Focusable && c.IsVisible);
+            if (first is not null) first.Focus();
+            else cancel.Focus();
+        };
     }
 
     protected static decimal ParseDecimal(string text, string field)
@@ -247,7 +254,7 @@ internal sealed class MetalOpeningPreviewDialog : Window
         root.Children.Add(bottom);
         var warn = new TextBox
         {
-            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, TabIndex = 1,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             MaxHeight = 116, Height = data.Warnings.Count > 0 ? 95 : 40,
             Text = data.Warnings.Count > 0 ? string.Join(Environment.NewLine,data.Warnings) :
@@ -256,12 +263,12 @@ internal sealed class MetalOpeningPreviewDialog : Window
         };
         bottom.Children.Add(warn);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Закрыть", Width = 105, Padding = LayoutSpacing.Get("LayoutListItemPadding") };
+        var cancel = new Button { Content = "Закрыть", IsCancel = true, TabIndex = 3, Width = 105, Padding = LayoutSpacing.Get("LayoutListItemPadding") };
         cancel.Click += (_, _) => DialogResult = false;
         buttons.Children.Add(cancel);
         var approve = new Button
         {
-            Content = "Перенести начальные остатки", Width = 230,
+            Content = "Перенести начальные остатки", Width = 230, TabIndex = 2,
             Margin = LayoutSpacing.Get("LayoutMetalTransferActionGap"), Padding = LayoutSpacing.Get("LayoutListItemPadding")
         };
         approve.Click += (_, _) => DialogResult = true;
@@ -271,7 +278,7 @@ internal sealed class MetalOpeningPreviewDialog : Window
         bottom.Children.Add(buttons);
         var grid = new DataGrid
         {
-            IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false,
+            IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, TabIndex = 0,
             AlternatingRowBackground = System.Windows.Media.Brushes.WhiteSmoke,
             EnableRowVirtualization = true
         };
@@ -318,5 +325,6 @@ internal sealed class MetalOpeningPreviewDialog : Window
                 r.Pieces.Count > 0 ? pcs.ToString("0",CultureInfo.InvariantCulture) : "—", match);
         }).ToList();
         root.Children.Add(grid);
+        Loaded += (_, _) => grid.Focus();
     }
 }

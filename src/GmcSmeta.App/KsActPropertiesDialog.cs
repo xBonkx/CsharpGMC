@@ -27,7 +27,7 @@ internal static class KsActPropertiesDialog
         {
             var label = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             label.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormLabelMargin");
-            var box = new TextBox { Text = text };
+            var box = new TextBox { Text = text, TabIndex = row };
             box.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
             DynamicFormLayout.Field(box);
             System.Windows.Automation.AutomationProperties.SetName(box, caption);
@@ -65,14 +65,15 @@ internal static class KsActPropertiesDialog
         var ok = new Button
         {
             Content = "Сохранить",
-            IsDefault = true,
+            TabIndex = row,
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = row + 1 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(ok, cancel);
         buttons.Children.Add(cancel);
         buttons.Children.Add(ok);
         dialog.Content = DynamicFormLayout.WithFooter(grid, buttons);
+        dialog.Loaded += (_, _) => { num.Focus(); num.SelectAll(); };
 
         SqlServerActs.ActDraftEdit? edit = null;
         string message = "";
