@@ -448,6 +448,18 @@ internal static class PilotCases
             PilotRunner.Check(!denied.Saved && denied.Changed == 0 && p.Revision() == beforePriceLike,
                 "Signed stage allowed bulk price-like command: " + field);
         }
+        // CTX-020.01 (silent-write r3): persist unlock — снятие блокировки обязано
+        // зафиксироваться: contracts.locked=0, meta.rev bumped, change_log пополнен.
+        var unlocked = SqlServerWorkspace.SetContractLocked(cs, signed, false, p.Revision());
+        PilotRunner.Check(unlocked, "Unlock did not persist");
+        PilotRunner.Check(PilotRunner.Long(readback,
+            "SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id=@id AND ISNULL(locked,0)=0",
+            ("@id", signed)) == 1, "Unlock readback: contract still locked");
+        PilotRunner.Check(p.Revision() != beforePriceLike, "Unlock did not bump meta.rev");
+        PilotRunner.Check(PilotRunner.Long(readback,
+            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'contract' AND entity_id=@id " +
+            "AND details LIKE N'%блокировка снята%'",
+            ("@id", signed)) >= 1, "Unlock did not append change_log");
         AssertPrices(150m, 160m);
 
         PilotRunner.Execute(readback, "INSERT dbo.acts(contract_id,number) VALUES(@rest,N'Legacy KS')",

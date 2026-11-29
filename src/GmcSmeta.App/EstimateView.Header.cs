@@ -121,6 +121,7 @@ public partial class EstimateView
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus(caption + ": сохранение…", false);
+        string? failure = null;
         await _writeLock.WaitAsync();
         try
         {
@@ -129,7 +130,8 @@ public partial class EstimateView
                 !main.IsCurrentEstimatePage(_contractId, _objectId, this) ||
                 !main.CanEditEstimateHeader(_contractId, _objectId))
             {
-                _saveError = "Документ изменился до записи.";
+                failure = "Документ изменился до записи.";
+                _saveError = failure;
                 _serverConflict = true;
                 return;
             }
@@ -144,6 +146,7 @@ public partial class EstimateView
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = caption + ": запись не подтверждена — " + ex.Message;
+            failure = _saveError;
         }
         finally
         {
@@ -158,6 +161,14 @@ public partial class EstimateView
         {
             _reloadTimer.Stop();
             await ReloadDocumentAsync();
+        }
+        // Мутация шапки не может отказывать молча: readback стирает transient-статус,
+        // поэтому причина отказа показывается модально (как у удаления позиций).
+        if (failure is not null)
+        {
+            MessageBox.Show(Window.GetWindow(this),
+                failure + "\n\nДанные перечитаны с SQL Server; неподтверждённая правка не повторялась.",
+                "Запись не подтверждена", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -285,7 +296,11 @@ public partial class EstimateView
     {
         if (_estimate is not { } snapshot) return;
         var revision = _serverRevision;
-        if (!CanChangeHeader(snapshot, revision, allowLocked: true)) return;
+        if (!CanChangeHeader(snapshot, revision, allowLocked: true))
+        {
+            SetStatus("Блокировка: документ изменился или занят сохранением. Откройте меню заново.", true);
+            return;
+        }
         var toLock = !snapshot.Locked;
         var answer = MessageBox.Show(Window.GetWindow(this),
             toLock ? "Заблокировать смету? Цены, количество и строки больше не поменяются случайно."

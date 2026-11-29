@@ -843,7 +843,10 @@ public static partial class SqlServerWorkspace
             "UPDATE dbo.contracts SET locked=@locked, locked_by=@who, locked_at=@at WHERE id=@id", conn, tx))
         {
             update.Parameters.Add("@locked", SqlDbType.Bit).Value = locked;
-            update.Parameters.Add("@who", SqlDbType.NVarChar, 64).Value = locked ? user : (object)DBNull.Value;
+            // locked_by NOT NULL по схеме (schema_reference, Pilot): разблокировка пишет
+            // пустую строку — каноническое значение неподписанного документа
+            // (CreateEmptyContract), а не NULL: NULL ронял UPDATE и откатывал запись.
+            update.Parameters.Add("@who", SqlDbType.NVarChar, 64).Value = locked ? user : "";
             update.Parameters.Add("@at", SqlDbType.DateTime2).Value = locked ? DateTime.Now : (object)DBNull.Value;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Документ был удалён.");

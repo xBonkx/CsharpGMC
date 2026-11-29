@@ -582,7 +582,11 @@ public partial class EstimateView
 
     private async void DeletePosition_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate?.Locked != false) return;
+        if (_estimate?.Locked != false)
+        {
+            SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).", true);
+            return;
+        }
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true))
         {
@@ -709,9 +713,17 @@ public partial class EstimateView
 
     private async void DeleteSection_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate?.Locked != false) return;
+        if (_estimate?.Locked != false)
+        {
+            SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).", true);
+            return;
+        }
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        {
+            SetStatus("Заверши редактирование ячейки перед удалением.", true);
+            return;
+        }
         if (EstimateGrid.SelectedItem is not EditableEstimateRow selected ||
             !selected.IsSystem || !IsRealCommandRow(selected))
         {

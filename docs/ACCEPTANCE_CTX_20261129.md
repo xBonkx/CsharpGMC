@@ -107,3 +107,30 @@
 ### Итог r2 и остаток до DONE
 **28/29 CODE READY (evidence расширен), 1/29 PARTIAL (CTX-020), 0 DONE.** Остаток: дефект silent-write → исправление CTX-020.01 + живой повтор unlock/удаления с SQL; two-client stale-guard по команде; «Очистить {поле}» на подходящей строке материалов; DPI-кадры — `tools/local-qa/audit_snap.ps1` принимает `-Dpi 96/120/144`, но валидирует фактический DPI монитора (GetDpiForMonitor) — без смены системного DPI невозможно (BLOCKED «требует смены DPI»); поячеечный денежный паритет — оракул PERF-053.03 требует живого python_qt_campaign (Qt GUI эталона, не запускается агентом) — BLOCKED; StagesDialog (CTX-033) — диалог с сеткой не инстанцируется нигде (0 `new StagesDialog(`, StagesDialogLifecycleTests закрепляет отсутствие) — inline-режим и есть реализация, «живой диалог» недостижим by design.
 
+## r3 — фикс silent-write CTX-020.01 (29.11, zcode-acc-ctx-r3-20261129, base b7c6c36f) — В РАБОТЕ, приёмка продолжится следующим проходом
+
+Бронь: коммиты `5462ae8e` (EXECUTION CTX-020.01) + `6d4097be` (ACCEPTANCE CTX-002/010/020/024 → IN PROGRESS), остаётся активной. Базис на `b7c6c36f`: **4039/4039 Release** подтверждён.
+
+### Диагностика дефекта (живые репро на demo, FG-режим, реальные клики)
+
+1. **Удаление строки: confirm — кастомный диалог, не MessageBox.** Путь: TemporaryView.cs:215 «Удалить» → `EstimateView.Sections.cs:583` DeletePosition_Click → `DeletePositionsDialog` (окно класса HwndWrapper, НЕ #32770) → `ShowDialog()!=true` → тихий выход (Sections.cs:619). Харнесс r2 ловил только #32770 (`tour_delrow3.log`: `DEL-INVOKED` → `NO-BOX-IN-RETRY` → cnt=101) — диалог удаления харнесс вообще не видел, «Да» не нажималось. Отмена диалога = молчаливый cancel by design.
+2. **Unlock: дефект воспроизведён живьём в FG и корень найден точно.** tour_r3_restore: меню invoke → диалог «Снять блокировку» → «Да» → **locked=True, meta.rev не изменился, change_log пуст**; повторено с реальным кликом мыши по «Да» — то же. **Причина (доказана E2E): `contracts.locked_by` — NOT NULL** (demo: AllowsNull=0; schema_reference.sql:142; PilotSchema.cs:49), а `SqlServerWorkspace.SetContractLocked` на unlock писал `locked_by=NULL` → **SqlException «Не удалось вставить значение NULL в столбец locked_by» → откат всей записи** (SQL/rev/log без изменений), catch в SaveHeaderMutationAsync до фикса показывал только transient-статус, который readback стирал. LOCK работал (locked_by=user, не NULL). Каноническое значение неподписанного документа — `''` (КП-1/ДЕМО-001 в demo: locked_by='').
+3. **change_log окончательно**: единственная успешная lock-запись — id=5 (18:58:52, round 1); в сессии r2 (19:39–20:02) contract-записей нет вообще — «успешный» lock r2 (§r2 п.1) ссылался на чужую запись id=5. Все подтверждения через InvokePattern-«Да» закрывали диалог без persist.
+4. **Мелкие факторы харнесса r2/r3 (устранять следующим проходом):** (а) PowerShell-парсер: `T @(0x041A,0x041F) + "-2"` съедает `+ "-2"` как аргумент функции — needle был «КП» (hexdump лога); (б) Confirm через InvokePattern на WPF MessageBox ненадёжен; (в) дерево: дети видны только после Expand; клик по TreeItem в максимизированном окне ненадёжен — **`SelectionItemPattern.Select()` открывает редактор мгновенно** (проверено на КП-2); кнопка «Действия» — искать строго (Name+ControlType.Button), InvokePattern поддерживается; (г) меню кнопки — дампить ВСЕ HwndWrapper-попапы без known-фильтра; готовый тур `gmc-acc-ctx-r3/uia/unlock_final.ps1` (UIA-паттерны + SQL-поллинг), не добежал до подтверждения из-за прерывания.
+
+### Исправление (в этом проходе, код в main)
+
+- **`SqlServerWorkspace.SetContractLocked` — корень дефекта**: unlock пишет `locked_by=''` (каноническое значение неподписанного документа из CreateEmptyContract), а не NULL — NULL ронял UPDATE по NOT NULL-констрейнту и откатывал запись целиком.
+- **EstimateView.Header.cs**: беззвучный guard `LockToggle_Click` (`CanChangeHeader(...allowLocked:true)) return`) → `SetStatus("Блокировка: документ изменился или занят сохранением. Откройте меню заново.", true)`; отказ `SaveHeaderMutationAsync` (pre-write reject и исключение записи) теперь показывается **модально** («Запись не подтверждена… данные перечитаны…») — readback стирал transient-статус, отказ был фактически невидим.
+- **EstimateView.Sections.cs**: беззвучные `return` в `DeletePosition_Click`/`DeleteSection_Click` (locked-смета, CommitEdit) → `SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).")` / «Заверши редактирование ячейки…».
+- **Регресс-тесты**: `tests/GmcSmeta.Core.Tests/EstimateMutationGuardFeedbackSourceTests.cs` (2 теста: пины беззвучных guard'ов + пин модального отказа записи + пин записи с зафиксированной ревизией); E2E `PilotCases.cs`: **persist unlock** (lock → unlock → locked=0 + meta.rev bumped + change_log «блокировка снята») — раньше unlock в E2E не покрывался вообще, и именно новый кейс поймал SqlException NULL-locked_by; delete round-trip уже был (single/batch/stale).
+- **Прогон**: Core.Tests Release **4041/4041** (4039 базис + 2); E2E **pass=48 fail=0 skip=6** — до фикса `stage-linked-price-writers` падал именно на unlock (SqlException NULL locked_by), после фикса 48/48.
+- **Прогон**: Core.Tests Release 4041/4041 (4039+2); E2E — см. строку проверки ниже.
+
+### Остаток до DONE CTX-020 (следующий проход)
+
+1. Живой unlock КП-2 + удаление строки 2822 через приложение (тур `unlock_final.ps1` по UIA-паттернам: SelectionItemPattern на TreeItem открывает редактор мгновенно; «Действия» — InvokePattern на Button(Name+ControlType); confirm — реальный клик) → SQL-верификация (locked=False, cnt=100, money пересчитан) → восстановление demo; только после этого CTX-020.01 → DONE и решение по статусу CTX-020 (unlock-путь теперь закрыт тестами и корнем, delete — проверить живым кликом).
+2. Two-client stale-guard живьём (A правит «Кол-во» строки 2 КП-1 rect.x≈558; B ПКМ → «Смета изменилась…»).
+3. «Очистить {поле}» (CTX-024) живьём: заполнить clearable-поле строки материалов → ПКМ → Очистить → SQL → undo.
+4. Снятие брони, статусы per ID, пересчёт сводок.
+
