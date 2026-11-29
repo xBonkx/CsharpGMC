@@ -71,7 +71,7 @@ public sealed class PtoArchiveLifecycleTests
         // 0fc090bb: ревалидация после подтверждения — внутри ревизионного забора PtoSqlSource.Snapshot.
         Assert.Contains("choices.Contracts[scopedObject.Id].FirstOrDefault(c=>c.Id==cid)",code);
         Assert.Contains("SqlServerPtoContractContext.Read(conn,obj.Id,contract.Id).SingleOrDefault(c=>c.Id==contract.Id)",Source("PtoSqlSource.cs"));
-        Assert.Contains("archive.Sql.Save(package);",code);
+        Assert.Contains("archive.Sql.Save(package,sourceRevision);",code);
         Assert.Contains("_source.Objects(_scopeObjectId).ToArray()",code);
     }
 

@@ -39,6 +39,7 @@ public sealed record PtoContractContext(long Id,long ObjectId,string Number,stri
         // annex or DS. The existing document ID remains the work-source link.
         var p=PtoRules.New(objectId,objectName,address,Id,ToString(),
             LegalRequired?Agreement!.Number:Number,LegalRequired?Agreement!.Date:Date);
+        p.AgreementId=LegalRequired?Agreement!.Id:null;
         p.Fields["customer"]=LegalRequired?Agreement!.Customer:objectCustomer;
         p.Fields["contractor"]=LegalRequired?Agreement!.Contractor:Contractor;
         p.Fields["executor"]=p.Fields["contractor"];
