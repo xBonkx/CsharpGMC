@@ -28,7 +28,7 @@ public sealed class SharedTableChromeSourceTests
     public void GridOwnsMinimumHeightAndEditorDoesNotDoubleCellPadding()
     {
         var dir = AppDirectory();
-        var app = XDocument.Load(Path.Combine(dir, "App.xaml"));
+        var app = AppResourceSource.Load(Path.Combine(dir, "App.xaml"));
         var layout = XDocument.Load(Path.Combine(dir, "Theme", "LayoutMetrics.xaml"));
         var minimum = Assert.Single(layout.Descendants().Where(e =>
             (string?)e.Attribute(X + "Key") == "LayoutDocumentRowMinHeight"));
@@ -47,7 +47,7 @@ public sealed class SharedTableChromeSourceTests
     public void EstimateSharesHeaderTemplateWithoutLosingResizeGrips()
     {
         var dir = AppDirectory();
-        var app = XDocument.Load(Path.Combine(dir, "App.xaml"));
+        var app = AppResourceSource.Load(Path.Combine(dir, "App.xaml"));
         var estimate = XDocument.Load(Path.Combine(dir, "EstimateView.xaml"));
         var local = Style(estimate, "DataGridColumnHeader");
         Assert.Equal("{StaticResource ReportGridHeader}", (string?)local.Attribute("BasedOn"));
@@ -68,7 +68,7 @@ public sealed class SharedTableChromeSourceTests
     [Fact]
     public void ScrollThumbHasFullHitTargetAndKeepsLargeThumbPolicy()
     {
-        var app = XDocument.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        var app = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
         var scroll = Style(app, "ScrollBar");
         Assert.Equal("11", Value(scroll, "Width"));
         var track = Assert.Single(scroll.Descendants(Wpf + "Track"));

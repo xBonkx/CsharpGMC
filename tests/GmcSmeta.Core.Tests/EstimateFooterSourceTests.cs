@@ -77,7 +77,7 @@ public sealed class EstimateFooterSourceTests
         Assert.Equal("24,6,24,8", Metric("LayoutDocumentFooterCompactPadding"));
         Assert.Equal("0,2,0,0", Metric("LayoutFooterFieldGap"));
         Assert.Equal("16,11,16,11", Metric("LayoutTilePadding"));
-        var shared = XDocument.Load(Path.Combine(app, "App.xaml"));
+        var shared = AppResourceSource.Load(Path.Combine(app, "App.xaml"));
         var tile = shared.Descendants(w + "Style").Single(e => (string?)e.Attribute(xaml + "Key") == "PythonTile");
         Assert.Contains(tile.Elements(w + "Setter"), e => (string?)e.Attribute("Property") == "Padding" &&
             (string?)e.Attribute("Value") == "{StaticResource LayoutTilePadding}");

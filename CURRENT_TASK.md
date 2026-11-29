@@ -1,3 +1,5 @@
+- 29.11.2026 — ARCH-SIZE-06.01 CODE READY: [thematic application resource dictionaries](docs/ARCHITECTURE_SIZE_TODO_20261126.md#app-resource-dictionaries-0147); App.xaml 1773→13, 8 словарей, 406 unique keys; 20 source readers updated, 2 tests authored not run; .02 WPF acceptance pending. Бронь снята.
+
 - 29.11.2026 — PERF-053.04 PARTIAL: [write report integrity](docs/PERFORMANCE_TODO_20261124.md#perf-05304-write-report-integrity-0152); 4/4 isolated helper tests PASS, adapter integration test authored not run. Бронь снята.
 
 - 29.11.2026 — DEMO-06.03 PARTIAL: [generic reader fixture migration](docs/DEMO_MODE_TODO_20261128.md#demo-0603-generic-reader-0141); exact SQL Pilot reader test registered, not run; remaining historical fixture replacements open. Бронь снята.

@@ -740,7 +740,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## Архитектурная очередь — размер исходников и классов (26.11.2026)
 
-7 незавершённых (5 PARTIAL, 2 NOT STARTED), 1 CODE READY. [Критерии и аудит](ARCHITECTURE_SIZE_TODO_20261126.md). Не вытесняет перенос и SQL.
+3 PARTIAL, 5 CODE READY (приёмка отдельно). [Критерии и аудит](ARCHITECTURE_SIZE_TODO_20261126.md). Не вытесняет перенос и SQL.
 
 | ID | P | Задача | Статус |
 |---|---|---|---|
@@ -751,9 +751,9 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 - 29.11.2026: ARCH-SIZE-03.04 (XAML ресурсы) BLOCKED для дизайн-линии — source-тесты парсят EstimateView.xaml и утверждают ресурсы на месте; нужен координированный сплит с обновлением тестов. [Отчёт](DESIGN_PASS_20261129_CTX_MENUS_DIALOGS.md).
 | ARCH-SIZE-04 | P1 | MainWindow.xaml.cs — навигация, команды и жизненный цикл | CODE READY |
 | ARCH-SIZE-05 | P1 | EstimateView.Materials.cs — выделение независимой логики материалов | CODE READY |
-| ARCH-SIZE-06 | P2 | App.xaml — тематические словари ресурсов | PARTIAL |
+| ARCH-SIZE-06 | P2 | App.xaml — тематические словари ресурсов | CODE READY |
 
-- 29.11.2026: ARCH-SIZE-06.01 BLOCKED для дизайн-линии — source-тесты (ButtonFocusVisualSourceTests и др.) требуют ключи стилей в App.xaml; сплит только координированно с обновлением тестов. [Отчёт](DESIGN_PASS_20261129_CTX_MENUS_DIALOGS.md).
+- 29.11.2026: ARCH-SIZE-06.01 CODE READY — [разделение словарей и совместимые source-тесты](ARCHITECTURE_SIZE_TODO_20261126.md#app-resource-dictionaries-0147); .02 WPF/визуальная приёмка остаётся открытой.
 | ARCH-SIZE-07 | P2 | SqlServerStages/Acts/Workspace — аудит границ ответственности | PARTIAL |
 | ARCH-SIZE-08 | P2 | Автоматический отчёт и контроль роста исходников | CODE READY |
 

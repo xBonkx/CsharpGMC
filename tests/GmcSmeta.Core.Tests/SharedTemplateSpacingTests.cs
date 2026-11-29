@@ -12,7 +12,7 @@ public sealed class SharedTemplateSpacingTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file))) root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
     private static XElement Style(string key) => Assert.Single(XDocument.Parse(Source("App.xaml")).Descendants(W + "Style")
         .Where(e => (string?)e.Attribute(X + "Key") == key));

@@ -10,7 +10,7 @@ public sealed class EstimateHeaderToolbarParitySourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
     [Fact]

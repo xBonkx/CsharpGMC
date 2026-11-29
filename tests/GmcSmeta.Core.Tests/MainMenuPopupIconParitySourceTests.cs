@@ -10,7 +10,7 @@ public sealed class MainMenuPopupIconParitySourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
     // Python reference: 90df9b265950ff52bb49a04ec3f3c50343ee99a7, smeta/ui/main_window.py:1244+, theme.py:305-360.

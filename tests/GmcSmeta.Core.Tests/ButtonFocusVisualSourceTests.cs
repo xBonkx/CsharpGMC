@@ -14,7 +14,7 @@ public sealed class ButtonFocusVisualSourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var shared = XDocument.Load(Path.Combine(app, "App.xaml"));
+        var shared = AppResourceSource.Load(Path.Combine(app, "App.xaml"));
         var main = XDocument.Load(Path.Combine(app, "MainWindow.xaml"));
         XElement Style(XDocument doc, string? key) => doc.Descendants(wpf + "Style")
             .Single(s => (string?)s.Attribute(x + "Key") == key &&

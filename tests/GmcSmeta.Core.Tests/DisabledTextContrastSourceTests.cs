@@ -52,7 +52,7 @@ public sealed class DisabledTextContrastSourceTests
     [InlineData("PythonFilterRadio", "FilterSurface")]
     public void SelectedDisabledControlRetainsDistinctReadableBackground(string key, string chrome)
     {
-        var doc = XDocument.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        var doc = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
         var style = Assert.Single(doc.Descendants(W + "Style").Where(e => (string?)e.Attribute(X + "Key") == key));
         var disabled = Assert.Single(style.Descendants(W + "Trigger").Where(e =>
             (string?)e.Attribute("Property") == "IsEnabled" && (string?)e.Attribute("Value") == "False"));
@@ -73,7 +73,7 @@ public sealed class DisabledTextContrastSourceTests
     [InlineData("DangerButton", "DangerSurface")]
     public void DisabledPrimaryActionUsesNeutralReadablePalette(string key, string chrome)
     {
-        var doc = XDocument.Load(Path.Combine(AppDirectory(), "App.xaml"));
+        var doc = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
         var style = Assert.Single(doc.Descendants(W + "Style").Where(e => (string?)e.Attribute(X + "Key") == key));
         var disabled = Assert.Single(style.Descendants(W + "Trigger").Where(e =>
             (string?)e.Attribute("Property") == "IsEnabled" && (string?)e.Attribute("Value") == "False"));

@@ -75,7 +75,7 @@ public sealed class DataGridInventorySourceTests
             "StagesDialog.xaml:StagesGrid",
             "TrashWindow.xaml:TrashGrid",
         };
-        var shared = Assert.Single(XDocument.Load(Path.Combine(app, "App.xaml")).Descendants(P + "Style")
+        var shared = Assert.Single(AppResourceSource.Load(Path.Combine(app, "App.xaml")).Descendants(P + "Style")
             .Where(s => (string?)s.Attribute(X + "Key") == "DocumentTable"));
         var policy = shared.Elements(P + "Setter").ToDictionary(s => Attr(s, "Property")!, s => Attr(s, "Value"));
         Assert.Equal("True", policy["EnableRowVirtualization"]);

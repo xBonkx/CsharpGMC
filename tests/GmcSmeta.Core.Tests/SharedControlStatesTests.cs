@@ -10,7 +10,7 @@ public sealed class SharedControlStatesTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return XDocument.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
     private static XElement Style(string file, string key)
