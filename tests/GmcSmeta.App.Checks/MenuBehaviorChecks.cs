@@ -3,6 +3,10 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 using GmcSmeta.App;
 
 internal static class MenuBehaviorChecks
@@ -51,7 +55,109 @@ internal static class MenuBehaviorChecks
         catch (ElementNotEnabledException) { }
         if (clicks != 0)
             throw new InvalidOperationException("Disabled menu executed via UI Automation.");
-        // This verifies the actual provider, not physical Shift+F10/keyboard routing.
-        Console.WriteLine("Menu normalization and disabled UI Automation invoke checked (no SQL).");
+        RunKeyboardTargets();
+        // This verifies the actual provider and focused DataGrid targets, not physical keyboard routing.
+        Console.WriteLine("Menu normalization, disabled UI Automation invoke and keyboard targets checked (no SQL).");
+    }
+
+    private static void RunKeyboardTargets()
+    {
+        foreach (var unit in new[] { DataGridSelectionUnit.Cell, DataGridSelectionUnit.FullRow })
+        {
+            var a = new Row("A");
+            var b = new Row("B");
+            var grid = new DataGrid
+            {
+                AutoGenerateColumns = false, CanUserAddRows = false,
+                SelectionMode = DataGridSelectionMode.Extended, SelectionUnit = unit,
+                ItemsSource = new[] { a, b }
+            };
+            var column = new DataGridTextColumn { Binding = new Binding(nameof(Row.Name)), Width = 140 };
+            var second = new DataGridTextColumn { Binding = new Binding(nameof(Row.Name)), Width = 140 };
+            grid.Columns.Add(column);
+            grid.Columns.Add(second);
+            var outside = new Button { Content = "Outside grid" };
+            var panel = new DockPanel();
+            DockPanel.SetDock(outside, Dock.Top);
+            panel.Children.Add(outside);
+            panel.Children.Add(grid);
+            var host = new Window { Content = panel, Width = 420, Height = 280, ShowInTaskbar = false };
+            host.Show();
+            host.Activate();
+            try
+            {
+                host.UpdateLayout();
+                var current = new DataGridCellInfo(a, column);
+                grid.CurrentCell = current;
+                var cell = Descendants<DataGridCell>(grid).Single(c =>
+                    ReferenceEquals(c.DataContext, a) && ReferenceEquals(c.Column, column));
+                Require(cell.Focus(), "Synthetic menu target cell did not acquire keyboard focus.");
+                Pump();
+                if (unit == DataGridSelectionUnit.Cell)
+                {
+                    grid.UnselectAllCells();
+                    grid.SelectedCells.Add(current);
+                }
+                else
+                {
+                    grid.UnselectAll();
+                    grid.SelectedItems.Add(a);
+                }
+                Require(ContextMenuTarget.KeyboardCell(grid).Equals(current),
+                    "Keyboard menu must target the selected current cell.");
+                if (unit == DataGridSelectionUnit.FullRow)
+                    Require(ReferenceEquals(ContextMenuTarget.KeyboardRow<Row>(grid), a),
+                        "Keyboard row menu must retain the selected current row.");
+
+                // A different selected cell/row must not silently replace the current one.
+                if (unit == DataGridSelectionUnit.Cell)
+                {
+                    grid.UnselectAllCells();
+                    grid.SelectedCells.Add(new DataGridCellInfo(b, second));
+                }
+                else
+                {
+                    grid.UnselectAll();
+                    grid.SelectedItems.Add(b);
+                }
+                grid.CurrentCell = current;
+                Require(ReferenceEquals(grid.CurrentCell.Item, a), "Fixture lost its current row.");
+                Require(!ContextMenuTarget.KeyboardCell(grid).IsValid,
+                    "Unselected current cell must not retarget the menu to an old selection.");
+                if (unit == DataGridSelectionUnit.FullRow)
+                    Require(ContextMenuTarget.KeyboardRow<Row>(grid) is null,
+                        "Unselected current row must not retarget the menu.");
+
+                if (unit == DataGridSelectionUnit.Cell)
+                    grid.SelectedCells.Add(current);
+                else
+                    grid.SelectedItems.Add(a);
+                Require(outside.Focus(), "Outside control did not acquire keyboard focus.");
+                Pump();
+                Require(!ContextMenuTarget.KeyboardCell(grid).IsValid &&
+                    ContextMenuTarget.KeyboardRow<Row>(grid) is null,
+                    "Outside focus must reject a retained grid selection.");
+            }
+            finally { host.Close(); }
+        }
+    }
+
+    private sealed record Row(string Name);
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T result) yield return result;
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
+        }
+    }
+
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
     }
 }
