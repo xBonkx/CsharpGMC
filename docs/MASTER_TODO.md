@@ -1,3 +1,5 @@
+29.11: DEMO-06.02 CODE READY — [runtime SQL-only boundary](DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), PR #59 merged; parent DEMO-06 remains PARTIAL (.01/.03, actual acceptance).
+
 29.11: DEMO-08.01 CODE READY — [mandatory smoke and final candidate integrity](DEMO_MODE_TODO_20261128.md#demo-08-code-ready-0106); actual Windows/Pilot and original v1.11.0 reproduction pending DEMO-08.02, parent remains PARTIAL.
 
 29.11: CTX-008.04 CODE READY — [final target and 24-route audit](CONTEXT_MENU_TODO_20261124.md#ctx-00804-final-target-0100); parent CTX-008 remains PARTIAL; actual acceptance pending.
