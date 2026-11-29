@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-08.01 PARTIAL: [shared capability and state-entry validation](docs/DEMO_MODE_TODO_20261128.md#demo-capability-entry-20261129); 6 test cases authored, not run. Бронь снята.
+
 - 29.11.2026 — PERF-050.05 PARTIAL: [auxiliary query scope](docs/PERFORMANCE_TODO_20261124.md#perf-05005-auxiliary-query-scope-0047); 3 modules reviewed, narrowed price-like candidate SQL; one source test authored, not run. Бронь снята.
 
 - 29.11.2026 — PERF-044.01/.02 / CTX-022.01 PARTIAL: [единственный активный обработчик ширины столбцов](docs/PERFORMANCE_TODO_20261124.md#perf-044-fit-owner-0046); 3 source cases authored, not run. Бронь снята.

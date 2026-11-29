@@ -363,4 +363,61 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("directory", false)]
+    [InlineData("incompatible", false)]
+    [InlineData("valid", true)]
+    public void PackageCapabilityMustBeRegularAndCompatible(string kind, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-capability-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var marker = Path.Combine(root, DemoReleasePolicy.CapabilityFile);
+            if (kind == "directory") Directory.CreateDirectory(marker);
+            else if (kind != "missing")
+                File.WriteAllText(marker, "GMC-DEMO-1\nschema=" + (valid ? "32" : "33") + "\n");
+            if (valid) DemoReleasePolicy.RequirePackageCapability(root);
+            else Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequirePackageCapability(root));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void PackageCapabilityRejectsRedirectedMarker()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows link privileges vary.
+        var root = Path.Combine(Path.GetTempPath(), "gmc-capability-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var target = Path.Combine(root, "external.txt");
+            File.WriteAllText(target, "GMC-DEMO-1\nschema=32\n");
+            File.CreateSymbolicLink(Path.Combine(root, DemoReleasePolicy.CapabilityFile), target);
+            Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequirePackageCapability(root));
+            Assert.Equal("GMC-DEMO-1\nschema=32\n", File.ReadAllText(target));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ExistingDirectoryCannotBeMistakenForMissingInstallationPointer()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-state-entry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var state = Path.Combine(root, "installed.txt");
+            Assert.False(DemoReleasePolicy.HasPathEntry(state));
+            Directory.CreateDirectory(state);
+            Assert.True(DemoReleasePolicy.HasPathEntry(state));
+            Directory.Delete(state);
+            File.WriteAllText(state, "existing");
+            Assert.True(DemoReleasePolicy.HasPathEntry(state));
+            Assert.False(DemoReleasePolicy.HasPathEntry(Path.Combine(root, "absent", "previous-installed.txt")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
 }

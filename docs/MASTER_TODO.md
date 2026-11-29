@@ -1,3 +1,5 @@
+29.11: DEMO-08.01 PARTIAL — [capability and state entry validation](DEMO_MODE_TODO_20261128.md#demo-capability-entry-20261129); original smoke and live acceptance open.
+
 29.11: CTX-009.04 PARTIAL — [bulk markup keyboard guard](CONTEXT_MENU_TODO_20261124.md#ctx-00904-bulk-markup-keyboard-20261129); broader inventory and live acceptance pending.
 
 29.11: CTX-046.02 PARTIAL — [metal form focus fallback](CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus); full inventory and Windows acceptance pending.
