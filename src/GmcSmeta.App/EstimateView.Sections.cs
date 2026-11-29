@@ -825,7 +825,10 @@ public partial class EstimateView
                 CommandSelectionCurrent(selectedRows) && roots.All(row => row is not null && IsRealCommandRow(row)));
     }
 
-    private async void PasteExcel_Click(object sender, RoutedEventArgs e)
+    private async void PasteExcel_Click(object sender, RoutedEventArgs e) =>
+        await PasteExcelAsync();
+
+    private async Task PasteExcelAsync(string? validatedText = null)
     {
         if (_estimate?.Locked != false) return;
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
@@ -855,7 +858,7 @@ public partial class EstimateView
         IReadOnlyList<PastedPosition> parsed;
         try
         {
-            var clipboard = Clipboard.ContainsText() ? Clipboard.GetText() : "";
+            var clipboard = validatedText ?? (Clipboard.ContainsText() ? Clipboard.GetText() : "");
             parsed = PastedPositions.Parse(clipboard);
         }
         catch (Exception ex) { ShowExcelPasteError(ex.Message); return; }

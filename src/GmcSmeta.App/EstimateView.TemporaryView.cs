@@ -97,7 +97,8 @@ public partial class EstimateView
             menu.Items.Add(item);
             return item;
         }
-        void PasteAtTarget()
+        var clipboardPreview = ReadClipboardMenuAvailability();
+        async void PasteAtTarget()
         {
             // A numeric clipboard column writes from CurrentCell, not SelectedItem.
             // Never paste into the old cell if the menu was opened on another one.
@@ -122,7 +123,7 @@ public partial class EstimateView
                 SetStatus("Ячейка или данные изменились. Повторите вставку.", true);
                 return;
             }
-            PasteRows_Click(this, new RoutedEventArgs());
+            await PasteRowsAsync(clipboardPreview);
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Insert", glyph: "RowPlus");
@@ -147,28 +148,20 @@ public partial class EstimateView
         if (realSelected)
             Add(nSel > 1 ? $"Копировать строки ({nSel})" : "Копировать", CopySelectedRows,
                 _estimate?.Locked == false && allReal && selection.All(row => !row.IsAreaSummary), "Ctrl+C", write: false, needsAnchor: false, glyph: "Copy");
-        var excelClip = false;
-        var ownClip = false;
-        try
-        {
-            var (text, token) = ReadRowsClipboard();
-            ownClip = EstimateClipboardPolicy.IsOwned(ClipboardIsOurs, ClipboardTextAtCopy,
-                text, ClipboardTokenAtCopy, token);
-            excelClip = EstimateClipboardPolicy.IsExternalText(ClipboardIsOurs, ClipboardTextAtCopy,
-                text, ClipboardTokenAtCopy, token);
-        }
-        catch (System.Runtime.InteropServices.ExternalException) { /* буфер занят */ }
-        if (excelClip)
+        if (clipboardPreview.Kind == ClipboardMenuKind.ExternalHint)
         {
             Add("Вставить из Excel", PasteAtTarget, canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
             if (realSelected && rootsOnly && !selected!.IsSystem)
                 Add(nSel > 1 ? $"Заменить выделенные ({nSel}) строками из Excel"
                         : "Заменить эту строку строками из Excel",
-                    () => ReplaceRows_Click(this, new RoutedEventArgs()), canWrite, "Ctrl+Shift+V", needsAnchor: false, glyph: "Copy");
+                    async () => await ReplaceRowsAsync(clipboardPreview), canWrite, "Ctrl+Shift+V", needsAnchor: false, glyph: "Copy");
         }
-        else if (ownClip && ClipboardRows.Count > 0)
+        else if (clipboardPreview.Kind == ClipboardMenuKind.InternalHint && ClipboardRows.Count > 0)
             Add($"Вставить скопированные ({ClipboardRows.Count})",
                 PasteAtTarget, canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
+        else if (clipboardPreview.Kind == ClipboardMenuKind.UnknownText)
+            Add("Вставить из буфера обмена", PasteAtTarget,
+                canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
         if (realSelected && selected is { IsSystem: false })
         {
             Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",

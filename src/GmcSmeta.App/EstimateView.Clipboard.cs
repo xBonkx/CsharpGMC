@@ -26,6 +26,7 @@ public partial class EstimateView
     private static bool ClipboardIsOurs;
     private static string? ClipboardTextAtCopy;
     private static string? ClipboardTokenAtCopy;
+    private static uint ClipboardSequenceAtCopy;
     private const string ClipboardOwnerFormat = "GmcSmeta.EstimateRows.v1";
 
     // Read text and our private ownership marker from the same clipboard object.
@@ -36,6 +37,17 @@ public partial class EstimateView
         var data = Clipboard.GetDataObject();
         return (data?.GetData(DataFormats.UnicodeText) as string,
             data?.GetData(ClipboardOwnerFormat, false) as string);
+    }
+
+    private static ClipboardMenuAvailability ReadClipboardMenuAvailability() =>
+        ClipboardMenuMetadata.Read(ClipboardOwnerFormat, ClipboardIsOurs && ClipboardRows.Count > 0,
+            ClipboardSequenceAtCopy);
+
+    private bool MenuClipboardCurrent(ClipboardMenuAvailability? menuClipboard)
+    {
+        if (menuClipboard is null || menuClipboard.Value.MatchesSequence(ClipboardMenuMetadata.Sequence)) return true;
+        SetStatus("Буфер обмена изменился. Откройте меню снова.", true);
+        return false;
     }
 
     /// <summary>Выделенные строки в порядке экрана: верхняя приносит комплектующие,
@@ -80,6 +92,7 @@ public partial class EstimateView
             Clipboard.SetDataObject(data, true);
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
+            ClipboardSequenceAtCopy = ClipboardMenuMetadata.Sequence;
         }
         catch
         {
@@ -87,6 +100,7 @@ public partial class EstimateView
             // internal copy of an unrelated workbook.
             ClipboardTextAtCopy = null;
             ClipboardTokenAtCopy = null;
+            ClipboardSequenceAtCopy = 0;
             ClipboardIsOurs = false;
             ClipboardRows.Clear();
             SetStatus("Буфер Windows временно занят. Повтори копирование.", true);
@@ -98,7 +112,10 @@ public partial class EstimateView
     private void CopyRows_Click(object sender, RoutedEventArgs e) => CopySelectedRows();
 
     /// <summary>Ctrl+V: чужой текст — это Excel (PasteExcel), свой буфер — вставка строк под текущей.</summary>
-    private async void PasteRows_Click(object sender, RoutedEventArgs e)
+    private async void PasteRows_Click(object sender, RoutedEventArgs e) =>
+        await PasteRowsAsync();
+
+    private async Task PasteRowsAsync(ClipboardMenuAvailability? menuClipboard = null)
     {
         if (_estimate?.Locked != false) return;
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
@@ -109,6 +126,7 @@ public partial class EstimateView
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
         }
+        if (!MenuClipboardCurrent(menuClipboard)) return;
         // The user can copy from Excel after an internal copy. Compare the
         // actual Windows clipboard, not just our stale in-process flag.
         string? systemText, clipboardToken;
@@ -120,6 +138,11 @@ public partial class EstimateView
         }
         var isInternal = EstimateClipboardPolicy.IsOwned(
             ClipboardIsOurs, ClipboardTextAtCopy, systemText, ClipboardTokenAtCopy, clipboardToken);
+        if (menuClipboard is { } menu && !menu.AcceptsActual(isInternal, !string.IsNullOrWhiteSpace(systemText)))
+        {
+            SetStatus("Буфер обмена изменился. Откройте меню снова.", true);
+            return;
+        }
         if (!isInternal) ClipboardIsOurs = false;
         if (systemText is not null && !isInternal)
         {
@@ -135,7 +158,7 @@ public partial class EstimateView
                     "Вставка отменена: заполните пропуски и повторите Ctrl+V.", true);
                 return;
             }
-            PasteExcel_Click(sender, e);             // скопировано в Excel/Word — путь импорта
+            await PasteExcelAsync(text);            // parse exactly the text already validated
             return;
         }
         if (!isInternal || ClipboardRows.Count == 0)
@@ -272,7 +295,10 @@ public partial class EstimateView
     }
 
     /// <summary>Ctrl+Shift+V: строки счёта из буфера становятся на место выделенных (kp_clipboard.replace_rows).</summary>
-    private async void ReplaceRows_Click(object sender, RoutedEventArgs e)
+    private async void ReplaceRows_Click(object sender, RoutedEventArgs e) =>
+        await ReplaceRowsAsync();
+
+    private async Task ReplaceRowsAsync(ClipboardMenuAvailability? menuClipboard = null)
     {
         if (_estimate?.Locked != false) return;
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
@@ -283,6 +309,7 @@ public partial class EstimateView
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
         }
+        if (!MenuClipboardCurrent(menuClipboard)) return;
         // Recheck at execution, not just when the context menu was opened.
         // Read once so the validated text is exactly the text passed to the parser.
         string? systemText, clipboardToken;

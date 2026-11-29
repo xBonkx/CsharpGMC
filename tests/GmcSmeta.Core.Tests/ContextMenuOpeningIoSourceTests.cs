@@ -12,6 +12,34 @@ public sealed class ContextMenuOpeningIoSourceTests
     }
 
     [Fact]
+    public void EstimateMenuReadsFormatMetadataAndNotClipboardPayload()
+    {
+        var menu = Source("EstimateView.TemporaryView.cs");
+        Assert.Contains("var clipboardPreview = ReadClipboardMenuAvailability();", menu);
+        Assert.DoesNotContain("ReadRowsClipboard()", menu);
+        Assert.DoesNotContain("Clipboard.GetDataObject", menu);
+        Assert.Contains("await PasteRowsAsync(clipboardPreview)", menu);
+        Assert.Contains("await ReplaceRowsAsync(clipboardPreview)", menu);
+        var metadata = Source("ClipboardMenuMetadata.cs");
+        Assert.Contains("GetClipboardSequenceNumber()", metadata);
+        Assert.Contains("IsClipboardFormatAvailable(UnicodeText)", metadata);
+        Assert.DoesNotContain("Clipboard.GetDataObject", metadata);
+        Assert.DoesNotContain("OpenClipboard(", metadata);
+    }
+
+    [Fact]
+    public void MenuExecutionRechecksSequenceAndActualOwnershipAndParsesOnce()
+    {
+        var clipboard = Source("EstimateView.Clipboard.cs");
+        Assert.Equal(2, clipboard.Split("if (!MenuClipboardCurrent(menuClipboard)) return;").Length - 1);
+        Assert.Contains("menu.AcceptsActual(isInternal, !string.IsNullOrWhiteSpace(systemText))", clipboard);
+        Assert.Contains("EstimateClipboardPolicy.IsOwned(", clipboard);
+        Assert.Contains("EstimateClipboardPolicy.IsExternalText(", clipboard);
+        Assert.Contains("await PasteExcelAsync(text)", clipboard);
+        Assert.Contains("validatedText ?? (Clipboard.ContainsText() ? Clipboard.GetText()", Source("EstimateView.Sections.cs"));
+    }
+
+    [Fact]
     public void DocumentFileMenuUsesAppliedPtoModeButExecutionRechecksPersistedMode()
     {
         var code = Source("MainWindow.xaml.cs");
