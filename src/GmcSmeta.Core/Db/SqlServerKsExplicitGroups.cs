@@ -38,7 +38,14 @@ public static class SqlServerKsExplicitGroups
     }
 
     internal static KsExplicitGroups ForDocument(SqlConnection conn, SqlTransaction tx, long contractId) =>
-        AgreementId(conn, tx, contractId) is long id ? Read(conn, tx, id) : KsExplicitGroups.Empty;
+        SqlServerAgreements.DocumentAgreementId(conn, contractId, tx) is long id
+            ? Read(conn, tx, id) : KsExplicitGroups.Empty;
+
+    internal static void RequireDocumentCanBeRemoved(SqlConnection conn, SqlTransaction tx, long contractId)
+    {
+        if (ForDocument(conn, tx, contractId).Groups.Any(g => g.Members.Any(m => m.ContractId == contractId)))
+            throw new InvalidOperationException("Документ содержит КС-2 сохранённой КС-3. Сначала разъедините группу.");
+    }
 
     public static SqlServerDatabase.SaveResult Save(string connectionString, long documentId,
         IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
@@ -85,6 +92,8 @@ public static class SqlServerKsExplicitGroups
             guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
             if (SqlInteger.RequireInt64(guard.ExecuteScalar()) != 1)
                 return SqlServerDatabase.SaveResult.Fail("Один из актов подписан, заблокирован или относится к другому договору.", rev);
+            if (!SqlServerActs.ActLinesMatchContract(conn, tx, act.Id, act.ContractId))
+                return SqlServerDatabase.SaveResult.Fail("В акте есть чужие или повторяющиеся позиции.", rev);
         }
         using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
             "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))

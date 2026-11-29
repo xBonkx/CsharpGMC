@@ -43,6 +43,9 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         }).ToArray();
         if (matched.Count != memberships.Count)
             throw new InvalidOperationException("В сохранённой КС-3 отсутствует акт. Проверьте договор и состав.");
+        if (next.Where(a => a.ExplicitKs3Group is not null).GroupBy(a => a.ExplicitKs3Group)
+            .Any(g => g.Select(a => a.Date.Date).Distinct().Count() != 1))
+            throw new InvalidOperationException("Даты актов сохранённой КС-3 изменились. Проверьте состав.");
         return source with { Acts = next, ExplicitGroups = this };
     }
 
@@ -65,7 +68,8 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     {
         var group = Groups.SingleOrDefault(g => g.Number == number)
             ?? throw new InvalidOperationException("Сохранённая группа не найдена.");
-        if (!group.Members.Select(m => m.ActId).ToHashSet().SetEquals(ids) ||
+        if (ids.Count != group.Members.Length ||
+            !group.Members.Select(m => m.ActId).ToHashSet().SetEquals(ids) ||
             source.Acts.Where(a => ids.Contains(a.Id)).Any(a => a.Signed))
             throw new InvalidOperationException("Нельзя разъединить подписанную или изменившуюся группу.");
         var result = new KsExplicitGroups(1, Groups.Where(g => g.Number != number).ToArray());

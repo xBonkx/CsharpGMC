@@ -863,7 +863,7 @@ public static partial class SqlServerActs
     /// before a mutation can recalculate quantities or delete shared extras.
     /// The caller already holds the serializable revision transaction.
     /// </summary>
-    private static bool ActLinesMatchContract(SqlConnection conn, SqlTransaction tx,
+    internal static bool ActLinesMatchContract(SqlConnection conn, SqlTransaction tx,
         long actId, long contractId)
     {
         using var command = new SqlCommand(

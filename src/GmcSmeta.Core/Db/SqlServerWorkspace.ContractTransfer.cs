@@ -71,6 +71,8 @@ public static partial class SqlServerWorkspace
             while (r.Read()) linkedIds.Add(SqlInteger.ReadInt64(r, 0));
         }
         ValidateTransferCoverage(group.Select(d => d.Id).ToArray(), linkedIds);
+        if (SqlServerKsExplicitGroups.Read(conn, tx, id).Groups.Length != 0)
+            throw new InvalidOperationException("Юридический договор содержит сохранённую КС-3. Перенос запрещён до разъединения.");
         using (var files = new SqlCommand("SELECT TOP(1) id FROM dbo.agreement_files WITH (UPDLOCK,HOLDLOCK) WHERE agreement_id=@legal", conn, tx))
         {
             files.Parameters.Add("@legal", SqlDbType.BigInt).Value = id;

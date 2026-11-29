@@ -655,6 +655,11 @@ public static partial class SqlServerWorkspace
                     ? SqlServerAgreements.DocumentAgreementId(conn, legalBase, tx) : null)
             : null;
         var legalChanged = legalEnabled && previousLegal != requestedLegal;
+        if ((linkChanged || legalChanged || old.Number != value.Number) &&
+            (previousLegal is long fromLegal && SqlServerKsExplicitGroups.Read(conn, tx, fromLegal).Groups.Length != 0 ||
+             requestedLegal is long toLegal && SqlServerKsExplicitGroups.Read(conn, tx, toLegal).Groups.Length != 0))
+            throw new InvalidOperationException("Юридический договор содержит сохранённую КС-3. Изменение состава или номера договора требует разъединения.");
+
         if (legalEnabled && (legalChanged || old.Kind != value.Kind))
         {
             using var children = new SqlCommand(
@@ -954,6 +959,8 @@ public static partial class SqlServerWorkspace
         if (expectedDocuments is not null &&
             !ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id)))
             throw new DBConcurrencyException("Состав документов изменился после подтверждения.");
+        foreach (var documentId in ReadDeletionDocumentIds(conn, tx, objectId))
+            SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, documentId);
         SqlServerTrash.KeepObject(conn, tx, objectId);
         // Журнал до удаления: после DELETE владелец уже не определяется.
         Log(conn, tx, "object", objectId, "delete", info.Name, null, objectId);
@@ -1015,6 +1022,7 @@ public static partial class SqlServerWorkspace
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
         var info = DescribeContractForDelete(conn, tx, contractId);
+        SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
         SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);
 

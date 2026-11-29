@@ -151,5 +151,42 @@ internal static class AgreementAcceptance
             throw new Exception("Copy source incorrectly overrode explicit target legal identity.");
         Console.WriteLine("PASS new-annex legal metadata rollback and explicit cross-card copy.");
         Console.WriteLine("PASS agreement CRUD and transfer: before annex, own fields, two agreements, annex/DS inheritance, stale revision, cross-object protection, existing-context rejection and empty-target transfer.");
+        // Only the synthetic documents created by this acceptance fixture.
+        var annex3=SqlServerWorkspace.CreateEmptyContract(connection,obj,
+            new("main","TEST-1","01.01.2026","KS group synthetic annex",null,null){AgreementId=id},Revision());
+        var memberDocs=new[]{ds,document,annex3};
+        var numbers=new[]{"9","10","11"};
+        var memberIds=new List<long>();
+        var today=DateTime.Today;
+        for(var i=0;i<memberDocs.Length;i++)
+        {
+            var member=SqlServerActs.Create(connection,memberDocs[i],Revision());
+            var edit=SqlServerActs.SaveDraft(connection,member,
+                new SqlServerActs.ActDraftEdit(numbers[i],today,today,today,0m,0m,0m,false),
+                Revision(),memberDocs[i]);
+            if(!edit.Saved)throw new Exception("Synthetic KS-2 edit failed: "+edit.Error);
+            memberIds.Add(member);
+        }
+        var ksBefore=SqlServerKsContractScope.ReadOverview(connection,document);
+        var mergeRevision=Revision();
+        var merged=SqlServerKsExplicitGroups.Save(connection,document,memberIds,"9",mergeRevision);
+        if(!merged.Saved||merged.Revision==mergeRevision)throw new Exception("KS-3 membership was not committed.");
+        var reopened=SqlServerKsContractScope.ReadOverview(connection,ds);
+        var report=KsGroupReport.Calculate(reopened,"9");
+        if(report.Acts.Count!=3||!report.Acts.Select(a=>a.Id).ToHashSet().SetEquals(memberIds)||
+            !report.Acts.Select(a=>a.Number).Order().SequenceEqual(numbers.Order())||
+            report.PeriodGross!=ksBefore.Acts.Sum(a=>a.Total)||
+            reopened.Acts.Sum(a=>a.Total)!=ksBefore.Acts.Sum(a=>a.Total))
+            throw new Exception("Persistent KS-3 lost membership, renumbered acts or duplicated money.");
+        var stale=SqlServerKsExplicitGroups.Save(connection,document,memberIds,"8",mergeRevision);
+        if(stale.Saved||Revision()!=merged.Revision)throw new Exception("Stale group write was accepted.");
+        var blocked=SqlServerActs.Delete(connection,memberIds[0],Revision(),ds);
+        if(blocked.Saved||Revision()!=merged.Revision)throw new Exception("Grouped KS-2 deletion was accepted.");
+        var separated=SqlServerKsExplicitGroups.Dissolve(connection,ds,memberIds,"9",Revision());
+        var finalScope=SqlServerKsContractScope.ReadOverview(connection,document);
+        if(!separated.Saved||finalScope.Acts.Any(a=>a.ExplicitKs3Group is not null)||
+            KsWorkspaceProjection.Build(finalScope.Acts).Count!=3)
+            throw new Exception("Dissolve failed to restore legacy groups.");
+        Console.WriteLine("PASS persistent KS-3: three annex/DS acts, fresh read, original numbers/money, stale revision, delete guard and dissolve.");
     }
 }

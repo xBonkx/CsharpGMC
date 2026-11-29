@@ -180,6 +180,10 @@ public static class SqlServerUndo
         if (!now.Equals(expectedCurrent))
             return new UndoApplyResult(UndoApplyStatus.Moved, null, now);
 
+        if (SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId).Groups
+            .Any(g => g.Members.Any(m => m.ContractId == contractId)))
+            return new UndoApplyResult(UndoApplyStatus.Failed, null, now);
+
         // Restore currently rebuilds the document tree. Never delete and recreate
         // an immutable signed act, a fixed delivery, or a stage-linked document.
         // A revision check alone cannot establish permission to rewrite these.
