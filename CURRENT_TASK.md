@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.05 PARTIAL: [catalog mutation scope](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00805-catalog-mutation-scope-20261129); source count and root guards; tests not run. Бронь снята.
+
 - 29.11.2026 — PERF-050.05 PARTIAL: [auxiliary query scope](docs/PERFORMANCE_TODO_20261124.md#perf-05005-auxiliary-query-scope-0047); 3 modules reviewed, narrowed price-like candidate SQL; one source test authored, not run. Бронь снята.
 
 - 29.11.2026 — PERF-044.01/.02 / CTX-022.01 PARTIAL: [единственный активный обработчик ширины столбцов](docs/PERFORMANCE_TODO_20261124.md#perf-044-fit-owner-0046); 3 source cases authored, not run. Бронь снята.

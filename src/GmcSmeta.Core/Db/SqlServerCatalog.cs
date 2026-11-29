@@ -20,9 +20,10 @@ public static class SqlServerCatalog
     /// Возвращает идентификатор результата: чужой элемент при слиянии, свой — при переименовании.
     /// </summary>
     public static long UpdateCatalogItem(string connectionString, long itemId, string name, string unit,
-        string expectedRevision)
+        string expectedRevision, long? expectedUses = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        ValidateMutationScope(itemId, expectedRevision, expectedUses);
         name = (name ?? "").Trim();
         unit = (unit ?? "").Trim();
         var key = Catalog.Key(name, unit);
@@ -42,6 +43,8 @@ public static class SqlServerCatalog
             oldName = r.GetString(0);
             oldUnit = r.IsDBNull(1) ? "" : r.GetString(1);
         }
+
+        RequireUsageCount(conn, tx, itemId, expectedUses);
 
         long? otherId = null;
         string? otherName = null;
@@ -77,7 +80,7 @@ public static class SqlServerCatalog
                 redirect.ExecuteNonQuery();
             }
             LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
-            Execute(conn, tx, "DELETE FROM dbo.catalog_items WHERE id=@id", itemId);
+            DeleteRoot(conn, tx, itemId);
             SqlServerWorkspace.BumpRevision(conn, tx);
             tx.Commit();
             return mergeInto;
@@ -101,9 +104,11 @@ public static class SqlServerCatalog
     }
 
     /// <summary>Удалить элемент каталога: позиции просто теряют привязку (builder.delete_catalog_item).</summary>
-    public static void DeleteCatalogItem(string connectionString, long itemId, string expectedRevision)
+    public static void DeleteCatalogItem(string connectionString, long itemId, string expectedRevision,
+        long? expectedUses = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        ValidateMutationScope(itemId, expectedRevision, expectedUses);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
@@ -117,9 +122,10 @@ public static class SqlServerCatalog
             if (value is null or DBNull) throw new ArgumentException("Элемент каталога не найден.");
             name = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
+        RequireUsageCount(conn, tx, itemId, expectedUses);
         Execute(conn, tx, "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@id", itemId);
         LogCatalog(conn, tx, itemId, "delete", name);
-        Execute(conn, tx, "DELETE FROM dbo.catalog_items WHERE id=@id", itemId);
+        DeleteRoot(conn, tx, itemId);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
     }
@@ -297,6 +303,31 @@ public static class SqlServerCatalog
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         cmd.ExecuteNonQuery();
+    }
+
+    internal static void ValidateMutationScope(long itemId, string expectedRevision, long? expectedUses)
+    {
+        if (itemId <= 0 || string.IsNullOrWhiteSpace(expectedRevision))
+            throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
+        if (expectedUses is < 0) throw new ArgumentOutOfRangeException(nameof(expectedUses));
+    }
+
+    private static void RequireUsageCount(SqlConnection conn, SqlTransaction tx, long itemId, long? expectedUses)
+    {
+        if (expectedUses is null) return;
+        using var cmd = new SqlCommand(
+            "SELECT COUNT_BIG(*) FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) WHERE catalog_item_id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != expectedUses.Value)
+            throw new DBConcurrencyException("Количество связанных позиций изменилось. Обновите справочник.");
+    }
+
+    private static void DeleteRoot(SqlConnection conn, SqlTransaction tx, long itemId)
+    {
+        using var cmd = new SqlCommand("DELETE FROM dbo.catalog_items WHERE id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+        if (cmd.ExecuteNonQuery() != 1)
+            throw new DBConcurrencyException("Элемент каталога был удалён.");
     }
 
     private static void Execute(SqlConnection conn, SqlTransaction tx, string sql, long id)
