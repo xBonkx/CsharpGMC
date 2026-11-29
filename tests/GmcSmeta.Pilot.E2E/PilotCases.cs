@@ -344,64 +344,9 @@ internal static class PilotCases
         }
     }
 
-    private static void Rollback(PilotRunner p)
-    {
-        using var conn = p.Conn();
-        var oldRevision = p.Revision();
-        var oldPrice = PilotRunner.Double(conn,
-            "SELECT price FROM dbo.positions WHERE id=@id", ("@id", p.FirstPosition));
-        var logs = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log");
-        try
-        {
-            PilotRunner.Execute(conn, "CREATE TRIGGER dbo.pilot_fail_log " +
-                "ON dbo.change_log AFTER INSERT AS BEGIN " +
-                "THROW 51031, 'Pilot fault after row and act-line updates', 1; END");
-            var interrupted = false;
-            try
-            {
-                _ = SqlServerDatabase.SaveCell(p.PilotConnection,
-                    p.FirstPosition, "price", (oldPrice + 1).ToString("R", CultureInfo.InvariantCulture), oldRevision);
-            }
-            catch (SqlException ex) when (ex.Errors.Cast<SqlError>()
-                .Any(x => x.Number == 51031)) { interrupted = true; }
-            PilotRunner.Check(interrupted, "Fault injection was not caught by SQL API");
-            PilotRunner.Check(p.Revision() == oldRevision,
-                "meta.rev advanced despite transaction rollback");
-            PilotRunner.Check(PilotRunner.Double(conn,
-                "SELECT price FROM dbo.positions WHERE id=@id",
-                ("@id", p.FirstPosition)) == oldPrice, "Position not rolled back");
-            PilotRunner.Check(PilotRunner.Double(conn,
-                "SELECT price FROM dbo.act_lines WHERE position_id=@id " +
-                "AND act_id IN (SELECT id FROM dbo.acts WHERE signed=0)",
-                ("@id", p.FirstPosition)) == oldPrice, "Act line not rolled back");
-            PilotRunner.Check(PilotRunner.Long(conn,
-                "SELECT COUNT_BIG(*) FROM dbo.change_log") == logs,
-                "Partial change log survived rollback");
-        }
-        finally { PilotRunner.Execute(conn, "DROP TRIGGER IF EXISTS dbo.pilot_fail_log"); }
-    }
+    private static void Rollback(PilotRunner p) => PilotFaultWriteEvidence.Rollback(p);
 
-    private static void UnknownCommit(PilotRunner p)
-    {
-        var before = p.Revision();
-        var marker = "lost-ack-" + Guid.NewGuid().ToString("N");
-        // This executes a real COMMIT but intentionally ignores its acknowledgement.
-        // A physical network loss is a separately reported SKIP, not a passed scenario.
-        _ = SqlServerDatabase.SaveCell(p.PilotConnection, p.FirstPosition,
-            "note", marker, before);
-        using var independentlyOpened = p.Conn();
-        PilotRunner.Check(PilotRunner.Text(independentlyOpened,
-            "SELECT note FROM dbo.positions WHERE id=@id", ("@id", p.FirstPosition))
-            == marker, "Read-back failed to reconcile unknown COMMIT");
-        PilotRunner.Check(p.Revision() != before, "No revision recorded after COMMIT");
-        var ledgerEntries = PilotRunner.Long(independentlyOpened,
-            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'position' " +
-            "AND entity_id=@id AND details LIKE @marker",
-            ("@id", p.FirstPosition), ("@marker", "%" + marker + "%"));
-        PilotRunner.Check(ledgerEntries == 1,
-            "Missing/duplicate journal entry after COMMIT reconciliation");
-        p.ReopenMarker = marker;
-    }
+    private static void UnknownCommit(PilotRunner p) => PilotFaultWriteEvidence.UnknownCommit(p);
 
     private static void Stage(PilotRunner p)
     {

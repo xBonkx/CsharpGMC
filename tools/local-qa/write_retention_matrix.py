@@ -1,6 +1,6 @@
 """Convert verified Pilot write or WPF retention evidence to the offline matrix.
 
-Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|retention SOURCE CONTEXT OUTPUT
+Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|rollback|rollback-readback|lost-ack-simulation|lost-ack-readback|retention SOURCE CONTEXT OUTPUT
 CONTEXT is a JSON object with the existing matrix comparison keys (dataset, machine,
 SQL version, etc.). OUTPUT must be a new directory directly under the manifest
 directory. No SQL or GUI is invoked.
@@ -50,6 +50,10 @@ WRITE_SCENARIOS = {
     "readback": ("public_save_cell", "public-save-cell-latencies", 1, True),
     "batch-write": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, False),
     "batch-readback": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, True),
+    "rollback": ("public_save_cell_rollback", "mid-transaction-fault-rollback", 1, False),
+    "rollback-readback": ("public_save_cell_rollback", "mid-transaction-fault-rollback", 1, True),
+    "lost-ack-simulation": ("public_save_cell_lost_ack_simulation", "unknown-commit-ack-reconciliation-simulation", 1, False),
+    "lost-ack-readback": ("public_save_cell_lost_ack_simulation", "unknown-commit-ack-reconciliation-simulation", 1, True),
 }
 
 
@@ -62,17 +66,21 @@ def writes(source, mode):
     cases = [s for s in report["scenarios"] if s["Scenario"] == case]
     require(len(cases) == 1 and cases[0]["Status"] == "PASS", "write scenario not passed")
     all_rows = report["write_evidence"]
-    require(all(row["Operation"] in {"public_save_cell", "public_set_work_price_batch"}
-                for row in all_rows), "unknown write operation")
+    known = {definition[0] for definition in WRITE_SCENARIOS.values()}
+    require(all(row["Operation"] in known for row in all_rows), "unknown write operation")
     rows = [row for row in all_rows if row["Operation"] == operation]
     require(len(rows) == 31, "need 30 writes and warmup")
     result = []
     previous = 0
+    phase, error, ack = {
+        "public_save_cell_rollback": ("rolled_back", "SqlException:51031", False),
+        "public_save_cell_lost_ack_simulation": ("reconciled_simulation", "", False),
+    }.get(operation, ("complete", "", True))
     for i, row in enumerate(rows):
         status = "WARMUP" if i == 0 else "OK"
         require(row["Iteration"] == i and integer(row.get("Rows", 1)) == affected_rows and
-                row["Status"] == status and row["Phase"] == "complete" and row["ErrorType"] == "" and
-                row["CommitAcknowledged"] is True and row["ReadbackVerified"] is True,
+                row["Status"] == status and row["Phase"] == phase and row["ErrorType"] == error and
+                row["CommitAcknowledged"] is ack and row["ReadbackVerified"] is True,
                 "incomplete or unverified write")
         start, end = row["StartedTimestamp"], row["FinishedTimestamp"]
         rs, rf = row["ReadbackStartedTimestamp"], row["ReadbackFinishedTimestamp"]
@@ -139,6 +147,9 @@ def convert(mode, source_path, context_path, output):
     context = json.loads(context_path.read_text(encoding="utf-8-sig"))
     scenario = {"write": "public_save_cell", "readback": "public_save_cell_readback",
                 "batch-write": "public_set_work_price_batch", "batch-readback": "public_set_work_price_batch_readback",
+                "rollback": "public_save_cell_rollback", "rollback-readback": "public_save_cell_rollback_readback",
+                "lost-ack-simulation": "public_save_cell_lost_ack_simulation",
+                "lost-ack-readback": "public_save_cell_lost_ack_simulation_readback",
                 "retention": "workspace_retention"}[mode]
     require(context["client"] == "CSharp" and context["scenario"] == scenario and
             context["contracts"] == contracts and (mode == "retention" or integer(context["rows"]) == WRITE_SCENARIOS[mode][2]),

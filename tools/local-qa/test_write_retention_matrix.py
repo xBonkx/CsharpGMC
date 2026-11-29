@@ -107,6 +107,30 @@ class EvidenceTests(unittest.TestCase):
             result = matrix.load_run(root, str(meta.relative_to(root)))
             self.assertEqual(result["metrics"]["elapsed_ms"]["p50"], 20)
 
+    def test_fault_modes_distinguish_verified_recovery_from_acknowledged_save(self):
+        for mode, op, case, phase, error in [
+            ("rollback", "public_save_cell_rollback", "mid-transaction-fault-rollback", "rolled_back", "SqlException:51031"),
+            ("lost-ack-simulation", "public_save_cell_lost_ack_simulation",
+             "unknown-commit-ack-reconciliation-simulation", "reconciled_simulation", ""),
+        ]:
+            with self.subTest(mode=mode):
+                data = write_report()
+                data["scenarios"] = [dict(Scenario=case, Status="PASS")]
+                for row in data["write_evidence"]:
+                    row.update(Operation=op, Phase=phase, ErrorType=error, CommitAcknowledged=False)
+                _, _, rows, correctness, _, _ = adapter.writes(json.dumps(data), mode)
+                self.assertEqual(len(rows), 31)
+                self.assertEqual(correctness, "PASS")
+                readback_mode = "rollback-readback" if mode == "rollback" else "lost-ack-readback"
+                self.assertEqual(adapter.writes(json.dumps(data), readback_mode)[2][1]["elapsed_ms"], 20)
+                for key, bad in [("CommitAcknowledged", True), ("ReadbackVerified", False),
+                                 ("Phase", "complete"), ("ErrorType", "TimeoutException"),
+                                 ("Status", "FAIL")]:
+                    broken = json.loads(json.dumps(data))
+                    broken["write_evidence"][1][key] = bad
+                    with self.assertRaises(ValueError):
+                        adapter.writes(json.dumps(broken), mode)
+
     def test_retention_uses_whole_cycle_and_never_claims_retained_bytes(self):
         _, _, rows, correctness, contracts, metrics = adapter.retention(jsonl(retention_report()))
         self.assertEqual(len(rows), 61)
