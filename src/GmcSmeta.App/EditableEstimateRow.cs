@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// Editable presentation of a read-only EstimateRow. Changes appear in the grid immediately;
-/// EstimateView persists each edited cell through PositionEditor.SaveCell on a worker thread.
+/// EstimateView persists edits through the SQL Server write queue on a worker thread.
 /// Never use the in-memory values as confirmation that the database commit succeeded.
 /// </summary>
 public sealed class EditableEstimateRow : INotifyPropertyChanged

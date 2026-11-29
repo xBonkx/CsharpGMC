@@ -1,0 +1,33 @@
+<Project>
+  <!-- Runtime projects only (src/). Historical compatibility fixtures under tests/
+       intentionally do not import this target. Reject both direct and transitive
+       providers; do not silently remove dependencies from an otherwise valid build. -->
+  <Target Name="GmcRequireSqlServerPackages" BeforeTargets="CollectPackageReferences">
+    <ItemGroup>
+      <_GmcForbiddenPackage Include="@(PackageReference)"
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(PackageReference.Identity)', '(?i)sqlite'))" />
+    </ItemGroup>
+    <Error Condition="'@(_GmcForbiddenPackage)' != ''"
+      Text="Runtime must use SQL Server only. Forbidden database package: @(_GmcForbiddenPackage)." />
+  </Target>
+
+  <Target Name="GmcRequireSqlServerReferences" AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <_GmcForbiddenReference Include="@(ReferencePath)"
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ReferencePath.Filename)', '(?i)sqlite'))" />
+      <_GmcForbiddenReference Include="@(ReferenceCopyLocalPaths)"
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ReferenceCopyLocalPaths.Filename)', '(?i)sqlite'))" />
+    </ItemGroup>
+    <Error Condition="'@(_GmcForbiddenReference)' != ''"
+      Text="Runtime must use SQL Server only. Forbidden resolved database reference: @(_GmcForbiddenReference)." />
+  </Target>
+
+  <Target Name="GmcRequireSqlServerPublishAssets" AfterTargets="ComputeFilesToPublish" BeforeTargets="CopyFilesToPublishDirectory">
+    <ItemGroup>
+      <_GmcForbiddenPublishAsset Include="@(ResolvedFileToPublish)"
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.Filename)', '(?i)sqlite'))" />
+    </ItemGroup>
+    <Error Condition="'@(_GmcForbiddenPublishAsset)' != ''"
+      Text="Runtime must use SQL Server only. Forbidden publish asset: @(_GmcForbiddenPublishAsset)." />
+  </Target>
+</Project>

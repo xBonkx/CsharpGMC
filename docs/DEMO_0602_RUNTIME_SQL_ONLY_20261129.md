@@ -1,0 +1,6 @@
+# DEMO-06.02 — runtime SQL Server-only boundary (29.11.2026)
+
+- Pinned tree e9c76436b9ce357f588a65c19bbf8a0f8af61a78: 1,376 tracked blobs, 610 under src, three runtime projects, no nested build props/targets, legacy opener/CRUD source paths removed. Direct project files checked; indexed symbol searches are not a full pinned content scan.
+- Historical CRUD/openers/provider already relocated to Core.Tests. Removed unused file database path APIs and office default file path; retained opaque Python settings and DEMO workspace marker (not a connection). New shared src targets reject direct package, resolved references and publish assets from the historical provider.
+- Three regression methods cover all runtime source paths, guard wiring and actual assembly references; not run. No known remaining active runtime file database implementation. Actual restore/build/publish, full regression scan, WPF/SQL acceptance pending. Historical tests and archived references belong to DEMO-06.01/.03, not this runtime replacement package.
+- No working database, financial logic, historical test fixture or release change. Source-only PR used after repeated non-fast-forward failures to avoid conflicts in shared TODO documents. Queue to be updated after confirmed merge.

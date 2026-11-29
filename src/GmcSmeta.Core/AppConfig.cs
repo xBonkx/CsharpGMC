@@ -4,9 +4,8 @@ using System.Text.Json;
 namespace GmcSmeta.Core;
 
 /// <summary>
-/// Настройки и пути — точная копия поведения smeta/config.py:
-/// программа видит «домашнюю» папку (GMC_SMETA_HOME), база лежит РЯДОМ с папкой программы,
-/// персональные настройки — в %APPDATA%\GMC-Smeta\settings.json.
+/// Настройки и пути приложения: GMC_SMETA_HOME указывает на папку программы,
+/// персональные настройки хранятся в профиле. Данные смет открываются только через SQL Server.
 /// </summary>
 public static class AppConfig
 {
@@ -15,9 +14,7 @@ public static class AppConfig
     public const string AppVersion = "0.66.4";
     public const decimal DefaultVatRate = 22.0m;
     public const string LauncherName = "GMC-Smeta-Start.exe";
-    public const string DataDirName = "GMC-Smeta-данные";
-
-    /// <summary>Папка, рядом с которой ищется общая база (её же сообщает лаунчер).</summary>
+    /// <summary>Домашняя папка программы (её сообщает лаунчер).</summary>
     public static string ProgramDir()
     {
         var home = Environment.GetEnvironmentVariable("GMC_SMETA_HOME");
@@ -26,13 +23,6 @@ public static class AppConfig
 
     /// <summary>Папка, из которой реально запущен exe (локальная копия при старте через лаунчер).</summary>
     public static string RunningDir() => AppContext.BaseDirectory.TrimEnd('\\', '/');
-
-    /// <summary>Старое место базы: <программа>\data\base.db.</summary>
-    public static string LegacyDbPath() => Path.Combine(ProgramDir(), "data", "base.db");
-
-    /// <summary>Обычное место: <рядом с программой>\GMC-Smeta-данные\base.db.</summary>
-    public static string DefaultDbPath() =>
-        Path.Combine(Path.GetDirectoryName(ProgramDir()) ?? ProgramDir(), DataDirName, "base.db");
 
     public static string SettingsPath()
     {
@@ -78,8 +68,8 @@ public static class AppConfig
             data["db_path"] = ToElement(GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(workspace, "workspace.marker")));
             docs = workspace;
         }
-        else if (!data.ContainsKey("db_path"))
-            data["db_path"] = ToElement(DefaultDbPath());
+        // In office mode preserve any unknown setting from the Python profile,
+        // but do not synthesize a file database path or use it for a connection.
 
         foreach (var key in new[] { "last_import_dir", "last_export_dir", "last_attach_dir" })
         {
@@ -110,13 +100,6 @@ public static class AppConfig
         };
         File.WriteAllText(SettingsPath(), JsonSerializer.Serialize(data, options));
     }
-
-    public static string DbPath(Dictionary<string, JsonElement> settings) =>
-        GmcSmeta.Core.Demo.DemoMode.Active
-            ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, "workspace", "workspace.marker"))
-            : settings.TryGetValue("db_path", out var v) && v.ValueKind == JsonValueKind.String
-                ? v.GetString() ?? DefaultDbPath()
-                : DefaultDbPath();
 
     /// <summary>Путь внутри папки программы (её нельзя предлагать для сохранения: обновление её заменит).</summary>
     public static bool IsProgramDir(string path)
