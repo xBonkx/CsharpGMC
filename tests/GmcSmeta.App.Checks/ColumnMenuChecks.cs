@@ -98,11 +98,19 @@ internal static class ColumnMenuChecks
             TableColumnMenu.RefreshDynamic(dynamicGrid, "dynamic-duplicate", ownHeaderMenu: true);
             Require(!Item(Menu(dynamicGrid), "Дубль B").IsChecked,
                 "Retained duplicate lost its profile identity.");
+            Require(later.CanUserReorder,
+                "A user-hidden retained column must not become a fixed-order mode column on rebuild.");
+            var staleMenu = Menu(dynamicGrid);
             var replacement = new DataGridTextColumn { Header = "Дубль C", SortMemberPath = "duplicate" };
             dynamicGrid.Columns.Add(replacement);
             TableColumnMenu.RefreshDynamic(dynamicGrid, "dynamic-duplicate", ownHeaderMenu: true);
             Require(replacement.Visibility == Visibility.Visible && later.Visibility == Visibility.Collapsed,
                 "New duplicate inherited the retained sibling's hidden state.");
+            Click(Item(staleMenu, "Дубль B"), true);
+            Require(later.Visibility == Visibility.Collapsed,
+                "A menu from the previous column generation must not mutate the rebuilt grid.");
+            Require(later.CanUserReorder && replacement.CanUserReorder,
+                "Rebuilding must preserve independently reorderable user columns.");
             Click(Item(Menu(dynamicGrid), "Дубль C"), false);
             Click(Item(Menu(dynamicGrid), "Дубль B"), true);
             Require(replacement.Visibility == Visibility.Collapsed && later.Visibility == Visibility.Visible,

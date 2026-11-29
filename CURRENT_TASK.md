@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-022.01 PARTIAL: [retained column flags and stale menu](docs/CONTEXT_MENU_TODO_20261124.md#ctx-022-retained-0043); 3 WPF assertions added, not run. Бронь снята.
+
 - 29.11.2026 — CTX-046.02 PARTIAL: five import/certificate dialog scenarios integrated, 5 source regression cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
 
 - 29.11.2026 — CTX-008.03 PARTIAL: revision-fenced KS document access, frozen create/header/batch targets; five source cases authored (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-ks-access-0037). Бронь снята.

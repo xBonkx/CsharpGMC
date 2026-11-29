@@ -370,11 +370,15 @@ public static class TableColumnMenu
                 previous.TryGetValue(column, out var prior);
                 var title = Title(column);
                 var id = ids[column];
-                var excluded = exclude.Contains(title) ||
-                    (column.Visibility != Visibility.Visible && !GetDefaultHidden(column) && !protect.Contains(title));
+                var protectedColumn = prior?.Protected ?? (index == 0 || protect.Contains(title));
+                var excluded = prior?.Excluded ?? (exclude.Contains(title) ||
+                    (column.Visibility != Visibility.Visible && !GetDefaultHidden(column) && !protect.Contains(title)));
+                // Retained columns may be hidden by the user. Do not treat
+                // that persisted visibility as a new mode-controlled/fixed slot.
+                var fixedOrder = prior?.FixedOrder ?? (index == 0 || index < grid.FrozenColumnCount ||
+                    excluded || !column.CanUserReorder);
                 return new Entry(column, id, title, prior?.Width ?? column.Width, index,
-                    index == 0 || protect.Contains(title), prior?.Excluded ?? excluded,
-                    index == 0 || index < grid.FrozenColumnCount || excluded || !column.CanUserReorder);
+                    protectedColumn, excluded, fixedOrder);
             }).ToArray();
             _initialized = true;
             ApplyProfile(Read(), restoreDefaults: false);
