@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-037.02 CODE READY: [remaining dynamic menu icons](docs/CTX_03702_OTHER_MENU_ICONS_20261129.md); all 312 pinned App source files, exact Python glyph sources, 50/50 static checks and 43 source cases authored (not run). Five visual assignments corrected, no handlers changed. Parent CTX-037 CODE READY; Windows paired acceptance open. Reservation released.
+
 - 29.11.2026 — DEMO-02.01 PARTIAL: [native C# auxiliary and paired trash fixtures](docs/DEMO_MODE_TODO_20261128.md#demo-0201-aux-fixtures-0137); 4/4 offline tests PASS, Python archive provider/file fixtures pending. Бронь снята.
 
 - 29.11.2026 — CTX-009.01 CODE READY: [exact deletion preview](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00901-delete-preview-0138), PR #72 merged; exact validated counts/IDs, safe existing policy retained; tests authored not run. Бронь снята.

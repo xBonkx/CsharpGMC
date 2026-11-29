@@ -311,7 +311,7 @@ public sealed class AttachmentWindow : Window
             Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom
                 : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
-        var open = ContextMenuIcons.Create("Открыть файл", "File", _grid.SelectedItems.Count == 1);
+        var open = ContextMenuIcons.Create("Открыть файл", "Open", _grid.SelectedItems.Count == 1);
         open.Click += async (_, _) =>
         {
             if (_rows.Contains(row) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();

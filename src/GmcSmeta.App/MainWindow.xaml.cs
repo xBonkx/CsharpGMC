@@ -777,7 +777,7 @@ public partial class MainWindow : Window
                 if (ValidTarget()) await AttachmentWindow.OpenSignedAsync(this, connection!, doc.Id, doc.Title, ValidTarget);
             };
             menu.Items.Add(signed);
-            var select = ContextMenuIcons.Create("Добавить / выбрать PDF документа…", "File");
+            var select = new MenuItem { Header = "Добавить / выбрать PDF документа…" };
             select.Click += (_, _) =>
             {
                 if (ValidTarget()) new AttachmentWindow(connection!, doc.Id, doc.Title, signedOnly: true)
@@ -785,7 +785,7 @@ public partial class MainWindow : Window
             };
             menu.Items.Add(select);
         }
-        var attachments = ContextMenuIcons.Create("Файлы документа…", "Folder");
+        var attachments = ContextMenuIcons.Create("Файлы документа…", "Clip");
         attachments.Click += (_, _) =>
         {
             if (ValidTarget()) new AttachmentWindow(connection!, doc.Id, doc.Title) { Owner = this }.ShowDialog();
@@ -795,7 +795,7 @@ public partial class MainWindow : Window
         {
             var writableFiles = SqlWritesEnabled && !doc.IsStage && !doc.StageRest &&
                 _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
-            var letters = ContextMenuIcons.Create("Письма документа…", "File", writableFiles);
+            var letters = new MenuItem { Header = "Письма документа…", IsEnabled = writableFiles };
             letters.Click += (_, _) => { if (ValidTarget()) OpenContractDocuments(doc, false); };
             menu.Items.Add(letters);
             // Use the already applied local UI mode for menu presentation; a
@@ -803,7 +803,7 @@ public partial class MainWindow : Window
             // OpenContractDocuments still rechecks the persisted mode at execution.
             if (PtoModeVisibility == Visibility.Visible)
             {
-                var pto = ContextMenuIcons.Create("АОСР документа…", "File", writableFiles);
+                var pto = new MenuItem { Header = "АОСР документа…", IsEnabled = writableFiles };
                 pto.Click += (_, _) => { if (ValidTarget()) OpenContractDocuments(doc, true); };
                 menu.Items.Add(pto);
             }
