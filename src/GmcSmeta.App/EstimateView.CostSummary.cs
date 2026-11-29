@@ -51,6 +51,9 @@ public partial class EstimateView
         public string MCostTip => IsTransport ? "Двойной щелчок — изменить транспорт вручную" : "";
         public string Name { get; init; } = "";
         public string Unit { get; init; } = "";
+        public string SupplierRaw { get; init; } = "";
+        public bool SupplierMixed { get; init; }
+        public string SupplierText => SupplierMixed ? "Разные" : SupplierRaw;
         public string QtyText { get; init; } = "";
         public string QtyRaw { get; init; } = "";
         public string CostUnitText { get; init; } = "";
@@ -113,6 +116,7 @@ public partial class EstimateView
         public decimal? UWsell; public bool UWsellDiff;
         public bool NoCost, NoPrice, NowCost, NowSell, Fact, Kids, Work;
         public string Supplier = "";
+        public bool SupplierMixed;
 
         public decimal Sell => MSell + WSell;
         public decimal Cost => MCost + WCost;
@@ -609,8 +613,8 @@ public partial class EstimateView
         m.NoCost |= r.NoCost; m.NoPrice |= r.NoPrice;
         m.NowCost |= r.NowCost; m.NowSell |= r.NowSell;
         m.Fact |= r.Fact; m.Kids |= r.Kids;
-        // The merged presentation has no supplier column or supplier sort.
-        // Search has already matched the original rows, including suppliers.
+        // Keep the first supplier as a comparison anchor, not an editable name for mixed rows.
+        m.SupplierMixed |= !string.Equals(m.Supplier, r.Supplier, StringComparison.Ordinal);
     }
 
     private SummaryRec ToRec(CostSummaryRow r) => new()
@@ -865,7 +869,8 @@ public partial class EstimateView
 
     private bool _summarySupplierDialogOpen;
 
-    private bool SummaryWriteReady => SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter() &&
+    private bool SummaryWriteReady => _visibleEstimateMode == "summary" &&
+        SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter() &&
         !_cellSaveQueue.Blocked && _saveError is null;
 
     private bool SummaryCellAllowed(SummaryRow row, string column)
@@ -873,6 +878,7 @@ public partial class EstimateView
         if (!SummaryWriteReady || _estimate is null ||
             SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current ||
             !current.Any(candidate => ReferenceEquals(candidate, row))) return false;
+        if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
         return SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
             row.MemberIds.Length, row.PositionId, _estimate.Locked);
     }
@@ -904,6 +910,7 @@ public partial class EstimateView
         if (text == (column switch
         {
             "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
+            "supplier" => row.SupplierRaw,
             "m_ucost" => row.CostUnitRaw, "m_uprice" => row.PriceUnitRaw,
             "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
             "w_ucost" => row.WorkCostRaw, "w_usell" => row.WorkSellRaw,
@@ -921,6 +928,17 @@ public partial class EstimateView
                     e.Cancel = true;
                     return;
                 }
+                break;
+            case "supplier":
+                if (text.Trim().Length > 255)
+                {
+                    SetStatus("Слишком длинное имя поставщика.", true);
+                    e.Cancel = true;
+                    return;
+                }
+                // A blank editor for a mixed group is not an instruction to clear it.
+                // Use the explicit group supplier command to clear mixed suppliers.
+                if (row.SupplierMixed && text.Trim().Length == 0) return;
                 break;
             case "unit":
                 break;
@@ -985,7 +1003,7 @@ public partial class EstimateView
         try
         {
             if (_serverConflict || _detached || _serverRevision != revision ||
-                !ActiveEstimateWriter() || _cellSaveQueue.Blocked || _saveError is not null)
+                _visibleEstimateMode != "summary" || !ActiveEstimateWriter() || _cellSaveQueue.Blocked || _saveError is not null)
                 throw new InvalidOperationException("Сводная изменилась до записи.");
             var result = await write(revision);
             _serverRevision = result.Revision;
@@ -1020,6 +1038,12 @@ public partial class EstimateView
     private Task SummaryCommitAsync(string column, List<long> ids, string text, string revision) =>
         RunSummaryWriteAsync(revision, async expected =>
         {
+            if (column == "supplier")
+            {
+                var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
+                    _sqlConnectionString, _contractId, ids, text.Trim(), expected));
+                return (result.Revision, $"Поставщик изменён у {result.Changed} поз.");
+            }
             var field = column switch
             {
                 "name" => "name", "unit" => "unit", "qty" => "qty",

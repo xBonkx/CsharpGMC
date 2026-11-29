@@ -188,20 +188,24 @@ public sealed class SummaryViewSourceTests
         var grid = Panel().Descendants(Wpf + "DataGrid").Single();
         var columns = grid.Element(Wpf + "DataGrid.Columns")!.Elements().ToArray();
         var keys = columns.Select(c => (string)c.Attribute("SortMemberPath")!).ToArray();
-        Assert.Equal(19, keys.Length);
+        Assert.Equal(20, keys.Length);
         Assert.Equal(keys.Length, keys.Distinct().Count());
         Assert.Equal("name", keys[0]);
         Assert.Equal("False", (string?)columns[0].Attribute("CanUserReorder"));
         Assert.True(Array.IndexOf(keys, "markup") < Array.IndexOf(keys, "t_cost"));
         var hidden = columns.Where(c => (string?)c.Attribute(Local + "TableColumnMenu.DefaultHidden") == "True").ToArray();
-        Assert.Equal(new[] { "m_legacy_margin", "w_legacy_margin", "t_legacy_margin" },
+        Assert.Equal(new[] { "supplier", "m_legacy_margin", "w_legacy_margin", "t_legacy_margin" },
             hidden.Select(c => (string)c.Attribute("SortMemberPath")!).ToArray());
         Assert.All(hidden, c => {
             Assert.Equal("Collapsed", (string?)c.Attribute("Visibility"));
-            Assert.Equal("True", (string?)c.Attribute("IsReadOnly"));
+            if ((string?)c.Attribute("SortMemberPath") != "supplier")
+                Assert.Equal("True", (string?)c.Attribute("IsReadOnly"));
         });
         Assert.All(keys, key => Assert.True(Enum.IsDefined(SummaryHeaderLayout.GroupFor(key))));
-        Assert.DoesNotContain("supplier", keys);
+        Assert.Equal("supplier", keys[3]);
+        var supplier = columns.Single(c => (string?)c.Attribute("SortMemberPath") == "supplier");
+        Assert.NotEqual("True", (string?)supplier.Attribute("IsReadOnly"));
+        Assert.Contains("SupplierRaw", supplier.ToString());
         Assert.Equal("estimate-summary", (string?)grid.Attribute(Local + "TableColumnMenu.Key"));
         Assert.Equal("True", (string?)grid.Attribute("CanUserReorderColumns"));
         Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));

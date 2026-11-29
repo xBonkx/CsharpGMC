@@ -451,6 +451,24 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding SupplierText}" Width="120" MinWidth="72" SortMemberPath="supplier"
+                                    local:TableColumnMenu.MenuTitle="Поставщик" local:TableColumnMenu.DefaultHidden="True"
+                                    Visibility="Collapsed" CellStyle="{StaticResource SumCellPos}" HeaderStyle="{StaticResource SumHdrPos}">
+                <DataGridTemplateColumn.Header>
+                    <TextBlock Text="Поставщик" HorizontalAlignment="Center"/>
+                </DataGridTemplateColumn.Header>
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding SupplierText}" Style="{StaticResource CompactCostText}"/>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate>
+                    <DataTemplate>
+                        <TextBox Text="{Binding SupplierRaw, Mode=OneWay}" VerticalContentAlignment="Center"
+                                 ToolTip="Поставщик для всех позиций строки; для очистки разных поставщиков используйте меню строки."/>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
             <!-- МАТЕРИАЛЫ: закуп за ед. · розн. за ед. · закуп · розница -->
             <DataGridTemplateColumn ClipboardContentBinding="{Binding CostUnitText}" Width="80" MinWidth="64" SortMemberPath="m_ucost" local:TableColumnMenu.MenuTitle="Материалы · закупка за ед."
                                     CellStyle="{StaticResource SumCellMat}"

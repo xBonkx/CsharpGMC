@@ -37,6 +37,8 @@ public partial class EstimateView
             HasKids = r.Kids,
             Name = r.Name,
             Unit = r.Unit,
+            SupplierRaw = r.SupplierMixed ? "" : r.Supplier,
+            SupplierMixed = r.SupplierMixed,
             QtyText = qty,
             QtyRaw = r.Ids.Count == 1 ? qty : "",
             CostUnitText = cost.Text,
@@ -84,6 +86,8 @@ public partial class EstimateView
             return ("", "", price.IsUniform);
         }
 
+        var suppliers = items.Select(x => x.Supplier).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        var supplierMixed = suppliers.Length > 1 || items.Any(x => x.SupplierMixed);
         var cost = Price(amounts.MaterialUnitCost);
         var price = Price(amounts.MaterialUnitSell);
         var wcost = Price(amounts.WorkUnitCost);
@@ -98,6 +102,8 @@ public partial class EstimateView
             SupplierGroupKey = supplierKey,
             MemberIds = items.SelectMany(x => x.Ids).ToArray(),
             Name = title,
+            SupplierRaw = !supplierMixed && suppliers.Length == 1 ? suppliers[0] : "",
+            SupplierMixed = supplierMixed,
             QtyText = $"{items.Count} поз.",
             CollapseMark = SummaryGroupCollapsed(systemId, supplierKey) ? "▸" : "▾",
             CostUnitText = cost.Text, CostUnitRaw = cost.Raw,

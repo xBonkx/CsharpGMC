@@ -5,6 +5,11 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummaryCommandPolicyTests
 {
     [Theory]
+    [InlineData("pos", "supplier", false, false, 1, 1, true, true)]
+    [InlineData("pos", "supplier", false, false, 3, 0, true, true)]
+    [InlineData("system", "supplier", false, false, 5, 0, true, true)]
+    [InlineData("system", "supplier", false, false, 0, 0, false, false)]
+    [InlineData("total", "supplier", false, false, 5, 0, false, false)]
     [InlineData("pos", "name", false, false, 1, 1, true, false)]
     [InlineData("pos", "unit", false, false, 1, 1, true, false)]
     [InlineData("pos", "qty", false, false, 2, 1, false, false)]

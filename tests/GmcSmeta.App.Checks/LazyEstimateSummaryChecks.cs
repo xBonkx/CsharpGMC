@@ -12,9 +12,12 @@ internal static class LazyEstimateSummaryChecks
         var first = EstimateView.EnsureSummaryView(host, null);
         if (!ReferenceEquals(host.Child, first) ||
             first.FindName("SummaryGrid") is not DataGrid grid ||
-            grid.Columns.Count != 19 || grid.IsReadOnly ||
+            grid.Columns.Count != 20 || grid.IsReadOnly ||
             !grid.EnableRowVirtualization || !grid.EnableColumnVirtualization)
             throw new Exception("Lazy summary grid lost editing, columns or virtualization.");
+        var supplier = grid.Columns.Single(c => c.SortMemberPath == "supplier");
+        if (supplier.Visibility != Visibility.Collapsed || supplier.IsReadOnly)
+            throw new Exception("Optional supplier column must default hidden but allow editing.");
         if (first.FindName("SummarySearch") is not TextBox ||
             first.FindName("SummaryMissingToggle") is not ToggleButton ||
             first.FindName("SummarySystemFilter") is not Button ||

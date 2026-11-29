@@ -41,13 +41,13 @@ public static class SummaryCommandPolicy
                 _ => false
             });
         if (kind is not ("pos" or "system") || (memberCount <= 0 && positionId <= 0)) return false;
-        if (kind == "system" && column is not ("m_ucost" or "m_uprice" or "w_ucost" or "w_usell"))
+        if (kind == "system" && column is not ("supplier" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell"))
             return false;
         if (column == "qty" && (kind != "pos" || memberCount > 1)) return false;
         if (column == "m_uprice" && work) return false;
         var field = column switch
         {
-            "name" => "name", "unit" => "unit", "qty" => "qty",
+            "name" => "name", "unit" => "unit", "qty" => "qty", "supplier" => "supplier",
             "m_ucost" => "purchase_price", "m_uprice" => "price",
             "w_ucost" => "work_cost", "w_usell" => "work_sell",
             _ => ""

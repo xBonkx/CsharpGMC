@@ -107,21 +107,21 @@ internal sealed class SummaryColumnFit
 
     internal static double DefaultPreferred(string key) => key switch
     {
-        "name" => 300, "unit" => 44, "qty" => 60, "markup" => 72,
+        "name" => 300, "unit" => 44, "qty" => 60, "supplier" => 120, "markup" => 72,
         "mat_margin" or "work_margin" or "m_legacy_margin" or "w_legacy_margin" or "t_legacy_margin" => 90,
         _ => 80
     };
 
     private static double BaseMinimum(string key) => key switch
     {
-        "name" => 160, "unit" => 36, "qty" => 44, "markup" => 54,
+        "name" => 160, "unit" => 36, "qty" => 44, "supplier" => 72, "markup" => 54,
         "mat_margin" or "work_margin" or "m_legacy_margin" or "w_legacy_margin" or "t_legacy_margin" => 72,
         _ => 64
     };
 
     private static string Value(EstimateView.SummaryRow row, string key) => key switch
     {
-        "unit" => row.Unit, "qty" => row.QtyText,
+        "unit" => row.Unit, "qty" => row.QtyText, "supplier" => row.SupplierText,
         "m_ucost" => row.CostUnitText, "m_uprice" => row.PriceUnitText,
         "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
         "m_legacy_margin" => row.MatLegacyMarginText,
