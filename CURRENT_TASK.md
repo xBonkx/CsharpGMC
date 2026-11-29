@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.04 PARTIAL: [PR57 exact source integration](docs/PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122), previous 6/6 helper tests; full adapter/live and remaining retention scope open. Бронь снята.
+
 - 29.11.2026 — AGR-08.04 CODE READY: [legal export identity](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0804-legal-print-0120); KP Excel/PDF legal requisites and title unified, four tests authored not run; legacy/saved files unchanged. Бронь снята.
 
 - 29.11.2026 — CTX-009.03 CODE READY: [возвраты, корзина, архивные зависимости](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); тесты добавлены, не запускались. Бронь снята.
