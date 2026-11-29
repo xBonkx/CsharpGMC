@@ -14,7 +14,7 @@ public class NavigationParityTests
         if (dir is null) return;
         var reference = Path.Combine(dir!.FullName, "db", "navigation_python.json");
         Assert.True(File.Exists(reference), "Generate reference: python tools/preview_python.py --render");
-        using var conn = Database.Open(Path.Combine(dir.FullName, "db", "base.db"), readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(Path.Combine(dir.FullName, "db", "base.db"));
         using var json = JsonDocument.Parse(File.ReadAllText(reference));
         var objects = Workspace.Objects(conn);
         var documents = Workspace.Documents(conn);

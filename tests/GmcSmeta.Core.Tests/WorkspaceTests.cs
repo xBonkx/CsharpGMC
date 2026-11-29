@@ -42,7 +42,7 @@ public class WorkspaceTests
         if (root is null) return;
         var reference = Path.Combine(root!.FullName, "db", "objects_python.json");
         Assert.True(File.Exists(reference), "Generate Python reference: tools/preview_python.py --render");
-        using var conn = Database.Open(Path.Combine(root.FullName, "db", "base.db"), readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(Path.Combine(root.FullName, "db", "base.db"));
         using var json = JsonDocument.Parse(File.ReadAllText(reference));
         var objects = Workspace.Objects(conn).ToDictionary(o => o.Id);
         var docs = Workspace.Documents(conn);

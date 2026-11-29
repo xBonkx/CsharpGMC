@@ -18,7 +18,7 @@ public class TotalsParityTests
         var jsonPath = FindFile("db/totals_python.json");
         if (basePath is null || jsonPath is null) return;   // эталон не снят — сверять нечего
 
-        using var conn = Database.Open(basePath, readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(basePath);
         var mine = Totals.ReadAll(conn).ToDictionary(x => x.Id);
 
         using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
@@ -66,7 +66,7 @@ public class TotalsParityTests
         var basePath = FindFile("db/base.db");
         if (basePath is null) return;
 
-        using var conn = Database.Open(basePath, readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(basePath);
         var all = Totals.ReadAll(conn);
         Assert.NotEmpty(all);
         Assert.Contains(all, t => t.Materials > 0m);
