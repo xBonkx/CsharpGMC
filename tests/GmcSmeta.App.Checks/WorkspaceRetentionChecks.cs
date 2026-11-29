@@ -135,11 +135,17 @@ internal static class WorkspaceRetentionChecks
             GC.Collect();
             Sample(Cycles, "post_gc_probe");
             var postGcManagedBytes = previous.ManagedLiveBytes;
+            var evictedStillAlive = CountEvictedAlive(window, seen);
+            var heapAttribution = WorkspaceRetentionHeapProbe.Capture(outputDirectory, runId, sha,
+                evictedStillAlive, () => AllocateEvictedHandles(window, seen));
+            if (heapAttribution is not null && CountEvictedAlive(window, seen) != evictedStillAlive)
+                throw new InvalidOperationException("Evicted target set changed during heap attribution.");
             var stable = ReadRevision() == originalRevision;
             output.WriteLine(JsonSerializer.Serialize(new
             {
                 run_id = runId, completedCycles = Cycles, distinctDocuments = ids.Length,
-                observedViews = seen.Count, evicted, evictedStillAlive = CountEvictedAlive(window, seen),
+                observedViews = seen.Count, evicted, evictedStillAlive,
+                heapAttribution,
                 revisionStable = stable, rapidSwitchesVerified = Cycles / 5,
                 baselineManagedBytes, postGcManagedBytes,
                 managedHeapDeltaBytes = postGcManagedBytes - baselineManagedBytes,
@@ -272,6 +278,26 @@ internal static class WorkspaceRetentionChecks
             if (!cancelImmediately)
                 Program.PumpUntil(() => !view.HasNestedCacheActivity, "cost tab read");
             view.RetentionCostMode("estimate");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<System.Runtime.InteropServices.GCHandle> AllocateEvictedHandles(
+        MainWindow window, List<WeakReference<EstimateView>> seen)
+    {
+        var handles = new List<System.Runtime.InteropServices.GCHandle>();
+        try
+        {
+            foreach (var weak in seen)
+                if (weak.TryGetTarget(out var view) && !window.RetentionContains(view))
+                    handles.Add(System.Runtime.InteropServices.GCHandle.Alloc(view,
+                        System.Runtime.InteropServices.GCHandleType.Weak));
+            return handles;
+        }
+        catch
+        {
+            foreach (var handle in handles) handle.Free();
+            throw;
         }
     }
 

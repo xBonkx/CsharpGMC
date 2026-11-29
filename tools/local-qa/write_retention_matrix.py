@@ -15,6 +15,7 @@ import sys
 
 import performance_matrix as matrix
 from retention_evidence_counts import validate_counts
+from retention_heap_evidence import validate_heap_attribution
 
 
 def require(condition, message):
@@ -168,6 +169,7 @@ def retention(source):
         previous = end
     validate_counts(records)
     retention_endpoint_summary(records)
+    validate_heap_attribution(records)
     # Post-GC counters are evidence, not retained byte attribution or a leak-free verdict.
     return sha, run_id, result, "UNVERIFIED", tail["distinctDocuments"], [
         "elapsed_ms", "private_bytes", "working_set_bytes", "managed_bytes", "retained_bytes"]
@@ -224,7 +226,11 @@ def convert(mode, source_path, context_path, output):
                 source_evidence=(Path(output.name) / "source.json").as_posix(),
                 scope_note="Context labels supplied by operator; source proof retained.")
     if mode == "retention":
-        endpoint = retention_endpoint_summary([json.loads(line) for line in source.splitlines() if line.strip()])
+        records = [json.loads(line) for line in source.splitlines() if line.strip()]
+        endpoint = retention_endpoint_summary(records)
+        attribution = validate_heap_attribution(records)
+        if attribution is not None:
+            meta["retention_heap_attribution"] = attribution
         if endpoint is not None:
             # Keep endpoint evidence distinct from the per-cycle retained_bytes metric.
             meta["retention_endpoint_summary"] = endpoint

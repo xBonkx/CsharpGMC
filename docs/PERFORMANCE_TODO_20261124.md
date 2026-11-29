@@ -860,3 +860,6 @@ Updated existing source contract, added one source method and extended existing 
 ### PERF-053.04 atomic paste evidence 0134
 
 29.11.2026 — PARTIAL. PR #71 merged d0ffa7b, all six source/report blobs verified on main. Existing owned Pilot 2500-row paste correctness scenario now emits 30+warmup timed writes, independent exact row/formula/journal/signed/draft act-line and revision readback, separate paste-write/paste-readback modes. Modern write evidence contract v2 requires complete emitted paste group; old reports without paste timings retain original modes. One Python regression and one xUnit source test authored, not run; no actual benchmark data. Genuine object-specific retained bytes and remaining mutation inventory open. No runtime application, production DB, schema or release change. Reservation released.
+
+
+29.11.2026 — PERF-053.04 PARTIAL: [endpoint managed group attribution](PERF_05304_HEAP_ATTRIBUTION_20261129.md). Optional weak-handle ClrMD snapshot producer and validation; tests authored, not run; per-cycle evidence and remaining mutation inventory pending. Reservation released.
