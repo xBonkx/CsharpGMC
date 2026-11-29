@@ -69,6 +69,27 @@ public static partial class SqlServerActs
                 return SqlServerDatabase.SaveResult.Fail("Скидка доступна только для обычной формы КС.",rev);
         }
         if(old==percent) return new SqlServerDatabase.SaveResult(true,null,rev);
+        // Only drafts inheriting this discount are affected; signed and overridden acts remain historical.
+        using (var integrity = new SqlCommand("""
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.acts a
+                JOIN dbo.act_lines al ON al.act_id=a.id
+                LEFT JOIN dbo.positions p ON p.id=al.position_id
+                LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE a.contract_id=@id AND a.signed=0 AND a.discount_override=0 AND a.manual_total_cents<0
+                  AND (p.id IS NULL OR sy.id IS NULL OR sy.contract_id IS NULL
+                       OR sy.contract_id<>a.contract_id OR p.parent_id IS NOT NULL)
+            ) OR EXISTS (
+                SELECT 1 FROM dbo.acts a JOIN dbo.act_lines al ON al.act_id=a.id
+                WHERE a.contract_id=@id AND a.signed=0 AND a.discount_override=0 AND a.manual_total_cents<0
+                GROUP BY a.id,al.position_id HAVING COUNT_BIG(*)>1
+            ) THEN 0 ELSE 1 END
+            """,conn,tx))
+        {
+            integrity.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+            if(SqlInteger.RequireInt32(integrity.ExecuteScalar())!=1)
+                return SqlServerDatabase.SaveResult.Fail("В черновиках КС есть некорректные позиции. Изменение скидки запрещено.",rev);
+        }
         using(var update=new SqlCommand("""
             UPDATE dbo.contracts SET discount_percent=@percent WHERE id=@id AND locked=0 AND stage_of IS NULL
             """,conn,tx))

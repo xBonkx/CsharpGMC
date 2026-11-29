@@ -26,7 +26,7 @@ public partial class ActsEditorView
             {Owner=Window.GetWindow(this)};
         if(dialog.ShowDialog()!=true||dialog.Result is not { } result)return;
         await ApplyAdjustmentAsync(target,()=>SqlServerActs.SaveDiscount(target.ConnectionString,target.ActId,
-            result.Mode,result.Value,target.Revision),"Корректировка КС сохранена.");
+            result.Mode,result.Value,target.Revision,target.ContractId),"Корректировка КС сохранена.");
     }
 
     private async void SectionAmounts_Click(object sender,RoutedEventArgs e)
@@ -45,7 +45,7 @@ public partial class ActsEditorView
                 {Owner=Window.GetWindow(this)};
             if(dialog.ShowDialog()!=true||dialog.Result is not { } result)return;
             await ApplyAdjustmentAsync(target,()=>SqlServerActs.SaveSections(target.ConnectionString,target.ActId,
-                result,target.Revision),"СМР и транспорт по разделам сохранены.");
+                result,target.Revision,target.ContractId),"СМР и транспорт по разделам сохранены.");
         }
         catch(Exception ex){SetStatus(ex.Message,true);}
     }
@@ -53,7 +53,13 @@ public partial class ActsEditorView
     private async Task ApplyAdjustmentAsync(ActCommandTarget target,
         Func<SqlServerDatabase.SaveResult> write,string message)
     {
-        try{RequireCurrentActCommand(target);}
+        try
+        {
+            RequireCurrentActCommand(target);
+            if (_signed || _contractLocked || _details?.SupportsAdjustment != true ||
+                !SqlSchemaCompatibility.Schema31WritesAllowed(target.ConnectionString))
+                throw new InvalidOperationException("Изменение КС недоступно. Перечитайте акт.");
+        }
         catch(Exception ex){SetStatus(ex.Message,true);return;}
         try
         {

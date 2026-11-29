@@ -196,7 +196,7 @@ public partial class ActsEditorView
         {
             createdId = await RunActWriteAsync(() => SqlServerActs.AddExtraLine(
                 target.ConnectionString, target.ActId, value.SystemId, value.Name,
-                value.Unit, value.Qty, value.Price, target.Revision));
+                value.Unit, value.Qty, value.Price, target.Revision, target.ContractId));
         }
         catch (Exception ex)
         {

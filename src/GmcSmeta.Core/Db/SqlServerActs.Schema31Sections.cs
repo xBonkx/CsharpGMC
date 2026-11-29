@@ -169,17 +169,17 @@ public static partial class SqlServerActs
     }
 
     public static SqlServerDatabase.SaveResult SaveSections(string connectionString,long actId,
-        KsActAllocation.SectionAmounts amounts,string expectedRevision)
+        KsActAllocation.SectionAmounts amounts,string expectedRevision, long? expectedContractId = null)
     {
         if(!SqlSchemaCompatibility.Schema31WritesAllowed(connectionString))
             return SqlServerDatabase.SaveResult.Fail("Штатная запись разбивки v31 пока не разрешена.",expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
-        return SaveSectionsCore(conn,actId,amounts,expectedRevision);
+        return SaveSectionsCore(conn,actId,amounts,expectedRevision,expectedContractId);
     }
 
     private static SqlServerDatabase.SaveResult SaveSectionsCore(SqlConnection conn,long actId,
-        KsActAllocation.SectionAmounts amounts,string expectedRevision)
+        KsActAllocation.SectionAmounts amounts,string expectedRevision, long? expectedContractId = null)
     {
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         var rev=SqlServerDatabase.LockRevision(conn,tx);
@@ -188,6 +188,8 @@ public static partial class SqlServerActs
         var snapshot=ReadSchema31Sections(conn,tx,actId,rev);
         if(snapshot.Signed||snapshot.Locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор нельзя изменять.",rev);
+        if (expectedContractId is long expected && expected != snapshot.ContractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, snapshot.ContractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 

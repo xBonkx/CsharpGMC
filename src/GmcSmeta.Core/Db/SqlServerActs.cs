@@ -1063,7 +1063,7 @@ public static partial class SqlServerActs
     /// Возвращает id новой позиции.
     /// </summary>
     public static long AddExtraLine(string connectionString, long actId, long systemId,
-        string name, string unit, decimal qty, decimal price, string expectedRevision)
+        string name, string unit, decimal qty, decimal price, string expectedRevision, long? expectedContractId = null)
     {
         name = (name ?? "").Trim();
         unit = (unit ?? "").Trim();
@@ -1100,6 +1100,8 @@ public static partial class SqlServerActs
         }
         if (signed || contractLocked)
             throw new InvalidOperationException("Подписанный акт или заблокированный договор изменять нельзя.");
+        if (expectedContractId is long expected && expected != contractId)
+            throw new InvalidOperationException("Акт относится к другому договору.");
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             throw new InvalidOperationException("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.");
 

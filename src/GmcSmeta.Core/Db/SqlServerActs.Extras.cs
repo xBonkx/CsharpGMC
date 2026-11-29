@@ -110,7 +110,7 @@ public static partial class SqlServerActs
     /// Returns the current position ID, which may change after clone.
     /// </summary>
     public static long UpdateExtraLine(string connectionString,long actId,long positionId,
-        string name,string unit,decimal price,string expectedRevision)
+        string name,string unit,decimal price,string expectedRevision, long? expectedContractId = null)
     {
         name=(name??"").Trim();
         unit=(unit??"").Trim();
@@ -130,6 +130,8 @@ public static partial class SqlServerActs
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
         if (row.Signed || row.Locked)
             throw new InvalidOperationException("Подписанный акт или заблокированный договор изменять нельзя.");
+        if (expectedContractId is long expected && expected != row.ContractId)
+            throw new InvalidOperationException("Акт относится к другому договору.");
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))
             throw new InvalidOperationException("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.");
 
@@ -210,7 +212,7 @@ public static partial class SqlServerActs
 
     public static SqlServerDatabase.SaveResult MoveExtraLine(string connectionString,
         long actId,long positionId,int direction,string expectedRevision,
-        long? anchorId=null,bool before=false)
+        long? anchorId=null,bool before=false, long? expectedContractId = null)
     {
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
@@ -223,6 +225,8 @@ public static partial class SqlServerActs
         if(row is null) return SqlServerDatabase.SaveResult.Fail("Позиция не найдена в акте.",rev);
         if(row.Signed || row.Locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт изменять нельзя.",rev);
+        if (expectedContractId is long expected && expected != row.ContractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
@@ -265,7 +269,7 @@ public static partial class SqlServerActs
     }
 
     public static SqlServerDatabase.SaveResult DeleteExtraLine(string connectionString,
-        long actId,long positionId,string expectedRevision)
+        long actId,long positionId,string expectedRevision, long? expectedContractId = null)
     {
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
@@ -278,6 +282,8 @@ public static partial class SqlServerActs
         if(row is null) return SqlServerDatabase.SaveResult.Fail("Дополнительная строка отсутствует.",rev);
         if(row.Signed || row.Locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
+        if (expectedContractId is long expected && expected != row.ContractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 

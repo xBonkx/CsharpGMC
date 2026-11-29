@@ -462,3 +462,12 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 29.11 — CTX-041.01/.02/.03 PARTIAL: cell-grid keyboard menu uses common target validator, rejects hidden columns and nested-grid mouse hits; row target verifies ownership. Estimate keyboard row actions require visible current selected anchor on nonempty documents; empty-document creation retained. Native nested editors keep their menu; active template editor blocks row menu during focus transfer. F1 uses exact modifiers. Two source tests added and existing assertion updated for cell-selection migration; not run. Remaining full inventory and physical-key acceptance pending. No SQL or release changes. Reservation released.
 
 29.11.2026 — CTX-046.02 PARTIAL (dynamic forms integration): incorporated four prepared PR #32 scenarios (Excel paste confirmation focuses Cancel, informational error close, explicit structured Excel append with ordered checks and default No in final confirmation, PeopleWindow EditFields explicit save and initial text selection). Integrated SummaryMarkupDialog explicit apply and tab order onto the current CostSummary source preserving intervening supplier command edits. Five source regression cases added; not run. Remaining workspace-related forms excluded due to parallel reservation; full inventory and Python/Windows acceptance open. No SQL, DB or release changes.
+
+
+<a id="ctx-00803-exact-target-0032"></a>
+
+### 29.11.2026 — CTX-008.03: exact act target and contract discount propagation
+
+- Six act-level SQL entry points now accept an optional expected contract ID and check it under the existing serializable revision lock before the act-line integrity check. Five KS UI calls pass their captured document (discount, sections, add/edit/move extra); delete-extra has no normal direct UI caller. Existing CLI and test calls remain source-compatible; actual compile not executed. Adjustment execution rechecks signed/locked/form/schema access after the dialog.
+- Contract discount changes reject missing, foreign, child or duplicate positions in affected inheriting drafts before contract or act updates. Signed, overridden and manual-total acts are excluded exactly as in the existing propagation rule. No schema, financial formula or permission changes.
+- 12 source regression cases authored; six guard ordering checks passed statically during patch creation. No xUnit, WPF, SQL Pilot or release execution. Remaining full UI/rights inventory and live acceptance: PARTIAL.

@@ -53,17 +53,17 @@ public static partial class SqlServerActs
     }
 
     public static SqlServerDatabase.SaveResult SaveDiscount(string connectionString,long actId,
-        string mode,decimal? value,string expectedRevision)
+        string mode,decimal? value,string expectedRevision, long? expectedContractId = null)
     {
         if(!SqlSchemaCompatibility.Schema31WritesAllowed(connectionString))
             return SqlServerDatabase.SaveResult.Fail("Штатная запись скидок v31 пока не разрешена.",expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
-        return SaveDiscountCore(conn,actId,mode,value,expectedRevision);
+        return SaveDiscountCore(conn,actId,mode,value,expectedRevision,expectedContractId);
     }
 
     private static SqlServerDatabase.SaveResult SaveDiscountCore(SqlConnection conn,long actId,
-        string mode,decimal? value,string expectedRevision)
+        string mode,decimal? value,string expectedRevision, long? expectedContractId = null)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
@@ -100,6 +100,8 @@ public static partial class SqlServerActs
             old = new DiscountPolicy.ActDiscount(Convert.ToBoolean(r.GetValue(7)),
                 Convert.ToInt64(r.GetValue(8)),DiscountPolicy.ReadPercent(r,9));
         }
+        if (expectedContractId is long expected && expected != contractId)
+            return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
