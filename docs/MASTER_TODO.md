@@ -1,3 +1,5 @@
+29.11: CTX-027.02 PARTIAL — [revision-fenced snapshot and preview](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-preview-20261129).
+
 29.11: CTX-008.03 PARTIAL — [KS access and frozen targets](CONTEXT_MENU_TODO_20261124.md#ctx-00803-ks-access-0037); remaining full mutation inventory and live acceptance.
 
 29.11: PERF-053.02 CODE READY — [WPF document-open evidence campaign, PR #39](PERF_05302_WPF_DOCUMENT_20261129.md); parent PERF-053 remains PARTIAL, real baseline/acceptance pending.

@@ -21,3 +21,8 @@
 ## Editable workbook export 20261129
 
 29.11.2026 — CTX-027.02 PARTIAL: dedicated editable workbook exporter accepts one whole-document snapshot (identity, summary, nullable transport); writes Python v1 headers, hidden metadata, inputs, plan/fact, grouped formulas, extras and totals. Additional hidden AA-AF preserve exact captured material/work totals for unchanged inputs; C# reader recognizes the extended work-sell formula as well as Python v1. Python reading a C# export with the extended work formula may require Excel recalculation/save; cross-version and formula calculation not verified. Input validation self-read requires zero edits; snapshot mismatch, duplicate IDs and cancellation reject. Dedicated saved/reopened App.Checks fixture wired into existing summary checks, not run. Existing displayed report untouched; SQL revision-fenced capture, preview/apply and UI remain. No database or release changes.
+
+
+## Editable workbook preview 20261129
+
+29.11.2026 — CTX-027.02 PARTIAL: dedicated read-only SQL capture fences identity, complete summary and dependency flags by the displayed meta.rev; missing/moved/changed rows, locked/archived/stage/rest document, linked acts/stages, component quantities and stage-derived transport are handled by pure typed preview planner. Distinguishes applicable, already-applied and conflict statuses; total-derived prices require actual accepted quantity. Eight xUnit scenarios authored, not run. Existing financial projection used (six-decimal normalized input); transactional apply must recheck actual stored values, rights, all dependency guards and exact revision inside one write transaction. No live SQL, UI, schema or release changes.
