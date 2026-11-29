@@ -13,12 +13,14 @@ public static class ExportFilePublication
     public static PreparedExport StageForDemoProfile(string profileRoot, string path, Action<Stream> render)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileRoot);
+        Demo.DemoWindowsPaths.Validate(profileRoot);
         return StageCore(path, render, Path.GetFullPath(profileRoot));
     }
 
     private static PreparedExport StageCore(string path, Action<Stream> render, string? profileRoot)
     {
         ArgumentNullException.ThrowIfNull(render);
+        if (profileRoot is not null) Demo.DemoWindowsPaths.Validate(path);
         var destination = Path.GetFullPath(path);
         if (profileRoot is not null)
         {

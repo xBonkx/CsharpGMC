@@ -76,13 +76,15 @@ public static class DemoMode
 
     public static bool IsWithin(string root, string? candidate)
     {
-        if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathFullyQualified(candidate)) return false;
+        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
+            string.IsNullOrWhiteSpace(candidate) || !Path.IsPathFullyQualified(candidate)) return false;
         try
         {
             var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
-            return path.Equals(parent, StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var prefix = Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar;
+            return path.Equals(parent, comparison) || path.StartsWith(prefix, comparison);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
         {
@@ -95,6 +97,8 @@ public static class DemoMode
     // and its parents. Missing components may be created by the caller.
     public static string RequireUnredirectedProfilePath(string root, string candidate)
     {
+        DemoWindowsPaths.Validate(root);
+        DemoWindowsPaths.Validate(candidate);
         if (!IsWithin(root, candidate))
             throw new InvalidOperationException("Путь находится вне тестового профиля.");
         var full = Path.GetFullPath(candidate);
@@ -106,6 +110,8 @@ public static class DemoMode
             catch (DirectoryNotFoundException) { continue; }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("Перенаправление файлов тестового профиля запрещено: " + part);
+            if ((attributes & FileAttributes.Directory) == 0)
+                DemoWindowsPaths.RequireSingleLink(part);
         }
         return full;
     }
