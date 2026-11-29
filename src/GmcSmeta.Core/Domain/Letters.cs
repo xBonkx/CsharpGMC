@@ -22,6 +22,9 @@ public sealed class LetterDocument
     public string Object { get; set; } = "";
     public long? ObjectId { get; set; }
     public long? ContractId { get; set; }
+    // Optional snapshot provenance; old payloads and their release hashes remain valid.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AgreementId { get; set; }
     public string ContractLabel { get; set; } = "";
     public bool UseScan { get; set; }
     public string Status { get; set; } = "Черновик";
@@ -59,7 +62,9 @@ public static class LetterContext
     public static bool Belongs(LetterDocument letter, long? objectId, long? contractId,
         IReadOnlySet<long>? objectContracts = null)
     {
-        if (contractId is long contract) return letter.ContractId == contract;
+        if (contractId is long contract)
+            return letter.ContractId == contract &&
+                (objectId is null || letter.ObjectId is null || letter.ObjectId == objectId);
         if (objectId is not long obj) return true;
         return letter.ObjectId is long existing
             ? existing == obj : letter.ContractId is long legacy && objectContracts?.Contains(legacy) == true;
@@ -85,6 +90,7 @@ public static class LetterContext
         if (!string.IsNullOrWhiteSpace(ownNumber)) own += " № " + ownNumber.Trim();
         if (!string.IsNullOrWhiteSpace(documentName)) own += " · " + documentName.Trim();
         else if (string.IsNullOrWhiteSpace(ownNumber)) own += $" (ID {letter.ContractId})";
+        letter.AgreementId = agreementId;
         letter.ContractLabel = legal + " · " + own;
         if (useAgreementRecipient)
             letter.Recipient = string.IsNullOrWhiteSpace(customerOrganization)
@@ -93,8 +99,24 @@ public static class LetterContext
 
     // Do not change the fingerprint of sent letters or letters with published releases.
     public static bool CanAttach(LetterDocument letter) =>
-        letter.ObjectId is null && letter.ContractId is null && letter.Sent is null &&
+        letter.ObjectId is null && letter.ContractId is null && letter.AgreementId is null && letter.Sent is null &&
         letter.Status == "Черновик" && letter.Releases.Count == 0;
+
+    internal static bool SameContext(LetterDocument existing, LetterDocument proposed) =>
+        existing.ObjectId == proposed.ObjectId && existing.ContractId == proposed.ContractId &&
+        existing.AgreementId == proposed.AgreementId && existing.ContractLabel == proposed.ContractLabel;
+
+    // Existing bound records are historical snapshots, not a way to reassign
+    // a legal agreement. Only the original unbound draft can be attached.
+    internal static bool RequireContextUpdate(LetterDocument existing, LetterDocument proposed, bool explicitAttach)
+    {
+        if (SameContext(existing, proposed)) return false;
+        if (!CanAttach(existing) || proposed.ObjectId is not > 0 || proposed.AgreementId is not null ||
+            proposed.ContractId is <= 0 || (!explicitAttach && proposed.ContractId is not null) ||
+            proposed.Status != "Черновик" || proposed.Sent is not null || proposed.Releases.Count != 0)
+            throw new InvalidOperationException("Нельзя менять сохранённую привязку письма.");
+        return true;
+    }
 
     public static void AttachDraft(LetterDocument letter, long objectId, string objectName,
         long? contractId, string contractLabel)
@@ -197,7 +219,7 @@ public static class LettersRules
             Subject = from.Subject, Recipient = from.Recipient, Sender = from.Sender,
             Greeting = from.Greeting, Body = from.Body, Signer = from.Signer,
             Object = from.Object, ObjectId = from.ObjectId, ContractId = from.ContractId,
-            ContractLabel = from.ContractLabel
+            AgreementId = from.AgreementId, ContractLabel = from.ContractLabel
         };
     }
 
@@ -211,7 +233,11 @@ public static class LettersRules
             Files = d.Files.Where(f => f.Kind != "Подтверждение отправки").Select(f =>
                 new { f.Id, f.Title, f.Kind, f.Path, f.Pages, f.Sha256, f.Included }).ToArray()
         };
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(content, Json))))
+        // Keep the exact legacy fingerprint format. New legal snapshots also
+        // authenticate their independent agreement identity and label.
+        var payload = d.AgreementId is null ? JsonSerializer.Serialize(content, Json) :
+            JsonSerializer.Serialize(new { Content = content, d.AgreementId, d.ContractLabel }, Json);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))
             .ToLowerInvariant();
     }
 

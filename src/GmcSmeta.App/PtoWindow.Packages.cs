@@ -103,9 +103,9 @@ public partial class PtoWindow
         {
             // Snapshot revalidates the original picker identity and reads
             // object, legal context and quantities inside one revision fence.
-            var package=_source.Snapshot(obj,contract,archive.Sql.ObjectProfile(obj.Id));
+            var (package,sourceRevision)=_source.SnapshotWithRevision(obj,contract,archive.Sql.ObjectProfile(obj.Id));
             package.Fields["number"]=PtoRules.NextNumber(archive.Sql.Packages(obj.Id),package);
-            archive.Sql.Save(package);
+            archive.Sql.Save(package,sourceRevision);
             return package;
         });
         await EditAsync(p);

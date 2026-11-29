@@ -208,22 +208,34 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
         var json=JsonSerializer.Serialize(p,PtoRules.Json);
         using var conn=Open();
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
-        // For VOR sourced from KS, hold the shared estimate revision until
-        // package COMMIT; rendering/UNC copy can take arbitrarily long.
+        // For a new source snapshot or VOR from KS, hold the shared estimate
+        // revision through COMMIT. Old package edits/copies keep their snapshots.
         if(expectedSourceRevision is not null &&
             (string.IsNullOrWhiteSpace(expectedSourceRevision)||
              !string.Equals(SqlServerDatabase.LockRevision(conn,tx),expectedSourceRevision,StringComparison.Ordinal)))
-            throw new DBConcurrencyException("КС изменились до сохранения ВОР. Повторите выбор акта.");
+            throw new DBConcurrencyException("Данные источника изменились до сохранения ПТО. Повторите выбор.");
         Lock(conn,tx,"GMC.PTO.Object."+p.ObjectId);
         CheckObject(conn,tx,p.ObjectId);
-        long? oldRev;
+        long? oldRev=null;
         using(var check=new SqlCommand(
-            "SELECT revision FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND object_id=@obj",
+            "SELECT revision,contract_id,payload_json FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND object_id=@obj",
             conn,tx))
         {
             check.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=p.Id;
             check.Parameters.Add("@obj",SqlDbType.BigInt).Value=p.ObjectId;
-            var value=check.ExecuteScalar();oldRev=value is null?null:Convert.ToInt64(value);
+            using var reader=check.ExecuteReader();
+            if(reader.Read())
+            {
+                oldRev=SqlInteger.ReadInt64(reader,0);
+                if(oldRev!=p.Revision)
+                    throw new DBConcurrencyException("АОСР изменён другим сотрудником. Перечитайте документ.");
+                var existing=JsonSerializer.Deserialize<PtoPackage>(reader.GetString(2),PtoRules.Json)
+                    ??throw new InvalidDataException("Повреждён JSON АОСР.");
+                long? storedContract=reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1);
+                if(existing.ContractId!=storedContract)
+                    throw new InvalidDataException("Повреждена привязка источника ПТО.");
+                PtoRules.RequireSameSource(existing,p);
+            }
         }
         if(oldRev is null)
         {
@@ -233,8 +245,6 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
             if(SqlInteger.RequireInt64(collision.ExecuteScalar())!=0)
                 throw new InvalidOperationException("Комплект с таким ID принадлежит другому объекту.");
         }
-        else if(oldRev!=p.Revision)
-            throw new DBConcurrencyException("АОСР изменён другим сотрудником. Перечитайте документ.");
         if(number.Length>0)
         {
             using var duplicate=new SqlCommand(
