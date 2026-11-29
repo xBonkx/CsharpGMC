@@ -91,6 +91,11 @@ class EvidenceTests(unittest.TestCase):
     def test_atomic_paste_modes_require_all_2500_rows_and_independent_readback(self):
         data = write_report()
         data["scenarios"].append(dict(Scenario="2500-atomic-numeric-paste-and-rollback", Status="PASS"))
+        # Legacy reports have correctness evidence but no paste timing group.
+        self.assertEqual(adapter.writes(json.dumps(data), "write")[3], "PASS")
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "paste-write")
+        data["write_evidence_contract_version"] = 2
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "write")
         paste = [dict(row, Operation="public_numeric_paste_2500", Rows=2500)

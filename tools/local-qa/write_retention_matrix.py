@@ -105,7 +105,14 @@ def writes(source, mode):
     # scenario cannot omit its raw evidence, and a malformed sibling group
     # cannot be hidden by choosing a different mode.
     passed = {s["Scenario"] for s in report["scenarios"] if s["Status"] == "PASS"}
-    require(present == {op for op, (case, _) in definitions.items() if case in passed},
+    version = integer(report.get("write_evidence_contract_version", 1))
+    require(version in (1, 2), "unsupported write evidence contract")
+    expected = {op for op, (case, _) in definitions.items() if case in passed}
+    # Old reports ran the paste correctness case without timing samples.
+    # Require the group for modern reports; never allow selecting an absent group.
+    if version == 1 and "public_numeric_paste_2500" not in present:
+        expected.discard("public_numeric_paste_2500")
+    require(present == expected,
             "write scenario/evidence coverage mismatch")
     require(operation in present, "selected write evidence missing")
     result = None
