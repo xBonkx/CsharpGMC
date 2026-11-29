@@ -1,3 +1,5 @@
+29.11: AGR-07.02 CODE READY — [document and historical ledger scope](AGREEMENT_ANNEX_TODO_20261127.md#agr-0702-document-scope-0110); parent AGR-07 PARTIAL; actual acceptance pending.
+
 29.11: CTX-009.04 PARTIAL — [confirmation inventory and specification preview](CONTEXT_MENU_TODO_20261124.md#ctx-00904-confirmation-inventory-0113); workspace transfer and auxiliary confirmation gaps remain.
 
 29.11: DEMO-06.02 CODE READY — [runtime SQL-only boundary](DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), PR #59 merged; parent DEMO-06 remains PARTIAL (.01/.03, actual acceptance).

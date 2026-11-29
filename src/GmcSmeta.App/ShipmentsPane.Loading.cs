@@ -99,7 +99,7 @@ public partial class ShipmentsPane
                         token.ThrowIfCancellationRequested();
                         rows.Add(new ShipmentPreviewRow
                         {
-                            PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
+                            ContractId = line.ContractId, PositionId = line.PositionId, Name = line.Name, Unit = line.Unit,
                             SystemLabel = "Прочие строки ведомости", ByEstimate = Num(line.QtyByKp),
                             Qty = Num(line.Qty), IssuedTotal = Num(line.Issued - (current.Fixed ? line.Qty : 0m)),
                             InShipment = true, CanChange = false,

@@ -83,6 +83,10 @@ internal static class PilotCases
         p.RunCase("bugf01-25-acceptance-undo-replace-trash-procurement",
             () => PilotBugFAcceptanceCases.Run(p));
 
+        // Last owned synthetic case temporarily enables the legal-ID projection on the v28 fixture.
+        p.RunCase("agreement-procurement-shipment-document-scope-and-money",
+            () => PilotAgreementProcurementCases.Run(p));
+
         p.Skip("full-production-v28-schema-and-migrations",
             "Only a synthetic v28 subset is available in this repository; " +
             "schema_reference.sql is SQLite-oriented and is not runnable SQL Server DDL");

@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-07.02 CODE READY: document/object scope and priced extra corrections; independent Pilot legal/financial case and source tests authored (not run). [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0702-document-scope-0110). Бронь снята.
+
 - 29.11.2026 — CTX-009.04 PARTIAL: [confirmation inventory and specification preview](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00904-confirmation-inventory-0113); 42 indexed files reviewed, one preview corrected, one source test authored (not run). Бронь снята.
 
 - 29.11.2026 — ARCH-SIZE-07.02 CODE READY: [independent command policy](docs/ARCHITECTURE_SIZE_TODO_20261126.md#acts-command-policy-0111); all nine partial responsibilities classified; five xUnit methods authored, not run; SQL/guard anchors preserved. Бронь снята.

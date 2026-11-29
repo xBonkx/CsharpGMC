@@ -20,7 +20,10 @@ public static class SqlServerShipments
         string Recipient, string IssuedBy, bool Fixed, int Lines, string Note);
 
     public sealed record ShipmentLineRow(long LineId, long PositionId, long ShipmentId,
-        string Name, string Unit, decimal Qty, decimal Price, decimal QtyByKp, decimal Issued);
+        string Name, string Unit, decimal Qty, decimal Price, decimal QtyByKp, decimal Issued)
+    {
+        public long ContractId { get; init; }
+    }
 
     public sealed record IssuableRow(long ContractId, long PositionId, long SystemId,
         string SystemName, string Name, string Unit, decimal Qty, decimal Price,
@@ -153,6 +156,9 @@ public static class SqlServerShipments
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
+            // Historical positions need not be currently issuable, but must still belong to this object.
+            if (r.IsDBNull(9))
+                throw new InvalidOperationException("Ведомость содержит строку вне объекта или повреждённую ссылку.");
             var positionId = SqlInteger.ReadInt64(r, 1);
             var qtyByKp = r.IsDBNull(6) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture));
             var price = r.IsDBNull(7) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture));
@@ -163,7 +169,8 @@ public static class SqlServerShipments
                 r.IsDBNull(3) ? "" : r.GetString(3),
                 r.IsDBNull(4) ? "" : r.GetString(4),
                 Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-                price, qtyByKp, r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture))));
+                price, qtyByKp, r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture)))
+                { ContractId = SqlInteger.ReadInt64(r, 9) });
         }
         token.ThrowIfCancellationRequested();
         return list;
@@ -220,14 +227,17 @@ public static class SqlServerShipments
     {
         var cmd = new SqlCommand(
             "WITH selected_lines AS (SELECT sl.id,sl.position_id,sl.shipment_id,p.name,p.unit,sl.qty AS line_qty," +
-            "p.qty,p.price FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id " +
+            "p.qty,p.price,CASE WHEN c.object_id=sh.object_id THEN c.id END AS contract_id " +
+            "FROM dbo.shipment_lines sl LEFT JOIN dbo.shipments sh ON sh.id=sl.shipment_id " +
+            "LEFT JOIN dbo.positions p ON p.id=sl.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "LEFT JOIN dbo.contracts c ON c.id=sy.contract_id " +
             "WHERE sl.shipment_id=@id" + PositionFilter(positionIds) + "), movement_totals AS (" +
             "SELECT m.position_id,SUM(CASE WHEN m.kind=N'out' THEN m.qty END) AS qty_out," +
             "SUM(CASE WHEN m.kind=N'back' THEN m.qty END) AS qty_back FROM dbo.movements m " +
             "WHERE m.kind IN (N'out',N'back') AND EXISTS (SELECT 1 FROM selected_lines sl WHERE sl.position_id=m.position_id) " +
             "GROUP BY m.position_id) " +
             "SELECT sl.id,sl.position_id,sl.shipment_id,sl.name,sl.unit,sl.line_qty,sl.qty,sl.price," +
-            "ISNULL(m.qty_out,0)-ISNULL(m.qty_back,0) FROM selected_lines sl " +
+            "ISNULL(m.qty_out,0)-ISNULL(m.qty_back,0),sl.contract_id FROM selected_lines sl " +
             "LEFT JOIN movement_totals m ON m.position_id=sl.position_id ORDER BY sl.id", conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         AddPositionParameters(cmd, positionIds);

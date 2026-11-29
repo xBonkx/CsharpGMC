@@ -103,10 +103,11 @@ public static partial class SqlServerProcurement
         {
             using var cost = new SqlCommand(
                 "INSERT dbo.procurement (position_id,supplier_id,stage,order_ref,invoice_ref,cost_price," +
-                "due_date,replacement,note,direct_to_site,source,updated_at,updated_by) " +
-                "VALUES (@id,NULL,N'',N'',N'',@cost,NULL,N'',N'',0,N'buy',SYSDATETIME(),@user)", conn, tx);
+                "due_date,replacement,note,direct_to_site,source,updated_at,updated_by,responsible,buy_name) " +
+                "VALUES (@id,NULL,N'',N'',N'',@cost,NULL,N'',N'',0,N'buy',SYSDATETIME(),@user,N'',@name)", conn, tx);
             cost.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             cost.Parameters.Add("@cost", SqlDbType.Float).Value = (double)purchaseCost.Value;
+            cost.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
             cost.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
             cost.ExecuteNonQuery();
         }

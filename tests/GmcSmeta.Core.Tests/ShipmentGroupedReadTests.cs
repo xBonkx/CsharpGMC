@@ -35,5 +35,8 @@ public sealed class ShipmentGroupedReadTests
         Assert.Contains("p.root_order,p.root_id", candidates.CommandText);
         Assert.Contains("sl.shipment_id=@id", lines.CommandText);
         Assert.DoesNotContain("c.kind IN", lines.CommandText);
+        Assert.Contains("CASE WHEN c.object_id=sh.object_id THEN c.id END AS contract_id", lines.CommandText);
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=sl.position_id", lines.CommandText);
+        Assert.Contains("sl.contract_id FROM selected_lines sl", lines.CommandText);
     }
 }
