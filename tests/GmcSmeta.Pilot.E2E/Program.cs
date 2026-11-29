@@ -331,6 +331,7 @@ internal sealed class PilotRunner
                 database = _created ? DatabaseName : "(not created)",
                 fixture_kind = "synthetic partial schema v28, not production migration",
                 run_id = _runId, raw_timing_version = 1, stopwatch_frequency = Stopwatch.Frequency,
+                write_evidence_contract_version = 2,
                 pass, fail, skip, scenarios = _outcomes, measurements = _metrics,
                 write_evidence = _writeEvidence
             };

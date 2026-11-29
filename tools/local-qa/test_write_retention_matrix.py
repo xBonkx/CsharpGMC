@@ -88,6 +88,34 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "batch-write")
 
+    def test_atomic_paste_modes_require_all_2500_rows_and_independent_readback(self):
+        data = write_report()
+        data["scenarios"].append(dict(Scenario="2500-atomic-numeric-paste-and-rollback", Status="PASS"))
+        # Legacy reports have correctness evidence but no paste timing group.
+        self.assertEqual(adapter.writes(json.dumps(data), "write")[3], "PASS")
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "paste-write")
+        data["write_evidence_contract_version"] = 2
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
+        paste = [dict(row, Operation="public_numeric_paste_2500", Rows=2500)
+                 for row in data["write_evidence"]]
+        data["write_evidence"].extend(paste)
+        for mode, ms in [("paste-write", 10), ("paste-readback", 20)]:
+            with self.subTest(mode=mode):
+                _, _, rows, correctness, _, _ = adapter.writes(json.dumps(data), mode)
+                self.assertEqual(len(rows), 31)
+                self.assertEqual(rows[1]["elapsed_ms"], ms)
+                self.assertEqual(correctness, "PASS")
+        for key, invalid in [("Rows", 2499), ("ReadbackVerified", False),
+                             ("CommitAcknowledged", False)]:
+            with self.subTest(key=key):
+                original = paste[1][key]
+                paste[1][key] = invalid
+                with self.assertRaises(ValueError):
+                    adapter.writes(json.dumps(data), "write")
+                paste[1][key] = original
+
     def test_selected_mode_cannot_hide_bad_sibling_or_missing_passing_group(self):
         data = write_report()
         data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
