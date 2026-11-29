@@ -21,26 +21,27 @@ public partial class EstimateView
 
     private bool ApplyGroupedFilter(bool expandAllGroups)
     {
+        var displayEstimate = _deletePreview ?? _estimate;
         if (_temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type) ||
-            _estimate is null)
+            displayEstimate is null)
         {
             _preparedGroups = null;
             return false;
         }
 
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_projection");
-        if (_preparedGroups is null || !ReferenceEquals(_preparedGroups.Rows, _estimate.Rows))
-            _preparedGroups = EstimateGroups.Prepare(_estimate.Rows);
+        if (_preparedGroups is null || !ReferenceEquals(_preparedGroups.Rows, displayEstimate.Rows))
+            _preparedGroups = EstimateGroups.Prepare(displayEstimate.Rows);
         var sections = EstimateGroups.BuildPrepared(_preparedGroups, _temporaryGroupMode,
             _temporarySort, EstimateSearch.Text, _noPriceTemporaryView,
-            _frozenGroupedOrder, SearchIndexFor(_estimate.Rows));
+            _frozenGroupedOrder, SearchIndexFor(displayEstimate.Rows));
         // Expand all uses this very projection; do not build groups twice.
         if (expandAllGroups)
             foreach (var group in sections.SelectMany(section => section.Groups))
                 if (group.Members.Count > 1)
                     _expandedGroupKeys.Add(group.Key);
 
-        var index = RowViewIndex;
+        var index = _deletePreviewIndex ?? RowViewIndex;
         var byId = index.ByPositionId;
         var projected = new List<EditableEstimateRow>(_rows.Count);
         var virtualKey = -1;

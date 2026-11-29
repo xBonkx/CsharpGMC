@@ -161,6 +161,6 @@ public static partial class EstimateReader
 
         token.ThrowIfCancellationRequested();
         var inOrder = rows.Where(r => r.Kind == RowKind.Position).ToList();
-        return current with { Rows = rows, PositionsInOrder = inOrder, Totals = totals, Statistics = statistics };
+        return current with { Rows = rows, PositionsInOrder = inOrder, Totals = totals, Statistics = statistics, RoundRows = roundRows };
     }
 }

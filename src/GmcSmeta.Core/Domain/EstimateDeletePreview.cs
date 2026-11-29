@@ -1,0 +1,84 @@
+namespace GmcSmeta.Core.Domain;
+
+/// <summary>A display-only projection from one confirmed snapshot. Never a SQL receipt.</summary>
+public static class EstimateDeletePreview
+{
+    public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyCollection<long> selectedIds)
+    {
+        if (source.RoundRows is not bool roundRows || source.MoneyFromStages ||
+            selectedIds.Count == 0 || selectedIds.Count > 10_000 ||
+            selectedIds.Any(id => id is < 1 or > int.MaxValue)) return null;
+
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        var systems = source.Rows.Where(r => r.IsSystem).ToArray();
+        // An incomplete tree is not a reliable basis for a financial prediction.
+        if (positions.Length != source.Totals.Positions || positions.Length != source.Positions ||
+            systems.Length != source.Systems || positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
+            systems.Select(r => r.SystemId).Distinct().Count() != systems.Length) return null;
+        var ids = positions.Select(r => (long)r.Id).ToHashSet();
+        var selected = selectedIds.ToHashSet();
+        if (!selected.IsSubsetOf(ids)) return null;
+        var systemIds = systems.Select(r => r.SystemId).ToHashSet();
+        if (positions.Any(r => !systemIds.Contains(r.SystemId))) return null;
+
+        try
+        {
+            // Validate that the exact source totals are reproducible before showing any estimate.
+            var before = Calculate(source, source.Rows, roundRows);
+            if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
+            var rows = source.Rows.Where(row => row.IsSystem ||
+                (!selected.Contains(row.Id) && !(row.ParentPositionId is int parent && selected.Contains(parent))))
+                .ToArray();
+            return Calculate(source, rows, roundRows);
+        }
+        catch (OverflowException) { return null; }
+    }
+
+    private static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)
+    {
+        var positions = rows.Where(r => !r.IsSystem).ToArray();
+        var sums = new Dictionary<int, decimal>();
+        decimal workPrice = 0m, workRows = 0m;
+        foreach (var row in positions)
+        {
+            if (row.ParentPositionId is not null || row.OutOfKp) continue;
+            var amount = row.Qty * row.Price;
+            sums[row.SystemId] = sums.GetValueOrDefault(row.SystemId) + (roundRows ? Money.Round2(amount) : amount);
+            workPrice += row.Qty * (row.WorkPrice ?? 0m);
+            if (EstimateStatistics.IsWorkName(row.Name)) workRows += amount;
+        }
+        var totals = Totals.FinishEstimateDeletePreview(source, sums.Values.Sum(), workPrice, positions.Length);
+        var work = decimal.Round(workRows, 2, MidpointRounding.ToEven);
+        var statistics = new EstimateStatistics(decimal.Round(totals.Materials - work, 2, MidpointRounding.ToEven),
+            decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
+        var childSums = new Dictionary<int, decimal>();
+        foreach (var row in rows)
+            if (row.IsSystem && row.ParentSystemId is int parent)
+                childSums[parent] = childSums.GetValueOrDefault(parent) + sums.GetValueOrDefault(row.SystemId);
+        var display = rows.Select(row =>
+        {
+            if (!row.IsSystem) return row;
+            var amount = sums.GetValueOrDefault(row.SystemId) + childSums.GetValueOrDefault(row.SystemId);
+            return amount == row.Amount ? row : row with { Amount = amount };
+        }).ToArray();
+        // Keep stable numbering/sort keys until the authoritative SQL readback.
+        return source with { Rows = display, PositionsInOrder = positions, Positions = positions.Length,
+            Totals = totals, Statistics = statistics };
+    }
+}
+
+public static partial class Totals
+{
+    internal static ContractTotals FinishEstimateDeletePreview(EstimateDocument source,
+        decimal materials, decimal workPrice, int count) =>
+        FinishContract(new ContractRow
+        {
+            Id = source.Totals.Id, Kind = source.Totals.Kind, Form = source.Form,
+            VatRate = source.VatRate, SmrMode = source.SmrMode,
+            SmrAmount = source.Totals.Smr, SmrPercent = source.SmrPercent,
+            Transport = source.Totals.Transport, Pnr = source.Totals.Pnr,
+            DiscountPercent = source.Totals.DiscountPercent
+        }, source.VatTop, materials, workPrice,
+        // Systems themselves are unchanged by position deletion; their rounded SMR stays fixed.
+        source.Totals.Smr, count);
+}

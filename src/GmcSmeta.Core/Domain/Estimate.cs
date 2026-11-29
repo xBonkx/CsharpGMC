@@ -71,6 +71,8 @@ public sealed record EstimateDocument(
     public string SmrMode { get; init; } = "";
     public decimal SmrPercent { get; init; }
     public bool MoneyFromStages { get; init; }
+    // Null for synthetic snapshots that do not carry the SQL form rules.
+    public bool? RoundRows { get; init; }
     public bool BasisAllowed { get; init; }
     // Print uses case-insensitive r4, unlike the editor's legacy numbering.
     public bool PrintManualNumbering { get; init; }
@@ -389,6 +391,7 @@ public static partial class EstimateReader
             PrintManualNumbering = string.Equals(head.Form, "r4", StringComparison.OrdinalIgnoreCase) ||
                 rules.Has(head.Form, "num_manual"),
             MoneyFromStages = head.MoneyFromStages,
+            RoundRows = roundRows,
             BasisAllowed = AreaCellPresentation.IsBasisAllowed(head.Form, rules.Has(head.Form, "basis")),
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,

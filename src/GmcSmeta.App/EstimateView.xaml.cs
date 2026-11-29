@@ -216,6 +216,9 @@ public partial class EstimateView : UserControl
 
     private void SetDocument(EstimateDocument est)
     {
+        // Only a revision-fenced authoritative readback may clear an uncertain deletion.
+        _deletePreview = null;
+        _deletePreviewIndex = null;
         _estimate = est;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
         InvalidateCostSummary();
@@ -293,6 +296,22 @@ public partial class EstimateView : UserControl
         TransferRatesButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
         SetSmrControls(est);
 
+        PublishEstimateMoney(est);
+
+        // Undo snapshot was captured with the estimate on the background thread
+        // and applied by ReloadDocumentAsync, after checking the SQL revision.
+        if (_visibleEstimateMode == "summary") _ = LoadCostSummaryAsync();
+        if (_visibleEstimateMode == "totals") _ = LoadCostTotalsAsync();
+        if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
+        if (_inlineStagesOn)
+            _ = RefreshInlineStagesAsync();
+        else
+            ApplyRequestedInlineStages();
+    }
+
+
+    private void PublishEstimateMoney(EstimateDocument est)
+    {
         using var totalsTiming = StartupTrace.Measure("estimate_ui_header_totals");
         MaterialsText.Text = N2(est.VatTop ? est.Totals.Materials : est.Statistics.Materials);
         MaterialsCaption.Text = est.VatTop ? "Строки сметы (без НДС)" : "Материалы";
@@ -337,19 +356,7 @@ public partial class EstimateView : UserControl
               $"   ·   ИТОГО с НДС {N2(est.Totals.Total)} ₽";
         if (hasDiscount)
             TotalsSummary.Text += $"   ·   {DiscountTotalText.Text}";
-        totalsTiming?.Dispose();
-
-        // Undo snapshot was captured with the estimate on the background thread
-        // and applied by ReloadDocumentAsync, after checking the SQL revision.
-        if (_visibleEstimateMode == "summary") _ = LoadCostSummaryAsync();
-        if (_visibleEstimateMode == "totals") _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
-        if (_inlineStagesOn)
-            _ = RefreshInlineStagesAsync();
-        else
-            ApplyRequestedInlineStages();
     }
-
 
     private void ToggleSection_Click(object sender, RoutedEventArgs e)
     {
@@ -734,21 +741,22 @@ public partial class EstimateView : UserControl
     {
         _estimateSearchTimer?.Stop();
         _searchPending = false;
-        if (_estimate is null) return;
+        var display = _deletePreview ?? _estimate;
+        if (display is null) return;
         if (ApplyGroupedFilter(expandAllGroups)) return;
 
         // The temporary view is a read-only projection of authoritative
         // SQL-loaded rows. SortKey and position IDs remain unchanged.
         var projected = EstimateViewProjection.Apply(
-            _estimate.Rows, EstimateSearch.Text, _noPriceTemporaryView,
-            _temporarySort, _flatTemporaryView, _frozenTemporaryOrder, SearchIndexFor(_estimate.Rows));
+            display.Rows, EstimateSearch.Text, _noPriceTemporaryView,
+            _temporarySort, _flatTemporaryView, _frozenTemporaryOrder, SearchIndexFor(display.Rows));
         // Preserve the visible order of existing rows after saving a price
         // (Python _view_key). A manual view change explicitly resets ranks.
         if (_temporarySort != EstimateViewProjection.DocumentOrder)
             foreach (var row in projected.Where(row => !row.IsSystem && !row.IsSub))
                 if (!_frozenTemporaryOrder.ContainsKey(row.Id))
                     _frozenTemporaryOrder[row.Id] = _frozenTemporaryOrder.Count;
-        var index = RowViewIndex;
+        var index = _deletePreviewIndex ?? RowViewIndex;
 
         // A stage filter must still reveal rows hidden inside collapsed
         // systems, or the user could see a blank result with no expandable
@@ -761,7 +769,7 @@ public partial class EstimateView : UserControl
         var visible = new List<EditableEstimateRow>(projected.Count);
         var areaSummaryIds = index.AreaSummaryIds;
         var showPositionNumbers = EstimateViewProjection.SortField(_temporarySort) == EstimateViewProjection.ByNumber;
-        foreach (var row in index.Project(projected, _estimate.Rows))
+        foreach (var row in index.Project(projected, display.Rows))
         {
             if (row.IsSystem && row.Level == 0)
             {
@@ -792,7 +800,8 @@ public partial class EstimateView : UserControl
             !existing.SequenceEqual(visible, ReferenceEqualityComparer.Instance))
         {
             using var timing = StartupTrace.Measure("estimate_ui_items_source");
-            if (_inlineStagesOn || !EstimateGridRowUpdates.TryReplace(EstimateGrid, visible))
+            if (_inlineStagesOn || (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible) &&
+                (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
                 EstimateGridRowUpdates.PublishFull(EstimateGrid, visible);
         }
 

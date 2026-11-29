@@ -1,0 +1,67 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class EstimateDeletePreviewTests
+{
+    [Theory]
+    [InlineData(false, "sum")]
+    [InlineData(false, "percent")]
+    [InlineData(false, "systems")]
+    [InlineData(false, "pos")]
+    [InlineData(true, "sum")]
+    [InlineData(true, "percent")]
+    [InlineData(true, "systems")]
+    [InlineData(true, "pos")]
+    public void PreviewMatchesCanonicalTotalsAndRemovesExactChildren(bool roundRows, string mode)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("key", typeof(string));
+        table.Columns.Add("rules", typeof(string));
+        table.Rows.Add("qa", roundRows ? "{\"round_rows\":true,\"vat_top\":true}" : "{}");
+        using var reader = table.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var contract = new TotalsContract(1, "main", "qa", 22m, mode, 11m, 10m, 5m, 7m, 2.5m);
+        var systems = new[] { new TotalsSystem(7, 3m), new TotalsSystem(8, 4m) };
+        EstimateRow Row(int id, int system, int? parent, decimal qty, decimal price, decimal work,
+            string name, bool outside = false) => new(RowKind.Position, parent is null ? 1 : 2,
+            id + 2, id, parent is not null, id.ToString(), name, "шт", qty, price,
+            qty * price, null, outside, "") { SystemId = system, ParentPositionId = parent, WorkPrice = work };
+        var a = Row(1, 7, null, 3m, 1.005m, 0.125m, "Монтаж");
+        var child = Row(2, 7, 1, 1m, 999m, 999m, "Комплектующая");
+        var b = Row(3, 8, null, 3m, 2.005m, 0.225m, "Материал");
+        var outside = Row(4, 8, null, 1m, 999m, 999m, "Вне КП", true);
+        var positions = new[] { a, child, b, outside };
+        ContractTotals Canonical(EstimateRow[] values) => Totals.CalculateOne(rules, contract, systems,
+            values.Select(r => new TotalsPosition(r.SystemId, r.Qty, r.Price, r.WorkPrice ?? 0m,
+                r.OutOfKp, r.IsSub)).ToArray(), values.Length);
+        var before = Canonical(positions);
+        var workRows = decimal.Round(a.Qty * a.Price, 2, MidpointRounding.ToEven);
+        var rows = new[] {
+            new EstimateRow(RowKind.System, 0, 0, 0, false, "1", "П1", "", 0m, 0m, 0m, null, false, "") { SystemId = 7 },
+            new EstimateRow(RowKind.System, 1, 1, 0, false, "2", "П2", "", 0m, 0m, 0m, null, false, "") { SystemId = 8, ParentSystemId = 7 },
+            a, child, b, outside
+        };
+        var doc = new EstimateDocument(1, "", "", "", "", "qa", 22m, roundRows,
+            false, "", 2, positions.Length, rows, positions, before)
+        {
+            RoundRows = roundRows, SmrMode = mode, SmrPercent = 10m,
+            Statistics = new EstimateStatistics(decimal.Round(before.Materials - workRows, 2),
+                decimal.Round(before.Smr + workRows, 2), workRows)
+        };
+        var result = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 1, 2 }));
+        Assert.Equal(new[] { 3, 4 }, result.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(Canonical(new[] { b, outside }), result.Totals);
+        Assert.Equal(0m, result.Statistics.WorkRows);
+        Assert.Equal(result.Rows[1].Amount, result.Rows[0].Amount);
+        Assert.Same(b, result.PositionsInOrder[0]);
+        Assert.Equal(4, doc.Positions);
+        Assert.Null(EstimateDeletePreview.TryCreate(doc, new long[] { 999 }));
+        Assert.Null(EstimateDeletePreview.TryCreate(doc with { RoundRows = null }, new long[] { 1 }));
+        Assert.Null(EstimateDeletePreview.TryCreate(doc with { MoneyFromStages = true }, new long[] { 1 }));
+        var componentOnly = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 2 }));
+        Assert.Equal(Canonical(new[] { a, b, outside }), componentOnly.Totals);
+        Assert.Equal(new[] { 1, 3, 4 }, componentOnly.PositionsInOrder.Select(r => r.Id));
+    }
+}

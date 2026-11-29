@@ -26,7 +26,7 @@ public partial class EstimateView
         EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
             .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
 
-    private bool ActiveEstimateWriter() => !_detached && IsLoaded && IsEnabled && !_doc.StageRest &&
+    private bool ActiveEstimateWriter() => _deletePreview is null && !_detached && IsLoaded && IsEnabled && !_doc.StageRest &&
         Window.GetWindow(this) is MainWindow main &&
         main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
         main.CanEditEstimateHeader(_contractId, _objectId);

@@ -639,16 +639,22 @@ public partial class EstimateView
         }, "Удаление позиций", $"Удалено позиций: {positionIds.Length}",
             () =>
             {
-                _focusAfterReload = null;
-                _focusSystemAfterReload = sectionToFocus;
+                // Do not jump to the section if the user already saw the rows disappear.
+                if (_deletePreview is null)
+                {
+                    _focusAfterReload = null;
+                    _focusSystemAfterReload = sectionToFocus;
+                }
             }, showDeleteFailure: true, targetCurrent: () =>
-                CommandWriteCurrent(snapshot, revision) && CommandSelectionCurrent(selected));
+                CommandWriteCurrent(snapshot, revision) && CommandSelectionCurrent(selected),
+            beforeWrite: () => ShowDeletePreview(snapshot, positionIds),
+            onRejected: () => RestoreRejectedDelete(snapshot, selected));
     }
 
     /// <summary>Run every structural command behind the same save lock as cell editing.</summary>
     private async Task RunSectionCommandAsync(Func<string, SqlServerDatabase.SaveResult> operation,
         string busy, string success, Action? onSuccess = null, bool showDeleteFailure = false,
-        Func<bool>? targetCurrent = null)
+        Func<bool>? targetCurrent = null, Action? beforeWrite = null, Action? onRejected = null)
     {
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
@@ -663,10 +669,16 @@ public partial class EstimateView
                 _estimate?.Locked != false || (targetCurrent is not null && !targetCurrent()))
                 throw new InvalidOperationException("Смета или выделение изменились. Обнови её.");
             var revision = _serverRevision;
+            beforeWrite?.Invoke(); // UI thread, after the exact selection/revision guard and before SQL.
             var result = await Task.Run(() => operation(revision));
             if (!result.Saved)
             {
                 if (result.Revision != _serverRevision) _serverConflict = true;
+                if (onRejected is not null)
+                {
+                    _serverConflict = true;
+                    onRejected(); // A negative receipt, not a lost COMMIT acknowledgement.
+                }
                 if (showDeleteFailure) deleteError = result.Error ?? "Сервер отклонил удаление.";
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил команду.");
             }

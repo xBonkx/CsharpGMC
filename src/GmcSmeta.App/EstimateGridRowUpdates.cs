@@ -61,6 +61,34 @@ internal static class EstimateGridRowUpdates
         return true;
     }
 
+    // A small optimistic deletion is a collection delta, not an ItemsSource reset.
+    // Validate the entire target sequence before emitting any WPF notifications.
+    internal static bool TryRemove(DataGrid grid, IReadOnlyList<EditableEstimateRow> next)
+    {
+        if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
+            existing.Count <= next.Count || existing.Count - next.Count > MaxReplacements ||
+            grid.Items.SortDescriptions.Count != 0 || grid.Items.GroupDescriptions?.Count > 0 ||
+            grid.Items is IEditableCollectionView { IsEditingItem: true }) return false;
+        var remove = new List<int>();
+        var replace = new List<(int Index, EditableEstimateRow Row)>();
+        var j = 0;
+        for (var i = 0; i < existing.Count; i++)
+        {
+            var row = existing[i];
+            if (j < next.Count && (ReferenceEquals(row, next[j]) || SameIdentity(row, next[j])))
+            {
+                if (!ReferenceEquals(row, next[j])) replace.Add((i, next[j]));
+                j++;
+            }
+            else remove.Add(i);
+            if (remove.Count + replace.Count > MaxReplacements) return false;
+        }
+        if (j != next.Count) return false;
+        foreach (var (index, row) in replace) existing[index] = row;
+        for (var i = remove.Count - 1; i >= 0; i--) existing.RemoveAt(remove[i]);
+        return true;
+    }
+
     /// <summary>Restore stable identities on full rebind, not temporary
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
