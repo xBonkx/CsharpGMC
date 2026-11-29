@@ -202,17 +202,12 @@
                                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                                   VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                             </Border>
-                            <!-- Draw the normal grid inside the cell. Native DataGrid gridlines reserve
-                                 a strip outside the selection background and split the blue fill. -->
-                            <Border x:Name="EstimateCellGridLines" BorderBrush="#E4E8EF"
-                                    BorderThickness="0,0,1,1" IsHitTestVisible="False"/>
+                            <!-- The DataGrid draws the shared gridlines once, just as in the summary.
+                                 Only the hover and current-cell frames are drawn here. -->
                             <Rectangle Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1" IsHitTestVisible="False"/>
                             <Rectangle x:Name="EstimateFocusFrame" Stroke="Transparent" StrokeThickness="2" Margin="1" IsHitTestVisible="False"/>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="EstimateCellGridLines" Property="BorderBrush" Value="Transparent"/>
-                            </Trigger>
                             <Trigger Property="IsKeyboardFocusWithin" Value="True">
                                 <Setter TargetName="EstimateFocusFrame" Property="Stroke" Value="{StaticResource GridFocusBrush}"/>
                             </Trigger>

@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateSelectionChromeSourceTests
 {
     [Fact]
-    public void SelectionSuppressesGridSeamsButKeepsFocusedEditorFrame()
+    public void SelectionKeepsNativeGridLinesAndFocusedEditorFrame()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName,
@@ -18,19 +18,23 @@ public sealed class EstimateSelectionChromeSourceTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var grid = doc.Descendants(p + "DataGrid")
             .Single(e => (string?)e.Attribute(x + "Name") == "EstimateGrid");
-        Assert.Equal("None", (string?)grid.Attribute("GridLinesVisibility"));
+        Assert.Equal("All", (string?)grid.Attribute("GridLinesVisibility"));
+        Assert.Null(grid.Attribute("HorizontalGridLinesBrush"));
+        Assert.Null(grid.Attribute("VerticalGridLinesBrush"));
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var shared = XDocument.Load(Path.Combine(app, "Theme", "BaseControlStyles.xaml"));
+        var summary = XDocument.Load(Path.Combine(app, "CostSummaryPane.xaml"));
+        var summaryGrid = summary.Descendants(p + "DataGrid")
+            .Single(e => (string?)e.Attribute(x + "Name") == "SummaryGrid");
+        var gridStyle = shared.Descendants(p + "Style")
+            .Single(e => (string?)e.Attribute("TargetType") == "DataGrid" && e.Attribute(x + "Key") is null);
+        foreach (var brush in new[] { "HorizontalGridLinesBrush", "VerticalGridLinesBrush" })
+            Assert.Equal((string?)summaryGrid.Attribute(brush), (string?)gridStyle.Elements(p + "Setter")
+                .Single(e => (string?)e.Attribute("Property") == brush).Attribute("Value"));
         var style = doc.Descendants(p + "Style")
             .Single(e => (string?)e.Attribute(x + "Key") == "EstimateCell");
-        var lines = style.Descendants(p + "Border")
-            .Single(e => (string?)e.Attribute(x + "Name") == "EstimateCellGridLines");
-        Assert.Equal("0,0,1,1", (string?)lines.Attribute("BorderThickness"));
-        Assert.Equal("#E4E8EF", (string?)lines.Attribute("BorderBrush"));
-        Assert.Contains(style.Descendants(p + "Trigger"), trigger =>
-            (string?)trigger.Attribute("Property") == "IsSelected" &&
-            (string?)trigger.Attribute("Value") == "True" &&
-            trigger.Elements(p + "Setter").Any(s =>
-                (string?)s.Attribute("TargetName") == "EstimateCellGridLines" &&
-                (string?)s.Attribute("Value") == "Transparent"));
+        Assert.DoesNotContain(style.Descendants(p + "Border"), e => e.Attribute("BorderThickness") is not null);
+        Assert.DoesNotContain(style.Descendants(p + "Setter"), e => (string?)e.Attribute("TargetName") == "EstimateCellGridLines");
         foreach (var state in new[] { "IsKeyboardFocusWithin", "IsEditing" })
             Assert.Contains(style.Descendants(p + "Trigger"), trigger =>
                 (string?)trigger.Attribute("Property") == state &&

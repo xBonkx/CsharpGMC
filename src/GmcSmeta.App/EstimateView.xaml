@@ -364,7 +364,7 @@
                       BeginningEdit="EstimateGrid_BeginningEdit"
                       PreparingCellForEdit="EstimateGrid_PreparingCellForEdit"
                       CellEditEnding="EstimateGrid_CellEditEnding"
-                      HeadersVisibility="Column" GridLinesVisibility="None"
+                      HeadersVisibility="Column" GridLinesVisibility="All"
                        UseLayoutRounding="True" SnapsToDevicePixels="True"
                       EnableColumnVirtualization="True"
                       CanUserAddRows="False" CanUserDeleteRows="False" CanUserResizeRows="False"
