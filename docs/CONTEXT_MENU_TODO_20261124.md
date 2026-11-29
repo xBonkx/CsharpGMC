@@ -496,3 +496,8 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 <a id="ctx-022-retained-0043"></a>
 
 29.11 — CTX-022.01 PARTIAL: retained dynamic columns preserve original protected/excluded/fixed-order flags; user-hidden retained columns no longer become fixed on rebuild. Existing duplicate-identity WPF fixture extended with reorderability and old-generation menu callback checks. Fixture not run; full dynamic/header and Windows restart acceptance remains open. No SQL or design changes. Reservation released.
+
+
+### CTX-046.02 Metal form focus
+
+29.11.2026 — PARTIAL. `MetalFormDialog` is shared by operation, new lot and receive lot forms. Explicit non-default buttons, Cancel before submit in declared Tab order, and retry focus on each enabled, visible, focusable tab stop before falling back to Cancel. Existing action/validation paths unchanged. `MetalFormFocusSourceTests` covers the source contract (two cases authored, not run); Windows keyboard/Tab/ESC acceptance and full dialog inventory remain open. No SQL, release or preview confirmation edits.

@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-046.02 PARTIAL: [metal form focus fallback](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus), 3 shared form routes, 2 source cases authored (not run). Бронь снята.
+
 - 29.11.2026 — CTX-027.02 PARTIAL: SQL read fence and typed preview, 8 test scenarios authored (not run). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-preview-20261129). Бронь снята.
 
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy act reader isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-act-reader-isolation-20261129); old act reader test-only, unused provider imports removed; build not run. Бронь снята.

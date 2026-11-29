@@ -51,9 +51,9 @@ internal abstract class MetalFormDialog : Window
     {
         var button = new Button
         {
-            Content = caption, MinWidth = 116, TabIndex = _nextRow
+            Content = caption, MinWidth = 116, IsDefault = false, TabIndex = _nextRow + 1
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 100, TabIndex = _nextRow + 1 };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, IsDefault = false, MinWidth = 100, TabIndex = _nextRow };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(button, cancel);
         button.Click += (_, _) =>
@@ -73,9 +73,13 @@ internal abstract class MetalFormDialog : Window
         Content = DynamicFormLayout.WithFooter(_grid, actions);
         Loaded += (_, _) =>
         {
-            var first = _grid.Children.OfType<Control>().FirstOrDefault(c => c.IsEnabled && c.Focusable && c.IsVisible);
-            if (first is not null) first.Focus();
-            else cancel.Focus();
+            foreach (var first in _grid.Children.OfType<Control>()
+                         .Where(c => c.IsEnabled && c.Focusable && c.IsVisible && c.IsTabStop)
+                         .OrderBy(c => c.TabIndex))
+            {
+                if (first.Focus()) return;
+            }
+            cancel.Focus();
         };
     }
 
