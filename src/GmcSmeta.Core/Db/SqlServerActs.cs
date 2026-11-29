@@ -367,6 +367,9 @@ public static partial class SqlServerActs
             return SqlServerDatabase.SaveResult.Fail("Акт не принадлежит выбранному договору.", rev);
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор удалять нельзя.", rev);
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
+
         using (var log=new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
             "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
@@ -429,6 +432,9 @@ public static partial class SqlServerActs
         }
         if (signed || contractLocked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
+
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
         if (!PositionBelongsToContract(conn, tx, positionId, contractId))
             return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", rev);
@@ -579,6 +585,9 @@ public static partial class SqlServerActs
         if (signed || contractLocked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
 
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
+
         if (!PositionBelongsToContract(conn, tx, positionId, contractId))
             return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", rev);
         ApplyWithFormula(conn, tx, actId, contractId, positionId, qty, formula, rev, expectedRevision, allowOver);
@@ -652,6 +661,9 @@ public static partial class SqlServerActs
                 Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture))
                 return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
         }
+
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
         if (charges is not null && ((smrMode == "pos") != (charges.Smr is null)))
             return SqlServerDatabase.SaveResult.Fail("Режим расчёта СМР изменился. Обновите КС.", rev);
@@ -860,6 +872,28 @@ public static partial class SqlServerActs
         return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }
 
+    /// <summary>
+    /// Reject legacy or corrupted cross-document, child or duplicate act lines
+    /// before a mutation can recalculate quantities or delete shared extras.
+    /// The caller already holds the serializable revision transaction.
+    /// </summary>
+    private static bool ActLinesMatchContract(SqlConnection conn, SqlTransaction tx,
+        long actId, long contractId)
+    {
+        using var command = new SqlCommand(
+            "SELECT CASE WHEN EXISTS (" +
+            "SELECT 1 FROM dbo.act_lines al " +
+            "LEFT JOIN dbo.positions p ON p.id=al.position_id " +
+            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE al.act_id=@act AND (p.id IS NULL OR sy.id IS NULL OR " +
+            "sy.contract_id IS NULL OR sy.contract_id<>@cid OR p.parent_id IS NOT NULL)) " +
+            "OR EXISTS (SELECT 1 FROM dbo.act_lines WHERE act_id=@act " +
+            "GROUP BY position_id HAVING COUNT_BIG(*)>1) THEN 0 ELSE 1 END", conn, tx);
+        command.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+        command.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+        return SqlInteger.RequireInt32(command.ExecuteScalar()) == 1;
+    }
+
     /// <summary>Prevent cross-contract act lines when callers supply an arbitrary position ID.</summary>
     private static bool PositionBelongsToContract(SqlConnection conn, SqlTransaction tx,
         long positionId, long contractId)
@@ -985,6 +1019,9 @@ public static partial class SqlServerActs
             return new SqlServerDatabase.SaveResult(true, null, rev); // idempotent no-op, no revision bump
         if (locked)
             return SqlServerDatabase.SaveResult.Fail("Договор заблокирован; изменять подпись КС нельзя.", rev);
+
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
         using (var update = new SqlCommand(
             "UPDATE dbo.acts SET signed=@signed" +

@@ -435,3 +435,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 - Shipment snapshot now carries write eligibility derived from the existing central database policy, actual database updateability and nonarchived object. WPF disables creation, editing, posting and deletion when not writable, rechecks eligibility at execution, and keeps read/export commands separate. Snapshot access invalidated on unload/failure; delta readback retains eligibility under the existing revision fence.
 - SQL shipment mutation guard delegates to the existing workspace database policy instead of its weaker name-prefix-only check; existing transactional scope, revision and fixed-ledger checks remain. No production database, schema, price or quantity formula touched.
 - Four source cases in ShipmentWriteAccessSourceTests authored, not run. Exact base/anchor checks performed; remaining complete route inventory and Windows/Pilot acceptance open. PARTIAL.
+
+
+<a id="ctx-00803-act-line-integrity-1024"></a>
+
+### 29.11.2026 — CTX-008.03: transactional act-line integrity
+
+- Under the existing serializable revision lock, delete, single quantity, formula quantity, batch and signature transitions now reject existing act lines referencing missing, foreign-document or child positions, or duplicate position IDs. Prevents deletion from cleaning an unrelated document's extra and formula updates from processing ambiguous legacy rows. Idempotent signature no-op unchanged. Six source regression cases authored, not run; no new DB schema or calculation rules. Full UI/SQL mutation inventory and actual Pilot acceptance pending, PARTIAL.

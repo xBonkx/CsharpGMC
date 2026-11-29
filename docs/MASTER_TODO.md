@@ -1,3 +1,5 @@
+29.11: ARCH-SIZE-07.02 / CTX-008.03 PARTIAL — [pure projection](ARCHITECTURE_SIZE_TODO_20261126.md#acts-progress-projection-1024), [transactional integrity](CONTEXT_MENU_TODO_20261124.md#ctx-00803-act-line-integrity-1024); tests authored, not run.
+
 29.11: CTX-008.02 / CTX-027.01 PARTIAL — [embedded supplier command](SUMMARY_COMMAND_GUARDS_20261129.md#embedded-supplier-20261129).
 
 29.11.2026 ChatGPT/main — GRID-28 PARTIAL: procurement, shipments, KS editor and 3 stage grids converted to Extended/Cell (+6, total 16 new grids across two passes), exact row-command scopes and stable range restore, 7 explicit clipboard bindings. Main EstimateGrid and safe multi-cell SQL paste remain. Current build/GUI/Pilot not executed; no production DB/SQL/finance changes. Design 249/253 CODE READY, 2 PARTIAL, 2 BLOCKED. [Отчёт](DESIGN_PASS_20261129_STRUCTURAL_CELL_RANGES.md).

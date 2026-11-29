@@ -175,3 +175,10 @@ ARCH-SIZE-07.01 / PERF-050.02 PARTIAL: extracted deterministic read projection i
 ### Stage row lookup 20261129
 
 ARCH-SIZE-07.01 / PERF-050.02 PARTIAL: independent StageExistingRowReader replaces the duplicated scalar lookups with a single transaction-bound ID/quantity query for an existing allocation. SQL scope unchanged (stage, source, parent only, in-KP); TOP(2) rejects duplicates. NULL quantity is zero on an existing ID, not a missing row. Shared StageRowId also delegates to the same reader. SqlServerStages.cs 1237 -> 1208 physical lines. Four offline reader tests authored, not run; remaining read inventory, allocation/write separation and Pilot acceptance open. Existing arithmetic and protected-document checks unchanged.
+
+
+<a id="acts-progress-projection-1024"></a>
+
+### 29.11.2026 — ARCH-SIZE-07.02: independent progress and extra-row projection
+
+- Reconciled PR #29 source against unchanged current SQL projection. Extracted existing summary numbering, per-act totals, negative remainder and extra-row signed/draft grouping verbatim into `KsProgressProjection`; SQL text, scope, read order and DTOs unchanged. Reader 272 → 196 lines; new projection 107 lines. Four xUnit cases authored, not run; broader command/read inventory remains PARTIAL.
