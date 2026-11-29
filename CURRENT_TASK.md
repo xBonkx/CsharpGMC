@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-037.01 CODE READY: [primary menu icon parity](docs/CTX_03701_PRIMARY_MENU_ICONS_20261129.md), PR #64 merged `08139d20`; 11/11 static assertions passed, six source tests authored not run. Windows visual acceptance pending. Бронь снята.
+
 - 29.11.2026 — AGR-07.01 CODE READY: exact financial snapshot origin and independent same-number legal IDs / signed stage-rest regression; three xUnit methods + owned Pilot case authored, not run. [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120). Бронь снята.
 
 - 29.11.2026 — CTX-027.02 CODE READY: PR52 integrated, editable workbook menu/preview/apply and transaction Undo pair, both summary hosts. [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129). Tests authored, not run; бронь снята.
