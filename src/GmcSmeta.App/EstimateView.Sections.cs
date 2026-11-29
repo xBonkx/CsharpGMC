@@ -601,7 +601,7 @@ public partial class EstimateView
             ShowPositionDeleteError("Выдели только обычные позиции или комплектующие, без разделов и групп.");
             return;
         }
-        if (_estimate is not { } snapshot || !CanAppendImport(_publishedEstimateRevision))
+        if (_estimate is not { } snapshot || !CanQueuePositionDelete(selected))
         {
             ShowPositionDeleteError("Сохранение или сверка с SQL Server ещё не завершены. " +
                 "Дождись завершения или обнови смету.");
@@ -612,8 +612,10 @@ public partial class EstimateView
         var selectedIds = positionIds.ToHashSet();
         // Removing a root includes its components, but explicitly selected components
         // must not be double-counted in the preview.
-        var extraComponents = _rows.Count(row => !row.IsSystem && !row.IsVirtual &&
-            row.Source.ParentPositionId is int parent && selectedIds.Contains(parent) &&
+        var displaySnapshot = _deletePreview ?? snapshot;
+        var queueSession = _positionDeleteSession;
+        var extraComponents = displaySnapshot.Rows.Count(row => !row.IsSystem &&
+            row.ParentPositionId is int parent && selectedIds.Contains(parent) &&
             !selectedIds.Contains(row.Id));
         var revision = _serverRevision;
         var dialog = new DeletePositionsDialog(selected.Select(row => row.Name).ToArray(), extraComponents)
@@ -622,13 +624,20 @@ public partial class EstimateView
         };
         if (dialog.ShowDialog() != true) return;
 
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate) ||
-            !CommandSelectionCurrent(selected))
+        if (!ReferenceEquals(snapshot, _estimate) || !ReferenceEquals(displaySnapshot, _deletePreview ?? _estimate) ||
+            !ReferenceEquals(queueSession, _positionDeleteSession) || !CanQueuePositionDelete(selected))
         {
             ShowPositionDeleteError("Выделение или данные изменились. Повтори удаление после обновления.");
             return;
         }
 
+        if (queueSession is not null || !HasNestedCacheActivity)
+        {
+            await EnqueuePositionDeleteAsync(snapshot, positionIds, selected);
+            return;
+        }
+
+        // Preserve the guarded legacy route when a nested editor owns its own work.
         var sectionToFocus = selected[0].Source.SystemId;
         await RunSectionCommandAsync(rev =>
         {

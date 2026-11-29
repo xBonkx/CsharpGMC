@@ -14,17 +14,24 @@ public partial class EstimateView
     private void ShowDeletePreview(EstimateDocument snapshot, IReadOnlyCollection<long> positionIds)
     {
         if (_visibleEstimateMode != "estimate" || HasNestedCacheActivity) return;
+        PublishDeletePreview(snapshot, positionIds);
+    }
+
+    private bool PublishDeletePreview(EstimateDocument snapshot, IReadOnlyCollection<long> positionIds)
+    {
         // Stage documents can have dependent server amounts. Hide the exact rows
         // immediately, but do not guess those amounts or substitute zeroes.
         var priced = _doc.IsStage ? null : EstimateDeletePreview.TryCreate(snapshot, positionIds);
         var preview = priced ?? EstimateDeletePreview.TryHideRows(snapshot, positionIds);
-        if (preview is null) return;
+        if (preview is null) return false;
         var moneyPending = priced is null;
         var original = RowViewIndex.BySortKey;
         var rows = preview.Rows.Select(row =>
         {
             var existing = original[row.SortKey];
             var amountPending = moneyPending && row.IsSystem;
+            if (_deletePreviewIndex?.BySortKey.GetValueOrDefault(row.SortKey) is { } previous &&
+                previous.Source == row && previous.IsAmountPending == amountPending) return previous;
             if (existing.Source == row && !amountPending) return existing;
             return new EditableEstimateRow(row)
                 { IsCollapsed = existing.IsCollapsed, IsAmountPending = amountPending };
@@ -57,6 +64,7 @@ public partial class EstimateView
             InlineStagesSummary.Text = "Распределение до удаления · ожидается сверка с SQL Server…";
             RefreshInlineStagesSelectionButtons();
         }
+        return true;
     }
 
     private (int Expected, int Remaining)? ConfirmDeleteReadback(EstimateDocument before,

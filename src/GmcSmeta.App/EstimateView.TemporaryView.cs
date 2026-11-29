@@ -75,7 +75,8 @@ public partial class EstimateView
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
         MenuItem Add(string title, Action action, bool enabled = true, string shortcut = "",
-            bool write = true, bool needsAnchor = true, string? glyph = null, bool danger = false)
+            bool write = true, bool needsAnchor = true, string? glyph = null, bool danger = false,
+            Func<bool>? writeGuard = null)
         {
             var item = new MenuItem
             {
@@ -87,7 +88,7 @@ public partial class EstimateView
             {
                 // No action may silently retarget after a refresh or selection change.
                 if (!item.IsEnabled || !SelectionCurrent() ||
-                    (write && (!CanWrite() || revision != _serverRevision)))
+                    (write && (writeGuard is not null ? !writeGuard() : (!CanWrite() || revision != _serverRevision))))
                 {
                     SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
                     return;
@@ -216,8 +217,9 @@ public partial class EstimateView
                 singleRow && selected is { IsSystem: true }
                     ? () => DeleteSection_Click(this, new RoutedEventArgs())
                     : () => DeletePosition_Click(this, new RoutedEventArgs()),
-                canWrite && (singleRow || bulkPositions), "Del",
-                needsAnchor: !bulkPositions, glyph: "Trash", danger: true);
+                (singleRow || bulkPositions) && (positionsOnly ? CanQueuePositionDelete(selection) : canWrite), "Del",
+                needsAnchor: !bulkPositions, glyph: "Trash", danger: true,
+                writeGuard: positionsOnly ? () => CanQueuePositionDelete(selection) : null);
         }
         // Python: висячий разделитель в конце меню не рисуется.
         while (menu.Items.Count > 0 && menu.Items[^1] is Separator)

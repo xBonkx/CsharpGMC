@@ -392,6 +392,8 @@ public partial class EstimateView
             return false;
         if (key == Key.C)
             return _estimate?.Locked == false;
+        if (key == Key.Delete && selection.All(row => !row.IsSystem))
+            return CanQueuePositionDelete(selection);
         if (!CanAppendImport(_serverRevision)) return false;
 
         var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);
