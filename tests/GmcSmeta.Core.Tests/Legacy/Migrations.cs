@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Db;
 /// Тип и значение по умолчанию берутся из сгенерированного описания (SchemaData), поэтому
 /// совпадают с Python-версией.
 /// </summary>
-public static class Migrations
+internal static class Migrations
 {
     /// <summary>Добавить недостающие колонки во все существующие таблицы.</summary>
     public static List<string> AddMissingColumns(SqliteConnection conn)

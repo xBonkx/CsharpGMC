@@ -83,3 +83,8 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: attachments use a deterministic local per-contract folder under the DEMO database profile, not object UNC; SQL registration uses the same folder policy and checks destination; open, copy, sign validation and cleanup guarded. PTO/letters archive and restore mutations recheck concrete stage/destination paths. Office UNC policy, imported source reads and SQL transaction semantics retained. Two regression tests authored, not run. Remaining: other file route inventory, Windows alias/hardlink/concurrent ancestor substitution, full filesystem/SQL acceptance. No DB/schema/launcher/release change. Reservation released.
+
+
+## DEMO-06 schema helper isolation 20261129
+
+29.11.2026 — DEMO-06.01–03 PARTIAL: indexed symbol and path searches identify historical Database schema/meta/version helpers and Migrations/Seeding consumers as test-only after file-opener relocation. Moved all three source files physically from Core/Db into Core.Tests/Legacy, preserving namespace, method bodies, tests and fixture callers; classes made internal. Seeding now resolves embedded logos from the original Core assembly via typeof(RowWriter).Assembly so relocation does not silently lose test seed resources. Reflection regression anchors on SqlServerDatabase assembly and verifies Database, Migrations, Seeding, OldProgramException and InitLock absent from runtime, test helpers present in test assembly. Existing RowWriter, Schema/SchemaData, other historical CRUD and provider package remain; no .NET build or SQL test execution. No business or production DB changes. Reservation released; 0 new CODE READY/DONE.

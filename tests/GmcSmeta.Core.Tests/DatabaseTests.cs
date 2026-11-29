@@ -9,10 +9,15 @@ public class DatabaseTests
     [Fact]
     public void RuntimeAssemblyDoesNotExposeLegacyFileOpeners()
     {
+        var runtime = typeof(SqlServerDatabase).Assembly;
+        foreach (var name in new[] { "Database", "Migrations", "Seeding", "OldProgramException", "InitLock" })
+            Assert.Null(runtime.GetType("GmcSmeta.Core.Db." + name));
         Assert.Null(typeof(Database).GetMethod("Open"));
         Assert.Null(typeof(Database).GetMethod("OpenBase"));
-        Assert.Null(typeof(Database).Assembly.GetType("GmcSmeta.Core.Db.InitLock"));
-        Assert.NotEqual(typeof(Database).Assembly, typeof(LegacyFileDatabaseFixture).Assembly);
+        Assert.Same(typeof(Database).Assembly, typeof(LegacyFileDatabaseFixture).Assembly);
+        Assert.Same(typeof(Database).Assembly, typeof(Seeding).Assembly);
+        Assert.Same(typeof(Database).Assembly, typeof(Migrations).Assembly);
+        Assert.NotEqual(runtime, typeof(Database).Assembly);
     }
 
     private static string NewTempBase(out string dir)

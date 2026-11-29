@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>База открыта более новой версией программы: старым в неё писать нельзя.</summary>
-public sealed class OldProgramException : Exception
+internal sealed class OldProgramException : Exception
 {
     public string BaseVersion { get; }
     public string OurVersion { get; }
@@ -23,7 +23,7 @@ public sealed class OldProgramException : Exception
 /// Historical fixture schema helpers. File opening belongs exclusively to the test assembly.
 /// Application and CLI connections use SqlServerDatabase.
 /// </summary>
-public static class Database
+internal static class Database
 {
     public const int BusyTimeoutMs = 15_000;
     public const long CacheBytes = -65_536;   // отрицательное = килобайты

@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy schema helper isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-schema-helper-isolation-20261129); three classes moved to test-only sources, resource assembly retained; build not run. Бронь снята.
+
 - 29.11.2026 — CTX-041.01 PARTIAL: [WPF keyboard target fixture](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-target-fixture-0034); защита от фокуса вложенной таблицы, два режима выделения; fixture не запускался. Бронь снята.
 
 - 29.11.2026 — CTX-008.03 PARTIAL: exact contract ID reaches five KS UI writes; contract discount integrity fence; 12 source cases authored (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-exact-target-0032). Бронь снята.

@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Db;
 /// логотипы и отметка версии схемы. Все шаги привязаны к прежней версии базы, поэтому
 /// на уже заполненной базе ничего не меняется.
 /// </summary>
-public static class Seeding
+internal static class Seeding
 {
     private sealed record DefaultCompany(
         string Name, string Address, string InnKpp, string Phone, string Email,
@@ -136,7 +136,7 @@ public static class Seeding
 
     private static byte[]? Asset(string name)
     {
-        var asm = typeof(Seeding).Assembly;
+        var asm = typeof(RowWriter).Assembly;
         using var stream = asm.GetManifestResourceStream("GmcSmeta.Core.Assets." + name);
         if (stream is null) return null;
         using var ms = new MemoryStream();
