@@ -140,6 +140,7 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Equal(full.SmrMode, sparse.SmrMode);
         Assert.Equal(full.SmrPercent, sparse.SmrPercent);
         Assert.Equal(full.MoneyFromStages, sparse.MoneyFromStages);
+        Assert.Equal(full.RoundRows, sparse.RoundRows);
         Assert.Equal(full.BasisAllowed, sparse.BasisAllowed);
         Assert.Equal(full.PrintManualNumbering, sparse.PrintManualNumbering);
         Assert.Equal(full.KpPhase, sparse.KpPhase);

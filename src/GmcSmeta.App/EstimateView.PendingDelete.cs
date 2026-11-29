@@ -35,7 +35,7 @@ public partial class EstimateView
         if (_deletePreview is null) return;
         _deletePreview = null;
         _deletePreviewIndex = null;
-        ApplyFilter();
+        ApplyFilter(deleteReadback: true);
         PublishEstimateMoney(snapshot);
         // Keep the original selection on a definite refusal, unless the page has been closed.
         if (_detached || !EstimateGrid.IsVisible) return;

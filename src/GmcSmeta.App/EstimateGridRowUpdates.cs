@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Controls;
+using System.Windows;
+using System.Windows.Media;
 
 namespace GmcSmeta.App;
 
@@ -15,7 +17,7 @@ internal static class EstimateGridRowUpdates
     internal static ObservableCollection<EditableEstimateRow> CreateSource(
         IEnumerable<EditableEstimateRow> rows) => new(rows);
 
-    internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next)
+    internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next, bool allowSortKeyChange = false)
     {
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
@@ -33,7 +35,7 @@ internal static class EstimateGridRowUpdates
             var old = existing[i];
             var row = next[i];
             if (ReferenceEquals(old, row)) continue;
-            if (!SameIdentity(old, row)) return false;
+            if (!SameIdentity(old, row, allowSortKeyChange)) return false;
             changed ??= new List<int>();
             changed.Add(i);
             if (changed.Count > MaxReplacements) return false;
@@ -92,8 +94,12 @@ internal static class EstimateGridRowUpdates
     /// <summary>Restore stable identities on full rebind, not temporary
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
-    internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true)
+    internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
+        bool preserveViewport = false)
     {
+        var scroll = preserveViewport ? FindScrollViewer(grid) : null;
+        var vertical = scroll?.VerticalOffset ?? 0;
+        var horizontal = scroll?.HorizontalOffset ?? 0;
         var primary = grid.SelectedItem as EditableEstimateRow;
         var previousCell = grid.CurrentCell;
         var current = previousCell.IsValid ? previousCell.Item as EditableEstimateRow : null;
@@ -109,10 +115,23 @@ internal static class EstimateGridRowUpdates
         if (targets.Current is not null && previousCell.Column is { } column &&
             grid.Columns.Contains(column) && column.Visibility == System.Windows.Visibility.Visible)
             grid.CurrentCell = new DataGridCellInfo(targets.Current, column);
+        if (scroll is not null)
+        {
+            scroll.ScrollToVerticalOffset(vertical);
+            scroll.ScrollToHorizontalOffset(horizontal);
+        }
     }
 
-    private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b) =>
-        !a.IsVirtual && !b.IsVirtual && a.Id == b.Id && a.SortKey == b.SortKey &&
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer scroll) return scroll;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } child) return child;
+        return null;
+    }
+
+    private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>
+        !a.IsVirtual && !b.IsVirtual && a.Id == b.Id && (allowSortKeyChange || a.SortKey == b.SortKey) &&
         a.Kind == b.Kind && a.IsSub == b.IsSub && a.Level == b.Level && a.ParentSystemId == b.ParentSystemId &&
         a.Source.SystemId == b.Source.SystemId &&
         a.Source.ParentPositionId == b.Source.ParentPositionId &&

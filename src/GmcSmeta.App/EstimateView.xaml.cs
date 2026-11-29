@@ -217,6 +217,8 @@ public partial class EstimateView : UserControl
     private void SetDocument(EstimateDocument est)
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
+        var deleteReadback = _deletePreview is not null;
+        var previousRows = _deletePreviewIndex?.Rows as List<EditableEstimateRow> ?? _rows;
         _deletePreview = null;
         _deletePreviewIndex = null;
         _estimate = est;
@@ -230,7 +232,7 @@ public partial class EstimateView : UserControl
         // source records, never infer a committed value from the editor.
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
-            nextRows = EstimateRowViewIndex.Reconcile(_rows, est.Rows, !_inlineStagesOn);
+            nextRows = EstimateRowViewIndex.Reconcile(previousRows, est.Rows, !_inlineStagesOn);
         if (_rowViewIndex is { } index &&
             (!ReferenceEquals(index.Rows, _rows) || !index.TryAdvance(nextRows)))
             _rowViewIndex = null;
@@ -239,7 +241,7 @@ public partial class EstimateView : UserControl
             section.IsCollapsed = _collapsedSectionIds.Contains(section.Source.SystemId);
         foreach (var summary in _rows.Where(r => r.IsAreaSummary))
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
-        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter();
+        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback);
         var focusId = _focusAfterReload ?? selectedId;
         var focusSystem = _focusSystemAfterReload;
         var editAfterReload = _editAfterReload;
@@ -737,13 +739,13 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void ApplyFilter(bool expandAllGroups = false)
+    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false)
     {
         _estimateSearchTimer?.Stop();
         _searchPending = false;
         var display = _deletePreview ?? _estimate;
         if (display is null) return;
-        if (ApplyGroupedFilter(expandAllGroups)) return;
+        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback)) return;
 
         // The temporary view is a read-only projection of authoritative
         // SQL-loaded rows. SortKey and position IDs remain unchanged.
@@ -800,9 +802,9 @@ public partial class EstimateView : UserControl
             !existing.SequenceEqual(visible, ReferenceEqualityComparer.Instance))
         {
             using var timing = StartupTrace.Measure("estimate_ui_items_source");
-            if (_inlineStagesOn || (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible) &&
+            if (_inlineStagesOn || (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible);
+                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null);
         }
 
         RefreshTemporaryViewControls();

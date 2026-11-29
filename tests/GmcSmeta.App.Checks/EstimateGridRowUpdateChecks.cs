@@ -55,6 +55,28 @@ internal static class EstimateGridRowUpdateChecks
                 EstimateGridRowUpdates.TryReplace(grid, many) ||
                 actions.Count != 0 || !source.SequenceEqual(next, ReferenceEqualityComparer.Instance))
                 throw new Exception("Ineligible projection mutated before fallback.");
+
+            // A confirmed selection may be hidden before its SQL receipt. The
+            // surviving row stays selected and the ItemsSource is unchanged.
+            grid.SelectedItems.Clear();
+            grid.SelectedItems.Add(next[1]);
+            var afterDelete = next.Skip(1).ToArray();
+            if (!EstimateGridRowUpdates.TryRemove(grid, afterDelete) ||
+                !ReferenceEquals(grid.ItemsSource, source) ||
+                actions.Count != 1 || actions[0] != NotifyCollectionChangedAction.Remove ||
+                !source.SequenceEqual(afterDelete, ReferenceEqualityComparer.Instance) ||
+                !grid.SelectedItems.Contains(next[1]))
+                throw new Exception("Optimistic deletion reset grid or lost surviving selection.");
+            actions.Clear();
+            if (EstimateGridRowUpdates.TryRemove(grid, afterDelete.Skip(40).ToArray()) || actions.Count != 0)
+                throw new Exception("Large delete delta must not partially mutate the collection.");
+            var authoritative = afterDelete.ToArray();
+            authoritative[0] = new EditableEstimateRow(afterDelete[0].Source with { SortKey = 1, Num = "1" });
+            if (EstimateGridRowUpdates.TryReplace(grid, authoritative) || actions.Count != 0 ||
+                !EstimateGridRowUpdates.TryReplace(grid, authoritative, allowSortKeyChange: true) ||
+                actions.Count != 1 || actions[0] != NotifyCollectionChangedAction.Replace ||
+                !grid.SelectedItems.Contains(authoritative[0]))
+                throw new Exception("Confirmed deletion readback lost stable position identity.");
         }
         Console.WriteLine("Estimate grid incremental readback checks OK (0–25000 rows).");
     }
