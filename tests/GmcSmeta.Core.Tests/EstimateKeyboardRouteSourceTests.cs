@@ -137,4 +137,29 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("!ReferenceEquals(focusedRow.Item, grid.CurrentItem)", source);
         Assert.Contains("ReferenceEquals(focusedCell.Column, grid.CurrentCell.Column)", source);
     }
+    [Fact]
+    public void EditingAndClipboardShortcutsRequireTheActualFocusedCellAndMenuScope()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        var gate = source.IndexOf("!CanRunEditingClipboardShortcut(key, modifiers)", StringComparison.Ordinal);
+        Assert.True(gate >= 0);
+        foreach (var route in new[] { "RenameSection_Click(sender, e)", "DeletePosition_Click(sender, e)",
+            "MoveSection_Click(sender, e)", "ReplaceRows_Click(sender, e)", "CopySelectedRows()",
+            "PasteRows_Click(sender, e)", "Duplicate_Click(sender, e)", "AddFromCatalog_Click(sender, e)" })
+            Assert.True(source.IndexOf(route, gate, StringComparison.Ordinal) > gate, route);
+        var start = source.IndexOf("private bool CanRunEditingClipboardShortcut", StringComparison.Ordinal);
+        var end = source.IndexOf("private static bool IsOneShotEstimateShortcut", start, StringComparison.Ordinal);
+        var policy = source[start..end];
+        Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)", policy);
+        Assert.Contains("!CommandSelectionCurrent(selection)", policy);
+        Assert.Contains("!CanAppendImport(_serverRevision)", policy);
+        Assert.Contains("Key.Delete => single || positionsOnly", policy);
+        Assert.Contains("Key.K => single", policy);
+        Assert.Contains("Key.M => positionsOnly && CanPlaceEstimateRows", policy);
+        Assert.Contains("row.Source.ParentPositionId is null && !row.Source.OutOfKp", policy);
+        Assert.Contains("Key.V => single", policy);
+        Assert.Contains("ReferenceEquals(Keyboard.FocusedElement, EstimateGrid)", policy);
+        Assert.Contains("_rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0", policy);
+    }
+
 }
