@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-03.01 CODE READY: [explicit legal navigation identity](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0301-explicit-navigation-0135); five tests authored not run; object totals and MainWindow mutation routes unchanged. Бронь снята.
+
 - 29.11.2026 — CTX-046.02 CODE READY: [modal keyboard inventory and completion](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04602-modal-keyboard-complete-20261129); 20 forms, 309/309 source blobs, 28/28 static checks; 22 xUnit cases authored not run. CTX-009.04 transfer separate, Windows acceptance pending. Бронь снята.
 
 - 29.11.2026 — PERF-044.02 CODE READY: [layout/binding hot paths](docs/PERFORMANCE_TODO_20261124.md#perf-04402-layout-binding-0133); reusable header geometry input and hidden totals layout guard, source/WPF regressions authored not run. Бронь снята.

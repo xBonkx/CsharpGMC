@@ -12,6 +12,10 @@ public sealed record ObjectRow(int Id, string Name, string Customer, string Addr
     public string Folder { get; init; } = "";
 }
 
+/// <summary>Explicit schema-32 link; null on DocRow means a legacy schema, not an unlinked card.</summary>
+public sealed record DocumentLegalIdentity(long? AgreementId, bool ActiveCard,
+    string Number, string Date, long? CompanyId, string AnnexNumber);
+
 /// <summary>Документ объекта для списка — с итогами.</summary>
 public sealed record DocRow(
     int Id,
@@ -35,12 +39,13 @@ public sealed record DocRow(
     public bool IsStage => StageOf is not null;
     public int? BaseContractId { get; init; }
     public long? CompanyId { get; init; }
+    public DocumentLegalIdentity? LegalIdentity { get; init; }
     public int Order { get; init; }
     public string NavigationName => Navigation.DocumentName(this);
     public string NavigationDate => Navigation.ShortDate(Date, DateTime.Today.Year);
     public string PhaseNumber => Kind == "kp" && !IsStage ? Navigation.Phase(KpPhase).Number : "";
     public string PhaseColor => Navigation.Phase(KpPhase).Color;
-    public string NavigationTip => Title + (Kind == "kp" && !IsStage
+    public string NavigationTip => Title + AgreementPresentation.LegalContextSuffix(this) + (Kind == "kp" && !IsStage
         ? "\nПодготовка КП: " + Navigation.Phase(KpPhase).Title : "") + $"\nИТОГО: {Total:N2} ₽";
 }
 
@@ -55,7 +60,7 @@ public sealed record ObjectDocumentCard(DocRow Document, EstimateCardData Estima
     public string DisplayKind => Document.Kind == "main" ? "Приложение" : KindTitle;
     public string DisplayTitle => Document.Kind == "main"
         ? (ShortAgreementTitle ? AgreementPresentation.AnnexTitle(Document) : AgreementPresentation.FullAnnexTitle(Document))
-        : Title;
+        : Title + (Document.Kind == "dop" ? AgreementPresentation.LegalContextSuffix(Document) : "");
     public bool ShortAgreementTitle { get; init; }
     // BaseTitle retains the original parity value; only the UI caption uses the new projection.
     public string? BaseDisplayTitle { get; init; }
@@ -143,7 +148,7 @@ public static class Workspace
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(null, contractId);
+        cmd.CommandText = DocumentQuery(null, contractId, LegalMetadataEnabled(conn, token));
         var parameter = cmd.CreateParameter();
         parameter.ParameterName = "@contract";
         parameter.DbType = System.Data.DbType.Int32;
@@ -154,16 +159,27 @@ public static class Workspace
         return ReadDocumentRows(reader, null, token).SingleOrDefault();
     }
 
-    private static string DocumentQuery(int? objectId, int? contractId = null) =>
-        "SELECT id, object_id, kind, number, [date], name, locked, stage_of, stage_no, stage_rest, kp_phase, base_contract_id, \"order\", company_id FROM contracts " +
-        (contractId.HasValue ? "WHERE id=@contract " : objectId.HasValue ? "WHERE object_id=@object " : "") +
-        "ORDER BY object_id, \"order\", id";
+    private static bool LegalMetadataEnabled(DbConnection conn, CancellationToken token = default) =>
+        conn is Microsoft.Data.SqlClient.SqlConnection sql && SqlServerAgreements.Enabled(sql, token: token);
+
+    private static string DocumentQuery(int? objectId, int? contractId = null, bool legal = false)
+    {
+        if (legal)
+            return "SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id," +
+                "c.agreement_id,a.id,a.number,a.agreement_date,a.company_id,c.annex_number " +
+                "FROM dbo.contracts c LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " +
+                (contractId.HasValue ? "WHERE c.id=@contract " : objectId.HasValue ? "WHERE c.object_id=@object " : "") +
+                "ORDER BY c.object_id,c.[order],c.id";
+        return "SELECT id, object_id, kind, number, [date], name, locked, stage_of, stage_no, stage_rest, kp_phase, base_contract_id, \"order\", company_id FROM contracts " +
+            (contractId.HasValue ? "WHERE id=@contract " : objectId.HasValue ? "WHERE object_id=@object " : "") +
+            "ORDER BY object_id, \"order\", id";
+    }
 
     private static List<DocRow> ReadDocuments(DbConnection conn, int? objectId, bool includeTotals)
     {
         var totals = includeTotals ? Totals.ReadAll(conn).ToDictionary(t => t.Id) : null;
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(objectId);
+        cmd.CommandText = DocumentQuery(objectId, legal: LegalMetadataEnabled(conn));
         if (objectId is int scopeId) AddObjectParameter(cmd, scopeId);
         using var reader = cmd.ExecuteReader();
         return ReadDocumentRows(reader, totals);
@@ -201,7 +217,13 @@ public static class Workspace
                 KpPhase = Str(reader, 10),
                 BaseContractId = reader.IsDBNull(11) ? null : SqlInteger.ReadInt32(reader, 11),
                 Order = reader.IsDBNull(12) ? 0 : SqlInteger.ReadInt32(reader, 12),
-                CompanyId = reader.IsDBNull(13) ? null : SqlInteger.ReadInt64(reader, 13)
+                CompanyId = reader.IsDBNull(13) ? null : SqlInteger.ReadInt64(reader, 13),
+                LegalIdentity = reader.FieldCount == 20
+                    ? new DocumentLegalIdentity(
+                        reader.IsDBNull(14) ? null : SqlInteger.ReadInt64(reader, 14),
+                        !reader.IsDBNull(15), Str(reader, 16), Str(reader, 17),
+                        reader.IsDBNull(18) ? null : SqlInteger.ReadInt64(reader, 18), Str(reader, 19))
+                    : null
             });
         }
         token.ThrowIfCancellationRequested();
@@ -242,7 +264,8 @@ public static class Workspace
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = ObjectQuery(objectId) + ";" + DocumentQuery(objectId);
+        cmd.CommandText = ObjectQuery(objectId) + ";" +
+            DocumentQuery(objectId, legal: LegalMetadataEnabled(conn, token));
         if (objectId is int id) AddObjectParameter(cmd, id);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -331,7 +354,9 @@ public static class Workspace
             var estimate = estimates is null
                 ? EstimateCardData.FromEstimate(EstimateReader.Load(conn, doc.Id))
                 : estimates[doc.Id];
-            var baseDoc = doc.BaseContractId is int baseId ? docsById.GetValueOrDefault(baseId) : null;
+            var candidateBase = doc.BaseContractId is int baseId ? docsById.GetValueOrDefault(baseId) : null;
+            var baseDoc = candidateBase is not null && AgreementPresentation.IsSupplementOf(doc, candidateBase)
+                ? candidateBase : null;
             var baseTitle = baseDoc is null ? "" : baseDoc.Title.Split(" — ", 2)[^1];
             cards.Add(new ObjectDocumentCard(doc, estimate, doc.Kind == "dop" ? baseTitle : "",
                 tags.GetValueOrDefault(estimate.Form, estimate.Form)) { Finance = finances[doc.Id],
@@ -364,8 +389,9 @@ public static class Workspace
 
     public static IReadOnlyList<DocRow> OrderDocumentCards(IReadOnlyList<DocRow> documents)
     {
-        var ids = documents.Select(d => d.Id).ToHashSet();
-        bool Supplement(DocRow d) => d.Kind == "dop" && d.BaseContractId is int id && ids.Contains(id);
+        var byId = documents.ToDictionary(d => d.Id);
+        bool Supplement(DocRow d) => d.BaseContractId is int id && byId.TryGetValue(id, out var parent)
+            && AgreementPresentation.IsSupplementOf(d, parent);
         var ordered = documents.Where(d => !Supplement(d)).ToList();
         foreach (var doc in documents.Where(Supplement))
         {

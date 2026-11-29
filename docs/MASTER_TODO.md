@@ -785,3 +785,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 29.11: AGR-08.04 CODE READY — [legal export identity and signatures](AGREEMENT_ANNEX_TODO_20261127.md#agr-0804-legal-print-0120); actual print/Pilot acceptance pending.
 
 29.11: ARCH-SIZE-07.03 CODE READY — [independent workspace reference/search policies](ARCHITECTURE_SIZE_TODO_20261126.md#workspace-reference-policy-0128); actual acceptance pending.
+
+29.11: AGR-03.01 CODE READY — [explicit legal navigation identity](AGREEMENT_ANNEX_TODO_20261127.md#agr-0301-explicit-navigation-0135); existing totals preserved, actual acceptance pending.

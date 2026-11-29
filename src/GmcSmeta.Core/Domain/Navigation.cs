@@ -67,8 +67,9 @@ public static class Navigation
     // remainder last. A stage whose parent isn't on this list remains an independent document.
     public static IReadOnlyList<NavigationDocument> Documents(IReadOnlyList<DocRow> documents)
     {
-        var ids = documents.Select(d => d.Id).ToHashSet();
-        bool Nested(DocRow d) => d.StageOf is int parent && ids.Contains(parent);
+        var byId = documents.ToDictionary(d => d.Id);
+        bool Nested(DocRow d) => d.StageOf is int parent && byId.TryGetValue(parent, out var owner)
+            && AgreementPresentation.IsStageOf(d, owner);
         var ordered = documents.Where(d => !Nested(d)).Concat(documents.Where(Nested)
             .OrderBy(d => d.StageRest).ThenBy(d => d.StageNo).ThenBy(d => d.Id));
         var roots = new List<NavigationDocument>();
@@ -76,7 +77,7 @@ public static class Navigation
         foreach (var doc in ordered)
         {
             var node = new NavigationDocument(doc, new List<NavigationDocument>());
-            if (doc.StageOf is int parent && nodes.TryGetValue(parent, out var parentNode))
+            if (Nested(doc) && doc.StageOf is int parent && nodes.TryGetValue(parent, out var parentNode))
                 parentNode.Children.Add(node);
             else roots.Add(node);
             nodes[doc.Id] = node;
