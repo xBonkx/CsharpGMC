@@ -1,6 +1,6 @@
 """Convert verified Pilot write or WPF retention evidence to the offline matrix.
 
-Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|rollback|rollback-readback|lost-ack-simulation|lost-ack-readback|retention SOURCE CONTEXT OUTPUT
+Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|rollback|rollback-readback|lost-ack-simulation|lost-ack-readback|cancel-read|cancel-readback|retention SOURCE CONTEXT OUTPUT
 CONTEXT is a JSON object with the existing matrix comparison keys (dataset, machine,
 SQL version, etc.). OUTPUT must be a new directory directly under the manifest
 directory. No SQL or GUI is invoked.
@@ -54,6 +54,8 @@ WRITE_SCENARIOS = {
     "rollback-readback": ("public_save_cell_rollback", "mid-transaction-fault-rollback", 1, True),
     "lost-ack-simulation": ("public_save_cell_lost_ack_simulation", "unknown-commit-ack-reconciliation-simulation", 1, False),
     "lost-ack-readback": ("public_save_cell_lost_ack_simulation", "unknown-commit-ack-reconciliation-simulation", 1, True),
+    "cancel-read": ("blocked_revision_cancel", "cancel-blocked-sql-revision-and-reopen", 1, False),
+    "cancel-readback": ("blocked_revision_cancel", "cancel-blocked-sql-revision-and-reopen", 1, True),
 }
 
 
@@ -75,6 +77,7 @@ def writes(source, mode):
     phase, error, ack = {
         "public_save_cell_rollback": ("rolled_back", "SqlException:51031", False),
         "public_save_cell_lost_ack_simulation": ("reconciled_simulation", "", False),
+        "blocked_revision_cancel": ("cancelled_read", "", False),
     }.get(operation, ("complete", "", True))
     for i, row in enumerate(rows):
         status = "WARMUP" if i == 0 else "OK"
@@ -133,9 +136,34 @@ def retention(source):
                                **values))
             last_closed = end
         previous = end
+    retention_endpoint_summary(records)
     # Post-GC counters are evidence, not retained byte attribution or a leak-free verdict.
     return sha, run_id, result, "UNVERIFIED", tail["distinctDocuments"], [
         "elapsed_ms", "private_bytes", "working_set_bytes", "managed_bytes", "retained_bytes"]
+
+
+def retention_endpoint_summary(records):
+    head, tail = records[0], records[-1]
+    fields = ("baselineManagedBytes", "postGcManagedBytes", "managedHeapDeltaBytes",
+              "managedHeapDeltaScope", "controlledOrdering")
+    if not any(key in tail for key in fields):
+        return None
+    require(all(key in tail for key in fields), "partial endpoint evidence")
+    baseline = integer(tail["baselineManagedBytes"])
+    post = integer(tail["postGcManagedBytes"])
+    delta = tail["managedHeapDeltaBytes"]
+    controlled = tail["controlledOrdering"]
+    require(type(delta) is int and delta == post - baseline and
+            baseline == records[1]["memory"]["ManagedLiveBytes"] and
+            post == records[-2]["memory"]["ManagedLiveBytes"] and
+            tail["managedHeapDeltaScope"] == "process-wide-full-gc-endpoints" and
+            type(controlled) is bool and
+            head["scope"] == ("read-only WPF navigation; controlled late-result preflight before baseline"
+                              if controlled else "read-only WPF navigation; no controlled response ordering"),
+            "invalid endpoint evidence")
+    return {"baseline_managed_bytes": baseline, "post_gc_managed_bytes": post,
+            "managed_heap_delta_bytes": delta, "scope": tail["managedHeapDeltaScope"],
+            "controlled_ordering": controlled, "evicted_still_alive": tail["evictedStillAlive"]}
 
 
 def convert(mode, source_path, context_path, output):
@@ -150,6 +178,7 @@ def convert(mode, source_path, context_path, output):
                 "rollback": "public_save_cell_rollback", "rollback-readback": "public_save_cell_rollback_readback",
                 "lost-ack-simulation": "public_save_cell_lost_ack_simulation",
                 "lost-ack-readback": "public_save_cell_lost_ack_simulation_readback",
+                "cancel-read": "blocked_revision_cancel", "cancel-readback": "blocked_revision_cancel_readback",
                 "retention": "workspace_retention"}[mode]
     require(context["client"] == "CSharp" and context["scenario"] == scenario and
             context["contracts"] == contracts and (mode == "retention" or integer(context["rows"]) == WRITE_SCENARIOS[mode][2]),
@@ -160,6 +189,13 @@ def convert(mode, source_path, context_path, output):
                 correctness=correctness, correctness_evidence=(Path(output.name) / "source.json").as_posix(),
                 source_evidence=(Path(output.name) / "source.json").as_posix(),
                 scope_note="Context labels supplied by operator; source proof retained.")
+    if mode == "retention":
+        endpoint = retention_endpoint_summary([json.loads(line) for line in source.splitlines() if line.strip()])
+        if endpoint is not None:
+            # Keep endpoint evidence distinct from the per-cycle retained_bytes metric.
+            meta["retention_endpoint_summary"] = endpoint
+            require(context["cache"] == ("retention-controlled" if endpoint["controlled_ordering"]
+                                         else "retention-normal"), "retention ordering mismatch")
     # Never overwrite or merge into an existing run. Validate using the same matrix reader.
     output.mkdir()
     try:

@@ -131,6 +131,31 @@ class EvidenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         adapter.writes(json.dumps(broken), mode)
 
+    def test_cancel_read_modes_require_verified_expected_cancellation(self):
+        data = write_report()
+        data["scenarios"] = [dict(Scenario="cancel-blocked-sql-revision-and-reopen", Status="PASS")]
+        for row in data["write_evidence"]:
+            row.update(Operation="blocked_revision_cancel", Phase="cancelled_read", CommitAcknowledged=False)
+        self.assertEqual(adapter.writes(json.dumps(data), "cancel-read")[2][1]["elapsed_ms"], 10)
+        self.assertEqual(adapter.writes(json.dumps(data), "cancel-readback")[2][1]["elapsed_ms"], 20)
+        data["write_evidence"][1]["ReadbackVerified"] = False
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "cancel-read")
+
+    def test_retention_endpoint_delta_is_signed_and_validated_against_raw(self):
+        rows = retention_report()
+        rows[0]["scope"] = "read-only WPF navigation; no controlled response ordering"
+        rows[-2]["memory"]["ManagedLiveBytes"] = 450
+        rows[-1].update(baselineManagedBytes=500, postGcManagedBytes=450, managedHeapDeltaBytes=-50,
+                        managedHeapDeltaScope="process-wide-full-gc-endpoints", controlledOrdering=False)
+        adapter.retention(jsonl(rows))
+        summary = adapter.retention_endpoint_summary(rows)
+        self.assertEqual(summary["managed_heap_delta_bytes"], -50)
+        self.assertNotIn("retained_bytes", summary)
+        rows[-1]["managedHeapDeltaBytes"] = 50
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
+
     def test_retention_uses_whole_cycle_and_never_claims_retained_bytes(self):
         _, _, rows, correctness, contracts, metrics = adapter.retention(jsonl(retention_report()))
         self.assertEqual(len(rows), 61)
