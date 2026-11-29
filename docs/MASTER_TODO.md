@@ -1,3 +1,5 @@
+29.11: AGR-08.02 CODE READY — [auxiliary legal snapshots](AGREEMENT_ANNEX_TODO_20261127.md#agr-0802-auxiliary-snapshots-20261129); exact legal vs construction source, historical snapshots preserved; six xUnit methods and SQL fixture authored, actual acceptance pending. Parent AGR-08 remains PARTIAL.
+
 29.11: CTX-041.02 PARTIAL — [editing shortcut focus and menu scope](CONTEXT_MENU_TODO_20261124.md#ctx-04102-edit-keys-0111); workspace F2 interception remains in CTX-008.01 reserved scope.
 
 29.11: AGR-07.02 CODE READY — [document and historical ledger scope](AGREEMENT_ANNEX_TODO_20261127.md#agr-0702-document-scope-0110); parent AGR-07 PARTIAL; actual acceptance pending.

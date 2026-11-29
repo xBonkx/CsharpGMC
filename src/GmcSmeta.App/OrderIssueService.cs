@@ -67,7 +67,13 @@ internal static class OrderIssueService
         try
         {
             var snapshot = new OrderSnapshot(request.Person.Id, request.Person.Fio,
-                generated, request.OriginalNumber, request.Operation);
+                generated, request.OriginalNumber, request.Operation)
+            {
+                DocumentId = request.DocumentId,
+                AgreementId = request.SiteSnapshot.AgreementId,
+                AgreementCompanyId = request.SiteSnapshot.AgreementCompanyId,
+                ContractReference = request.Contract
+            };
             revision = db.RegisterExport(request.ObjectId, "order", request.Folder,
                 JsonSerializer.Serialize(snapshot), request.Operation, request.Revision, request.SiteName).Revision;
         }

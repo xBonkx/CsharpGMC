@@ -233,7 +233,7 @@ END;
     {
         var result = source is null ? new LetterDocument() :
             LettersRules.CopyDraft(source, DateTime.Today);
-        Save(result);
+        SaveCore(result, null, false, false, preserveHistoricalContext: source is not null);
         return result;
     }
 
@@ -265,7 +265,11 @@ END;
     }
 
     public void Save(LetterDocument document, LetterRelease? release = null, bool validateContext = false,
-        bool useAgreementRecipient = false)
+        bool useAgreementRecipient = false) =>
+        SaveCore(document, release, validateContext, useAgreementRecipient, preserveHistoricalContext: false);
+
+    private void SaveCore(LetterDocument document, LetterRelease? release, bool validateContext,
+        bool useAgreementRecipient, bool preserveHistoricalContext)
     {
         LettersRules.Validate(document);
         using var conn = Open();
@@ -277,6 +281,13 @@ END;
             throw new DBConcurrencyException("Письмо изменено другим сотрудником. Откройте его заново.");
         if (existing is null && document.Revision != 0)
             throw new DBConcurrencyException("Не найдено сохранённое письмо.");
+        var attach = existing is not null && LetterContext.RequireContextUpdate(existing, document, validateContext);
+        if (existing is null && !preserveHistoricalContext &&
+            (document.AgreementId is not null || (!validateContext && document.ContractId is not null)))
+            throw new InvalidOperationException("Новая привязка требует проверки юридического контекста.");
+        if (existing is null && !preserveHistoricalContext && document.ObjectId is not null)
+            validateContext = true;
+        if (attach) validateContext = true;
         if (existing?.Sent is not null &&
             (LettersRules.Fingerprint(existing) != LettersRules.Fingerprint(document) ||
              !SameFilesExceptNewReceipts(existing, document) ||
@@ -292,7 +303,7 @@ END;
         {
             if (document.ObjectId is not long objectId || objectId <= 0)
                 throw new InvalidOperationException("Не указан объект письма.");
-            if (existing is not null && !LetterContext.CanAttach(existing))
+            if (existing is not null && (!attach || !LetterContext.CanAttach(existing)))
                 throw new InvalidOperationException("Письмо уже привязано или опубликовано.");
             using var scope = new SqlCommand(
                 "SELECT COUNT_BIG(*) FROM dbo.objects WITH(HOLDLOCK) WHERE id=@obj AND " +
