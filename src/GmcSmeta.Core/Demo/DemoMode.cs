@@ -102,6 +102,8 @@ public static class DemoMode
         if (!IsWithin(root, candidate))
             throw new InvalidOperationException("Путь находится вне тестового профиля.");
         var full = Path.GetFullPath(candidate);
+        DemoWindowsPaths.RequireExactRootPrefix(root, full);
+        DemoWindowsPaths.RequireLocalDrive(full);
         for (string? part = full; part is not null; part = Path.GetDirectoryName(part))
         {
             FileAttributes attributes;
@@ -110,8 +112,7 @@ public static class DemoMode
             catch (DirectoryNotFoundException) { continue; }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("Перенаправление файлов тестового профиля запрещено: " + part);
-            if ((attributes & FileAttributes.Directory) == 0)
-                DemoWindowsPaths.RequireSingleLink(part);
+            DemoWindowsPaths.RequireCanonicalComponent(part, (attributes & FileAttributes.Directory) != 0);
         }
         return full;
     }
