@@ -127,6 +127,11 @@ internal static class SummaryColumnFitChecks
             "Expandable row must reserve its actual 22-DIP affordance.");
         Require(display.Header("Наименование Длинноенеразрывноеслово") > display.Header("Ед."),
             "Header measurements must include longest unbreakable word.");
+        Require(display.Header("Сумма 123", 18) == display.Header("Сумма 123", 10) + 8,
+            "Shared header cache must retain each caller's distinct inset.");
+        Require(display.Header("", 10) == 0 && display.Header("Сумма 123", 10) ==
+            new GridDisplayWidthMeasure(legacy).Header("Сумма 123", 10),
+            "Cached and uncached header measurements must agree.");
         var smallFontWidth = display.Cell("−123 456 789,00");
         legacy.FontSize = 22;
         Require(new GridDisplayWidthMeasure(legacy).Cell("−123 456 789,00") > smallFontWidth,
@@ -171,6 +176,18 @@ internal static class SummaryColumnFitChecks
         stageTable.Rows.Add("123 456 789 012 345,678");
         Require(DocumentColumnFit.ReadWidths(doc, stageColumns)[0] > smallStage,
             "DataRowView dynamic stage column must read the actual schema field.");
+        var otherTable = new System.Data.DataTable();
+        otherTable.Columns.Add("Other", typeof(string));
+        otherTable.Columns.Add("S0", typeof(string));
+        otherTable.Rows.Add("ignored", "123 456 789 012 345,678");
+        var missingTable = new System.Data.DataTable();
+        missingTable.Columns.Add("Other", typeof(string));
+        missingTable.Rows.Add(new string('W', 250));
+        doc.ItemsSource = new[] { stageTable.DefaultView[0], missingTable.DefaultView[0], otherTable.DefaultView[0] };
+        var mixedStage = DocumentColumnFit.ReadWidths(doc, stageColumns)[0];
+        doc.ItemsSource = otherTable.DefaultView;
+        Require(mixedStage == DocumentColumnFit.ReadWidths(doc, stageColumns)[0],
+            "Mixed DataRowView schemas must resolve separate ordinals and ignore missing fields.");
         doc.ItemsSource = new[] { new ConverterFixture(1L, new Dictionary<long, decimal> { [17] = 1m }) };
         DocumentColumnFit.Input[] converted =
         [
