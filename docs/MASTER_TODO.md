@@ -1,3 +1,5 @@
+29.11: CTX-027.02 PARTIAL — [editable workbook parser](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-parser-20261129).
+
 29.11: PERF-056.01 CODE READY — [controlled SQL/HTTP and integrated delayed WPF harness](PERF_05601_DELAYED_WPF_20261129.md), PR #34; parent PERF-056 PARTIAL pending actual acceptance .02/.03.
 
 29.11: PERF-053.03 PARTIAL — [Python process memory evidence](PERF_05303_PYTHON_BASELINE_20261129.md#process-memory-20261129); current tests/Windows/SQL not run.

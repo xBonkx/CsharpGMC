@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-027.02 PARTIAL: независимый v1 XLSX parser, типизированные изменения, проверки ID/формул/сумм; тесты добавлены, не запускались. [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-parser-20261129). Бронь снята.
+
 - 29.11.2026 — CTX-041.01/.02/.03 PARTIAL: [актуальная ячейка и цель клавиатурных команд](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-anchor-0030); 2 source-теста добавлены, 1 assertion актуализирован; не запускались. Бронь снята.
 
 - 29.11.2026 — PERF-056.01 CODE READY: PR #34 merged, controlled A/B late SQL snapshots released after C, guarded Pilot-only test seam; [report](docs/PERF_05601_DELAYED_WPF_20261129.md). Бронь снята, сборка/Windows/SQL не запускались.
