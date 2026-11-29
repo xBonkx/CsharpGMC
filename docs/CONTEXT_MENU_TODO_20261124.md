@@ -435,3 +435,9 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 - Shipment snapshot now carries write eligibility derived from the existing central database policy, actual database updateability and nonarchived object. WPF disables creation, editing, posting and deletion when not writable, rechecks eligibility at execution, and keeps read/export commands separate. Snapshot access invalidated on unload/failure; delta readback retains eligibility under the existing revision fence.
 - SQL shipment mutation guard delegates to the existing workspace database policy instead of its weaker name-prefix-only check; existing transactional scope, revision and fixed-ledger checks remain. No production database, schema, price or quantity formula touched.
 - Four source cases in ShipmentWriteAccessSourceTests authored, not run. Exact base/anchor checks performed; remaining complete route inventory and Windows/Pilot acceptance open. PARTIAL.
+
+
+### CTX-008.04 inline edit scope — 2026-11-29
+
+- BuyGrid inline editor captures the exact row/column reference, revision, attachment and reload generations when editing starts. Commit rejects missing or stale capture before parsing or SQL; cancel clears capture. BeginningEdit validates current material row, no stale mutable row can be used as original. Deferred WPF row commit checks lease and row again before committing, and existing BeginWrite rechecks after that. Automatic order status uses original stage rather than mutable binding.
+- Three ProcurementInlineEditScopeSourceTests authored; not run. Exact source anchors and base blob checked. Full remaining command inventory and Windows/Pilot acceptance still open. No schema, monetary rules or database changes. PARTIAL.
