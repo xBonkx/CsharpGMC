@@ -1,6 +1,6 @@
 """Convert verified Pilot write or WPF retention evidence to the offline matrix.
 
-Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|rollback|rollback-readback|lost-ack-simulation|lost-ack-readback|cancel-read|cancel-readback|retention SOURCE CONTEXT OUTPUT
+Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|paste-write|paste-readback|rollback|rollback-readback|lost-ack-simulation|lost-ack-readback|cancel-read|cancel-readback|retention SOURCE CONTEXT OUTPUT
 CONTEXT is a JSON object with the existing matrix comparison keys (dataset, machine,
 SQL version, etc.). OUTPUT must be a new directory directly under the manifest
 directory. No SQL or GUI is invoked.
@@ -51,6 +51,8 @@ WRITE_SCENARIOS = {
     "readback": ("public_save_cell", "public-save-cell-latencies", 1, True),
     "batch-write": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, False),
     "batch-readback": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, True),
+    "paste-write": ("public_numeric_paste_2500", "2500-atomic-numeric-paste-and-rollback", 2500, False),
+    "paste-readback": ("public_numeric_paste_2500", "2500-atomic-numeric-paste-and-rollback", 2500, True),
     "rollback": ("public_save_cell_rollback", "mid-transaction-fault-rollback", 1, False),
     "rollback-readback": ("public_save_cell_rollback", "mid-transaction-fault-rollback", 1, True),
     "lost-ack-simulation": ("public_save_cell_lost_ack_simulation", "unknown-commit-ack-reconciliation-simulation", 1, False),
@@ -197,6 +199,7 @@ def convert(mode, source_path, context_path, output):
     context = json.loads(context_path.read_text(encoding="utf-8-sig"))
     scenario = {"write": "public_save_cell", "readback": "public_save_cell_readback",
                 "batch-write": "public_set_work_price_batch", "batch-readback": "public_set_work_price_batch_readback",
+                "paste-write": "public_numeric_paste_2500", "paste-readback": "public_numeric_paste_2500_readback",
                 "rollback": "public_save_cell_rollback", "rollback-readback": "public_save_cell_rollback_readback",
                 "lost-ack-simulation": "public_save_cell_lost_ack_simulation",
                 "lost-ack-readback": "public_save_cell_lost_ack_simulation_readback",
