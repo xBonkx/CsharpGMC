@@ -692,3 +692,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 
 29.11: DEMO-05.01 PARTIAL — [direct document publication and VOR temporary paths](DEMO_MODE_TODO_20261128.md); residual archive/attachment writers and acceptance open.
+
+
+29.11: DEMO-05.01 PARTIAL — [local DEMO attachments and archive mutation guards](DEMO_MODE_TODO_20261128.md); remaining path inventory/acceptance open.

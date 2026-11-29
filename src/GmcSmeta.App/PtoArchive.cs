@@ -79,9 +79,11 @@ public sealed class PtoArchive
             using(var input=File.Open(source,FileMode.Open,FileAccess.Read,FileShare.Read))
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {input.CopyTo(output);output.Flush(true);}
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(tmp);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
             File.Move(tmp,target,overwrite:false);
         }
-        finally{if(File.Exists(tmp))File.Delete(tmp);}
+        finally{if(File.Exists(tmp))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(tmp));}
     }
 
     public PtoAttachment AddAttachment(PtoPackage package,string source,
@@ -144,7 +146,7 @@ public sealed class PtoArchive
                 package.Status=previousStatus;
                 package.ManualReview=previousReview;
             }
-            if(File.Exists(target))File.Delete(target);
+            if(File.Exists(target))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(target));
             throw;
         }
     }
@@ -166,7 +168,7 @@ public sealed class PtoArchive
             return data;
         }
         catch(PtoCommitUncertainException){throw;} // SQL may already reference this PDF.
-        catch{File.Delete(path);throw;}
+        catch{File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path));throw;}
     }
 
     public PtoAttachment LinkCertificate(PtoPackage package,PtoCertificate certificate)
@@ -317,7 +319,7 @@ public sealed class PtoArchive
                 MergeQuality(p,qualityPath,a=>verifiedCopies[a.Id]);
                 Note(qualityPath,role:"Объединённый PDF (подписи оригиналов не сохраняются)");
             }
-            var manifest=Path.Combine(stage,"Состав_выпуска.json");
+            var manifest=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(stage,"Состав_выпуска.json"));
             File.WriteAllText(manifest,JsonSerializer.Serialize(new
             {
                 act=PtoRules.Text(p,"number"),packageId=p.Id,revision=p.Revision,
@@ -327,6 +329,8 @@ public sealed class PtoArchive
                 snapshot=p,warnings=results.Warnings,files
             },new JsonSerializerOptions(PtoRules.Json){WriteIndented=true}),System.Text.Encoding.UTF8);
             var hash=Sha(manifest);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(stage);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(published);
             Directory.Move(stage,published);
             try
             {
@@ -364,12 +368,14 @@ public sealed class PtoArchive
         var target=FilePath("templates/"+kind+".xlsx");
         if(File.Exists(target))throw new InvalidOperationException(
             "Пользовательский шаблон уже существует. Сначала сохраните резервную копию и удалите прежний файл.");
-        var staged=target+".temp-"+Guid.NewGuid().ToString("N")+".xlsx";
+        var staged=GmcSmeta.Core.Demo.DemoMode.ProfilePath(target+".temp-"+Guid.NewGuid().ToString("N")+".xlsx");
         try
         {
             PtoExcel.CleanCustomTemplate(kind,source,staged);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(staged);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
             File.Move(staged,target,overwrite:false);
         }
-        finally { if(File.Exists(staged))File.Delete(staged); }
+        finally { if(File.Exists(staged))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(staged)); }
     }
 }

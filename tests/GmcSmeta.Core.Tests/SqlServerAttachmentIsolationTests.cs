@@ -39,4 +39,17 @@ public sealed class SqlServerAttachmentIsolationTests
         Assert.Throws<ArgumentException>(() => SqlServerAttachments.Delete(Pilot, 1, new long[] { 2, 2 }, "rev"));
         Assert.Throws<ArgumentException>(() => SqlServerAttachments.SetSigned(Pilot, 1, 2, "scan.pdf", false, true, "rev"));
     }
+
+    [Fact]
+    public void DemoAttachmentFolderIsContractScopedAndNeedsNoNetworkShare()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-demo-" + Guid.NewGuid().ToString("N"));
+        var first = SqlServerAttachments.DemoStorageFolder(root, 12);
+        var second = SqlServerAttachments.DemoStorageFolder(root, 13);
+        Assert.Equal(Path.Combine(root, "workspace", "attachments", "12"), first);
+        Assert.NotEqual(first, second);
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerAttachments.DemoStorageFolder(root, 0));
+        Assert.False(Directory.Exists(root));
+    }
+
 }

@@ -304,4 +304,20 @@ public sealed class DemoSqlModeTests
         Assert.Contains("DemoArchivePaths.CreateTemporaryDirectory", Source("PtoEditorWindow.xaml.cs"));
     }
 
+
+    [Fact]
+    public void AttachmentAndArchivePublicationChecksDemoPathsAtMutation()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string project,string name) => File.ReadAllText(Path.Combine(root!.FullName,"src",project,name));
+        Assert.Contains("DemoStorageFolder(", Source("GmcSmeta.Core","Db/SqlServerAttachments.cs"));
+        Assert.Contains("DemoMode.ProfilePath(dst);", Source("GmcSmeta.App","AttachmentWindow.cs"));
+        Assert.Contains("DemoMode.ProfilePath(published);", Source("GmcSmeta.App","PtoArchive.cs"));
+        Assert.Contains("DemoMode.ProfilePath(destination);", Source("GmcSmeta.App","LettersArchive.cs"));
+        Assert.Contains("DemoMode.ProfilePath(dest);", Source("GmcSmeta.App","PtoBackup.cs"));
+    }
+
 }
