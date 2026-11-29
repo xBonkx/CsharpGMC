@@ -87,6 +87,31 @@ public sealed class SummaryRoundTripPlanTests
     }
 
     [Fact]
+    public void ConfirmationRequiresExactPreviewAndReturnsOnlyApplicableChanges()
+    {
+        var preview = Plan(Data(), Edit("price", 10m, 12m), Edit("supplier", "Старый", "Новый"));
+        Assert.Equal("price", Assert.Single(Confirm(preview, preview)).Field);
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Revision = "43" }));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Changes = preview.Changes.Reverse().ToArray() }));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Changes = preview.Changes.Select(c =>
+                c with { Current = c.Edit.Field == "price" ? 10.0000001m : c.Current }).ToArray() }));
+        var none = Plan(Data(), Edit("price", 10m, 10m));
+        Assert.Throws<InvalidOperationException>(() => Confirm(none, none));
+    }
+
+    [Fact]
+    public void ApplyRejectsNonPilotBeforeOpeningSql()
+    {
+        var preview = Plan(Data(), Edit("price", 10m, 12m));
+        Assert.Throws<InvalidOperationException>(() => SqlServerSummaryExcel.Apply(
+            "Server=invalid;Database=Production;Integrated Security=true", 12,
+            new(Id, [Edit("price", 10m, 12m)]), preview));
+    }
+
+    [Fact]
     public void WrongIdentityDuplicateEditsAndInvalidTypesReject()
     {
         Assert.Throws<InvalidDataException>(() => Build(Data(), new(Id with { ObjectId = 5 }, [])));

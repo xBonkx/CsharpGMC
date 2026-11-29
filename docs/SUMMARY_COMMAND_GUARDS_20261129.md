@@ -26,3 +26,8 @@
 ## Editable workbook preview 20261129
 
 29.11.2026 — CTX-027.02 PARTIAL: dedicated read-only SQL capture fences identity, complete summary and dependency flags by the displayed meta.rev; missing/moved/changed rows, locked/archived/stage/rest document, linked acts/stages, component quantities and stage-derived transport are handled by pure typed preview planner. Distinguishes applicable, already-applied and conflict statuses; total-derived prices require actual accepted quantity. Eight xUnit scenarios authored, not run. Existing financial projection used (six-decimal normalized input); transactional apply must recheck actual stored values, rights, all dependency guards and exact revision inside one write transaction. No live SQL, UI, schema or release changes.
+
+
+## Editable workbook apply 20261129
+
+29.11.2026 — CTX-027.02 PARTIAL: new dedicated Pilot-only Serializable apply, locks meta.rev and reconstructs complete preview from raw stored inputs, refuses any changed preview including higher-precision current values; applies only confirmed applicable changes, reuses SaveCellCore for estimate fields/formulas/catalog, supplier source follows Python shop prefix, work and transport fields written in same transaction. Readback checks accepted values before single revision bump/commit; no retry on unknown commit. Two new xUnit cases authored, not run; UI access/undo/preview integration, actual rollback and formula/money parity acceptance remain. No database or release changes.

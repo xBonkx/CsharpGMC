@@ -6,8 +6,8 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Revision-fenced read of the entire summary, its identity and
-/// dependency flags. No mutation, transaction commit or workbook path here.</summary>
-public static class SqlServerSummaryExcel
+/// dependency flags. The separate Apply partial owns the write transaction.</summary>
+public static partial class SqlServerSummaryExcel
 {
     public static SummaryRoundTripPlan.Snapshot Capture(string connectionString, int contractId,
         string expectedRevision, CancellationToken token = default)

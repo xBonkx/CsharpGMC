@@ -100,6 +100,19 @@ public static class SummaryRoundTripPlan
         return new Preview(doc.Identity, snapshot.Revision, changes.AsReadOnly());
     }
 
+    /// <summary>Compare the complete confirmed preview, not just its applicable count.
+    /// No write may begin until all changes have been reproduced under the revision lock.</summary>
+    public static IReadOnlyList<SummaryRoundTrip.Edit> Confirm(Preview expected, Preview current)
+    {
+        if (!SameDocument(expected.Identity, current.Identity) ||
+            string.IsNullOrWhiteSpace(expected.Revision) || expected.Revision != current.Revision ||
+            !expected.Changes.SequenceEqual(current.Changes))
+            throw new System.Data.DBConcurrencyException("Данные изменились после предпросмотра. Загрузите файл заново.");
+        var edits = current.Changes.Where(c => c.Status == Status.Apply).Select(c => c.Edit).ToArray();
+        if (edits.Length == 0) throw new InvalidOperationException("Нет изменений для загрузки.");
+        return edits;
+    }
+
     private static void ValidateEdit(SummaryRoundTrip.Edit edit)
     {
         var text = edit.Field is "name" or "unit" or "supplier";
