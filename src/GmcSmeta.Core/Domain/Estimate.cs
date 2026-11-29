@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Data.Common;
-using Microsoft.Data.Sqlite;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Domain;

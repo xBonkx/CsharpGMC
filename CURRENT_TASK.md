@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy act reader isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-act-reader-isolation-20261129); old act reader test-only, unused provider imports removed; build not run. Бронь снята.
+
 - 29.11.2026 — CTX-022.01 PARTIAL: [retained column flags and stale menu](docs/CONTEXT_MENU_TODO_20261124.md#ctx-022-retained-0043); 3 WPF assertions added, not run. Бронь снята.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: five import/certificate dialog scenarios integrated, 5 source regression cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.

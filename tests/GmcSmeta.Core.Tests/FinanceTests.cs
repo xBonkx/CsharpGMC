@@ -81,7 +81,7 @@ public sealed class FinanceTests : IDisposable
         Assert.Equal(0m, finance.Signed); Assert.Equal(46.37m, finance.Pending);
         var summary = Assert.Single(FinanceReader.ReadActs(_conn));
         Assert.Equal(30m, summary.Materials); Assert.Equal(38m, summary.Net); Assert.Equal(8.36m, summary.Vat);
-        var frozen = Assert.Single(Acts.Positions(_conn, (int)act));
+        var frozen = Assert.Single(LegacyActRead.Positions(_conn, (int)act));
         Assert.Equal(3m, frozen.Price); Assert.Equal(10m, frozen.Qty); Assert.Equal(30m, frozen.Amount);
     }
 

@@ -103,3 +103,8 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: Windows profile guard now checks drive type and DOS device target (reject mapped network and SUBST drives), exact root spelling for case-sensitive directories, and normalized handle path for every existing component. Hardlink metadata shares the same file handle. Short aliases are rejected when normalized names differ; case spelling mismatches at the root are deliberately refused. Three Windows regression methods authored, not run; short-name fixture is conditional on volume support. Remaining: full residual inventory, runtime Windows acceptance and performance, concurrency between validation and use (not a security sandbox). No DB/schema/launcher/release change. Reservation released.
+
+
+## DEMO-06 act reader isolation 20261129
+
+29.11.2026 — DEMO-06.01–03 PARTIAL: pinned Acts.Positions search found only FinanceTests caller; extracted exact historical reader body into test-only LegacyActRead, kept shared ActPosition DTO and act listing unchanged, updated existing frozen-price assertion and added assembly/method isolation regression. Removed unused Microsoft.Data.Sqlite imports from provider-neutral Estimate and TagRules (no behavior change). Remaining linked legacy Documents/PositionEditor/Catalog/ChangeLog/Trash/Area/RowWriter operations must be relocated together or replaced, preserving shared DTOs, pure functions, CurrentUser and Trash retention helpers. SqlScalarIntegerPolicyTests explicitly checks old RowWriter and Documents source paths: retain checks when relocating. Search index is not a full pinned scan. No build/test execution, SQL, production data or release change. Reservation released; 0 new CODE READY/DONE.
