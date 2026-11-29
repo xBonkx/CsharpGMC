@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [SQL catalog fixture](docs/DEMO_MODE_TODO_20261128.md#demo-06-sql-catalog-fixture-20261129); test authored and registered, not run, old coverage retained. Бронь снята.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [pinned candidate inventory](docs/DEMO_MODE_TODO_20261128.md#demo-06-pinned-candidate-inventory-20261129); synthetic Git checks passed; no actual dependency deletion, .NET or SQL run. Бронь снята.
 
 - 29.11.2026 — CTX-008.02 / CTX-027.01 PARTIAL: supplier scope and standalone edit guards, offline tests authored (not run). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#supplier-scope-20261129). Бронь снята.

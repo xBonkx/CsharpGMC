@@ -70,6 +70,7 @@ internal static class PilotCases
 
         p.RunCase("batched-cost-summary-financial-parity", () => PilotCostSummaryCases.Run(p));
         p.RunCase("batched-workspace-navigation-parity", () => PilotWorkspaceNavigationCases.Run(p));
+        p.RunCase("sql-catalog-price-history-parity", () => PilotCatalogReadCases.Run(p));
 
         p.RunCase("estimate-indexed-hierarchy-and-financial-parity",
             () => EstimateHierarchy(p));
