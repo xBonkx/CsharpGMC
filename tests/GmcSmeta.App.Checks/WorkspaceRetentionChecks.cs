@@ -41,6 +41,7 @@ internal static class WorkspaceRetentionChecks
             using var connection = SqlServerDatabase.Open(independentCs);
             return SqlServerDatabase.Revision(connection);
         }
+        var controlledOrdering = Environment.GetEnvironmentVariable("GMC_SMETA_RETENTION_CONTROLLED_ORDER") == "1";
         var originalRevision = ReadRevision();
         if (string.IsNullOrWhiteSpace(originalRevision))
             throw new InvalidOperationException("Missing initial Pilot revision.");
@@ -48,7 +49,9 @@ internal static class WorkspaceRetentionChecks
         {
             run_id = runId, sha, raw_timing_version = 1, stopwatch_frequency = Stopwatch.Frequency,
             scenario = "workspace-retention", plannedCycles = Cycles,
-            scope = "read-only WPF navigation; no controlled response ordering"
+            scope = controlledOrdering
+                ? "read-only WPF navigation; controlled late-result preflight before baseline"
+                : "read-only WPF navigation; no controlled response ordering"
         }));
         var seen = new List<WeakReference<EstimateView>>();
         var previous = StartupTrace.CaptureMemory();
@@ -74,6 +77,14 @@ internal static class WorkspaceRetentionChecks
             if (ReadRevision() != originalRevision)
                 throw new InvalidOperationException("Pilot revision changed while preparing retention fixture.");
             var host = (ContentControl)window.FindName("PageHost");
+            if (controlledOrdering)
+            {
+                CheckLateResults(window, host, cs, expected[ids[0]], expected[ids[1]],
+                    expected[ids[2]], originalRevision);
+                if (ReadRevision() != originalRevision)
+                    throw new InvalidOperationException("Pilot revision changed during delayed result check.");
+                previous = StartupTrace.CaptureMemory();
+            }
             Sample(0, "baseline");
             for (var i = 1; i <= Cycles; i++)
             {
@@ -157,6 +168,59 @@ internal static class WorkspaceRetentionChecks
                 observedViews = seen.Count, evictedStillAlive = CountEvictedAlive(window, seen)
             }));
             previous = m;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckLateResults(MainWindow window, ContentControl host, string cs,
+        DocRow a, DocRow b, DocRow c, string revision)
+    {
+        var releaseA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EstimateView? heldA = null, heldB = null;
+        string? initialA = null, initialB = null;
+        using var scope = EstimateView.InstallDelayedReadCheck(cs, view =>
+        {
+            if (view.MatchesDocumentIdentity(a) && heldA is null)
+            {
+                heldA = view;
+                initialA = view.ServerRevision;
+                return releaseA.Task;
+            }
+            if (view.MatchesDocumentIdentity(b) && heldB is null)
+            {
+                heldB = view;
+                initialB = view.ServerRevision;
+                return releaseB.Task;
+            }
+            return Task.CompletedTask;
+        });
+        try
+        {
+            window.RetentionOpen(a.Id);
+            Program.PumpUntil(() => heldA is not null, "A SQL snapshot held before publication");
+            window.RetentionOpen(b.Id);
+            Program.PumpUntil(() => heldB is not null, "B SQL snapshot held before publication");
+            window.RetentionOpen(c.Id);
+            Program.PumpUntil(() => ReadyFor(host, c, revision), "C publishes before held A/B");
+            var final = host.Content;
+            releaseB.TrySetResult(true);
+            Program.PumpUntil(() => heldB!.CanReleaseCachedView, "B delayed detached read settles");
+            releaseA.TrySetResult(true);
+            Program.PumpUntil(() => heldA!.CanReleaseCachedView, "A delayed detached read settles");
+            if (!ReferenceEquals(final, host.Content) || !ReadyFor(host, c, revision) ||
+                heldA!.ServerRevision != initialA || heldB!.ServerRevision != initialB ||
+                heldA.CanReuseCacheRevision(revision) || heldB.CanReuseCacheRevision(revision))
+                throw new InvalidOperationException("Late A/B result changed the final view or published a detached snapshot.");
+            window.RetentionClose();
+            WaitDetached(window, host);
+            Console.WriteLine("Controlled late-result check: C published first; detached B/A rejected.");
+        }
+        finally
+        {
+            // Always release outstanding continuations, including failed waits.
+            releaseA.TrySetResult(true);
+            releaseB.TrySetResult(true);
         }
     }
 

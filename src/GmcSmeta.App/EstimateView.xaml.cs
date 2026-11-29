@@ -969,6 +969,9 @@ public partial class EstimateView : UserControl
                     finally { ReloadSqlSlots.Release(); }
                 }, token);
 
+                // Scoped Pilot-only test seam. SQL resources are already released.
+                if (DelayedReadCheck is { } pause)
+                    await pause(this);
                 token.ThrowIfCancellationRequested();
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
