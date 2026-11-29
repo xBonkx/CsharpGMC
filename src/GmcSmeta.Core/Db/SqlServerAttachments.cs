@@ -24,15 +24,21 @@ public static class SqlServerAttachments
             ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Revision(conn);
         var revision = Revision();
-        var context = ReadContext(conn, null, contractId, token);
+        (string Folder, bool Archived) context;
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
+            ContextSql("") + "; " +
             "SELECT id,name,path,size,COALESCE(added_by,''),COALESCE(added_at,GETDATE()),COALESCE(note,'')," +
             "COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments WHERE contract_id=@c ORDER BY added_at,id", conn))
         {
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            if (!reader.Read()) throw new InvalidOperationException("Документ не найден.");
+            context = ReadContextRow(reader);
+            token.ThrowIfCancellationRequested();
+            if (!reader.NextResult())
+                throw new InvalidOperationException("Нет списка вложений в ответе SQL.");
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -52,17 +58,22 @@ public static class SqlServerAttachments
         long contractId, CancellationToken token = default)
     {
         var hint = tx is null ? "" : " WITH (HOLDLOCK)";
-        using var cmd = new SqlCommand(
-            "SELECT COALESCE(o.folder,N''),o.archived FROM dbo.contracts c" + hint +
-            " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c", conn, tx);
+        using var cmd = new SqlCommand(ContextSql(hint), conn, tx);
         cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
         token.ThrowIfCancellationRequested();
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new InvalidOperationException("Документ не найден.");
         token.ThrowIfCancellationRequested();
-        return (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)));
+        return ReadContextRow(reader);
     }
+
+    private static string ContextSql(string hint) =>
+        "SELECT COALESCE(o.folder,N''),o.archived FROM dbo.contracts c" + hint +
+        " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c";
+
+    private static (string Folder, bool Archived) ReadContextRow(SqlDataReader reader) =>
+        (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)));
 
     private static string Check(SqlConnection conn, SqlTransaction tx, long contractId, string expected)
     {

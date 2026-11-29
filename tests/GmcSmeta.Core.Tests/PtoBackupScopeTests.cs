@@ -39,4 +39,21 @@ public sealed class PtoBackupScopeTests
             import.IndexOf("ValidateReleaseScope(snapshot);", StringComparison.Ordinal) <
             import.IndexOf("_=new SqlServerPto(connection)", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void ExportReadsFiveOrderedResultSetsInOneSerializableCommand()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPtoBackup.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPtoBackup.cs"));
+        var export = source[source.IndexOf("public static PtoSqlSnapshot Export", StringComparison.Ordinal)..source.IndexOf("private static void CheckEmpty", StringComparison.Ordinal)];
+        Assert.Single(export.Split("new SqlCommand(", StringSplitOptions.None).Skip(1));
+        Assert.Equal(4, export.Split("if(!r.NextResult())", StringSplitOptions.None).Length - 1);
+        Assert.Contains("IsolationLevel.Serializable", export);
+        Assert.Contains("ORDER BY object_id,id;", export);
+        Assert.Contains("ORDER BY created_utc,id;", export);
+        Assert.Contains("tx.Commit();", export);
+    }
 }
