@@ -88,7 +88,7 @@ public sealed class SqlScalarIntegerPolicyTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
             root = root.Parent;
         Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        var source = File.ReadAllText(Path.Combine(root!.FullName, name == "RowWriter.cs" ? "tests/GmcSmeta.Core.Tests/Legacy/RowWriter.cs" : $"src/GmcSmeta.Core/Db/{name}"));
         Assert.DoesNotMatch(@"Convert\.To(?:Int32|Int64)\(\w+\.ExecuteScalar", source);
         Assert.DoesNotMatch(@"\((?:int|long)\)\w+\.ExecuteScalar", source);
         Assert.True(source.Contains("SqlInteger.RequireInt64(")
@@ -106,7 +106,7 @@ public sealed class SqlScalarIntegerPolicyTests
             ("src/GmcSmeta.Core/Db/SqlServerStages.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("src/GmcSmeta.Core/Db/SqlServerShipments.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("src/GmcSmeta.Core/Db/SqlServerMetalWarehouse.Writes.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
-            ("src/GmcSmeta.Core/Domain/Documents.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 1L)"),
+            ("tests/GmcSmeta.Core.Tests/Legacy/LegacyDocuments.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 1L)"),
             ("src/GmcSmeta.App/ProcurementPane.xaml.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),
             ("src/GmcSmeta.App/RateTransferDialog.xaml.cs", "checked((int)SqlInteger.RequireInt64(read.ExecuteScalar() ?? 0L))"),
             ("src/GmcSmeta.Cli/SqlLive.cs", "SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L)"),

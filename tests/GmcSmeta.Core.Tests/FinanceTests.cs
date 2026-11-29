@@ -12,9 +12,9 @@ public sealed class FinanceTests : IDisposable
     public FinanceTests()
     {
         _conn.Open(); Database.Exec(_conn, "PRAGMA foreign_keys=ON"); Database.EnsureSchema(_conn);
-        var obj = Documents.CreateObject(_conn, "Synthetic finance");
-        _contract = Documents.CreateContract(_conn, obj, kind: "main");
-        _system = Documents.AddSystem(_conn, _contract, "System");
+        var obj = LegacyDocuments.CreateObject(_conn, "Synthetic finance");
+        _contract = LegacyDocuments.CreateContract(_conn, obj, kind: "main");
+        _system = LegacyDocuments.AddSystem(_conn, _contract, "System");
     }
     private long Position(string name, double qty = 1, double price = 0, double? plan = null,
         long? parent = null, bool outside = false, double? work = null) =>

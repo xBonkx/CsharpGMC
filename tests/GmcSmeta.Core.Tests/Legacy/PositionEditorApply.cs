@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Domain;
 /// Прикладной хелпер ядра: применить набор полей позиции внутри уже открытой транзакции
 /// (перенос builder.update_position без лишней транзакции — её открывает вызывающий).
 /// </summary>
-public static partial class PositionEditor
+internal static partial class PositionEditor
 {
     /// <summary>Записать поля позиции и историю; False — значений не изменилось. Locked проверяется.</summary>
     public static bool ApplyChanges(SqliteConnection conn, long id, params PositionChange[] changes)

@@ -11,7 +11,7 @@ namespace GmcSmeta.Core.Db;
 /// Деньги и количества хранятся в базе как REAL (так же, как Python писал float),
 /// поэтому decimal переводится в double только в момент записи.
 /// </summary>
-public static class RowWriter
+internal static class RowWriter
 {
     public static long Insert(SqliteConnection conn, string table, IReadOnlyDictionary<string, object?> values)
     {

@@ -21,7 +21,7 @@ public sealed record CellSaveResult(bool Saved, bool Changed, string? Error)
 /// Меняет только реально изменившиеся поля, ведёт историю в формате Python, сбрасывает
 /// устаревшие формулы, обновляет каталог, цены в незакрытых актах и площадь «м²».
 /// </summary>
-public static partial class PositionEditor
+internal static partial class PositionEditor
 {
     /// <summary>Числовые поля, у которых бывает формула.</summary>
     private static readonly string[] NumericFields =

@@ -13,10 +13,10 @@ public sealed class GenericReaderAndSqlPilotTests
         using var sqlite = new SqliteConnection("Data Source=:memory:");
         sqlite.Open();
         Database.EnsureSchema(sqlite);
-        var objectId = Documents.CreateObject(sqlite, "Проверка SQL-адаптера");
-        var contractId = Documents.CreateContract(sqlite, objectId, "kp", "15", "", "Расценки");
-        var systemId = Documents.AddSystem(sqlite, contractId, "П1");
-        Documents.AddPosition(sqlite, systemId, "Воздуховод", "м2", 3m, 100m);
+        var objectId = LegacyDocuments.CreateObject(sqlite, "Проверка SQL-адаптера");
+        var contractId = LegacyDocuments.CreateContract(sqlite, objectId, "kp", "15", "", "Расценки");
+        var systemId = LegacyDocuments.AddSystem(sqlite, contractId, "П1");
+        LegacyDocuments.AddPosition(sqlite, systemId, "Воздуховод", "м2", 3m, 100m);
 
         DbConnection generic = sqlite;
         Assert.Contains(Workspace.Objects(generic), x => x.Id == objectId);

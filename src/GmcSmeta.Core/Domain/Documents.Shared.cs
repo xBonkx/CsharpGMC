@@ -2,7 +2,7 @@ namespace GmcSmeta.Core.Domain;
 
 /// <summary>
 /// Провайдер-независимые хелперы документов — используются и SQL Server-модулями.
-/// Легаси-операции SQLite остаются в Documents.cs (см. PORTING_CHECKLIST_SQLITE.md).
+/// Historical storage operations are isolated in test fixtures.
 /// </summary>
 public static partial class Documents
 {

@@ -20,7 +20,7 @@ public sealed record ColumnInfo(
 public sealed record TableInfo(string Name, IReadOnlyList<ColumnInfo> Columns);
 
 /// <summary>Все таблицы базы (генерируется из Python-модели).</summary>
-public static class SchemaData
+internal static class SchemaData
 {
     public static readonly IReadOnlyList<TableInfo> Tables = new[]
     {

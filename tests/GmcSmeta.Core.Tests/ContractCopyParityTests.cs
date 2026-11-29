@@ -36,10 +36,10 @@ public class ContractCopyParityTests
             {
                 var sourceId = int.Parse(source.Name, CultureInfo.InvariantCulture);
                 var expected = source.Value;
-                var newId = Documents.CopyContract(conn, sourceId,
+                var newId = LegacyDocuments.CopyContract(conn, sourceId,
                     Text(expected, "kind"), Text(expected, "number"),
                     Text(expected, "date"), Text(expected, "name"));
-                var info = Documents.ReadContract(conn, newId);
+                var info = LegacyDocuments.ReadContract(conn, newId);
 
                 Must("вид", info.Kind, Text(expected, "kind"), problems);
                 Must("номер", info.Number, Text(expected, "number"), problems);

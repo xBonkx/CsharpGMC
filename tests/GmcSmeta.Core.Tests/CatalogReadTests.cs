@@ -28,17 +28,17 @@ public sealed class CatalogReadTests : IDisposable
     [Fact]
     public void Entries_UsesLatestPositiveCustomerAndWorkPricesIndependently()
     {
-        var obj = Documents.CreateObject(_conn, "Школа");
-        var doc = Documents.CreateContract(_conn, obj, "kp", "1", "", "Тест");
-        var sys = Documents.AddSystem(_conn, doc, "П1");
+        var obj = LegacyDocuments.CreateObject(_conn, "Школа");
+        var doc = LegacyDocuments.CreateContract(_conn, obj, "kp", "1", "", "Тест");
+        var sys = LegacyDocuments.AddSystem(_conn, doc, "П1");
         var item = LegacyCatalog.ItemId(_conn, "Клапан", "шт")!.Value;
-        var p1 = Documents.AddPosition(_conn, sys, "Клапан", "шт", 1, 180m);
+        var p1 = LegacyDocuments.AddPosition(_conn, sys, "Клапан", "шт", 1, 180m);
         RowWriter.Update(_conn, "positions", p1, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 120m, ["work_price"] = 25m });
-        var p2 = Documents.AddPosition(_conn, sys, "Клапан", "шт", 1, 90m);
+        var p2 = LegacyDocuments.AddPosition(_conn, sys, "Клапан", "шт", 1, 90m);
         RowWriter.Update(_conn, "positions", p2, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 60m, ["work_price"] = 10m });
-        var p3 = Documents.AddPosition(_conn, sys, "Клапан", "шт", 1, 0m);
+        var p3 = LegacyDocuments.AddPosition(_conn, sys, "Клапан", "шт", 1, 0m);
         RowWriter.Update(_conn, "positions", p3, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 5m, ["work_price"] = 0m });
         var empty = LegacyCatalog.ItemId(_conn, "Без цен", "м")!.Value;
@@ -60,12 +60,12 @@ public sealed class CatalogReadTests : IDisposable
     [Fact]
     public void PriceHistory_IncludesZeroPricesInNewestFirstOrder()
     {
-        var obj = Documents.CreateObject(_conn, "Магазин");
-        var doc = Documents.CreateContract(_conn, obj, "main", "7", "01.11.2026", "ОВ");
-        var sys = Documents.AddSystem(_conn, doc, "ПВ1");
+        var obj = LegacyDocuments.CreateObject(_conn, "Магазин");
+        var doc = LegacyDocuments.CreateContract(_conn, obj, "main", "7", "01.11.2026", "ОВ");
+        var sys = LegacyDocuments.AddSystem(_conn, doc, "ПВ1");
         var item = LegacyCatalog.ItemId(_conn, "Труба", "м")!.Value;
-        var p1 = Documents.AddPosition(_conn, sys, "Труба", "м", 2, 10m);
-        var p2 = Documents.AddPosition(_conn, sys, "Труба", "м", 3, 0m);
+        var p1 = LegacyDocuments.AddPosition(_conn, sys, "Труба", "м", 2, 10m);
+        var p2 = LegacyDocuments.AddPosition(_conn, sys, "Труба", "м", 3, 0m);
         RowWriter.Update(_conn, "positions", p1, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 7m });
         RowWriter.Update(_conn, "positions", p2, new Dictionary<string, object?>

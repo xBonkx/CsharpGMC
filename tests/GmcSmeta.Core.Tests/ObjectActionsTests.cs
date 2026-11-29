@@ -13,15 +13,15 @@ public sealed class ObjectActionsTests : IDisposable
     public void Dispose() => _conn.Dispose();
 
     private long SeedObject(string name = "Школа №5") =>
-        Documents.CreateObject(_conn, name, "Заказчик", "Адрес");
+        LegacyDocuments.CreateObject(_conn, name, "Заказчик", "Адрес");
 
     /// <summary>Объект с документом, разделом, позицией, закупкой, движениями, актами и выдачей.</summary>
     private (long Object, long Contract, long Position, long Act, long Shipment) SeedFullObject(string name = "Школа №5")
     {
         var obj = SeedObject(name);
-        var contract = Documents.CreateContract(_conn, obj, "main", "12", "01.02.2026", "Вентиляция");
-        var system = Documents.AddSystem(_conn, contract, "Система");
-        var position = Documents.AddPosition(_conn, system, "Решётка", "шт", 10m, 500m);
+        var contract = LegacyDocuments.CreateContract(_conn, obj, "main", "12", "01.02.2026", "Вентиляция");
+        var system = LegacyDocuments.AddSystem(_conn, contract, "Система");
+        var position = LegacyDocuments.AddPosition(_conn, system, "Решётка", "шт", 10m, 500m);
 
         RowWriter.Insert(_conn, "procurement", new Dictionary<string, object?> { ["position_id"] = position });
         RowWriter.Insert(_conn, "movements", new Dictionary<string, object?>
@@ -56,10 +56,10 @@ public sealed class ObjectActionsTests : IDisposable
     public void Rename_TrimsAndWritesHistoryOnce()
     {
         var id = SeedObject("Старое имя");
-        Assert.True(Documents.RenameObject(_conn, id, "  Новое имя  "));
-        Assert.Equal("Новое имя", Documents.ReadObject(_conn, id).Name);
-        Assert.False(Documents.RenameObject(_conn, id, "Новое имя"));      // то же имя — без записи
-        Assert.False(Documents.RenameObject(_conn, id, "   "));            // пустое — без записи
+        Assert.True(LegacyDocuments.RenameObject(_conn, id, "  Новое имя  "));
+        Assert.Equal("Новое имя", LegacyDocuments.ReadObject(_conn, id).Name);
+        Assert.False(LegacyDocuments.RenameObject(_conn, id, "Новое имя"));      // то же имя — без записи
+        Assert.False(LegacyDocuments.RenameObject(_conn, id, "   "));            // пустое — без записи
         Assert.Equal(2, RowWriter.Count(_conn, "change_log"));             // create + update
 
         using var cmd = _conn.CreateCommand();
@@ -70,7 +70,7 @@ public sealed class ObjectActionsTests : IDisposable
     [Fact]
     public void Rename_UnknownObject_Throws()
     {
-        Assert.Throws<ArgumentException>(() => Documents.RenameObject(_conn, 999, "Нет такого"));
+        Assert.Throws<ArgumentException>(() => LegacyDocuments.RenameObject(_conn, 999, "Нет такого"));
     }
 
     // ---------------------------------------------------------------- архив
@@ -79,7 +79,7 @@ public sealed class ObjectActionsTests : IDisposable
     public void Archive_SetsTodayAndUnarchiveClearsDate()
     {
         var id = SeedObject();
-        Documents.SetObjectArchived(_conn, id, true);
+        LegacyDocuments.SetObjectArchived(_conn, id, true);
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = $"SELECT archived, archived_on FROM objects WHERE id={id}";
@@ -87,7 +87,7 @@ public sealed class ObjectActionsTests : IDisposable
             Assert.Equal(1L, r.GetInt64(0));
             Assert.Equal(DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd"), r.IsDBNull(1) ? "" : r.GetString(1));
         }
-        Documents.SetObjectArchived(_conn, id, false);
+        LegacyDocuments.SetObjectArchived(_conn, id, false);
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = $"SELECT archived, archived_on FROM objects WHERE id={id}";
@@ -109,9 +109,9 @@ public sealed class ObjectActionsTests : IDisposable
     public void ChangeArchiveYear_MovesYearAndFeb29FallsToFeb28()
     {
         var id = SeedObject();
-        Documents.SetObjectArchived(_conn, id, true);
+        LegacyDocuments.SetObjectArchived(_conn, id, true);
         Database.Exec(_conn, $"UPDATE objects SET archived_on='2024-02-29' WHERE id={id}");
-        Documents.ChangeArchiveYear(_conn, id, 2023);
+        LegacyDocuments.ChangeArchiveYear(_conn, id, 2023);
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = $"SELECT archived_on FROM objects WHERE id={id}";
         Assert.Equal("2023-02-28", cmd.ExecuteScalar());
@@ -123,7 +123,7 @@ public sealed class ObjectActionsTests : IDisposable
     public void ChangeArchiveYear_RequiresArchive()
     {
         var id = SeedObject();
-        Assert.Throws<InvalidOperationException>(() => Documents.ChangeArchiveYear(_conn, id, 2030));
+        Assert.Throws<InvalidOperationException>(() => LegacyDocuments.ChangeArchiveYear(_conn, id, 2030));
     }
 
     // ---------------------------------------------------------------- удаление и корзина
@@ -132,7 +132,7 @@ public sealed class ObjectActionsTests : IDisposable
     public void Delete_StoresFullCopyInTrashAndCascades()
     {
         var (obj, contract, position, act, shipment) = SeedFullObject();
-        Documents.DeleteObject(_conn, obj);
+        LegacyDocuments.DeleteObject(_conn, obj);
 
         foreach (var table in "objects,contracts,systems,positions,procurement,movements,acts,act_lines,shipments,shipment_lines,access_lists,smr_costs,attachments,spec_revisions".Split(','))
             Assert.Equal(0, RowWriter.Count(_conn, table));
@@ -182,7 +182,7 @@ public sealed class ObjectActionsTests : IDisposable
     {
         var (obj, _, _, _, _) = SeedFullObject();
         Database.Exec(_conn, "CREATE TRIGGER reject_history BEFORE INSERT ON change_log BEGIN SELECT RAISE(ABORT,'test'); END");
-        Assert.Throws<SqliteException>(() => Documents.DeleteObject(_conn, obj));
+        Assert.Throws<SqliteException>(() => LegacyDocuments.DeleteObject(_conn, obj));
         Assert.Equal(1, RowWriter.Count(_conn, "objects"));
         Assert.Equal(0, RowWriter.Count(_conn, "trash"));
     }
@@ -192,8 +192,8 @@ public sealed class ObjectActionsTests : IDisposable
     {
         var (obj, contract, position, _, _) = SeedFullObject();
         for (var i = 0; i < 4; i++)                                // всего 5 документов
-            Documents.CreateContract(_conn, obj, "kp", $"КП{i + 2}", "", $"Черновик {i}");
-        var info = Documents.DescribeObjectForDelete(_conn, obj);
+            LegacyDocuments.CreateContract(_conn, obj, "kp", $"КП{i + 2}", "", $"Черновик {i}");
+        var info = LegacyDocuments.DescribeObjectForDelete(_conn, obj);
 
         Assert.Equal("Школа №5", info.Name);
         Assert.Equal(4, info.Details.Count);
@@ -208,7 +208,7 @@ public sealed class ObjectActionsTests : IDisposable
     public void DescribeForDelete_EmptyObject_SaysEmpty()
     {
         var id = SeedObject("Пустой");
-        var info = Documents.DescribeObjectForDelete(_conn, id);
+        var info = LegacyDocuments.DescribeObjectForDelete(_conn, id);
         Assert.Empty(info.Details);
     }
 }

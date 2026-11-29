@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [test-only historical provider](docs/DEMO_MODE_TODO_20261128.md#demo-06-provider-boundary-20261129); runtime Core direct SQLite reference removed and historical CRUD moved into tests; full scan/build pending. Бронь снята.
+
 - 29.11.2026 — CTX-008.03 CODE READY: PR #49 source/test integration, 15 ordinary KS routes; 17 source cases authored earlier, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-route-inventory-0048). Бронь снята.
 
 - 29.11.2026 — CTX-008.05 PARTIAL: [catalog mutation scope](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00805-catalog-mutation-scope-20261129), PR47 source integrated; 6 cases not run. Бронь снята.

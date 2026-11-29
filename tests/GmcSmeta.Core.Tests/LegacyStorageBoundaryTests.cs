@@ -25,5 +25,11 @@ public sealed class LegacyStorageBoundaryTests
         Assert.False(typeof(LegacyChangeLog).IsPublic);
         Assert.False(typeof(LegacyTrash).IsPublic);
         Assert.False(typeof(LegacyArea).IsPublic);
+        var runtime = typeof(Documents).Assembly;
+        Assert.DoesNotContain(runtime.GetReferencedAssemblies(), a => a.Name == "Microsoft.Data.Sqlite");
+        Assert.Null(typeof(Documents).GetMethod("CreateObject"));
+        Assert.Null(typeof(Documents).GetMethod("AddPosition"));
+        foreach (var type in new[] { typeof(LegacyCatalog), typeof(LegacyChangeLog), typeof(LegacyTrash), typeof(LegacyArea), typeof(LegacyDocuments), typeof(PositionEditor), typeof(GmcSmeta.Core.Db.RowWriter) })
+            Assert.NotEqual(runtime, type.Assembly);
     }
 }

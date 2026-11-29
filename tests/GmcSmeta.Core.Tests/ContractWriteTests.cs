@@ -19,12 +19,12 @@ public sealed class ContractWriteTests : IDisposable
         _conn.Open();
         Database.Exec(_conn, "PRAGMA foreign_keys=ON");
         Database.EnsureSchema(_conn);
-        _object = Documents.CreateObject(_conn, "Объект");
+        _object = LegacyDocuments.CreateObject(_conn, "Объект");
         _companyA = RowWriter.Insert(_conn, "companies", new Dictionary<string, object?>
         { ["name"] = "ООО «ГМЦ СТРОЙ»", ["vat_rate"] = 22.0, ["order"] = 0 });
         _companyB = RowWriter.Insert(_conn, "companies", new Dictionary<string, object?>
         { ["name"] = "ООО «КОНСОЛЬ»", ["vat_rate"] = 5.0, ["order"] = 1 });
-        _contract = Documents.CreateContract(_conn, _object, "kp", "1", "01.01.2026", "Основной",
+        _contract = LegacyDocuments.CreateContract(_conn, _object, "kp", "1", "01.01.2026", "Основной",
             _companyA, vatRate: 22m);
     }
 
@@ -39,24 +39,24 @@ public sealed class ContractWriteTests : IDisposable
             ["transport_note"] = "{\"pct\":1.2}", ["ks_site_part"] = "участок 2",
             ["form"] = "dns",
         });
-        var system = Documents.AddSystem(_conn, _contract, "Вентиляция");
+        var system = LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
         RowWriter.Update(_conn, "systems", system, new Dictionary<string, object?>
         { ["heading"] = "Раздел 1", ["source_num"] = "1.1", ["smr_amount"] = 700d });
-        var sub = Documents.AddSystem(_conn, _contract, "Подраздел", system);
-        var parent = Documents.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
-        var child = Documents.AddPosition(_conn, system, "Фильтр", "шт", 4m, 0m, parentPositionId: parent);
-        Documents.AddPosition(_conn, system, "Воздуховод", "м", 3m, 50m);
-        var outside = Documents.AddPosition(_conn, system, "Дополнительно", "шт", 1m, 999m);
-        Documents.AddPosition(_conn, system, "Деталь вне КП", "шт", 2m, 0m, parentPositionId: outside);
+        var sub = LegacyDocuments.AddSystem(_conn, _contract, "Подраздел", system);
+        var parent = LegacyDocuments.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
+        var child = LegacyDocuments.AddPosition(_conn, system, "Фильтр", "шт", 4m, 0m, parentPositionId: parent);
+        LegacyDocuments.AddPosition(_conn, system, "Воздуховод", "м", 3m, 50m);
+        var outside = LegacyDocuments.AddPosition(_conn, system, "Дополнительно", "шт", 1m, 999m);
+        LegacyDocuments.AddPosition(_conn, system, "Деталь вне КП", "шт", 2m, 0m, parentPositionId: outside);
         RowWriter.Update(_conn, "positions", outside, new Dictionary<string, object?> { ["out_of_kp"] = true });
-        Documents.AddPosition(_conn, sub, "Позиция подраздела", "шт", 1m, 25m);
+        LegacyDocuments.AddPosition(_conn, sub, "Позиция подраздела", "шт", 1m, 25m);
         RowWriter.Update(_conn, "positions", child,
             new Dictionary<string, object?> { ["purchase_price"] = 12.34d, ["work_price"] = 5d });
         var before = Totals.ReadOne(_conn, (int)_contract)!;
 
-        var copyId = Documents.CopyContract(_conn, _contract, "main", "2", "05.02.2026", "Копия");
+        var copyId = LegacyDocuments.CopyContract(_conn, _contract, "main", "2", "05.02.2026", "Копия");
 
-        var info = Documents.ReadContract(_conn, copyId);
+        var info = LegacyDocuments.ReadContract(_conn, copyId);
         Assert.Equal("main", info.Kind);
         Assert.Equal("2", info.Number);
         Assert.Equal("05.02.2026", info.Date);
@@ -114,8 +114,8 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void CopyContract_WithCompany_UsesItsVat()
     {
-        var copyId = Documents.CopyContract(_conn, _contract, "kp", "", "", "", companyId: _companyB);
-        var info = Documents.ReadContract(_conn, copyId);
+        var copyId = LegacyDocuments.CopyContract(_conn, _contract, "kp", "", "", "", companyId: _companyB);
+        var info = LegacyDocuments.ReadContract(_conn, copyId);
         Assert.Equal(_companyB, info.CompanyId);
         Assert.Equal(5d, info.VatRate);
     }
@@ -123,19 +123,19 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void LastCompanyId_ReturnsCompanyOfNewestDocument()
     {
-        Assert.Equal(_companyA, Documents.LastCompanyId(_conn, _object));
-        Documents.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "", _companyB, vatRate: 5m);
-        Assert.Equal(_companyB, Documents.LastCompanyId(_conn, _object));
+        Assert.Equal(_companyA, LegacyDocuments.LastCompanyId(_conn, _object));
+        LegacyDocuments.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "", _companyB, vatRate: 5m);
+        Assert.Equal(_companyB, LegacyDocuments.LastCompanyId(_conn, _object));
 
         RowWriter.Update(_conn, "contracts", _contract, new Dictionary<string, object?> { ["company_id"] = null });
-        Assert.Equal(_companyB, Documents.LastCompanyId(_conn, _object));
-        Assert.Null(Documents.LastCompanyId(_conn, 9999));
+        Assert.Equal(_companyB, LegacyDocuments.LastCompanyId(_conn, _object));
+        Assert.Null(LegacyDocuments.LastCompanyId(_conn, 9999));
     }
 
     [Fact]
     public void CopyContract_WritesCreateAndCopyHistory()
     {
-        var copyId = Documents.CopyContract(_conn, _contract, "kp", "", "", "");
+        var copyId = LegacyDocuments.CopyContract(_conn, _contract, "kp", "", "", "");
         Assert.Equal(1, History("create", copyId));
         Assert.Equal(1, History("copy", copyId));
         var details = Text($"SELECT details FROM change_log WHERE action='copy' AND entity_id={copyId}");
@@ -145,9 +145,9 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void CopyContract_WithoutPositions_CopiesOnlyTheDocument()
     {
-        var system = Documents.AddSystem(_conn, _contract, "Раздел");
-        Documents.AddPosition(_conn, system, "Позиция", qty: 1, price: 10);
-        var copyId = Documents.CopyContract(_conn, _contract, "kp", "", "", "", withPositions: false);
+        var system = LegacyDocuments.AddSystem(_conn, _contract, "Раздел");
+        LegacyDocuments.AddPosition(_conn, system, "Позиция", qty: 1, price: 10);
+        var copyId = LegacyDocuments.CopyContract(_conn, _contract, "kp", "", "", "", withPositions: false);
         Assert.Equal(0, Convert.ToInt32(Text($"SELECT COUNT(*) FROM systems WHERE contract_id={copyId}")));
         Assert.Equal(0, Convert.ToInt32(Text($"SELECT COUNT(*) FROM positions WHERE system_id IN " +
             $"(SELECT id FROM systems WHERE contract_id={copyId})")));
@@ -159,12 +159,12 @@ public sealed class ContractWriteTests : IDisposable
     {
         var before = RowWriter.Count(_conn, "change_log");
 
-        var changed = Documents.UpdateContract(_conn, _contract, new ContractProperties(
+        var changed = LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(
             Kind: "main", Number: " 77 ", Date: "05.02.2026", Name: " Договор ",
             CompanyId: _companyB, Note: "примечание", Form: "dns"));
 
         Assert.True(changed);
-        var info = Documents.ReadContract(_conn, _contract);
+        var info = LegacyDocuments.ReadContract(_conn, _contract);
         Assert.Equal("main", info.Kind);
         Assert.Equal("77", info.Number);
         Assert.Equal("05.02.2026", info.Date);
@@ -178,9 +178,9 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void UpdateContract_NoChanges_WritesNothing()
     {
-        var info = Documents.ReadContract(_conn, _contract);
+        var info = LegacyDocuments.ReadContract(_conn, _contract);
         var before = RowWriter.Count(_conn, "change_log");
-        var changed = Documents.UpdateContract(_conn, _contract, new ContractProperties(
+        var changed = LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(
             info.Kind, info.Number, info.Date, info.Name, info.CompanyId, info.BaseContractId,
             (decimal)info.VatRate, info.Note, info.Form));
         Assert.False(changed);
@@ -190,13 +190,13 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void UpdateContract_NonDopClearsBaseContract()
     {
-        var main = Documents.CreateContract(_conn, _object, "main", "9", "01.01.2026", "");
-        Documents.UpdateContract(_conn, _contract, new ContractProperties(
+        var main = LegacyDocuments.CreateContract(_conn, _object, "main", "9", "01.01.2026", "");
+        LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(
             Kind: "dop", BaseContractId: main));
-        Assert.Equal(main, Documents.ReadContract(_conn, _contract).BaseContractId);
-        Documents.UpdateContract(_conn, _contract, new ContractProperties(
+        Assert.Equal(main, LegacyDocuments.ReadContract(_conn, _contract).BaseContractId);
+        LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(
             Kind: "kp", BaseContractId: main));
-        Assert.Null(Documents.ReadContract(_conn, _contract).BaseContractId);
+        Assert.Null(LegacyDocuments.ReadContract(_conn, _contract).BaseContractId);
     }
 
     [Fact]
@@ -204,14 +204,14 @@ public sealed class ContractWriteTests : IDisposable
     {
         RowWriter.Update(_conn, "contracts", _contract, new Dictionary<string, object?> { ["locked"] = true });
         Assert.Throws<InvalidOperationException>(() =>
-            Documents.UpdateContract(_conn, _contract, new ContractProperties(Name: "Нельзя")));
+            LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(Name: "Нельзя")));
 
         RowWriter.Update(_conn, "contracts", _contract,
             new Dictionary<string, object?> { ["locked"] = false, ["stage_of"] = _contract });
         Assert.Throws<InvalidOperationException>(() =>
-            Documents.UpdateContract(_conn, _contract, new ContractProperties(Name: "Нельзя")));
+            LegacyDocuments.UpdateContract(_conn, _contract, new ContractProperties(Name: "Нельзя")));
 
-        Assert.Equal("Основной", Documents.ReadContract(_conn, _contract).Name);
+        Assert.Equal("Основной", LegacyDocuments.ReadContract(_conn, _contract).Name);
     }
 
     [Theory]
@@ -227,9 +227,9 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void KeepContract_StoresOnlyThisDocumentLikePython()
     {
-        var system = Documents.AddSystem(_conn, _contract, "Вентиляция");
-        var position = Documents.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
-        var child = Documents.AddPosition(_conn, system, "Фильтр", "шт", 1m, 0m, parentPositionId: position);
+        var system = LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
+        var position = LegacyDocuments.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
+        var child = LegacyDocuments.AddPosition(_conn, system, "Фильтр", "шт", 1m, 0m, parentPositionId: position);
         RowWriter.Insert(_conn, "procurement", new Dictionary<string, object?> { ["position_id"] = position });
         RowWriter.Insert(_conn, "movements", new Dictionary<string, object?>
         { ["position_id"] = position, ["kind"] = "in", ["qty"] = 2m });
@@ -247,9 +247,9 @@ public sealed class ContractWriteTests : IDisposable
         { ["shipment_id"] = shipment, ["position_id"] = child, ["qty"] = 1m });
 
         // Другой документ того же объекта не должен попасть в копию.
-        var other = Documents.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "Другой");
-        var otherSystem = Documents.AddSystem(_conn, other, "Другой раздел");
-        Documents.AddPosition(_conn, otherSystem, "Другая позиция", "шт", 1m, 1m);
+        var other = LegacyDocuments.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "Другой");
+        var otherSystem = LegacyDocuments.AddSystem(_conn, other, "Другой раздел");
+        LegacyDocuments.AddPosition(_conn, otherSystem, "Другая позиция", "шт", 1m, 1m);
 
         var trashId = LegacyTrash.KeepContract(_conn, _contract);
 
@@ -291,15 +291,15 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void DescribeForDelete_CountsActsAndMovements()
     {
-        var system = Documents.AddSystem(_conn, _contract, "Вентиляция");
-        var position = Documents.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
+        var system = LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
+        var position = LegacyDocuments.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
         RowWriter.Insert(_conn, "movements", new Dictionary<string, object?>
         { ["position_id"] = position, ["kind"] = "in", ["qty"] = 2m });
         for (var i = 0; i < 2; i++)
             RowWriter.Insert(_conn, "acts", new Dictionary<string, object?>
             { ["contract_id"] = _contract, ["number"] = i.ToString() });
 
-        var info = Documents.DescribeContractForDelete(_conn, _contract);
+        var info = LegacyDocuments.DescribeContractForDelete(_conn, _contract);
 
         Assert.Equal("КП № 1 от 01.01.2026 — Основной", info.Title);
         Assert.Equal("Объект", info.ObjectName);
@@ -311,19 +311,19 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void DeleteContract_CopiesToTrashCascadesAndKeepsOtherDocuments()
     {
-        var system = Documents.AddSystem(_conn, _contract, "Вентиляция");
-        var position = Documents.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
+        var system = LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
+        var position = LegacyDocuments.AddPosition(_conn, system, "Установка", "шт", 2m, 100m);
         RowWriter.Insert(_conn, "movements", new Dictionary<string, object?>
         { ["position_id"] = position, ["kind"] = "in", ["qty"] = 2m });
         var act = RowWriter.Insert(_conn, "acts", new Dictionary<string, object?>
         { ["contract_id"] = _contract, ["number"] = "1" });
         RowWriter.Insert(_conn, "act_lines", new Dictionary<string, object?>
         { ["act_id"] = act, ["position_id"] = position, ["qty"] = 1m, ["price"] = 100m });
-        var other = Documents.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "Другой");
-        var otherSystem = Documents.AddSystem(_conn, other, "Другой раздел");
-        Documents.AddPosition(_conn, otherSystem, "Другая позиция", "шт", 1m, 1m);
+        var other = LegacyDocuments.CreateContract(_conn, _object, "kp", "2", "02.01.2026", "Другой");
+        var otherSystem = LegacyDocuments.AddSystem(_conn, other, "Другой раздел");
+        LegacyDocuments.AddPosition(_conn, otherSystem, "Другая позиция", "шт", 1m, 1m);
 
-        Documents.DeleteContract(_conn, _contract);
+        LegacyDocuments.DeleteContract(_conn, _contract);
 
         Assert.Equal(1, RowWriter.Count(_conn, "contracts"));             // остался только второй
         Assert.Equal(0, Convert.ToInt32(Text($"SELECT COUNT(*) FROM contracts WHERE id={_contract}")));
@@ -342,9 +342,9 @@ public sealed class ContractWriteTests : IDisposable
     [Fact]
     public void DeleteContract_HistoryFailureRollsBackDocumentAndTrash()
     {
-        Documents.AddSystem(_conn, _contract, "Вентиляция");
+        LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
         Database.Exec(_conn, "CREATE TRIGGER reject_history BEFORE INSERT ON change_log BEGIN SELECT RAISE(ABORT,'test'); END");
-        Assert.Throws<SqliteException>(() => Documents.DeleteContract(_conn, _contract));
+        Assert.Throws<SqliteException>(() => LegacyDocuments.DeleteContract(_conn, _contract));
         Assert.Equal(1, Convert.ToInt32(Text($"SELECT COUNT(*) FROM contracts WHERE id={_contract}")));
         Assert.Equal(0, RowWriter.Count(_conn, "trash"));
     }
@@ -353,7 +353,7 @@ public sealed class ContractWriteTests : IDisposable
     public void DeleteContract_AllowsSignedDocumentLikePython()
     {
         RowWriter.Update(_conn, "contracts", _contract, new Dictionary<string, object?> { ["locked"] = true });
-        Documents.DeleteContract(_conn, _contract);
+        LegacyDocuments.DeleteContract(_conn, _contract);
         Assert.Equal(0, Convert.ToInt32(Text($"SELECT COUNT(*) FROM contracts WHERE id={_contract}")));
         Assert.Equal(1, RowWriter.Count(_conn, "trash"));
     }

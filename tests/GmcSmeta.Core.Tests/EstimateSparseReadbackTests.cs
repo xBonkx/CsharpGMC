@@ -26,20 +26,20 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         // Форма с round_rows: ветка округления сумм разделов и правил форм.
         Database.Exec(_conn,
             "INSERT INTO tags ([key], name, note, rules) VALUES ('tst', 'Тест-форма', '', '{\"round_rows\": true}')");
-        var obj = Documents.CreateObject(_conn, "Объект", form: "tst");
-        _contract = checked((int)Documents.CreateContract(_conn, obj, "kp", "1", "01.01.2026", "Смета"));
-        _system = Documents.AddSystem(_conn, _contract, "Вентиляция");
-        _sub = Documents.AddSystem(_conn, _contract, "Подраздел", _system);
-        _top = Documents.AddPosition(_conn, _system, "Вентилятор", "шт", 2m, 100m);
-        _child = Documents.AddPosition(_conn, _system, "Фильтр", "шт", 5m, 0m, parentPositionId: _top);
-        _work = Documents.AddPosition(_conn, _system, "Монтаж системы", "шт", 1m, 500m);
-        _outside = Documents.AddPosition(_conn, _system, "Дополнительно", "шт", 3m, 70m);
+        var obj = LegacyDocuments.CreateObject(_conn, "Объект", form: "tst");
+        _contract = checked((int)LegacyDocuments.CreateContract(_conn, obj, "kp", "1", "01.01.2026", "Смета"));
+        _system = LegacyDocuments.AddSystem(_conn, _contract, "Вентиляция");
+        _sub = LegacyDocuments.AddSystem(_conn, _contract, "Подраздел", _system);
+        _top = LegacyDocuments.AddPosition(_conn, _system, "Вентилятор", "шт", 2m, 100m);
+        _child = LegacyDocuments.AddPosition(_conn, _system, "Фильтр", "шт", 5m, 0m, parentPositionId: _top);
+        _work = LegacyDocuments.AddPosition(_conn, _system, "Монтаж системы", "шт", 1m, 500m);
+        _outside = LegacyDocuments.AddPosition(_conn, _system, "Дополнительно", "шт", 3m, 70m);
         Database.Exec(_conn, $"UPDATE positions SET out_of_kp = 1 WHERE id = {_outside}");
-        _otherSystemRow = Documents.AddPosition(_conn, _sub, "Клапан", "шт", 4m, 30m);
+        _otherSystemRow = LegacyDocuments.AddPosition(_conn, _sub, "Клапан", "шт", 4m, 30m);
         RowWriter.Update(_conn, "positions", _child, new Dictionary<string, object?>
         { ["purchase_price"] = 12.5d, ["work_price"] = 5d });
-        var other = Documents.AddSystem(_conn, _contract, "Отопление");
-        Documents.AddPosition(_conn, other, "Радиатор", "шт", 1m, 200m);
+        var other = LegacyDocuments.AddSystem(_conn, _contract, "Отопление");
+        LegacyDocuments.AddPosition(_conn, other, "Радиатор", "шт", 1m, 200m);
     }
 
     [Fact]

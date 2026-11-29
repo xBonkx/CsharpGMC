@@ -19,13 +19,13 @@ public sealed class NavigationAndCardsDtoTests : IDisposable
         _conn.Open();
         Database.Exec(_conn, "PRAGMA foreign_keys=ON");
         Database.EnsureSchema(_conn);
-        _active = Documents.CreateObject(_conn, "Активный объект", customer: "ООО «ГМЦ СТРОЙ»",
+        _active = LegacyDocuments.CreateObject(_conn, "Активный объект", customer: "ООО «ГМЦ СТРОЙ»",
             address: "ул. Ленина, 1", folder: "Папка 2026");
-        _archived = Documents.CreateObject(_conn, "Архивный объект");
+        _archived = LegacyDocuments.CreateObject(_conn, "Архивный объект");
         RowWriter.Update(_conn, "objects", _archived,
             new Dictionary<string, object?> { ["archived"] = true, ["archived_on"] = "15.03.2026" });
-        _kp = Documents.CreateContract(_conn, _active, "kp", "12", "01.02.2026", "Коммерческое");
-        _main = Documents.CreateContract(_conn, _active, "main", "3", "05.03.2026", "Приложение А");
+        _kp = LegacyDocuments.CreateContract(_conn, _active, "kp", "12", "01.02.2026", "Коммерческое");
+        _main = LegacyDocuments.CreateContract(_conn, _active, "main", "3", "05.03.2026", "Приложение А");
         RowWriter.Update(_conn, "contracts", _main,
             new Dictionary<string, object?> { ["kp_phase"] = "prices", ["base_contract_id"] = _kp });
         FillEstimate(_kp);
@@ -34,9 +34,9 @@ public sealed class NavigationAndCardsDtoTests : IDisposable
 
     private void FillEstimate(long contract)
     {
-        var system = Documents.AddSystem(_conn, contract, "Вентиляция");
-        Documents.AddPosition(_conn, system, "Вентилятор", "шт", 2m, 100m);
-        Documents.AddPosition(_conn, system, "Монтаж системы", "шт", 1m, 500m);
+        var system = LegacyDocuments.AddSystem(_conn, contract, "Вентиляция");
+        LegacyDocuments.AddPosition(_conn, system, "Вентилятор", "шт", 2m, 100m);
+        LegacyDocuments.AddPosition(_conn, system, "Монтаж системы", "шт", 1m, 500m);
     }
 
     [Fact]

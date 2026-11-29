@@ -136,7 +136,7 @@ internal static class Seeding
 
     private static byte[]? Asset(string name)
     {
-        var asm = typeof(RowWriter).Assembly;
+        var asm = typeof(SqlServerDatabase).Assembly;
         using var stream = asm.GetManifestResourceStream("GmcSmeta.Core.Assets." + name);
         if (stream is null) return null;
         using var ms = new MemoryStream();
