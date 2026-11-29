@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: [метаданные пакета и указатели восстановления](docs/DEMO_MODE_TODO_20261128.md#launcher-metadata-0039); 5 тестовых случаев добавлены, не запускались. Бронь снята.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy catalog/DDL isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-catalog-ddl-isolation-20261129); historical read and DDL moved to test-only files, retained old tests; build not run. Бронь снята.
 
 - 29.11.2026 — PERF-053.02 CODE READY: PR #39 merged; scoped WPF startup/document open timing, CPU/memory and SQL command attempts, cold/warm campaign; [report](docs/PERF_05302_WPF_DOCUMENT_20261129.md). Бронь снята, сборка/Windows/SQL и mock-тесты не запускались.

@@ -45,8 +45,9 @@ internal static class DemoReleasePolicy
 
     internal static void RequireCandidateMetadata(string directory, string version)
     {
-        var declared = File.ReadAllText(Path.Combine(directory, PackageIntegrity.VersionFile)).Trim();
-        var schema = File.ReadAllText(Path.Combine(directory, PackageIntegrity.SchemaFile)).Trim();
+        PackageIntegrity.RequirePackageRoot(directory);
+        var declared = PackageIntegrity.ReadRegularText(Path.Combine(directory, PackageIntegrity.VersionFile)).Trim();
+        var schema = PackageIntegrity.ReadRegularText(Path.Combine(directory, PackageIntegrity.SchemaFile)).Trim();
         if (!string.Equals(declared, version, StringComparison.Ordinal) || schema != "32")
             throw new InvalidOperationException("Метаданные пакета не подтверждают версию релиза и тестовую схему 32.");
     }
@@ -70,8 +71,9 @@ internal static class DemoReleasePolicy
             if (!File.Exists(Path.Combine(app.Directory, "GMC-Smeta-Next.exe")))
                 throw new InvalidOperationException("В начальной тестовой сборке отсутствует EXE программы.");
         }
+        PackageIntegrity.RequirePackageRoot(app.Directory);
         var marker = Path.Combine(app.Directory, CapabilityFile);
-        RequireCapability(File.Exists(marker) ? File.ReadAllText(marker) : null);
+        RequireCapability(File.Exists(marker) ? PackageIntegrity.ReadRegularText(marker) : null);
         if (seed) return;
         RequireCandidateMetadata(app.Directory, app.Version);
         if (app.PackageSchema != 32 || !PackageIntegrity.IsHash(app.Sha256) ||

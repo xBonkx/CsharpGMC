@@ -260,6 +260,61 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(PackageIntegrity.VersionFile)]
+    [InlineData(PackageIntegrity.SchemaFile)]
+    [InlineData(PackageIntegrity.ManifestFile)]
+    public void MetadataDirectoryIsNotAnAbsentLegacyFile(string name)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-metadata-directory-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, name));
+            // With a schema directory, provide the other metadata so ReadSchema reaches it.
+            if (name == PackageIntegrity.SchemaFile)
+                File.WriteAllText(Path.Combine(root, PackageIntegrity.VersionFile), "1.2.3");
+            Assert.Throws<InvalidOperationException>(() => PackageIntegrity.Seal(root, "1.2.3"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void RedirectedMetadataIsNotRead()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows link privileges vary.
+        var root = Path.Combine(Path.GetTempPath(), "gmc-metadata-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var target = Path.Combine(root, "target.txt");
+            File.WriteAllText(target, "1.2.3");
+            File.CreateSymbolicLink(Path.Combine(root, PackageIntegrity.VersionFile), target);
+            File.WriteAllText(Path.Combine(root, PackageIntegrity.SchemaFile), "32");
+            Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequireCandidateMetadata(root, "1.2.3"));
+            Assert.Throws<InvalidOperationException>(() => PackageIntegrity.Seal(root, "1.2.3"));
+            Assert.Equal("1.2.3", File.ReadAllText(target));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void RecoveryRejectsIdenticalStatePathsBeforeReading()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-recovery-path-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var state = Path.Combine(root, "installed.txt");
+            File.WriteAllText(state, "preserve");
+            var alias = Path.Combine(root, ".", "installed.txt");
+            Assert.Throws<InvalidOperationException>(() => InstalledApp.RecoverDemoPrevious(root, state, alias));
+            Assert.Throws<InvalidOperationException>(() => InstalledApp.Rollback(root, state, alias));
+            Assert.Equal("preserve", File.ReadAllText(state));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void UnredirectedTreeRejectsFileAsRoot()
     {

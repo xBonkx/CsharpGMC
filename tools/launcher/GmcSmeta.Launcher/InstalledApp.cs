@@ -93,9 +93,7 @@ internal sealed partial record InstalledApp
     {
         // Validate both destinations before changing either pointer. A known
         // invalid current/previous path must not destroy the rollback history.
-        if (Same(Path.GetFullPath(stateFile), Path.GetFullPath(previousStateFile)) ||
-            IsUnsafeStateFile(stateFile) || IsUnsafeStateFile(previousStateFile))
-            throw new InvalidOperationException("Некорректные пути указателей установки. Обновление отменено.");
+        RequireDistinctStatePaths(stateFile, previousStateFile);
         var old = Read(apps, stateFile, allowDemoSeed: allowDemoSeed);
         // Keep the previous pointer before switching. If either write fails,
         // the old current pointer remains usable. Never remove its files.
@@ -108,6 +106,7 @@ internal sealed partial record InstalledApp
     internal static InstalledApp RecoverDemoPrevious(string apps, string stateFile, string previousStateFile,
         string? failedExe = null)
     {
+        RequireDistinctStatePaths(stateFile, previousStateFile);
         var previous = Read(apps, previousStateFile, allowDemoSeed: true)
             ?? throw new InvalidOperationException("Нет предыдущей тестовой сборки для восстановления.");
         if (failedExe is not null && Same(previous.Exe, failedExe))
@@ -119,6 +118,7 @@ internal sealed partial record InstalledApp
 
     internal static InstalledApp Rollback(string apps, string stateFile, string previousStateFile)
     {
+        RequireDistinctStatePaths(stateFile, previousStateFile);
         // The current EXE may have disappeared, but its recorded schema must
         // still be known. An unknown or different schema is not safe to roll back.
         var current = Read(apps, stateFile, requireExe: false);
@@ -177,6 +177,13 @@ internal sealed partial record InstalledApp
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static void RequireDistinctStatePaths(string stateFile, string previousStateFile)
+    {
+        if (Same(Path.GetFullPath(stateFile), Path.GetFullPath(previousStateFile)) ||
+            IsUnsafeStateFile(stateFile) || IsUnsafeStateFile(previousStateFile))
+            throw new InvalidOperationException("Некорректные пути указателей установки. Операция отменена.");
     }
 
     private static bool IsUnsafeStateFile(string path)

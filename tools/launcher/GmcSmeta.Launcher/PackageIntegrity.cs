@@ -17,12 +17,13 @@ internal static class PackageIntegrity
 
     internal static (int? Schema, string? ManifestHash) Seal(string directory, string version)
     {
+        RequirePackageRoot(directory);
         var versionFile = Path.Combine(directory, VersionFile);
         var schemaFile = Path.Combine(directory, SchemaFile);
         var manifest = Path.Combine(directory, ManifestFile);
-        if (File.Exists(manifest)) throw new InvalidOperationException("Архив содержит служебный локальный манифест.");
+        if (PathEntryExists(manifest)) throw new InvalidOperationException("Архив содержит служебный локальный манифест.");
         // Older published packages remain installable; they cannot be rollback targets.
-        if (!File.Exists(versionFile) && !File.Exists(schemaFile)) return (null, null);
+        if (!PathEntryExists(versionFile) && !PathEntryExists(schemaFile)) return (null, null);
         var schema = ReadSchema(directory, version);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(HashFiles(directory));
         using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -52,7 +53,7 @@ internal static class PackageIntegrity
         {
             if (ReadSchema(directory, version) != schema) return false;
             var manifest = Path.Combine(directory, ManifestFile);
-            if ((File.GetAttributes(manifest) & FileAttributes.ReparsePoint) != 0) return false;
+            RequireRegularFile(manifest);
             var bytes = File.ReadAllBytes(manifest);
             if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), manifestHash,
                     StringComparison.OrdinalIgnoreCase)) return false;
@@ -68,9 +69,10 @@ internal static class PackageIntegrity
 
     private static int ReadSchema(string directory, string version)
     {
-        var declared = File.ReadAllText(Path.Combine(directory, VersionFile)).Trim();
+        RequirePackageRoot(directory);
+        var declared = ReadRegularText(Path.Combine(directory, VersionFile)).Trim();
         if (!string.Equals(declared, version, StringComparison.Ordinal) ||
-            !int.TryParse(File.ReadAllText(Path.Combine(directory, SchemaFile)).Trim(), out var schema) || schema <= 0)
+            !int.TryParse(ReadRegularText(Path.Combine(directory, SchemaFile)).Trim(), out var schema) || schema <= 0)
             throw new InvalidOperationException("Версия или схема в архиве не соответствует выпуску.");
         return schema;
     }
@@ -82,12 +84,36 @@ internal static class PackageIntegrity
         foreach (var _ in EnumerateUnredirectedFiles(directory)) { }
     }
 
-    private static IEnumerable<string> EnumerateUnredirectedFiles(string directory)
+    internal static string ReadRegularText(string path)
+    {
+        RequireRegularFile(path);
+        return File.ReadAllText(path);
+    }
+
+    private static void RequireRegularFile(string path)
+    {
+        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            throw new InvalidOperationException("Метаданные пакета должны быть обычным файлом.");
+    }
+
+    private static bool PathEntryExists(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal static void RequirePackageRoot(string directory)
     {
         var rootAttributes = File.GetAttributes(directory);
         if ((rootAttributes & FileAttributes.ReparsePoint) != 0 ||
             (rootAttributes & FileAttributes.Directory) == 0)
             throw new InvalidOperationException("Корень пакета должен быть обычным каталогом.");
+    }
+
+    private static IEnumerable<string> EnumerateUnredirectedFiles(string directory)
+    {
+        RequirePackageRoot(directory);
         var pending = new Stack<string>();
         pending.Push(directory);
         while (pending.TryPop(out var folder))
