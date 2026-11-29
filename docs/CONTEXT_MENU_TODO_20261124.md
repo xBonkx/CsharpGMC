@@ -517,3 +517,16 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 <a id="ctx-00805-catalog-mutation-scope-20261129"></a>
 
 29.11 — CTX-008.05 PARTIAL: integrated prepared PR47 source/test hunks against fresh main, explicit System.Data import added to test. Catalog rename/merge/delete validates ID/revision and confirmed source usage count in serializable transaction; root deletion must affect one row. UI freezes source count and rejects non-writable pilot. Existing optional count preserves non-UI callers. Six authored cases not run; exact merge destination preflight, complete auxiliary role/mutation inventory, live SQL/WPF remain open. No DB/release changes. Reservation released.
+
+
+
+
+<a id="ctx-00803-route-inventory-0048"></a>
+
+### 29.11.2026 — CTX-008.03 CODE READY: ordinary KS mutation route inventory
+
+- 15 ordinary WPF SQL call sites inventoried at base `8a8117893d7f`: SetQtyWithFormula ×1, SetQuantitiesBatch ×1, SetQuantitiesAndChargesBatch ×1, Create ×1, Delete ×1, ToggleSigned ×1, SaveDraft ×3, UpdateExtraLine ×1, SaveContractDiscount ×1, SaveDiscount ×1, SaveSections ×1, MoveExtraLine ×1, AddExtraLine ×1. The prior 12 act-level transactional integrity fences and contract-discount propagation fence remain; create has no existing rows. SQL guards retain serializable revision, scope, archive/rest, signed/locked and pilot-only checks. Signed toggle intentionally permits unsigning after explicit confirmation; CLI/Pilot-only entry points are not ordinary WPF commands and retain their existing restrictions; direct DeleteExtraLine and legacy SetQty are guarded SQL APIs without ordinary UI calls. Read-only report/export/pre-sign routes are not mutations. Parent CTX-008 still depends on other modules.
+- Read snapshot now matches `IsWritablePilot` and database READ_WRITE policy; all act writes go through a final UI locked/loading guard. Delete retains its menu target, signing rechecks generations, uncertain create invalidates revision and reloads, props ignores foreign readback, contract discount captures connection/document through modal dialog and write queue. No new role model, schema, calculation or release change.
+- 17 regression cases authored (4 facts + 13 theory cases); replaced one stale whole-file guard count with specific Delete/ToggleSigned checks; 15-call inventory assertion passed during patch creation. No dotnet build, xUnit, SQL or Windows execution. Actual permissions and two-client stale/locked/signature acceptance pending, not DONE.
+- Integrated the source/test patch from dcbaef6e against f896e95d by unique context matching; repeated catch hunk scoped to SavePropsAsync. Prior work not counted as new implementation. Reservation released. Tests not executed.
+- Final reconciliation base a80c0685.

@@ -1,0 +1,95 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsMutationRouteInventoryTests
+{
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.App", name);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, path));
+    }
+
+    [Fact]
+    public void NormalWriteAccessMatchesSqlPilotPolicyAndDatabaseUpdateability()
+    {
+        var source = Source("ActsEditorView.Loading.cs");
+        Assert.Contains("IsWritablePilot(conn.Database, conn.DataSource)", source);
+        Assert.Contains("DATABASEPROPERTYEX(DB_NAME(),'Updateability')", source);
+        Assert.Contains("N'READ_WRITE'", source);
+        var ui = Source("ActsEditorView.xaml.cs");
+        var start = ui.IndexOf("private async Task<T> RunActWriteAsync", StringComparison.Ordinal);
+        var guard = ui.IndexOf("if (_contractLocked || !IsLoaded || _loadFailed || _loadingAct)", start, StringComparison.Ordinal);
+        var write = ui.IndexOf("Task.Run(action)", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && guard > start && write > guard);
+    }
+
+    [Fact]
+    public void DeleteRetainsTheMenuTargetAcrossCommit()
+    {
+        var source = Source("ActsEditorView.xaml.cs");
+        var start = source.IndexOf("private async void DeleteAct_Click", StringComparison.Ordinal);
+        var end = source.IndexOf("private async void Signed_Changed", start, StringComparison.Ordinal);
+        var method = source[start..end];
+        Assert.Contains("var target = CaptureMoreCommand(sender);", method);
+        Assert.DoesNotContain("CaptureActCommand()", method);
+        Assert.Contains("!IsCurrentActCommand(target)", method);
+        Assert.Contains("RequireCurrentActCommand(target)", method);
+    }
+
+    [Fact]
+    public void SignAndCreateDoNotReuseStaleOrUncertainState()
+    {
+        var source = Source("ActsEditorView.xaml.cs");
+        var start = source.IndexOf("bool CurrentSigningTarget()", StringComparison.Ordinal);
+        var end = source.IndexOf("_signingAct = true", start, StringComparison.Ordinal);
+        Assert.Contains("target.ReadGeneration, target.AttachmentGeneration", source[start..end]);
+        var create = source.IndexOf("private async void NewAct_Click", StringComparison.Ordinal);
+        var delete = source.IndexOf("private async void DeleteAct_Click", create, StringComparison.Ordinal);
+        var method = source[create..delete];
+        Assert.Contains("Создание КС не подтверждено", method);
+        Assert.Contains("_revision = \"\";", method);
+        Assert.Contains("Reload();", method);
+    }
+
+    [Fact]
+    public void ContractDiscountUsesCapturedConnectionAndDocumentAcrossDialogAndQueue()
+    {
+        var source = Source("EstimateView.Cells.cs");
+        var start = source.IndexOf("private async void Discount_Click", StringComparison.Ordinal);
+        var end = source.IndexOf("private void Sort_Click", start, StringComparison.Ordinal);
+        var method = source[start..end];
+        Assert.Contains("var targetConnection=_sqlConnectionString", method);
+        Assert.Contains("var targetContract=_contractId", method);
+        Assert.Contains("!SameTarget() || !CanChangeHeader", method);
+        Assert.Contains("!SameTarget() || _serverConflict", method);
+        Assert.Contains("SaveContractDiscount(targetConnection,targetContract", method);
+        Assert.Contains("if (!SameTarget()) return;", method);
+    }
+
+    [Theory]
+    [InlineData("Create", 1)]
+    [InlineData("Delete", 1)]
+    [InlineData("SetQtyWithFormula", 1)]
+    [InlineData("SetQuantitiesBatch", 1)]
+    [InlineData("SetQuantitiesAndChargesBatch", 1)]
+    [InlineData("ToggleSigned", 1)]
+    [InlineData("SaveDraft", 3)]
+    [InlineData("UpdateExtraLine", 1)]
+    [InlineData("AddExtraLine", 1)]
+    [InlineData("MoveExtraLine", 1)]
+    [InlineData("SaveDiscount", 1)]
+    [InlineData("SaveSections", 1)]
+    [InlineData("SaveContractDiscount", 1)]
+    public void OrdinaryUiMutationCallSitesAreEnumerated(string method, int expected)
+    {
+        var files = new[] { "ActsEditorView.xaml.cs", "ActsEditorView.Adjustments.cs",
+            "ActsEditorView.ExtraMenu.cs", "ActsEditorView.MoreCommands.cs", "EstimateView.Cells.cs",
+            "ActsEditorView.Loading.cs", "ContractActsWorkspace.xaml.cs" };
+        var pattern = @"\bSqlServerActs\." + System.Text.RegularExpressions.Regex.Escape(method) + @"\s*\(";
+        var count = files.Sum(file => System.Text.RegularExpressions.Regex.Matches(Source(file), pattern).Count);
+        Assert.Equal(expected, count);
+    }
+}

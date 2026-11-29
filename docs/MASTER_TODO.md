@@ -1,3 +1,5 @@
+29.11: CTX-008.03 CODE READY — [15 ordinary KS mutation call sites and access guards](CONTEXT_MENU_TODO_20261124.md#ctx-00803-route-inventory-0048); PR #49 code integrated; parent CTX-008 remains PARTIAL, actual acceptance pending.
+
 29.11: CTX-008.04 PARTIAL — [permission cache reconciliation](CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); role/SQL/WPF acceptance and build pending.
 
 29.11: DEMO-06.01–03 PARTIAL — [legacy CRUD boundary](DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); shared domain types separated, linked legacy cluster/provider remain.

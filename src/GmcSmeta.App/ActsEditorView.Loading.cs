@@ -77,9 +77,12 @@ public partial class ActsEditorView
     private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        // Match the normal SQL mutation policy; preview and write-test databases are not ordinary writable targets.
+        if (!SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource)) return false;
         using var cmd = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts c " +
             "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id " +
-            "AND ISNULL(c.locked,0)=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn);
+            "AND ISNULL(c.locked,0)=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 " +
+            "AND CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE'", conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var result = token.CanBeCanceled ? cmd.ExecuteScalarAsync(token).GetAwaiter().GetResult() : cmd.ExecuteScalar();
         token.ThrowIfCancellationRequested();

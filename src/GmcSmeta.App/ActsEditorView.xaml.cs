@@ -156,6 +156,8 @@ public partial class ActsEditorView : UserControl
     // Prevent a selection change from redirecting a pending write to another act.
     private async Task<T> RunActWriteAsync<T>(Func<T> action)
     {
+        if (_contractLocked || !IsLoaded || _loadFailed || _loadingAct)
+            throw new InvalidOperationException("Запись КС недоступна для текущего документа.");
         _pendingActWrites++;
         try { return await Task.Run(action); }
         finally { _pendingActWrites--; }
@@ -1332,17 +1334,20 @@ public partial class ActsEditorView : UserControl
         }
         catch (Exception ex)
         {
-            SetStatus("Ошибка: " + ex.Message, true);
+            if (_connectionString != connectionString || _contractId != contractId) return;
+            _revision = "";
+            SetStatus("Создание КС не подтверждено: " + ex.Message + ". Обновите список перед повтором.", true);
+            Reload();
         }
     }
 
     private async void DeleteAct_Click(object sender, RoutedEventArgs e)
     {
-        if (CaptureMoreCommand(sender) is null) return;
+        var target = CaptureMoreCommand(sender);
+        if (target is null) return;
         if (ActWritePending || !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || ActWritePending)
+            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !IsCurrentActCommand(target))
         { SetStatus("Сначала завершите сохранение текущего акта.", true); return; }
-        var target = CaptureActCommand();
         var sheet = _sheet;
         var current = Current;
         if (target is null || current is null || sheet is null) return;
@@ -1408,7 +1413,8 @@ public partial class ActsEditorView : UserControl
             _connectionString == target.ConnectionString;
         bool CurrentSigningTarget() => SameAct() && IsLoaded && !_loadingAct && !_loadFailed &&
             !_building && !_contractLocked && !_inSave && ReferenceEquals(sheet, _sheet) &&
-            _revision == target.Revision;
+            _revision == target.Revision && KsReadRevisionPolicy.IsSameGeneration(
+                target.ReadGeneration, target.AttachmentGeneration, _actLoadGeneration, _exportAttachmentGeneration);
         _signingAct = true;
         SignedCheck.IsEnabled = false;
         try
@@ -1786,11 +1792,14 @@ public partial class ActsEditorView : UserControl
             SetStatus("Акт или данные изменились. Откройте свойства заново.", true);
             return;
         }
+        bool SameAct() => _connectionString == target.ConnectionString && _contractId == target.ContractId &&
+            _actId == target.ActId && IsLoaded;
         SetStatus("Сохранение свойств акта…");
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
                 target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
+            if (!SameAct()) return;
             if (!saved.Saved)
             {
                 SetStatus("Не сохранено: " + saved.Error, true);
@@ -1804,6 +1813,7 @@ public partial class ActsEditorView : UserControl
         }
         catch (Exception ex)
         {
+            if (!SameAct()) return;
             _revision = "";
             SetStatus("Исход сохранения неизвестен: " + ex.Message + " Обновите КС перед новой правкой.", true);
         }
