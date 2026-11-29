@@ -217,7 +217,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 | ARCH-SIZE-06.02 | P2 | A | Ресурсы после разделения | WPF загрузка и парные кадры ключевых состояний, отсутствие missing resource. | UNVERIFIED | — | ☐ |
 | ARCH-SIZE-07.01 | P2 | C | SqlServerStages | Границы чтения, распределения, защиты и транзакции; независимые компоненты вместо только partial, деньги неизменны. | CODE READY | 29.11: [stage responsibility map and allocation command policy](ARCHITECTURE_SIZE_TODO_20261126.md#stage-command-policy-0115); pure policy integrated, existing readers/planner/money/safety boundaries retained; build/xUnit/Pilot acceptance pending | ☐ |
 | ARCH-SIZE-07.02 | P2 | C | SqlServerActs | Разделить независимую политику расчёта/проекций/команд, подпись и scope сохранены. | CODE READY | 29.11: [act command policy and nine-file responsibility map](ARCHITECTURE_SIZE_TODO_20261126.md#acts-command-policy-0111); pure command policy integrated, calculation/projection already separate; build/xUnit/Pilot acceptance pending | ☐ |
-| ARCH-SIZE-07.03 | P2 | C | SqlServerWorkspace | Разделить независимые read/write/validation обязанности, legal identity и rollback сохранены. | UNVERIFIED | — | ☐ |
+| ARCH-SIZE-07.03 | P2 | C | SqlServerWorkspace | Разделить независимые read/write/validation обязанности, legal identity и rollback сохранены. | IN PROGRESS | — | ☑ chat-workspace-architecture-0128 / 2026-11-29T01:28Z / main / read-only workspace responsibility map; independent SqlServerWorkspaceReferenceWrites and SqlServerWorkspaceNavigation pure reference validation/search helper and dedicated tests only; excludes all SqlServerWorkspace partial mutation files, MainWindow, other reserved routes and live SQL / prior=UNVERIFIED |
 
 ## Тестовый режим
 
