@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-041.01 PARTIAL: [focused row/cell guard](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-focus-anchor-0104); shared target hardened, WPF/source fixture authored, not run; tree route reserved by workspace agent. Бронь снята.
+
 - 29.11.2026 — CTX-008.04 CODE READY: final target audit, 24 routes; queued details/actual filtered row/fixed-edit generation guards, 4 source cases authored and 2 assertions reconciled (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-final-target-0100). Бронь снята.
 
 - 29.11.2026 — AGR-03.02 CODE READY: [annex title and DS base caption](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0302-annex-title-20261129), [PR #58](https://github.com/xBonkx/CsharpGMC/pull/58), code `3624410c`. Five test cases authored, not run; AGR-03 parent remains PARTIAL.

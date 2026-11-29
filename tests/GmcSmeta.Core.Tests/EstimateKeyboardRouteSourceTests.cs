@@ -124,4 +124,17 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("!EstimateGrid.SelectedItems.Contains(targetCell.Item)", source);
         Assert.Contains("!ReferenceEquals(EstimateGrid.CurrentItem, targetCell.Item)", source);
     }
+
+    [Fact]
+    public void SharedKeyboardTargetRequiresActualFocusedRowOrCell()
+    {
+        var source = Source("ContextMenuTarget.cs");
+        Assert.Contains("GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject)", source);
+        Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", source);
+        Assert.Contains("System.Windows.Controls.Primitives.DataGridColumnHeader or", source);
+        Assert.Contains("System.Windows.Controls.Primitives.ScrollBar", source);
+        Assert.Contains("ItemsControl.ItemsControlFromItemContainer(focusedRow) != grid", source);
+        Assert.Contains("!ReferenceEquals(focusedRow.Item, grid.CurrentItem)", source);
+        Assert.Contains("ReferenceEquals(focusedCell.Column, grid.CurrentCell.Column)", source);
+    }
 }

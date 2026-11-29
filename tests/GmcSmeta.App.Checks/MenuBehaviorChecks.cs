@@ -109,6 +109,29 @@ internal static class MenuBehaviorChecks
                     Require(ReferenceEquals(ContextMenuTarget.KeyboardRow<Row>(grid), a),
                         "Keyboard row menu must retain the selected current row.");
 
+                // A header can own focus while the selected current row remains valid.
+                var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                    .First(h => h.Column == column);
+                header.Focusable = true;
+                Require(header.Focus(), "Column header did not acquire keyboard focus.");
+                Pump();
+                Require(!ContextMenuTarget.KeyboardCell(grid).IsValid &&
+                    ContextMenuTarget.KeyboardRow<Row>(grid) is null,
+                    "Header focus must not reuse a selected row.");
+                Require(cell.Focus(), "Fixture did not restore cell focus.");
+                Pump();
+                grid.CurrentCell = current;
+                if (unit == DataGridSelectionUnit.Cell)
+                {
+                    grid.UnselectAllCells();
+                    grid.SelectedCells.Add(current);
+                }
+                else
+                {
+                    grid.UnselectAll();
+                    grid.SelectedItems.Add(a);
+                }
+
                 // A different selected cell/row must not silently replace the current one.
                 if (unit == DataGridSelectionUnit.Cell)
                 {

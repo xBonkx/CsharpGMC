@@ -37,13 +37,34 @@ internal static class ContextMenuTarget
         return default;
     }
 
-    // A nested grid's focused cell does not belong to its outer grid.
+    // Only the focused row/cell or the grid itself can open a row menu.
+    // Header, scrollbar, nested grid and editor focus must never reuse a stale
+    // selected/current row. Compare container identity, not display text.
     private static bool OwnsKeyboardFocus(DataGrid grid)
     {
-        if (!grid.IsKeyboardFocusWithin) return false;
-        for (var node = Keyboard.FocusedElement as DependencyObject; node is not null;)
+        if (!grid.IsKeyboardFocusWithin ||
+            GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject) ||
+            GridEditInteraction.HasActiveCellEditor(grid)) return false;
+        var focused = Keyboard.FocusedElement as DependencyObject;
+        DataGridCell? focusedCell = null;
+        DataGridRow? focusedRow = null;
+        for (var node = focused; node is not null;)
         {
-            if (node is DataGrid owner) return ReferenceEquals(owner, grid);
+            if (node is System.Windows.Controls.Primitives.DataGridColumnHeader or
+                System.Windows.Controls.Primitives.ScrollBar) return false;
+            if (node is DataGridCell cell) focusedCell ??= cell;
+            if (node is DataGridRow row) focusedRow ??= row;
+            if (node is DataGrid owner)
+            {
+                if (!ReferenceEquals(owner, grid)) return false;
+                if (ReferenceEquals(focused, grid)) return true;
+                if (focusedRow is null ||
+                    ItemsControl.ItemsControlFromItemContainer(focusedRow) != grid ||
+                    !ReferenceEquals(focusedRow.Item, grid.CurrentItem)) return false;
+                return focusedCell is null ||
+                    (!focusedCell.IsEditing &&
+                     ReferenceEquals(focusedCell.Column, grid.CurrentCell.Column));
+            }
             node = node is Visual || node is Visual3D
                 ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
         }
