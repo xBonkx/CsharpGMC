@@ -6,6 +6,15 @@ namespace GmcSmeta.Core.Tests;
 
 public class DatabaseTests
 {
+    [Fact]
+    public void RuntimeAssemblyDoesNotExposeLegacyFileOpeners()
+    {
+        Assert.Null(typeof(Database).GetMethod("Open"));
+        Assert.Null(typeof(Database).GetMethod("OpenBase"));
+        Assert.Null(typeof(Database).Assembly.GetType("GmcSmeta.Core.Db.InitLock"));
+        Assert.NotEqual(typeof(Database).Assembly, typeof(LegacyFileDatabaseFixture).Assembly);
+    }
+
     private static string NewTempBase(out string dir)
     {
         dir = Path.Combine(Path.GetTempPath(), "gmcsmeta-tests", Guid.NewGuid().ToString("N"));
@@ -19,7 +28,7 @@ public class DatabaseTests
         var path = NewTempBase(out var dir);
         try
         {
-            using var conn = Database.OpenBase(path);
+            using var conn = LegacyFileDatabaseFixture.OpenBase(path);
 
             Assert.Equal(26, CountTables(conn));
             Assert.Equal("28", Database.GetMeta(conn, "schema_version"));
@@ -38,8 +47,8 @@ public class DatabaseTests
         var path = NewTempBase(out var dir);
         try
         {
-            using (var conn = Database.OpenBase(path)) Assert.Equal(26, CountTables(conn));
-            using (var conn = Database.OpenBase(path)) Assert.Equal(26, CountTables(conn));
+            using (var conn = LegacyFileDatabaseFixture.OpenBase(path)) Assert.Equal(26, CountTables(conn));
+            using (var conn = LegacyFileDatabaseFixture.OpenBase(path)) Assert.Equal(26, CountTables(conn));
         }
         finally { Cleanup(dir); }
     }
@@ -50,10 +59,10 @@ public class DatabaseTests
         var path = NewTempBase(out var dir);
         try
         {
-            using (var conn = Database.OpenBase(path))
+            using (var conn = LegacyFileDatabaseFixture.OpenBase(path))
                 Database.SetMeta(conn, "app_version", "99.0.0");
 
-            var e = Assert.Throws<OldProgramException>(() => Database.OpenBase(path, "0.66.4"));
+            var e = Assert.Throws<OldProgramException>(() => LegacyFileDatabaseFixture.OpenBase(path, "0.66.4"));
             Assert.Equal("99.0.0", e.BaseVersion);
             Assert.Contains("более новая версия", e.Message);
         }
