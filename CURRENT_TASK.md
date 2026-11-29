@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-042.01 CODE READY: [full DataGrid inventory](docs/PERF_04201_GRID_INVENTORY_20261129.md), Director flags, 46 XAML/260 C# reviewed; two source tests authored not run. Бронь снята.
+
 - 29.11.2026 — PERF-050.01 PARTIAL: exact linked legal-card projection (4→2 commands), 14 files reviewed, four xUnit methods authored not run; transfer preview duplicate guard remains in reserved workspace scope. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05001-legal-read-0132). Бронь снята.
 
 - 29.11.2026 — PERF-050.02 CODE READY: [44-file SQL read inventory](docs/PERFORMANCE_TODO_20261124.md#perf-05002-stage-read-inventory-0113b); unused CreateStage scalar removed; MaterialsOf 2→1 SQL command, same projections/transaction. Two source regressions authored, not run; actual PERF-050.06 acceptance pending. Бронь снята.

@@ -1,3 +1,5 @@
+29.11: PERF-042.01 CODE READY — [full DataGrid inventory](PERF_04201_GRID_INVENTORY_20261129.md); Director policy, all 45 static + 18 dynamic usage sites, source tests authored not run; PERF-042 parent remains PARTIAL pending actual Windows counts/DPI.
+
 29.11: PERF-050.01 PARTIAL — [14-file query audit and exact agreement projection](PERFORMANCE_TODO_20261124.md#perf-05001-legal-read-0132); linked read 4→2 by inspection, transactional preview duplicate guards remain reserved.
 
 29.11: PERF-050.02 CODE READY — [stage SQL inventory and redundant reads](PERFORMANCE_TODO_20261124.md#perf-05002-stage-read-inventory-0113b); parent PERF-050 remains PARTIAL, actual parity/plans/measurements pending.

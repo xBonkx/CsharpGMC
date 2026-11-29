@@ -839,3 +839,8 @@ Pinned inventory ff05c18689c1cb70460edb32b640294d6fa2d3de, complete recursive tr
 Fixed SqlServerAgreements.ForDocument: schema guard retained uncached, then one exact document/active legal/object projection instead of document lookup + second schema check + all object legal cards. Linked case 4→2 commands by inspection, unlinked 2→2; no timing claim. Shared 22-column mapper keeps print fields, date/null handling and row scope. LEFT joins retain a document even if its card is missing, archived, cross-object or unlinked; missing document still fails; duplicate row rejects. Reader cancellation retained. Four xUnit methods authored (mapping, null/missing/duplicate, cancellation, query shape); six static patch anchors passed. No .NET/SQL/Windows run.
 
 PARTIAL: ReadTransferLegalContext still has repeated schema checks and per-document lookups inside the serializable preview/writer, and requisites save has similar guards; no unsafe shared transaction cache was introduced. Workspace mutation/preview scope is held by CTX-008.01 and was explicitly excluded from this reservation. Finish those known duplicates with the owner of the reservation before CODE READY. No working DB/schema/financial/GUI/release changes. Own reservation released.
+
+
+### PERF-042.01 — CODE READY (29.11.2026)
+
+[Complete static/dynamic DataGrid source inventory](PERF_04201_GRID_INVENTORY_20261129.md): pinned 46 XAML and 260 C# files; 45 declarations, 18 dynamic use sites. Director explicit logical scrolling and virtualization integrated; fixed-size totals exception documented. Two source tests authored, not executed; PERF-042.03 actual Windows container counts/DPI remains open. Parent PARTIAL. No DB/release changes. Reservation released.

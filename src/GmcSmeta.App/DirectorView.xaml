@@ -189,7 +189,8 @@
                       CanUserResizeRows="False" CanUserResizeColumns="True" CanUserSortColumns="True"
                       SelectionMode="Single" SelectionUnit="FullRow" MouseDoubleClick="Grid_DoubleClick"
                       ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                      VirtualizingPanel.VirtualizationMode="Recycling">
+                      VirtualizingPanel.VirtualizationMode="Recycling"
+                      VirtualizingPanel.IsVirtualizing="True" ScrollViewer.CanContentScroll="True">
                 <DataGrid.Columns>
                     <DataGridTemplateColumn Header="Карточка" Width="2.8*" MinWidth="180" HeaderStyle="{StaticResource DirectorObjectHeader}" SortMemberPath="DisplayObject">
                         <DataGridTemplateColumn.CellTemplate><DataTemplate>
