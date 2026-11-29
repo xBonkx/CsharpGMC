@@ -12,7 +12,7 @@ public sealed class EstimateSelectionChromeSourceTests
                    "src", "GmcSmeta.App", "EstimateView.xaml")))
             root = root.Parent;
         Assert.NotNull(root);
-        var doc = XDocument.Load(Path.Combine(root!.FullName,
+        var doc = AppResourceSource.Load(Path.Combine(root!.FullName,
             "src", "GmcSmeta.App", "EstimateView.xaml"));
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
@@ -63,7 +63,7 @@ public sealed class EstimateSelectionChromeSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var doc = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var doc = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         const string selected = "{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}";

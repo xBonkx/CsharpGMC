@@ -11,7 +11,7 @@ public sealed class EstimateMoneyCardSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
             root = root.Parent;
         Assert.NotNull(root);
-        var view = XDocument.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XElement Named(string name) => Assert.Single(view.Descendants().Where(e => (string?)e.Attribute(xaml + "Name") == name));
@@ -48,7 +48,7 @@ public sealed class EstimateMoneyCardSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var view = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         XElement Named(string name) => Assert.Single(view.Descendants().Where(e => (string?)e.Attribute(xaml + "Name") == name));
         Assert.Equal("Collapsed", (string?)Named("SmrHintText").Attribute("Visibility"));
@@ -103,7 +103,7 @@ public sealed class EstimateMoneyCardSourceTests
         var refresh = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
         Assert.Contains("SmrCard.Visibility = est.VatTop ? Visibility.Collapsed : Visibility.Visible;", refresh);
         Assert.Contains("PnrCard.Visibility = est.SmrMode == \"pos\" || est.Totals.Pnr != 0m", refresh);
-        var view = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         XElement Named(string name) => Assert.Single(view.Descendants().Where(e => (string?)e.Attribute(xaml + "Name") == name));
         foreach (var name in new[] { "TransportEdit", "PnrEdit" })

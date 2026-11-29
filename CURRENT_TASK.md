@@ -1,3 +1,5 @@
+- 29.11.2026 — ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY: [EstimateView resource dictionary](docs/ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); 35 resources moved verbatim, 998→654 lines, 2 regressions authored not run; parent acceptance pending. Бронь снята.
+
 - 29.11.2026 — CTX-008.02 CODE READY: [estimate/material/stage mutation completion](docs/SUMMARY_COMMAND_GUARDS_20261129.md#ctx-00802-estimate-mutation-completion-0140); shared dispatch and SQL transaction guards, exact IDs/revision; tests authored not run; Windows/Pilot acceptance open. Бронь снята.
 
 - 29.11.2026 — ARCH-SIZE-06.01 CODE READY: [thematic application resource dictionaries](docs/ARCHITECTURE_SIZE_TODO_20261126.md#app-resource-dictionaries-0147); App.xaml 1773→13, 8 словарей, 406 unique keys; 20 source readers updated, 2 tests authored not run; .02 WPF acceptance pending. Бронь снята.

@@ -3,7 +3,7 @@ using System.Xml.Linq;
 namespace GmcSmeta.Core.Tests;
 
 /// <summary>
-/// Source assertions inspect resources that are actually reachable from App.xaml,
+/// Source assertions inspect resources actually reachable from App.xaml or EstimateView.xaml,
 /// not arbitrary files in Theme. Merged dictionaries are read in declaration
 /// order before local entries, matching WPF lookup precedence. This is a source
 /// inspection helper, not a substitute for loading BAML on Windows.
@@ -19,11 +19,11 @@ internal static class AppResourceSource
     internal static XDocument Load(string path)
     {
         var document = XDocument.Load(path);
-        if (!IsApplication(path))
+        if (!IsApplication(path) && !IsEstimateView(path))
             return document;
 
         var appDirectory = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        var rootDictionary = document.Root!.Element(W + "Application.Resources")!
+        var rootDictionary = document.Root!.Element(W + (IsApplication(path) ? "Application.Resources" : "UserControl.Resources"))!
             .Element(W + "ResourceDictionary")!;
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var entries = new List<XElement>();
@@ -69,6 +69,9 @@ internal static class AppResourceSource
 
     private static bool IsApplication(string path) =>
         string.Equals(Path.GetFileName(path), "App.xaml", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEstimateView(string path) =>
+        string.Equals(Path.GetFileName(path), "EstimateView.xaml", StringComparison.OrdinalIgnoreCase);
 
     internal static string ResourceKey(XElement element) =>
         (string?)element.Attribute(X + "Key") ??

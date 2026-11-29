@@ -14,7 +14,7 @@ public sealed class EstimateGridGeometrySourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var view = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         XElement Style(string key) => Assert.Single(view.Descendants(p + "Style")
             .Where(e => (string?)e.Attribute(xaml + "Key") == key));
         string? Value(XElement element, string property) => (string?)Assert.Single(element.Elements(p + "Setter")
@@ -56,7 +56,7 @@ public sealed class EstimateGridGeometrySourceTests
         Assert.NotNull(root);
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var view = XDocument.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
         var grid = Assert.Single(view.Descendants(p + "DataGrid")
             .Where(e => (string?)e.Attribute(xaml + "Name") == "EstimateGrid"));
         var columns = grid.Element(p + "DataGrid.Columns")!.Elements()
@@ -104,7 +104,7 @@ public sealed class EstimateGridGeometrySourceTests
             root = root.Parent;
         Assert.NotNull(root);
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var view = XDocument.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
         var number = Assert.Single(view.Descendants(p + "DataGridTemplateColumn")
             .Where(e => (string?)e.Attribute("SortMemberPath") == "number"));
         Assert.Equal("64", (string?)number.Attribute("Width"));
@@ -142,7 +142,7 @@ public sealed class EstimateGridGeometrySourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var view = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         XElement Style(string key) => Assert.Single(view.Descendants(p + "Style")
             .Where(e => (string?)e.Attribute(x + "Key") == key));
         string? Value(XElement element, string property) => (string?)Assert.Single(element.Elements(p + "Setter")
@@ -179,7 +179,7 @@ public sealed class EstimateGridGeometrySourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var view = XDocument.Load(Path.Combine(app, "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
         var grid = view.Descendants(p + "DataGrid").Single(e => (string?)e.Attribute(x + "Name") == "EstimateGrid");
         var columns = grid.Element(p + "DataGrid.Columns")!.Elements().ToDictionary(e => (string)e.Attribute("SortMemberPath")!);
         foreach (var (key, width) in new[] { ("number", "64"), ("name", "460"), ("basis", "150"),
@@ -220,7 +220,7 @@ public sealed class EstimateGridGeometrySourceTests
         Assert.NotNull(root);
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var view = XDocument.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
+        var view = AppResourceSource.Load(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml"));
         XElement Style(string key) => view.Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == key);
         var cell = Style("EstimateCell");
         Assert.Contains(cell.Descendants(p + "Border"), e => (string?)e.Attribute("Background") == "{TemplateBinding Background}" &&

@@ -10,7 +10,8 @@ public sealed class SharedTypographyMetricsTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        var path = Path.Combine(root!.FullName, "src", "GmcSmeta.App", file);
+        return file == "EstimateView.xaml" ? AppResourceSource.Load(path).ToString() : AppResourceSource.ReadAllText(path);
     }
 
     [Theory]

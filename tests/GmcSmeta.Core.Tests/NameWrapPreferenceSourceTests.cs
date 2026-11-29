@@ -33,7 +33,7 @@ public sealed class NameWrapPreferenceSourceTests
     [InlineData("ProcurementPane.xaml", 1)]
     public void NameDisplayHasSharedWrapAndEllipsis(string path, int expectedNames)
     {
-        var xaml = XDocument.Load(Path.Combine(AppDirectory(), path));
+        var xaml = AppResourceSource.Load(Path.Combine(AppDirectory(), path));
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var trigger = Assert.Single(xaml.Descendants(ns + "DataTrigger").Where(t =>
             (string?)t.Attribute("Binding") == "{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}"));
@@ -63,7 +63,7 @@ public sealed class NameWrapPreferenceSourceTests
     [InlineData("ProcurementPane.xaml", "BuyGrid")]
     public void CompactModeConstrictsEveryRowAndWrapModeRestoresAutoHeight(string path, string gridName)
     {
-        var xaml = XDocument.Load(Path.Combine(AppDirectory(), path));
+        var xaml = AppResourceSource.Load(Path.Combine(AppDirectory(), path));
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var grid = Assert.Single(xaml.Descendants(ns + "DataGrid")

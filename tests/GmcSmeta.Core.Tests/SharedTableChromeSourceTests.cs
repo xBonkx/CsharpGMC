@@ -48,7 +48,7 @@ public sealed class SharedTableChromeSourceTests
     {
         var dir = AppDirectory();
         var app = AppResourceSource.Load(Path.Combine(dir, "App.xaml"));
-        var estimate = XDocument.Load(Path.Combine(dir, "EstimateView.xaml"));
+        var estimate = AppResourceSource.Load(Path.Combine(dir, "EstimateView.xaml"));
         var local = Style(estimate, "DataGridColumnHeader");
         Assert.Equal("{StaticResource ReportGridHeader}", (string?)local.Attribute("BasedOn"));
         Assert.Equal("31", Value(local, "MinHeight"));

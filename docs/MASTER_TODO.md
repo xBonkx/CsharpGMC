@@ -1,3 +1,5 @@
+29.11: ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY — [EstimateView resource dictionary](ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); local resource extraction and source assertions, actual build/WPF/Pilot acceptance pending.
+
 29.11: CTX-008.02 CODE READY — [estimate/material/stage mutation completion](SUMMARY_COMMAND_GUARDS_20261129.md#ctx-00802-estimate-mutation-completion-0140); source regressions authored, not run; CTX-008 parent remains PARTIAL (workspace route and practical acceptance).
 
 - 29.11: DEMO-06.03 PARTIAL — [generic reader fixture migration](DEMO_MODE_TODO_20261128.md#demo-0603-generic-reader-0141); one historical test replaced with exact SQL Pilot case; not run; other historical test fixtures remain.
@@ -748,7 +750,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 |---|---|---|---|
 | ARCH-SIZE-01 | P1 | Полный инвентаризационный аудит файлов и логических классов | PARTIAL |
 | ARCH-SIZE-02 | P1 | ActsEditorView.xaml.cs — разделение редактора КС | CODE READY |
-| ARCH-SIZE-03 | P1 | EstimateView.xaml и семейство EstimateView — декомпозиция интерфейса и логики | PARTIAL |
+| ARCH-SIZE-03 | P1 | EstimateView.xaml и семейство EstimateView — декомпозиция интерфейса и логики | CODE READY |
 
 - 29.11.2026: ARCH-SIZE-03.04 (XAML ресурсы) BLOCKED для дизайн-линии — source-тесты парсят EstimateView.xaml и утверждают ресурсы на месте; нужен координированный сплит с обновлением тестов. [Отчёт](DESIGN_PASS_20261129_CTX_MENUS_DIALOGS.md).
 | ARCH-SIZE-04 | P1 | MainWindow.xaml.cs — навигация, команды и жизненный цикл | CODE READY |
