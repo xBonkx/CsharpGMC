@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-03.02 CODE READY: [annex title and DS base caption](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0302-annex-title-20261129), [PR #58](https://github.com/xBonkx/CsharpGMC/pull/58), code `3624410c`. Five test cases authored, not run; AGR-03 parent remains PARTIAL.
+
 - 29.11.2026 — OFFICE-UPDATE-01.01 CODE READY: [route and restart target guards](docs/SQL_MIGRATION_RELEASE_TODO.md#office-update-route-20261129); 8 regression cases authored, not run; .02 acceptance open. Бронь снята.
 
 - 29.11.2026 — PERF-053.03 PARTIAL: distinct Python Qt startup producer, exact navigation identities and scenario fencing; 8/8 offline controller tests PASS, worker not run. [Evidence](docs/PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129). Бронь снята.
