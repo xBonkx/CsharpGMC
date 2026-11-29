@@ -592,3 +592,5 @@ All 11 distinct resource geometries match the original paths; separate SVG subpa
 
 
 29.11 — CTX-027.02 CODE READY: [editable Excel round-trip and Undo](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129); actual Pilot/Windows acceptance CTX-027.03 remains.
+
+29.11.2026 — CTX-037.01 CODE READY: [primary menu icon parity](CTX_03701_PRIMARY_MENU_ICONS_20261129.md), [PR #64](https://github.com/xBonkx/CsharpGMC/pull/64), code `08139d20`. Reviewed primary MainWindow/estimate/procurement/stage/KS icon call sites against pinned Python. Corrected four estimate glyph choices, stage money/target List and neutral X clear, KS extra edit/movement text-only. Six source cases authored, 11/11 separate static assertions passed against merged blobs; xUnit, build and Windows paired visual acceptance not run. C#-only routes retained; no handler/permission/SQL/release changes. Parent CTX-037 remains PARTIAL; .02 open. Reservation released.
