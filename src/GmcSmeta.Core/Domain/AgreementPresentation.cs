@@ -66,6 +66,12 @@ public static class AgreementPresentation
     public static bool IsStageOf(DocRow child, DocRow parent) =>
         child.StageOf == parent.Id && parent.StageOf is null && SameLegalContext(child, parent);
 
+    // Навигационная вложенность: этап может быть подэтапом (родитель не обязан быть корневым КП).
+    // Эталон python: items[c.stage_of] if c.stage_of in items else oi — вкладываем в любого
+    // уже пройденного родителя; guard юркарты из AGR-03.01 сохранён.
+    public static bool NestsUnder(DocRow child, DocRow parent) =>
+        child.StageOf == parent.Id && SameLegalContext(child, parent);
+
     public static string LegalContextSuffix(DocRow doc)
     {
         if (doc.LegalIdentity is not { } legal) return "";

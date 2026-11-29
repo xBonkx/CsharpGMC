@@ -78,6 +78,26 @@ public class NavigationTests
         Assert.Equal(new[] { 2, 3, 4 }, roots[0].Children.Select(n => n.Document.Id));
     }
 
+    [Fact]
+    public void Stages_NestUnderStagesByReferenceEtalon()
+    {
+        // Эталон python (MainWindow.refresh): items[c.stage_of] if c.stage_of in items else oi —
+        // подэтап вкладывается в этап, родитель не обязан быть корневым КП.
+        var docs = new[]
+        {
+            Doc(4, 1, "kp"),
+            Doc(5, 1, "kp") with { StageOf = 4, StageNo = 1 },
+            Doc(6, 1, "kp") with { StageOf = 5, StageNo = 2 },
+            Doc(7, 1, "kp") with { StageOf = 4, StageNo = 3, StageRest = true }
+        };
+        var roots = Navigation.Documents(docs);
+        var parent = Assert.Single(roots);
+        Assert.Equal(4, parent.Document.Id);
+        Assert.Equal(new[] { 5, 7 }, parent.Children.Select(n => n.Document.Id));
+        var stage = Assert.Single(parent.Children, n => n.Document.Id == 5);
+        Assert.Equal(6, Assert.Single(stage.Children).Document.Id);
+    }
+
     [Theory]
     [InlineData(false, false, false, false, "File", false)]
     [InlineData(false, false, true, false, "Parent", false)]

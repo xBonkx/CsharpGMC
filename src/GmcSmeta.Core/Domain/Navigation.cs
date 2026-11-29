@@ -65,11 +65,13 @@ public static class Navigation
 
     // Python MainWindow.refresh: independent documents first, stages in stage_no order,
     // remainder last. A stage whose parent isn't on this list remains an independent document.
+    // Этапы вкладываются и в подэтапы: родитель не обязан быть корневым КП (эталон:
+    // items[c.stage_of] if c.stage_of in items else oi); чужая юркарта не вкладывается.
     public static IReadOnlyList<NavigationDocument> Documents(IReadOnlyList<DocRow> documents)
     {
         var byId = documents.ToDictionary(d => d.Id);
         bool Nested(DocRow d) => d.StageOf is int parent && byId.TryGetValue(parent, out var owner)
-            && AgreementPresentation.IsStageOf(d, owner);
+            && AgreementPresentation.NestsUnder(d, owner);
         var ordered = documents.Where(d => !Nested(d)).Concat(documents.Where(Nested)
             .OrderBy(d => d.StageRest).ThenBy(d => d.StageNo).ThenBy(d => d.Id));
         var roots = new List<NavigationDocument>();
