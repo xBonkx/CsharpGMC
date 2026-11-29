@@ -715,3 +715,9 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 ### PERF-050.05 auxiliary query scope 0047
 
 29.11.2026 — PARTIAL, base 8a8c82c1. Reviewed SqlServerCompare (two distinct documents, one guarded connection and before/after revision; UI rejects equal IDs), SqlServerDirector (active object scope, bounded selected-contract metrics, grouped movements, KP excludes unused inbound projection), SqlServerPriceLike (candidate projection). Price-like now filters child and outside rows at SQL source, retaining legacy NULL outside handling, original order, both price fields, formula JSON and independent plan validation. Transaction isolation, revision lock, SQL UPDATE predicate, exact affected-count rollback, stage refresh and money unchanged. Source regression authored; static hunk checks only, no build/xUnit/SQL or timings. Full remaining auxiliary file inventory and live parity/lock-plan evidence pending. Parent PERF-050 PARTIAL; no new CODE READY; reservation released.
+
+## PERF-044 shared measure 0054
+
+29.11.2026 — PERF-044.01/.02 PARTIAL: shared GridDisplayWidthMeasure replaces duplicate summary glyph/text measurement, preserves explicit DPI and existing summary 10/14 versus document/legacy 18/12 DIP insets. Bounded header-word cache retains exact shaping and raw widths; invariant display culture lookup reused. Document grid resolves default culture once per column enumeration and DataRowView field ordinals once per distinct table per measurement pass, ignoring absent fields (no cross-schema fallback). Source regression updated/added and WPF checks cover inset/cache equality and mixed-schema rows. No build, Windows tests, or profiling run; broader render/binding inventory and runtime evidence remain pending. No template, manual width, money, database, or release changes. Reservation released.
+
+Integrated via PR #54, squash commit `23a00e28cca565d0f3aee7b40f3dc59e6937d36b`.
