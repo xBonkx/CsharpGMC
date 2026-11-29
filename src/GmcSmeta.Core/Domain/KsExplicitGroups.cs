@@ -61,6 +61,22 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         return result;
     }
 
+    public KsExplicitGroups Dissolve(SqlServerKsContractScope.Scope source, IReadOnlyCollection<long> ids, string number)
+    {
+        var group = Groups.SingleOrDefault(g => g.Number == number)
+            ?? throw new InvalidOperationException("Сохранённая группа не найдена.");
+        if (!group.Members.Select(m => m.ActId).ToHashSet().SetEquals(ids) ||
+            source.Acts.Where(a => ids.Contains(a.Id)).Any(a => a.Signed))
+            throw new InvalidOperationException("Нельзя разъединить подписанную или изменившуюся группу.");
+        var result = new KsExplicitGroups(1, Groups.Where(g => g.Number != number).ToArray());
+        var unassigned = source with { Acts = source.Acts.Select(a => a with
+            { ExplicitKs3Group = null, PreviewKs3Group = null }).ToArray() };
+        var proposed = result.Apply(unassigned);
+        // A restored legacy number must not pull a signed act into a different group.
+        RequireSignedHistoryUnchanged(source, proposed);
+        return result;
+    }
+
     private static void RequireSignedHistoryUnchanged(SqlServerKsContractScope.Scope before,
         SqlServerKsContractScope.Scope after)
     {

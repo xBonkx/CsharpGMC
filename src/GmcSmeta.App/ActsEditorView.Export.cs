@@ -43,7 +43,7 @@ public partial class ActsEditorView
         if (dlg.ShowDialog() != true) return;
         var isPdf = dlg.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
         await ExportActFileAsync(target, dlg.FileName, "КС-2 и КС-3",
-            token => SqlServerKsPrintData.ReadSingle(target.ConnectionString, target.ContractId, target.ActId, target.Revision, token),
+            token => SqlServerKsPrintData.ReadForAct(target.ConnectionString, target.ContractId, target.ActId, target.Revision, token),
             (package, stream, token) => isPdf
                 ? SaveKsPdf(stream, () => KsPdfForms.Create(package), token)
                 : SaveKsWorkbook(stream, () => KsCustomerForms.Create(package), token));
@@ -178,14 +178,14 @@ public partial class ActsEditorView
         var target = CaptureMoreCommand(sender);
         var current = Current;
         if (target is null || current is null || _exportInProgress) return;
-        OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision);
+        OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id);
     }
 
-    private void OpenGroupReport(string key, string? expectedRevision = null)
+    private void OpenGroupReport(string key, string? expectedRevision = null, long? memberActId = null)
     {
         try
         {
-            var report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision)
+            var report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId)
             {
                 Owner = Window.GetWindow(this)
             };

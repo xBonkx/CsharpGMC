@@ -41,7 +41,15 @@ public static class SqlServerKsExplicitGroups
         AgreementId(conn, tx, contractId) is long id ? Read(conn, tx, id) : KsExplicitGroups.Empty;
 
     public static SqlServerDatabase.SaveResult Save(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision)
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
+        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: false);
+
+    public static SqlServerDatabase.SaveResult Dissolve(string connectionString, long documentId,
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
+        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: true);
+
+    private static SqlServerDatabase.SaveResult Write(string connectionString, long documentId,
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -59,7 +67,8 @@ public static class SqlServerKsExplicitGroups
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
         var ids = selectedIds.ToArray();
-        var proposed = scope.ExplicitGroups.Merge(scope, ids, number);
+        var proposed = dissolve ? scope.ExplicitGroups.Dissolve(scope, ids, number)
+            : scope.ExplicitGroups.Merge(scope, ids, number);
         // Validate every member under the transaction, including locks and
         // archived objects. The global revision serializes other C# writes.
         var selected = scope.Acts.Where(a => ids.Contains(a.Id)).ToArray();
@@ -91,7 +100,7 @@ public static class SqlServerKsExplicitGroups
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             log.Parameters.AddWithValue("@id", selected[0].Id);
             log.Parameters.AddWithValue("@doc", documentId);
-            log.Parameters.AddWithValue("@details", $"КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
+            log.Parameters.AddWithValue("@details", $"{(dissolve ? "Разъединение" : "Объединение")} КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);

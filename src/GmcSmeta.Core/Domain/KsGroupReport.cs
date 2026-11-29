@@ -102,7 +102,6 @@ public sealed record KsGroupReport(
             if (!local.Indexes.TryGetValue(actId, out var index))
                 throw new InvalidOperationException("Акт не принадлежит выбранному документу.");
             var act = local.Acts[index];
-            if (act.ExplicitKs3Group is { } explicitGroup) return Group(explicitGroup);
             var report = SqlServerActs.CalculateKs3Report(local.Amounts, actId, act.VatRate);
             var previous = local.Acts.Take(index).Zip(report.Previous,
                 (a, amount) => new KsPreviousGroup(a.Number, a.Date, amount.Net,

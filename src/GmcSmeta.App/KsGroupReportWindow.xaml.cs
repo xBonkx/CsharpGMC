@@ -18,6 +18,7 @@ public partial class KsGroupReportWindow : Window
     private readonly string _groupKey;
     private readonly string? _expectedRevision;
     private readonly long[]? _selectedActIds;
+    private readonly long? _memberActId;
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -25,13 +26,14 @@ public partial class KsGroupReportWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
 
     public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
-        IReadOnlyList<long>? selectedActIds = null)
+        IReadOnlyList<long>? selectedActIds = null, long? memberActId = null)
     {
         _connectionString=connectionString;
         _contractId=contractId;
         _groupKey=groupKey;
         _expectedRevision=expectedRevision;
         _selectedActIds = selectedActIds?.ToArray();
+        _memberActId = memberActId;
         InitializeComponent();
         TitleText.Text="КС-3 № " + groupKey;
         Loaded += OnLoaded;
@@ -44,7 +46,10 @@ public partial class KsGroupReportWindow : Window
         try
         {
             var token = _lifetime.Token;
-            var package=await Task.Run(() => _selectedActIds is null ? SqlServerKsPrintData.Read(
+            var package=await Task.Run(() => _memberActId is long id
+                ? SqlServerKsPrintData.ReadForAct(_connectionString, _contractId, id,
+                    _expectedRevision ?? "", token, forceGroup: true)
+                : _selectedActIds is null ? SqlServerKsPrintData.Read(
                 _connectionString,_contractId,_groupKey, token, _expectedRevision)
                 : SqlServerKsPrintData.ReadSelected(_connectionString, _contractId, _groupKey,
                     _selectedActIds, _expectedRevision, token), token);

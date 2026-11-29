@@ -90,13 +90,34 @@ public static partial class SqlServerKsPrintData
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var report = KsGroupReport.CalculateSingle(scope, actId);
-        var package = ReadPackage(conn, contractId, scope, report, groupReport: report.Acts.Count > 1, token: token);
+        var package = ReadPackage(conn, contractId, scope, report, token: token);
         if (before != SqlReadCancellation.Revision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return package;
     }
 
-    // Export all acts of the selected document, not all annexes of the legal agreement.
+    // Resolve membership by act ID after an authoritative read. Individual
+    // VOR/PTO callers keep ReadSingle; the combined KS-2/KS-3 export uses this.
+    public static Package ReadForAct(string connectionString, long contractId, long actId, string expectedRevision,
+        CancellationToken token = default, bool forceGroup = false)
+    {
+        using var conn = SqlReadCancellation.Open(connectionString, token);
+        var before = SqlReadCancellation.Revision(conn, token);
+        if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
+            throw new InvalidOperationException("КС изменились. Обновите акт.");
+        var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
+        var act = scope.Acts.SingleOrDefault(a => a.Id == actId && a.ContractId == contractId)
+            ?? throw new InvalidOperationException("Акт не принадлежит выбранному документу.");
+        var grouped = forceGroup || act.ExplicitKs3Group is not null;
+        var report = grouped ? KsGroupReport.Calculate(scope, KsWorkspaceProjection.GroupKey(act))
+            : KsGroupReport.CalculateSingle(scope, actId);
+        var package = ReadPackage(conn, contractId, scope, report, groupReport: grouped, token: token);
+        if (before != SqlReadCancellation.Revision(conn, token))
+            throw new InvalidOperationException("КС изменились во время подготовки экспорта.");
+        return package;
+    }
+
+    // Export all local acts; explicit groups include their entire cross-document membership.
     // Read once under the same revision, while keeping the legal scope for cumulative KS-3.
     public static IReadOnlyList<Package> ReadAll(string connectionString, long contractId,
         string expectedRevision, CancellationToken token = default)
@@ -115,7 +136,8 @@ public static partial class SqlServerKsPrintData
             .Select(a => a.ExplicitKs3Group!).ToHashSet(StringComparer.Ordinal);
         var exportActs = scope.Acts.Where(a => a.ContractId == contractId ||
             (a.ExplicitKs3Group is { } key && explicitKeys.Contains(key))).ToArray();
-        var firstReport = prepared.Single(local[0].Id);
+        var firstReport = local[0].ExplicitKs3Group is { } firstKey
+            ? prepared.Group(firstKey) : prepared.Single(local[0].Id);
         var snapshot = ReadPackage(conn, contractId, scope, firstReport, exportActs,
             groupReport: firstReport.Acts.Count > 1, token: token);
         var document = scope.Documents.Single(d => d.Id == contractId);

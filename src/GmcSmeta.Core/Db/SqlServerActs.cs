@@ -246,6 +246,7 @@ public static partial class SqlServerActs
 
         var acts = ActsOf(conn, contractId, tx);
         var nextNumber = KsActNumbering.NextNumber(acts, acts, false);
+        IReadOnlyList<ActInfo> numberingActs = acts;
         if (kind is "main" or "dop")
         {
             // Take all legal-agreement documents under the same SERIALIZABLE transaction;
@@ -282,13 +283,13 @@ public static partial class SqlServerActs
                     across.AddRange(documentActs);
                     if (doc.Id!=contractId && documentActs.Count>0) peerHasActs=true;
                 }
+                numberingActs = across;
                 nextNumber=KsActNumbering.NextNumber(acts,across,peerHasActs);
             }
         }
         var reserved = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
         // Never create a legacy numbered act that would accidentally join an explicit group.
-        if (reserved.Reserves(KsWorkspaceProjection.GroupKey(nextNumber)))
-            throw new InvalidOperationException("Следующий номер КС-2 совпадает с сохранённой КС-3. Сначала измените номер группы.");
+        nextNumber = KsActNumbering.AvoidExplicitGroup(nextNumber, numberingActs, reserved);
         var previous = acts.LastOrDefault();
         DateTime today = DateTime.Today;
         DateTime? start = previous?.PeriodTo;
@@ -922,7 +923,7 @@ public static partial class SqlServerActs
             if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
             {
                 if (ownership is not null)
-                    KsLegalScopePolicy.RequireReport(scope, report, ownership, groupReport: report.Acts.Count > 1);
+                    KsLegalScopePolicy.RequireReport(scope, report, ownership, groupReport: false);
                 return new Ks3Report(report.PeriodNet, report.YearNet, report.SinceStartNet,
                     report.PeriodVat, report.PeriodGross,
                     report.Previous.Select(x => ($"КС-2 № {x.Key} от {x.Date:dd.MM.yyyy}", x.Net)).ToList(),

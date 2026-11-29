@@ -32,6 +32,17 @@ public static class KsActNumbering
         return (max+1).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    public static string AvoidExplicitGroup(string proposed, IReadOnlyList<SqlServerActs.ActInfo> acts,
+        KsExplicitGroups explicitGroups)
+    {
+        if (!explicitGroups.Reserves(KsWorkspaceProjection.GroupKey(proposed))) return proposed;
+        var keys = acts.Select(a => KsWorkspaceProjection.GroupKey(a.Number))
+            .Concat(explicitGroups.Groups.Select(g => g.Number));
+        var max = keys.Select(k => int.TryParse(k, out var n) ? n : 0).DefaultIfEmpty(0).Max();
+        if (max == int.MaxValue) throw new InvalidOperationException("Исчерпан диапазон номеров КС.");
+        return (max + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     private static int Suffix(string number)
     {
         var parts=(number??"").Split('.',2);

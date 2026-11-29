@@ -44,6 +44,9 @@
             <Button Content="Объединить выбранные КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
                     ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,0,7,0"
                     ToolTip="Сохранить общую КС-3 из нескольких черновиков; Ctrl или Shift для выбора. Номера КС-2 сохраняются."/>
+            <Button Content="Разъединить КС-3" x:Name="DissolveGroupButton" IsEnabled="False"
+                    Style="{StaticResource PythonToolbarButton}" Click="DissolveGroup_Click" Margin="0,0,7,0"
+                    ToolTip="Вернуть черновики к прежней группировке по номерам"/>
             <Button Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click"/>
         </WrapPanel>
         <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,9">

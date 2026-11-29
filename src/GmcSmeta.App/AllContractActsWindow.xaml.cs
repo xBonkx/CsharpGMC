@@ -246,6 +246,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         MergePreviewButton.Content = selected.Length >= 2
             ? $"Объединить ({selected.Length}) · {Money.Format(selected.Sum(r => r.Info.Total))} ₽"
             : "Объединить выбранные КС-2…";
+        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
+        DissolveGroupButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 &&
+            group is not null && group.Acts.All(a => !a.Signed && a.ExplicitKs3Group == group.Key);
         OpenSelectedButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 && _selectedActId != 0 &&
             _visibleRows.ContainsKey(_selectedActId);
         OpenKs3Button.IsEnabled = OpenSelectedButton.IsEnabled && _scope is not null &&
@@ -329,6 +332,36 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         {
             if (!_closed) MessageBox.Show(Window.GetWindow(this),
                 "Сохранение не подтверждено. Будет выполнена сверка без повтора.\n" + ex.Message,
+                "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _loading = false;
+            if (!_closed) await RefreshActsAsync();
+        }
+    }
+
+    private async void DissolveGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _scope is not { Revision: { } revision } scope ||
+            ActListGrid.SelectedItems.Count != 1) return;
+        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
+        if (group is null || group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
+        var ids = group.Acts.Select(a => a.Id).ToArray();
+        if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
+                "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes ||
+            !ReferenceEquals(scope, _scope) || _loading || _selectedGroupKey != group.Key) return;
+        try
+        {
+            _loading = true;
+            UpdateSelectedButtons();
+            var result = await Task.Run(() => SqlServerKsExplicitGroups.Dissolve(
+                _connectionString, _contractId, ids, group.Key, revision));
+            if (!result.Saved) throw new InvalidOperationException(result.Error);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) MessageBox.Show(Window.GetWindow(this), "Будет выполнена сверка без повтора.\n" + ex.Message,
                 "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally

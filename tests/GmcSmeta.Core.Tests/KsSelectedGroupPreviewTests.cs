@@ -43,6 +43,42 @@ public sealed class KsSelectedGroupPreviewTests
     }
 
     [Fact]
+    public void PersistentMembershipRoundTripsAndCanBeDissolved()
+    {
+        var original = Scope();
+        var ids = new long[] { 109, 110, 111 };
+        var ledger = KsExplicitGroups.Empty.Merge(original, ids, "9");
+        var json = System.Text.Json.JsonSerializer.Serialize(ledger);
+        var reread = System.Text.Json.JsonSerializer.Deserialize<KsExplicitGroups>(json)!;
+        var scope = reread.Apply(original);
+        var report = KsGroupReport.Calculate(scope, "9");
+        Assert.Equal(8501009m, report.PeriodGross);
+        Assert.Equal(ids, report.Acts.Select(a => a.Id));
+        Assert.Equal(new[] { "9", "10", "11" }, report.Acts.Select(a => a.Number));
+        Assert.Equal(2, KsWorkspaceProjection.Build(scope.Acts).Count);
+        Assert.Equal("12", KsActNumbering.AvoidExplicitGroup("9.2", original.Acts, reread));
+        Assert.Single(KsGroupReport.CalculateSingle(scope, 110).Acts); // VOR/PTO stay individual
+        Assert.Empty(reread.Dissolve(scope, ids, "9").Groups);
+        Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
+        { Acts = original.Acts.Where(a => a.Id != 111).ToArray() }));
+        Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
+        { Acts = original.Acts.Append(original.Acts[1] with { Id = 999, Number = "9.2" }).ToArray() }));
+        var signed = scope with { Acts = scope.Acts.Select(a => a.Id == 109 ? a with { Signed = true } : a).ToArray() };
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(signed, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Merge(signed, ids, "12"));
+    }
+
+    [Fact]
+    public void RegroupCannotChangePreviousGroupsOfAlreadySignedReport()
+    {
+        var original = Scope();
+        var laterSigned = original.Acts[0] with { Id = 200, Number = "20", Date = original.Acts[0].Date.AddDays(1) };
+        var source = original with { Acts = original.Acts.Append(laterSigned).ToArray() };
+        Assert.Throws<InvalidOperationException>(() =>
+            KsExplicitGroups.Empty.Merge(source, new long[] { 109, 110, 111 }, "9"));
+    }
+
+    [Fact]
     public void RejectsSignedUnknownDuplicateAndOccupiedGroup()
     {
         var source = Scope();
