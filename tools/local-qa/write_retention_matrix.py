@@ -14,6 +14,7 @@ import re
 import sys
 
 import performance_matrix as matrix
+from retention_evidence_counts import validate_counts
 
 
 def require(condition, message):
@@ -136,6 +137,7 @@ def retention(source):
                                **values))
             last_closed = end
         previous = end
+    validate_counts(records)
     retention_endpoint_summary(records)
     # Post-GC counters are evidence, not retained byte attribution or a leak-free verdict.
     return sha, run_id, result, "UNVERIFIED", tail["distinctDocuments"], [

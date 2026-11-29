@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.04 PARTIAL: [raw retention counters](docs/PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-counts-20261129); 6/6 isolated helper tests PASS, full adapter/SQL/WPF not run. Бронь снята.
+
 - 29.11.2026 — PERF-053.03 PARTIAL: distinct Python Qt startup producer, exact navigation identities and scenario fencing; 8/8 offline controller tests PASS, worker not run. [Evidence](docs/PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-044.01/.02 PARTIAL: [общий измеритель ширины и кэш полей таблиц](docs/PERFORMANCE_TODO_20261124.md#perf-044-shared-measure-0054); тесты добавлены, не запускались. Бронь снята. PR #54 merged.

@@ -36,6 +36,8 @@ def retention_report(run="retention-a"):
         rows.append(dict(run_id=run, cycle=cycle, phase=phase, stopwatchFrequency=1000,
                          startedTimestamp=end - 10, finishedTimestamp=end, elapsedMs=10,
                          settled=True, overBudget=False,
+                         cacheEntries=0 if cycle == 0 else 2, cacheRowWeight=0 if cycle == 0 else 200,
+                         observedViews=min(cycle, 10), evictedStillAlive=0 if cycle == 0 else 1,
                          memory=dict(MonotonicTicks=end, Frequency=1000, PrivateBytes=1000,
                                      WorkingSetBytes=900, ManagedLiveBytes=500)))
     rows.append(dict(run_id=run, status="MEASURED", revisionStable=True, completedCycles=60,
