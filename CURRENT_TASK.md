@@ -907,3 +907,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: canonical component/drive checks, three Windows regression methods added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: PR #55 merged ca20041, exact four blobs verified in main; 2 authored tests not run. Shared workspace routes and Windows acceptance open.
