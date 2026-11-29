@@ -128,7 +128,7 @@ public static class EstimateDragPlan
     public static StepDestination? PlanStep(IReadOnlyList<Position> documentOrder,
         IReadOnlyList<long> selected, int direction)
     {
-        if (direction is not (-1 or 1) || selected.Count < 2 ||
+        if (direction is not (-1 or 1) || selected.Count == 0 ||
             selected.Count > MaxPositions || documentOrder.Count > MaxPositions ||
             selected.Distinct().Count() != selected.Count) return null;
         var byId = documentOrder.ToDictionary(p => p.Id);

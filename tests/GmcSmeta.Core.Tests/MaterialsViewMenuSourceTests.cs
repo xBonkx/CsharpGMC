@@ -40,7 +40,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.DoesNotContain("EstimateGroups.Build(", temporary);
         Assert.Contains("if (expandAllGroups)", grouped);
         var main = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
-        Assert.Contains("ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback)", main);
+        Assert.Contains("ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback)", main);
         Assert.Contains("RowViewIndex.FindSection(systemId)", main);
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, selected)", main);
         Assert.Contains("if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;", code);

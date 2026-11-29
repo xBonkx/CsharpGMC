@@ -46,6 +46,17 @@ public sealed class EstimateMovePreviewTests
     }
 
     [Fact]
+    public void SingleRootStepUsesTheSamePreviewWithoutMovingAComponentAlone()
+    {
+        var doc = Document(false);
+        var order = doc.PositionsInOrder.Select(r => new EstimateDragPlan.Position(r.Id,
+            r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
+        var step = Assert.IsType<EstimateDragPlan.StepDestination>(EstimateDragPlan.PlanStep(order, new long[] { 2 }, -1));
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreate(doc, step.Roots, step.SystemId, step.AfterId));
+        Assert.Equal(new[] { 2, 20, 1, 3, 4 }, preview.PositionsInOrder.Select(r => r.Id));
+    }
+
+    [Fact]
     public void CrossSystemAndInvalidSnapshotRemainAuthoritativeOnly()
     {
         var doc = Document(false);

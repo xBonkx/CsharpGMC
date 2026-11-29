@@ -53,7 +53,7 @@ public partial class EstimateView
         }
     }
 
-    private void RestoreRejectedMove(EstimateDocument snapshot)
+    private void RestoreRejectedMove()
     {
         if (_movePreview is null) return;
         _movePreview = null;
@@ -90,7 +90,8 @@ public partial class EstimateView
             // Do not revalidate the old row references against the preview.
             // Revalidate the authoritative snapshot, permission and revision.
             if (!ReferenceEquals(snapshot, _estimate) || !ActiveEstimateDeleteWriter() ||
-                _visibleEstimateMode != "estimate" || _serverConflict || _cellSaveQueue.Blocked ||
+                _visibleEstimateMode != "estimate" || (preview is not null && HasNestedCacheActivity) ||
+                _serverConflict || _cellSaveQueue.Blocked ||
                 _saveError is not null || revision != _serverRevision || revision != _publishedEstimateRevision ||
                 Volatile.Read(ref _pendingWrites) != 1 || _cellSaveQueue.PendingCount != 0)
                 throw new InvalidOperationException("Смета изменилась. Перенос не отправлен.");
@@ -113,7 +114,7 @@ public partial class EstimateView
             _saveError = failure;
             if (!attempted)
             {
-                try { RestoreRejectedMove(snapshot); }
+                try { RestoreRejectedMove(); }
                 catch (Exception restoreError)
                 {
                     _saveError = failure += "; восстановление отображения: " + restoreError.Message;

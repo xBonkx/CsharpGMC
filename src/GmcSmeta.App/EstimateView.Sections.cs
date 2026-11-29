@@ -540,6 +540,13 @@ public partial class EstimateView
             SetStatus("Выбери позицию или раздел.", true);
             return;
         }
+        // A single root follows the same optimistic block route in Pilot.
+        // A single component retains its existing sibling-only reorder.
+        if (!row.IsSystem && !row.IsSub && IsDragPilot())
+        {
+            await MoveSelectedBlockAsync(selection, direction);
+            return;
+        }
         var revision = _publishedEstimateRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision)) return;
         _reloadTimer.Stop();

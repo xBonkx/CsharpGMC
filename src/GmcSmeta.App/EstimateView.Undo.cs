@@ -364,6 +364,7 @@ public partial class EstimateView
 
     private static bool IsEditingClipboardShortcut(Key key, ModifierKeys modifiers) =>
         (modifiers == ModifierKeys.None && key is Key.F2 or Key.Delete) ||
+        (modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down) ||
         (modifiers == ModifierKeys.Control && key is Key.C or Key.V or Key.D or Key.M or Key.K) ||
         (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.V);
 
@@ -401,6 +402,8 @@ public partial class EstimateView
         return key switch
         {
             Key.F2 => single && anchor.IsSystem,
+            Key.Up or Key.Down when modifiers == ModifierKeys.Alt =>
+                CanReorderEstimateRows && (single || positionsOnly && IsDragPilot()),
             Key.Delete => single || positionsOnly,
             Key.K => single,
             Key.D => positionsOnly,
