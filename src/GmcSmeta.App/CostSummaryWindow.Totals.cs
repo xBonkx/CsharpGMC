@@ -33,6 +33,7 @@ public partial class CostSummaryPane
         public bool MarginNeg { get; init; }
     }
 
+    private static readonly CultureInfo TotalsDisplayCulture = CultureInfo.GetCultureInfo("ru-RU");
     private CostTotalsData? _totalsData;
 
     /// <summary>Загрузить вкладку «Итоги» (cost_totals_view.totals).</summary>
@@ -49,7 +50,7 @@ public partial class CostSummaryPane
         }
         string Pct(decimal? cost, decimal? sell) =>
             cost is null || cost == 0m || sell is null ? "" :
-            ((sell.Value - cost.Value) / cost.Value * 100m).ToString("0.0", CultureInfo.GetCultureInfo("ru-RU")) + "%";
+            ((sell.Value - cost.Value) / cost.Value * 100m).ToString("0.0", TotalsDisplayCulture) + "%";
         bool Negative(decimal? cost, decimal? sell) =>
             sell is null ? cost is not null && cost != 0m :
             cost is not null && cost != 0m && sell.Value - cost.Value < 0;
@@ -106,10 +107,8 @@ public partial class CostSummaryPane
         TotSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
         var margin = sellSum - costSum;
         var pct = costSum == 0m ? "" :
-            (margin / costSum * 100m).ToString("0.0", CultureInfo.GetCultureInfo("ru-RU")) + "%";
-        TotMarginValue.Foreground = new System.Windows.Media.SolidColorBrush(margin < 0m
-            ? System.Windows.Media.Color.FromRgb(0xDC, 0x26, 0x26)
-            : System.Windows.Media.Color.FromRgb(0x0F, 0x17, 0x2A));
+            (margin / costSum * 100m).ToString("0.0", TotalsDisplayCulture) + "%";
+        TotMarginValue.Foreground = margin < 0m ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
         TotMarginValue.Text = margin != 0m || sellSum != 0m
             ? Money.Format(margin) + (pct.Length > 0 ? "  ·  " + pct : "") : "—";
     }

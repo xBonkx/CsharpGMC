@@ -30,6 +30,38 @@ public sealed class CellRenderingResourcesSourceTests
     }
 
     [Fact]
+    public void RepeatedActListAndTotalsBindingsReuseExactFrozenPalette()
+    {
+        var palette = Source("CellRenderBrushes.cs");
+        Assert.Contains("Text = Frozen(0x0F, 0x17, 0x2A)", palette);
+        Assert.Contains("Danger = Frozen(0xDC, 0x26, 0x26)", palette);
+        Assert.Contains("Signed = Frozen(0x16, 0x65, 0x34)", palette);
+        Assert.Contains("brush.Freeze();", palette);
+        var acts = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("? CellRenderBrushes.Signed : CellRenderBrushes.Text", acts);
+        Assert.Contains("quantity.ToString(\"0.###\", Ru)", acts);
+        Assert.Contains("margin < 0m ? CellRenderBrushes.Danger : CellRenderBrushes.Text",
+            Source("CostSummaryWindow.Totals.cs"));
+        Assert.Contains("? CellRenderBrushes.Danger : CellRenderBrushes.Text",
+            Source("EstimateView.CostTotals.cs"));
+    }
+
+    [Fact]
+    public void HeaderTextCacheIsPerVisualAndInvalidatedByFontDpiAndDetach()
+    {
+        var source = Source("SummaryHeaderBands.cs");
+        Assert.Contains("private readonly Dictionary<SummaryHeaderLayout.Band, FormattedText> _bandText", source);
+        Assert.Contains("!Equals(_textFamily, family) || _textDpi != dpi", source);
+        Assert.Contains("_bandText.Clear();", source);
+        Assert.Contains("BandText(run.Group, grid.FontFamily, _dpi)", source);
+        Assert.Contains("12, design.Foreground, dpi", source);
+        var detach = source[source.IndexOf("private void Detach()", StringComparison.Ordinal)..
+            source.IndexOf("private void LayoutChanged", StringComparison.Ordinal)];
+        Assert.Contains("_bandText.Clear();", detach);
+        Assert.Contains("_textTypeface = null;", detach);
+    }
+
+    [Fact]
     public void IndentCacheIsBoundedAndUnusualLevelsKeepOriginalFormula()
     {
         var code = Source("LevelIndentConverter.cs");

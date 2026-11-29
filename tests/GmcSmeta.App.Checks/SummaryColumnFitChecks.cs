@@ -7,6 +7,7 @@ internal static class SummaryColumnFitChecks
 {
     internal static void Run()
     {
+        RenderingResourceChecks();
         string[] keys = ["name", "unit", "qty", "m_ucost", "m_uprice", "m_mcost", "m_msell",
             "w_ucost", "w_usell", "w_wcost", "w_wsell", "markup", "t_cost", "t_sell",
             "mat_margin", "work_margin"];
@@ -213,4 +214,38 @@ internal static class SummaryColumnFitChecks
     {
         if (!condition) throw new InvalidOperationException(message);
     }
+    private static void RenderingResourceChecks()
+    {
+        var signed = new KsActListVm(1, "КС", "", true);
+        var draft = new KsActListVm(2, "КС", "", false);
+        Require(ReferenceEquals(signed.Fore, signed.Fore) && ReferenceEquals(draft.Fore, draft.Fore),
+            "Repeated row bindings must share immutable brush instances.");
+        Require(signed.Fore.IsFrozen && draft.Fore.IsFrozen &&
+            ((System.Windows.Media.SolidColorBrush)signed.Fore).Color ==
+                System.Windows.Media.Color.FromRgb(0x16, 0x65, 0x34) &&
+            ((System.Windows.Media.SolidColorBrush)draft.Fore).Color ==
+                System.Windows.Media.Color.FromRgb(0x0F, 0x17, 0x2A),
+            "Act list colors must remain exact and frozen.");
+        Require(CellRenderBrushes.Danger.IsFrozen &&
+            CellRenderBrushes.Danger.Color == System.Windows.Media.Color.FromRgb(0xDC, 0x26, 0x26),
+            "Negative totals color must remain exact and frozen.");
+
+        var bands = new SummaryHeaderBands();
+        var font = new System.Windows.Media.FontFamily("Segoe UI");
+        var group = SummaryHeaderLayout.Band.Materials;
+        var first = bands.BandText(group, font, 1);
+        Require(ReferenceEquals(first, bands.BandText(group, font, 1)),
+            "Repeated layout must not reshape the same label.");
+        Require(!ReferenceEquals(first, bands.BandText(SummaryHeaderLayout.Band.Work, font, 1)),
+            "Different labels must not alias.");
+        var scaled = bands.BandText(group, font, 1.5);
+        Require(!ReferenceEquals(first, scaled) && ReferenceEquals(scaled, bands.BandText(group, font, 1.5)),
+            "DPI change must invalidate the shaped label.");
+        var otherFont = new System.Windows.Media.FontFamily("Arial");
+        var other = bands.BandText(group, otherFont, 1.5);
+        Require(!ReferenceEquals(scaled, other), "Font change must invalidate the shaped label.");
+        Require(!ReferenceEquals(other, new SummaryHeaderBands().BandText(group, otherFont, 1.5)),
+            "Header cache must belong to its own visual.");
+    }
+
 }

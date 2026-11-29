@@ -29,6 +29,11 @@ public sealed class SummaryHeaderBands : FrameworkElement
     private FontFamily? _renderFamily;
     private SummaryHeaderLayout.Column[] _lastColumns = [];
     private double _lastOrigin;
+    private static readonly CultureInfo DisplayCulture = CultureInfo.GetCultureInfo("ru-RU");
+    private readonly Dictionary<SummaryHeaderLayout.Band, FormattedText> _bandText = new();
+    private FontFamily? _textFamily;
+    private double _textDpi;
+    private Typeface? _textTypeface;
 
     public SummaryHeaderBands()
     {
@@ -58,6 +63,9 @@ public sealed class SummaryHeaderBands : FrameworkElement
         _subscribed = null;
         _presenter = null;
         _lastColumns = [];
+        _bandText.Clear();
+        _textFamily = null;
+        _textTypeface = null;
         SetGeometry(Rect.Empty, []);
     }
 
@@ -181,6 +189,29 @@ public sealed class SummaryHeaderBands : FrameworkElement
         .Where(pair => pair.Value.Glyph is not null)
         .ToDictionary(pair => pair.Key, pair => FrozenPen(pair.Value.Icon, 1.9, round: true));
 
+    // There are exactly four fixed designs. Retain one shaped label per
+    // design for this visual, never a global cache of arbitrary document text.
+    // Font family and per-monitor DPI are part of the cache identity; width
+    // and scroll changes only alter the placement, not the label shaping.
+    internal FormattedText BandText(SummaryHeaderLayout.Band group, FontFamily family, double dpi)
+    {
+        if (_textTypeface is null || !Equals(_textFamily, family) || _textDpi != dpi)
+        {
+            _bandText.Clear();
+            _textFamily = family;
+            _textDpi = dpi;
+            _textTypeface = new Typeface(family, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+        }
+        if (!_bandText.TryGetValue(group, out var text))
+        {
+            var design = Designs[group];
+            text = new FormattedText(design.Title, DisplayCulture, FlowDirection.LeftToRight,
+                _textTypeface, 12, design.Foreground, dpi);
+            _bandText.Add(group, text);
+        }
+        return text;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
@@ -194,10 +225,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
             dc.DrawRectangle(design.Background, null, rect);
             dc.DrawLine(Separator, rect.TopRight, rect.BottomRight);
             dc.PushClip(new RectangleGeometry(rect));
-            var text = new FormattedText(design.Title, CultureInfo.GetCultureInfo("ru-RU"),
-                FlowDirection.LeftToRight,
-                new Typeface(grid.FontFamily, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
-                12, design.Foreground, _dpi);
+            var text = BandText(run.Group, grid.FontFamily, _dpi);
             var extra = design.Glyph is null ? 0 : 24;
             var left = rect.Left + Math.Max(3, (rect.Width - text.Width - extra) / 2);
             if (design.Glyph is not null)

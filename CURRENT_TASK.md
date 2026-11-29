@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-044.01 CODE READY: [frozen cell palette and header shaping cache](docs/PERFORMANCE_TODO_20261124.md#perf-04401-rendering-completion-0124); source and WPF checks authored, not run. Бронь снята.
+
 - 29.11.2026 — PERF-053.04 PARTIAL: [whole-report evidence validation](docs/PERFORMANCE_TODO_20261124.md#perf-05304-whole-report-validation-1129); sibling/missing groups and strict row/clock scope checked, two new offline tests authored (not run); remaining producer and retained-byte attribution open. Бронь снята.
 
 - 29.11.2026 — CTX-037.01 CODE READY: [primary menu icon parity](docs/CTX_03701_PRIMARY_MENU_ICONS_20261129.md), PR #64 merged `08139d20`; 11/11 static assertions passed, six source tests authored not run. Windows visual acceptance pending. Бронь снята.

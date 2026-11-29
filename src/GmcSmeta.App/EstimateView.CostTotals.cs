@@ -261,8 +261,7 @@ public partial class EstimateView
             ? $"{Money.Format(marg)}  ·  {pct}"
             : sellSum != 0m ? Money.Format(marg) : "—";
         view.TotalsTileMarginValue.Foreground = marg < 0m
-            ? new SolidColorBrush((Color)ColorConverter.ConvertFromString("#DC2626"))
-            : new SolidColorBrush((Color)ColorConverter.ConvertFromString("#0F172A"));
+            ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
     }
 
     // ------------------------------------------------------------------ editing

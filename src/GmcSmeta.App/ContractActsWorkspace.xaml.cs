@@ -15,8 +15,7 @@ namespace GmcSmeta.App;
 public sealed record KsActListVm(long Id, string Title, string Caption, bool Signed)
 {
     public System.Windows.Media.Brush Fore => Signed
-        ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x16, 0x65, 0x34))
-        : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0F, 0x17, 0x2A));
+        ? CellRenderBrushes.Signed : CellRenderBrushes.Text;
 }
 
 /// <summary>Строка сводной (acts.summary_rows): раздел или позиция с объёмами по актам.</summary>
@@ -57,12 +56,14 @@ public sealed class KsExtraVm
 
 public sealed class KsActValueConverter : IValueConverter
 {
+    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
         if (value is not IReadOnlyDictionary<long, decimal> source ||
             parameter is not long actId || !source.TryGetValue(actId, out var quantity) ||
             quantity == 0m) return "";
-        return quantity.ToString("0.###", CultureInfo.GetCultureInfo("ru-RU"));
+        return quantity.ToString("0.###", Ru);
     }
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
