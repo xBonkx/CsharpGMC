@@ -546,3 +546,29 @@ Final gaps corrected: queued selection publication previously permitted details 
 <a id="ctx-04103-structural-keyboard-20261129"></a>
 
 29.11.2026 — CTX-041.03 CODE READY: compared Python kp_editor.py _shortcuts (blob e3e770165485f4f0d9fb45846daafb44dba60300): Insert/add_position, Shift+Insert/add_subposition, Ctrl+Shift+Insert/add_system, Ctrl+Alt+Insert/add_subsection, Ctrl+]/indent and Ctrl+[/outdent. Existing C# handlers mapped to each. Added one keyboard-only target fence before both dispatch branches: active writable estimate, current revision/error state, nearest focused grid, single current selected cell and real row, no implicit first-system fallback on filtered empty list. Empty real document may create first root only; existing optimistic row/component chain may use an owned pending draft. Non-position commands require settled writes and CanAppendImport; indentation revalidates active page after write queue wait, existing transactional contract/position/revision/lock and formula rules unchanged. Existing repeat suppression, native editor priority and Alt SystemKey normalization retained. Four source tests authored; seven static anchor checks passed in JS; .NET/xUnit/WPF physical keys (including non-US layout), focus, SQL Pilot not run. Remaining acceptance: all six chords in active/empty/filter/mixed/locked/rest/draft and nested grid states, actual focus and SQL identity; no remaining known implementation gap within this child. Parent CTX-041 stays PARTIAL (other children). No schema, DB or release changes. Reservation released.
+
+## CTX-014.02 — main popup and Python icon parity 20261129
+
+29.11.2026 — CODE READY (child CTX-014.02; CTX-014.01 already CODE READY). Python pinned [`90df9b265950ff52bb49a04ec3f3c50343ee99a7`](https://github.com/xBonkx/gmcsmeta/tree/90df9b265950ff52bb49a04ec3f3c50343ee99a7), [main_window.py:198,1244–1289](https://github.com/xBonkx/gmcsmeta/blob/90df9b265950ff52bb49a04ec3f3c50343ee99a7/smeta/ui/main_window.py#L1244-L1289), [theme.py:305–360](https://github.com/xBonkx/gmcsmeta/blob/90df9b265950ff52bb49a04ec3f3c50343ee99a7/smeta/ui/theme.py#L305-L360). Source comparison covers every paired icon-bearing main-menu command and the hamburger:
+
+| Python command | Python SVG | WPF resource |
+|---|---|---|
+| Найти везде | search | GlyphSearch |
+| Карточка объекта | building | GlyphBuilding |
+| Себестоимость и маржа | building | GlyphBuilding |
+| Справочник номенклатуры | book | GlyphBook |
+| Наши организации | file | GlyphFile |
+| Теги заказчиков | layers | GlyphLayers |
+| Люди и автомобили | users | GlyphUsers |
+| Журнал изменений | history | GlyphHistory |
+| Корзина | trash | GlyphTrash |
+| Как работать | book | GlyphBook |
+| Исполнительная документация | file | GlyphFile |
+| Письма | file | GlyphFile |
+| Склад металла | file | GlyphFile |
+| Настройки | settings | GlyphSettings |
+| Обновить | refresh | GlyphRefresh |
+| Журнал ошибок (для разработчика) | file | GlyphFile |
+| Hamburger | menu | GlyphMenu |
+
+All 11 distinct resource geometries match the original paths; separate SVG subpaths are made absolute where needed, circle/rounded rectangle converted to equivalent arcs. 24×24 viewBox/canvas, 18 DIP items, 20 DIP hamburger, 1.9 stroke, round caps/joins, normal muted #64748B and header #0F172A. WPF highlighted/disabled use existing #1E40AF/#94A3B8 theme state strokes; actual Qt/platform selected/disabled raster rendering remains physical acceptance, not claimed equal. No icon on Python's PTO toggle, font submenu/options, reset hints, about. C#-only metal register, SQL connection details, SQL backup-information command and last status message now explicitly iconless (three existing borrowed icons removed, status already iconless); Python's file backup actions are not SQL Server commands. No command/order/permissions changed. SidebarMenuHeader PART_Popup Bottom, shared SubmenuHeader Right, both explicit templated-parent target, IsSubmenuOpen binding and scroll host; WPF screen-edge fallback remains native. Three source regression tests authored; static source assertions on the pinned Python and C# blobs verified all 16 command pairs, 11 distinct geometry strings, state/size anchors and 25 command-source anchors. xUnit, actual Windows DPI/keyboard/menu screenshots and Pilot not run; remaining acceptance CTX-049.02/.03. Parent CTX-014 implementation CODE READY, not DONE. No SQL, DB or release change. Reservation released.

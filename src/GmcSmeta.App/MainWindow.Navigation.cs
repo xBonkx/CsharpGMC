@@ -71,7 +71,9 @@ public partial class MainWindow
             // Exact Python order, with the C# metal register retained after warehouse.
             foreach (var tool in new[] { LettersMenuItem, MetalWarehouseMenuItem, MetalRegisterMenuItem })
             {
-                ContextMenuIcons.Set(tool, "File");
+                // Metal register has no Python main-menu counterpart; do not borrow its icon.
+                if (ReferenceEquals(tool, MetalRegisterMenuItem)) tool.Icon = null;
+                else ContextMenuIcons.Set(tool, "File");
                 top.Items.Add(tool);
             }
             top.SubmenuOpened += (_, _) =>
@@ -113,12 +115,12 @@ public partial class MainWindow
             settings.Items.Add(fontMenu);
             settings.Items.Add(Item("Показать подсказки снова", ShowHintsAgain, local: true));
             settings.Items.Add(new Separator());
-            settings.Items.Add(Item("Сведения о подключении SQL Server", ShowConnectionDetails, "Database", local: true));
+            settings.Items.Add(Item("Сведения о подключении SQL Server", ShowConnectionDetails, local: true));
             settings.Items.Add(Item("Последнее сообщение программы", () =>
                 MessageBox.Show(this, StatusText.Text, "Сообщение программы", MessageBoxButton.OK, MessageBoxImage.Information), local: true));
             settings.Items.Add(Item("Обновить", RefreshWorkspaceNavigation, "Refresh", "F5"));
             settings.Items.Add(new Separator());
-            settings.Items.Add(Item("Резервные копии SQL Server", ShowServerBackupInfo, "Download", local: true));
+            settings.Items.Add(Item("Резервные копии SQL Server", ShowServerBackupInfo, local: true));
             settings.Items.Add(Item("Журнал ошибок (для разработчика)", OpenWorkspaceErrorLog, "File", local: true));
             top.Items.Add(settings);
             top.Items.Add(new Separator());
