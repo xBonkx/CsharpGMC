@@ -1,5 +1,4 @@
 using System.Collections.Specialized;
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -140,51 +139,11 @@ internal sealed class SummaryColumnFit
     // allocating FormattedText for every cell of a large document.
     internal static Dictionary<DataGridColumn, double> ReadMinimums(DataGrid grid, double dpi)
     {
-        var typeface = new Typeface(grid.FontFamily, grid.FontStyle, FontWeights.Bold, grid.FontStretch);
-        var glyphs = new Dictionary<char, double>();
-        // Repeated formatted amounts, units and blanks dominate many summaries.
-        // Bound the text cache so a document with unique values cannot retain
-        // every cell. This cache lives only for the current measurement pass.
-        const int maxCachedTexts = 4096;
-        var measuredTexts = new Dictionary<string, double>(StringComparer.Ordinal);
-        double ShapedWidth(string value) => new FormattedText(value, CultureInfo.GetCultureInfo("ru-RU"),
-            FlowDirection.LeftToRight, typeface, grid.FontSize, Brushes.Black, dpi).WidthIncludingTrailingWhitespace;
-        double Measure(string value)
-        {
-            if (value.Length == 0) return 0;
-            if (measuredTexts.TryGetValue(value, out var cached)) return cached;
-            double width = 0;
-            // Names/units need shaping (kerning, combining marks, fallback).
-            // Monetary strings stay cheap on the 25k-row hot path.
-            if (value.Any(ch => !char.IsAsciiDigit(ch) && ch is not (' ' or '\u00a0' or '\u202f' or ',' or '.' or '-' or '−' or '+' or '%' or '₽')))
-            {
-                width = ShapedWidth(value);
-                if (measuredTexts.Count < maxCachedTexts) measuredTexts.Add(value, width);
-                return width;
-            }
-            foreach (var ch in value)
-            {
-                if (!glyphs.TryGetValue(ch, out var glyph))
-                {
-                    glyph = new FormattedText(ch.ToString(), CultureInfo.GetCultureInfo("ru-RU"),
-                        FlowDirection.LeftToRight, typeface, grid.FontSize, Brushes.Black, dpi)
-                        .WidthIncludingTrailingWhitespace;
-                    glyphs[ch] = glyph;
-                }
-                width += glyph;
-            }
-            if (measuredTexts.Count < maxCachedTexts)
-                measuredTexts.Add(value, width);
-            return width;
-        }
-
+        var measure = new GridDisplayWidthMeasure(grid, dpi);
         var columns = grid.Columns.ToArray();
         var result = columns.ToDictionary(c => c, c => BaseMinimum(c.SortMemberPath));
         foreach (var column in columns)
-        {
-            foreach (var word in HeaderText(column).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                result[column] = Math.Max(result[column], Math.Ceiling(ShapedWidth(word) + 10));
-        }
+            result[column] = Math.Max(result[column], measure.Header(HeaderText(column), 10));
         if (grid.ItemsSource is IEnumerable<EstimateView.SummaryRow> rows)
         {
             var measuredColumns = columns.Where(c => c.SortMemberPath != "name")
@@ -195,7 +154,7 @@ internal sealed class SummaryColumnFit
                 {
                     var value = Value(row, measuredColumns[i].Key);
                     if (value.Length != 0)
-                        maximums[i] = Math.Max(maximums[i], Math.Ceiling(Measure(value) + 14));
+                        maximums[i] = Math.Max(maximums[i], Math.Ceiling(measure.Text(value) + 14));
                 }
             for (int i = 0; i < measuredColumns.Length; i++)
                 result[measuredColumns[i].Column] = maximums[i];

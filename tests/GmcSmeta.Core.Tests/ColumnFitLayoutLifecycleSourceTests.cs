@@ -30,8 +30,26 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     {
         var code = Source("DocumentColumnFit.cs");
         Assert.Contains("if (item is not DataRowView)", code);
-        Assert.Contains("if (row.DataView.Table?.Columns.Contains(input.Path) != true) continue;", code);
+        Assert.Contains("var tableOrdinals = new Dictionary<DataTable, int[]>();", code);
+        Assert.Contains("table.Columns.Contains(c.Path) ? table.Columns[c.Path]!.Ordinal : -1", code);
+        Assert.Contains("if (ordinals is null || ordinals[i] < 0) continue;", code);
+        Assert.Contains("value = row[ordinals[i]];", code);
         Assert.Contains("else if (properties?[i] is { } property)", code);
+    }
+
+    [Fact]
+    public void SummarySharesBoundedMeasurementWithoutChangingItsInsetsOrDpi()
+    {
+        var summary = Source("SummaryColumnFit.cs");
+        var measure = Source("GridDisplayWidthMeasure.cs");
+        Assert.Contains("new GridDisplayWidthMeasure(grid, dpi)", summary);
+        Assert.Contains("measure.Header(HeaderText(column), 10)", summary);
+        Assert.Contains("Math.Ceiling(measure.Text(value) + 14)", summary);
+        Assert.DoesNotContain("new FormattedText", summary);
+        Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
+        Assert.Contains("_headerWords.Count < 256", measure);
+        Assert.Contains("_texts.Count < 4096", measure);
+        Assert.Contains("Math.Ceiling(shaped + inset)", measure);
     }
 
     [Fact]

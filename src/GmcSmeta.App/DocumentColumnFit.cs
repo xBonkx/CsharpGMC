@@ -55,6 +55,7 @@ internal sealed class DocumentColumnFit
 
     private IEnumerable<Input> Columns()
     {
+        CultureInfo? defaultCulture = null;
         foreach (var column in _grid.Columns)
         {
             var path = TableColumnMenu.GetFitDisplayPath(column);
@@ -63,7 +64,7 @@ internal sealed class DocumentColumnFit
                 path = candidate;
             if (column.Visibility != Visibility.Visible || !IsSimplePath(path) ||
                 _preferred(column) is not { } width || !double.IsFinite(width) || width <= 0) continue;
-            var culture = _grid.Language.GetSpecificCulture();
+            var culture = defaultCulture ??= _grid.Language.GetSpecificCulture();
             string? format = null;
             IValueConverter? converter = null;
             object? parameter = null;
@@ -152,12 +153,20 @@ internal sealed class DocumentColumnFit
         // nested path or invoke arbitrary converters. DataRowView descriptors
         // are instance/schema specific, so use the named table field directly.
         var descriptors = new Dictionary<Type, PropertyDescriptor?[]>();
+        var tableOrdinals = new Dictionary<DataTable, int[]>();
         foreach (var item in source)
         {
             if (item is null) continue;
             // DataRowView properties are bound to an individual table schema.
             // Avoid resolving/caching its CLR descriptors, even when a column is missing.
             PropertyDescriptor?[]? properties = null;
+            int[]? ordinals = null;
+            if (item is DataRowView tableRow && tableRow.DataView.Table is { } table)
+            {
+                if (!tableOrdinals.TryGetValue(table, out ordinals))
+                    tableOrdinals[table] = ordinals = inputs.Select(c =>
+                        table.Columns.Contains(c.Path) ? table.Columns[c.Path]!.Ordinal : -1).ToArray();
+            }
             if (item is not DataRowView)
             {
                 var type = item.GetType();
@@ -176,8 +185,8 @@ internal sealed class DocumentColumnFit
                     object? value;
                     if (item is DataRowView row)
                     {
-                        if (row.DataView.Table?.Columns.Contains(input.Path) != true) continue;
-                        value = row[input.Path];
+                        if (ordinals is null || ordinals[i] < 0) continue;
+                        value = row[ordinals[i]];
                     }
                     else if (properties?[i] is { } property) value = property.GetValue(item);
                     else continue;
