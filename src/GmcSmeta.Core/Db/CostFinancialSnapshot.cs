@@ -2,6 +2,21 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
+// Scope metadata is kept in memory only, never persisted to estimate or
+// export data. Database/server labels and SQL login are not credentials.
+internal sealed record CostSummaryOrigin(int ContractId, string Server, string Database,
+    string UserId, bool IntegratedSecurity)
+{
+    internal static CostSummaryOrigin From(SqlConnection conn, int contractId)
+    {
+        var settings = new SqlConnectionStringBuilder(conn.ConnectionString);
+        return new(contractId, conn.DataSource, conn.Database, settings.UserID, settings.IntegratedSecurity);
+    }
+
+    internal static bool Matches(CostSummaryData? summary, SqlConnection conn, int contractId) =>
+        contractId > 0 && summary?.Origin is { } origin && origin == From(conn, contractId);
+}
+
 /// <summary>Revision-fenced cost totals, with optional summary reuse from the
 /// same contract and connection context. Never pass a write receipt as a
 /// published revision. A stale cache is ignored, not patched.</summary>
@@ -10,6 +25,13 @@ public sealed record CostFinancialSnapshot(CostSummaryData Summary, CostTotalsDa
     public static bool CanReuse(CostSummaryData? cachedSummary, string cachedRevision, string? observedRevision) =>
         cachedSummary is not null && !string.IsNullOrWhiteSpace(cachedRevision) &&
         string.Equals(cachedRevision, observedRevision, StringComparison.Ordinal);
+
+    // The revision-only overload is for an already document-bound view.
+    // Generic SQL read APIs must also validate the snapshot's origin.
+    public static bool CanReuse(SqlConnection conn, int contractId, CostSummaryData? cachedSummary,
+        string cachedRevision, string? observedRevision) =>
+        CanReuse(cachedSummary, cachedRevision, observedRevision) &&
+        CostSummaryOrigin.Matches(cachedSummary, conn, contractId);
 
     public static CostFinancialSnapshot ReadTotals(string connectionString, int contractId,
         CostSummaryData? cachedSummary = null, string cachedRevision = "")
@@ -53,7 +75,7 @@ public sealed record CostFinancialSnapshot(CostSummaryData Summary, CostTotalsDa
         token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(before))
             throw new InvalidOperationException("Отсутствует ревизия SQL Server.");
-        return CanReuse(cachedSummary, cachedRevision, before)
+        return CanReuse(conn, contractId, cachedSummary, cachedRevision, before)
             ? (cachedSummary!, SqlServerCostTotals.Totals(conn, contractId, cachedSummary!, token))
             : SqlServerCostTotals.SummaryAndTotals(conn, contractId, token);
     }

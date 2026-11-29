@@ -43,6 +43,9 @@ public sealed record CostSummaryData(
     IReadOnlyList<string> Notes,
     decimal SmrContract)
 {
+    // Read-only provenance prevents costs from a different estimate being reused
+    // under the same global SQL revision. Synthetic projections have no origin.
+    internal CostSummaryOrigin? Origin { get; init; }
     // Already read from systems.parent_id; metadata only, no additional SQL or writes.
     public IReadOnlyDictionary<long, long> SystemParents { get; init; } = new Dictionary<long, long>();
     public decimal TotalCost => Rows.Sum(r => r.TotalCost) + Extra.Sum(e => e.Cost);

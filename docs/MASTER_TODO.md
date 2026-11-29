@@ -1,3 +1,5 @@
+29.11: AGR-07.01 CODE READY — [financial document scope](AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120); scoped cost cache and independent financial/stage regression authored, not run; parent AGR-07 remains PARTIAL.
+
 29.11: CTX-027.02 CODE READY — [editable Excel transaction, UI and Undo](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129); real acceptance CTX-027.03 remains.
 
 29.11: PERF-053.04 PARTIAL — [raw retention counter validation integrated](PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122); exact PR57 source/test blobs, no new runtime tests.
