@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-05.01 PARTIAL: [protected original application-data export roots](docs/DEMO_MODE_TODO_20261128.md#demo-0501-protected-export-roots-0150); explicit external creation in working/other demo profiles refused, 3 regression methods authored not run. Бронь снята.
+
 - 29.11.2026 — CTX-009.04 PARTIAL: [workshop batch confirmation](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00904-workshop-confirm-0150); explicit non-default submission, source regression authored not run; workspace transfer still reserved. Бронь снята.
 
 - 29.11.2026 — PERF-053.04 PARTIAL: [endpoint managed group attribution](docs/PERF_05304_HEAP_ATTRIBUTION_20261129.md); optional ClrMD snapshot authored, not run; 4/4 exact-blob Python validator tests PASS. Бронь снята.

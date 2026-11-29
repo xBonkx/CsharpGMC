@@ -1,3 +1,5 @@
+29.11: DEMO-05.01 PARTIAL — [protected export roots](DEMO_MODE_TODO_20261128.md#demo-0501-protected-export-roots-0150); working AppData and other DEMO profiles refuse new exports, tests authored not run; shared workspace scope remains.
+
 29.11: CTX-009.04 PARTIAL — [workshop batch confirmation](CONTEXT_MENU_TODO_20261124.md#ctx-00904-workshop-confirm-0150); workshop batch no longer defaults to apply; source regression authored, not run; workspace transfer scope and complete inventory remain.
 
 29.11: PERF-053.04 PARTIAL — [endpoint managed group attribution](PERF_05304_HEAP_ATTRIBUTION_20261129.md); opt-in heap producer and offline validation authored, not run; per-cycle comparison and remaining mutation inventory pending.

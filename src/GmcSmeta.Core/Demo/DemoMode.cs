@@ -144,6 +144,22 @@ public static class DemoMode
 
     public static string ProfileRoot => DemoProfileRoot.Value;
 
+    // Snapshot the real data roots before ConfigureProcess redirects APPDATA and
+    // LOCALAPPDATA. Explicit exports may leave the current DEMO profile, but
+    // must not write into the original application data or another DEMO profile.
+    private static readonly Lazy<string[]> OriginalDataRoots = new(() => new[]
+    {
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetEnvironmentVariable("APPDATA"),
+        Environment.GetEnvironmentVariable("LOCALAPPDATA")
+    }.Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+        .Select(path => Path.GetFullPath(path!))
+        .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+        .ToArray());
+
+    internal static IReadOnlyList<string> ProtectedExportRoots => OriginalDataRoots.Value;
+
     public static string ResolveProfileRoot(string localData, string database)
     {
         DatabaseFromArgs(["--demo", database]);
@@ -182,6 +198,7 @@ public static class DemoMode
         // Before the first startup trace or WPF resource is initialized.
         Environment.SetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR", null);
         var profile = ProfileRoot;
+        _ = ProtectedExportRoots; // capture before replacing the process environment
         EnsureProfileDirectory(ApplicationData);
         EnsureProfileDirectory(LocalData);
         var temp = EnsureProfileDirectory(Path.Combine(profile, "temp"));
