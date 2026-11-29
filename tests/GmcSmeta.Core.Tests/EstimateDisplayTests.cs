@@ -58,7 +58,7 @@ public class EstimateDisplayTests
         if (dir is null) return;
         var reference = Path.Combine(dir!.FullName, "db", "statistics_python.json");
         Assert.True(File.Exists(reference), "Generate reference: python tools/preview_python.py --render");
-        using var conn = Database.Open(Path.Combine(dir.FullName, "db", "base.db"), readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(Path.Combine(dir.FullName, "db", "base.db"));
         using var json = JsonDocument.Parse(File.ReadAllText(reference));
         var count = 0;
         foreach (var doc in json.RootElement.EnumerateObject())

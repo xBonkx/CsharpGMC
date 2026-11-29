@@ -48,6 +48,32 @@ public class DatabaseTests
     }
 
     [Fact]
+    public void ReadOnlyReferenceDoesNotCreateMissingFileOrDirectory()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gmcsmeta-tests", Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "base.db");
+        Assert.Throws<FileNotFoundException>(() => LegacyFileDatabaseFixture.OpenReadOnly(path));
+        Assert.False(File.Exists(path));
+        Assert.False(Directory.Exists(dir));
+    }
+
+    [Fact]
+    public void ReadOnlyReferenceRejectsWritesWithoutChangingVersion()
+    {
+        var path = NewTempBase(out var dir);
+        try
+        {
+            using (var created = LegacyFileDatabaseFixture.OpenBase(path))
+                Assert.Equal(AppConfig.AppVersion, Database.GetMeta(created, "app_version"));
+            using var conn = LegacyFileDatabaseFixture.OpenReadOnly(path);
+            Assert.Equal(AppConfig.AppVersion, Database.GetMeta(conn, "app_version"));
+            Assert.Throws<SqliteException>(() => Database.SetMeta(conn, "app_version", "99.0.0"));
+            Assert.Equal(AppConfig.AppVersion, Database.GetMeta(conn, "app_version"));
+        }
+        finally { Cleanup(dir); }
+    }
+
+    [Fact]
     public void Reopen_DoesNotRewriteSchema()
     {
         var path = NewTempBase(out var dir);

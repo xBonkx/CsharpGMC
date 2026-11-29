@@ -11,7 +11,7 @@ internal static class LegacyFileDatabaseFixture
     {
         var full = Path.GetFullPath(path);
         var dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        if (!readOnly && !string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var builder = new SqliteConnectionStringBuilder
         {
@@ -32,6 +32,15 @@ internal static class LegacyFileDatabaseFixture
         Database.Exec(conn, "PRAGMA foreign_keys=ON");
         Database.Exec(conn, $"PRAGMA cache_size={Database.CacheBytes}");
         return conn;
+    }
+
+    /// <summary>Open an existing historical reference copy without creating or migrating it.</summary>
+    internal static SqliteConnection OpenReadOnly(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (!File.Exists(full))
+            throw new FileNotFoundException("Historical reference copy is missing.", full);
+        return Open(full, readOnly: true);
     }
 
     /// <summary>

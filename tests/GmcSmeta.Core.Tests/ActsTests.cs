@@ -54,7 +54,7 @@ public class ActsTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "db", "base.db"))) root = root.Parent;
         if (root is null) return;
-        using var conn = Database.Open(Path.Combine(root!.FullName, "db", "base.db"), readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(Path.Combine(root!.FullName, "db", "base.db"));
         using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(root.FullName, "db", "acts_python.json")));
         var docs = Workspace.Documents(conn); var acts = FinanceReader.ReadActs(conn);
         var compared = 0;

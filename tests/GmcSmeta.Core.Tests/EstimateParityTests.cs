@@ -20,7 +20,7 @@ public class EstimateParityTests
         var jsonPath = FindFile("db/totals_python.json");
         if (basePath is null || jsonPath is null) return;
 
-        using var conn = Database.Open(basePath, readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(basePath);
         using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
         var estimates = doc.RootElement.GetProperty("estimates");
 
@@ -105,7 +105,7 @@ public class EstimateParityTests
         var basePath = FindFile("db/base.db");
         if (basePath is null) return;
 
-        using var conn = Database.Open(basePath, readOnly: true);
+        using var conn = LegacyFileDatabaseFixture.OpenReadOnly(basePath);
         foreach (var id in new[] { 1, 11, 12, 13 })
         {
             var est = EstimateReader.Load(conn, id);
