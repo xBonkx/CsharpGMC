@@ -1026,7 +1026,7 @@ public partial class ActsEditorView : UserControl
         if (enabled && !hit.IsSection && hit.OutOfKp && hit.InAct)
         {
             menu.Items.Add(new Separator());
-            var edit = ContextMenuIcons.Create("Изменить позицию вне сметы…", "Edit");
+            var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
             edit.Click += (_, _) =>
             {
                 if (CanExecute() && _rows?.Contains(hit) == true)
