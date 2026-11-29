@@ -1,3 +1,5 @@
+29.11: PERF-053.03 PARTIAL — [Qt workspace startup producer](PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129); 8/8 offline controller tests PASS; independent parity and live Qt/SQL pending.
+
 29.11: PERF-044.01/.02 PARTIAL — [shared measurement hot path](PERFORMANCE_TODO_20261124.md#perf-044-shared-measure-0054); source and WPF regressions authored, not run. PR #54 merged.
 
 29.11: CTX-008.03 CODE READY — [15 ordinary KS mutation call sites and access guards](CONTEXT_MENU_TODO_20261124.md#ctx-00803-route-inventory-0048); PR #49 code integrated; parent CTX-008 remains PARTIAL, actual acceptance pending.
