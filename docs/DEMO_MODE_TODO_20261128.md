@@ -75,3 +75,8 @@
 
 
 29.11.2026 — DEMO-05.01 PARTIAL: PTO workbooks and letter PDF rendering use guarded staged publication in DEMO; access-list XLSX retains no-overwrite publication; VOR imports/exports use guarded temporary directory creation and cleanup, original selected import files remain readable. Office mode retains former file creation/rendering behavior. One source-route test added and existing VOR route test adapted; tests not run. Remaining: direct archive/attachment writers, Windows path alias/hardlink/concurrent ancestor substitution, full filesystem/SQL acceptance. No DB/schema/launcher/release change. Reservation released.
+
+
+## DEMO-06 file opener isolation 20261129
+
+29.11.2026 — DEMO-06.01–03 PARTIAL: indexed symbol searches found Database.OpenBase consumers only in DatabaseTests and ContractCopyParityTests, and InitLock only inside the legacy opener. Removed file opening (Open, OpenBase) and InitLock from Core/Db/Database.cs; moved historical opening/schema-stamp sequence and file lock to internal LegacyFileDatabaseFixture in Core.Tests. Updated both callers, including the optional Python copy fixture, and added reflection regression asserting the runtime assembly no longer exposes those file APIs/lock. Static extraction assertions passed; .NET build and tests not run. Existing schema helpers, RowWriter, other legacy operations and Microsoft.Data.Sqlite package remain pending migration. No SQL Server runtime, working DB, financial logic or release changes. Reservation released; 0 new CODE READY/DONE.

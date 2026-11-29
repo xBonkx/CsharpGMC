@@ -27,7 +27,7 @@ public class ContractCopyParityTests
         File.Copy(basePath, temp, true);
         try
         {
-            using var conn = Database.OpenBase(temp);
+            using var conn = LegacyFileDatabaseFixture.OpenBase(temp);
             using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
             var problems = new List<string>();
             var comparedRows = 0;
