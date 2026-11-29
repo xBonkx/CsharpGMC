@@ -707,3 +707,7 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 ## PERF-05304-batch-integrated-20261129
 
 - Integrated source/test payload of [PR #27](https://github.com/xBonkx/CsharpGMC/pull/27) against fresh main. Five files transferred as exact blobs, PilotCases.WorkPrices replaced by exact method-only patch, preserving concurrently added catalog parity registration. Warmup + 30 batches of 120 work-price positions; independent fresh readback checks prices, formulas, journal count and unaffected snapshots. Raw save/readback intervals and row count, separate matrix modes. Prior recorded 8/8 offline tests apply to identical adapter/test blobs, not rerun this pass. C# source test authored in PR, build/SQL/WPF not executed. Other mutation/cancellation scenarios and retained-byte attribution remain, PARTIAL. No app/core, production DB, schema or release changes.
+
+<a id="perf-044-fit-owner-0046"></a>
+
+29.11 — PERF-044.01/.02 and CTX-022.01 PARTIAL: a reused DataGrid can retain event subscriptions from multiple width fitters; enforce exclusive ownership by current initialized profile key in all three fitters, including dispatcher callbacks. Former profile cannot run width measurement/apply after switch; manual sizing and existing formulas unchanged. Three source cases authored, not run. Actual WPF layout/profile and complete grid inventory pending. No SQL, design or release changes. Reservation released.

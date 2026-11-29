@@ -20,16 +20,18 @@ internal sealed class DocumentColumnFit
         IValueConverter? Converter = null, object? Parameter = null);
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
+    private readonly Func<bool> _active;
     private WeakReference<object>? _source;
     private Input[] _last = [];
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) _font;
     private bool _valid, _queued;
     internal bool Suspended { get; set; }
 
-    internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred)
+    internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
+        _active = active ?? (() => true);
         grid.Loaded += (_, _) => Invalidate();
         grid.Unloaded += (_, _) => Suspended = false;
         grid.IsVisibleChanged += (_, _) => Request();
@@ -43,7 +45,7 @@ internal sealed class DocumentColumnFit
         grid.LayoutUpdated += (_, _) => Request();
     }
 
-    private bool Ready() => !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
+    private bool Ready() => _active() && !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
         _grid.ActualWidth > 0 && _grid.Items is not IEditableCollectionView { IsEditingItem: true } and
         not IEditableCollectionView { IsAddingNew: true };
 

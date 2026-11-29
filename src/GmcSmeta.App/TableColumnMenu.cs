@@ -213,11 +213,18 @@ public static class TableColumnMenu
         private static bool IsLegacyCostKey(string value) =>
             value is "cost-materials" or "smr-work" or "smr-expenses" or "cost-summary" or "cost-totals";
 
+        // A reused grid can retain subscriptions from a former profile.
+        // Only the fitter owning its current key may measure or apply widths,
+        // including inside an already queued dispatcher callback.
+        private bool OwnsSummaryFit() => _initialized && key == "estimate-summary";
+        private bool OwnsLegacyFit() => _initialized && IsLegacyCostKey(key);
+        private bool OwnsDocumentFit() => _initialized && key != "estimate-summary" && !IsLegacyCostKey(key);
+
         internal void RequestSummaryFit()
         {
-            _summaryFit?.Request();
-            _legacyCostFit?.Request();
-            _documentFit?.Request();
+            if (OwnsSummaryFit()) _summaryFit?.Request();
+            else if (OwnsLegacyFit()) _legacyCostFit?.Request();
+            else if (OwnsDocumentFit()) _documentFit?.Request();
         }
 
         private double? LegacyCostPreferred(DataGridColumn column)
@@ -384,12 +391,12 @@ public static class TableColumnMenu
             ApplyProfile(Read(), restoreDefaults: false);
             if (key == "estimate-summary")
             {
-                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, () => _prefs.Widths.Count > 0);
+                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit);
                 RequestSummaryFit();
             }
             if (IsLegacyCostKey(key))
             {
-                _legacyCostFit ??= new LegacyCostColumnFit(grid, LegacyCostPreferred);
+                _legacyCostFit ??= new LegacyCostColumnFit(grid, LegacyCostPreferred, OwnsLegacyFit);
                 _legacyCostFit.Invalidate();
             }
             // The common fitter also covers unannotated, simple scalar roles
@@ -397,7 +404,7 @@ public static class TableColumnMenu
             // legacy cost fitters retain sole ownership of their columns.
             if (key != "estimate-summary" && !IsLegacyCostKey(key))
             {
-                _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred);
+                _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred, OwnsDocumentFit);
                 _documentFit.Invalidate();
             }
         }

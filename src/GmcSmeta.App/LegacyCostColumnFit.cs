@@ -15,6 +15,7 @@ internal sealed class LegacyCostColumnFit
 {
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
+    private readonly Func<bool> _active;
     private bool _queued;
     private WeakReference<object>? _source;
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double Pixels) _font;
@@ -23,10 +24,11 @@ internal sealed class LegacyCostColumnFit
 
     internal bool Suspended { get; set; }
 
-    internal LegacyCostColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred)
+    internal LegacyCostColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
+        _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
         grid.Unloaded += (_, _) => Suspended = false;
         grid.IsVisibleChanged += (_, _) => Request();
@@ -38,7 +40,7 @@ internal sealed class LegacyCostColumnFit
         grid.LayoutUpdated += (_, _) => Request();
     }
 
-    private bool Ready() => !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
+    private bool Ready() => _active() && !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
         _grid.ActualWidth > 0 && _grid.Items is not IEditableCollectionView { IsEditingItem: true } and
         not IEditableCollectionView { IsAddingNew: true };
 

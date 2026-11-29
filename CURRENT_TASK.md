@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-044.01/.02 / CTX-022.01 PARTIAL: [единственный активный обработчик ширины столбцов](docs/PERFORMANCE_TODO_20261124.md#perf-044-fit-owner-0046); 3 source cases authored, not run. Бронь снята.
+
 - 29.11.2026 — CTX-009.04 PARTIAL: [bulk markup keyboard guard](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00904-bulk-markup-keyboard-20261129); 2 routes corrected, 2 source cases added, not run; reservation released.
 
 - 29.11.2026 — CTX-046.02 PARTIAL: [metal form focus fallback](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus), 3 shared form routes, 2 source cases authored (not run). Бронь снята.

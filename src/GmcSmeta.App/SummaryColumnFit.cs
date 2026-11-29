@@ -15,6 +15,7 @@ internal sealed class SummaryColumnFit
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double> _preferred;
     private readonly Func<bool> _manual;
+    private readonly Func<bool> _active;
     private bool _queued;
     // Cache identity only: a hidden grid may replace its source without another fit.
     // Never keep a superseded collection (and all its rows) alive here.
@@ -29,11 +30,13 @@ internal sealed class SummaryColumnFit
 
     internal bool Suspended { get; set; }
 
-    internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double> preferred, Func<bool>? manual = null)
+    internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double> preferred,
+        Func<bool>? manual = null, Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
         _manual = manual ?? (() => false);
+        _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
         grid.Unloaded += (_, _) => Suspended = false;
         grid.IsVisibleChanged += (_, _) => Request();
@@ -57,7 +60,7 @@ internal sealed class SummaryColumnFit
 
     private void ObserveMetrics()
     {
-        if (!_grid.IsLoaded || !_grid.IsVisible || Suspended || _grid.ActualWidth <= 0) return;
+        if (!_active() || !_grid.IsLoaded || !_grid.IsVisible || Suspended || _grid.ActualWidth <= 0) return;
         var dpi = VisualTreeHelper.GetDpi(_grid);
         var metrics = (_grid.FontFamily, _grid.FontSize, _grid.FontStyle, _grid.FontStretch,
             dpi.DpiScaleX, dpi.PixelsPerDip);
@@ -94,12 +97,12 @@ internal sealed class SummaryColumnFit
 
     internal void Request()
     {
-        if (_queued || Suspended || !_grid.IsLoaded || !_grid.IsVisible) return;
+        if (!_active() || _queued || Suspended || !_grid.IsLoaded || !_grid.IsVisible) return;
         _queued = true;
         _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             _queued = false;
-            if (!Suspended && _grid.IsLoaded && _grid.IsVisible) Apply();
+            if (_active() && !Suspended && _grid.IsLoaded && _grid.IsVisible) Apply();
         }));
     }
 

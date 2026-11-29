@@ -43,6 +43,31 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("if (columns.Length != 0 && grid.ItemsSource is { } source)", code);
     }
 
+    [Fact]
+    public void ReusedGridHasOnlyOneActiveFitterForItsCurrentProfile()
+    {
+        var menu = Source("TableColumnMenu.cs");
+        Assert.Contains("OwnsSummaryFit() => _initialized && key == \"estimate-summary\"", menu);
+        Assert.Contains("OwnsLegacyFit() => _initialized && IsLegacyCostKey(key)", menu);
+        Assert.Contains("OwnsDocumentFit() => _initialized && key != \"estimate-summary\" && !IsLegacyCostKey(key)", menu);
+        Assert.Contains("SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit", menu);
+        Assert.Contains("LegacyCostPreferred, OwnsLegacyFit", menu);
+        Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
+        Assert.Contains("if (_active() && !Suspended && _grid.IsLoaded && _grid.IsVisible) Apply();",
+            Source("SummaryColumnFit.cs"));
+    }
+
+    [Theory]
+    [InlineData("DocumentColumnFit.cs")]
+    [InlineData("LegacyCostColumnFit.cs")]
+    public void InactiveFitterCannotRunQueuedMeasurement(string file)
+    {
+        var code = Source(file);
+        Assert.Contains("Ready() => _active() && !Suspended && !_queued", code);
+        Assert.Contains("_queued = false;", code);
+        Assert.Contains("_active = active ?? (() => true);", code);
+    }
+
     [Theory]
     [InlineData("SummaryColumnFit.cs", "InvalidateMeasurements()")]
     [InlineData("LegacyCostColumnFit.cs", "Invalidate()")]
