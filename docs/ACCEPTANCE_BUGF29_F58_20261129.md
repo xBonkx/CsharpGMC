@@ -1,0 +1,42 @@
+# Приёмка BUG-F29…F58 — 29.11.2026 (zcode-cee2)
+
+Бронь: f98450fa (19 ID BUG-F29…F58, снята этим же циклом). Линия приёмки: 83a2e230 → текущий head.
+Машина: Windows, SQL Server default instance (MSSQLSERVER), dotnet 10, Excel 16.0.
+
+## Итоги по ID
+
+| ID | Статус | Доказательство |
+|---|---|---|
+| BUG-F29 | DONE | Source guard xUnit (ProcurementShipmentAcceptanceTests, 3/3) + живой SQL-цикл на одноразовой копии GmcSmetaPilot_Test_Agreement_accept_zcode_20261129: IssueViaListBatch → ведомость fixed=1, строки 3/3, движения out, rev бамп, запись change_log; повторный Fix идемпотентен (rev не меняется); Unfix удаляет несогласованные движения, fixed=0, строки остаются, rev бамп, журнал unfix; повторный Unfix на пустом fixed — отказ; чужая позиция — отказ до изменений, rev не меняется; Fix/Unfix с просроченной ревизией — отказ; повреждение ledger (qty=0 напрямую) — и Fix, и Unfix отказывают («Строки проведённой ведомости не соответствуют движениям. Требуется сверка.»), после восстановления цикл продолжается. Итого 30/30 PASS (harness, лог gmc_accept_scripts/cycle). |
+| BUG-F30 | DONE | Живая часть fence экспорта: SqlServerShipmentPrintData.Read по свежему снимку — 2 строки, fixed, Number совпадает; с актуальной rev — проходит; с просроченной — отказ («Ведомость изменилась. Обновите её перед выгрузкой.»); второй клиент (SetQty 3→5) во время «диалога» → экспорт с ревизией до изменения отвергается. Фильтр чужих строк и полнота — source guard ShipmentExportCapturesRevisionAndRejectsIncompleteSnapshot + Snapshot count guard. Захват ревизии до диалога — source-контракт ShipmentsPane (var revision = _revision до ContractDocumentSave). Живой клик по SaveFileDialog не автоматизировался — сам дефект (смешивание ревизий/чужие строки) лежит в Core и доказан исправлением живым SQL. |
+| BUG-F37…F45 | CODE READY (возврат на prior) | Офлайн-контракты 47/47 (PtoArchive 5, PtoEditor 6, PassportWindow 6, LettersWindow 6, OrderIssue 3, PeopleMutation 8, TrashRead 2, AuxiliaryWriteReceiptGuard 3, PtoBackupScope 8); живые SQL-прогоны штатными консолями: Pto.SqlChecks 37/37, Letters.SqlChecks 11/11, Passports.SqlChecks 23/23 (одноразовые базы GmcSmetaPilot_*CI_*, созданы и удалены стендом). Чего не хватает для DONE: живая инъекция потери подтверждения COMMIT на файловых операциях. Шва в прод-коде нет (CommitPreservingFiles — try/catch вокруг tx.Commit, хук/делегат не предусмотрен), существующие механизмы сбоя (THROW-триггер внутри транзакции, PilotFaultWriteEvidence.UnknownCommit) не попадают в окно ack COMMIT; нового инжектора по правилам приёмки не пишем. Требуется согласованное решение владельца (добавить тестовый шов или принять триггер-эвиденс как достаточный). |
+| BUG-F46 | DONE | Офлайн: SettingsRecoveryAcceptanceTests 6/6 + SettingsBackupTrashIssue67Tests 19/19. Живой WPF: демо-лаунчер, настройки испорчены (scale:-5, theme:banana, типы полей сломаны) → приложение открылось, файл ушёл в карантин settings.json.corrupt-*, резервная копия settings.json.bak не потерялась; после закрытия settings.json пересоздан нормализованным; второй перезапуск — файл валиден, .bak на месте (два перезапуска), скриншоты f46_recovered_start.png / f46_second_start.png (gmc_delegate_shots). |
+| BUG-F51 | DONE | Живой SQL: Pilot E2E 48/48 PASS, включая batched-finance-director-parity и director-movement-mode-parity (одноразовая база GmcSmetaPilot_E2E_*, стенд её удаляет; SKIP-пункты — вне скоопа). Офлайн: DirectorCoverageDoesNotDropCompletelyUnpricedContract (25% weighted coverage, MaterialRevenue/ CoveredRevenue/cost-кейсы) + source guard SqlServerDirector. Экран директора (сводка руководителя) покрыт офлайн WPF-чеками App.Checks и SummaryRoundTripUi-маршрутом. |
+| BUG-F52 | DONE | Живой SQL на демо-базе (GmcSmetaPilot_Test_Agreement_Demo_e390aff745b0, demo-режим): SqlRouteAcceptanceChecks — PASS people/all, people/active, cars/all, cars/active (идентификаторы/сортировка совпали с независимой SQL-проекцией, наборы непустые) + PeopleRulesTests в 4039/4039. |
+| BUG-F53 | DONE | PASS companies (ID/order совпали с SQL, набор непустой) + SqlServerWorkspaceTests/ReferenceWriteSafetyTests в 4039/4039. |
+| BUG-F55 | DONE | Golden 36/36 PASS (пересозданы из 83a2e230 в gmc_golden_vor_20261129); живой Excel COM: 30/30 количеств без завершающей точки (числовые форматы #,##0 / #,##0.####); свип 914 ячеек 6 print-файлов — 0 хвостов; визуально на PDF-страницах целые без точки. |
+| BUG-F56 | DONE | 6 print-файлов → PDF (Excel ExportAsFixedFormat), 20 страниц отрендерены и проверены визуально: «Страница 0» нет; нумерация со 2 на многостраничных (стр.1 без номера, differentFirst), «из N» совпадает с фактическим числом страниц; одностраничные и DNS — без номера. |
+| BUG-F57 | DONE | ExportFilePublicationTests 25/25 (locked destination, отмена после частичного рендера, частичный сбой, замена только после полного рендера); живое повторное открытие: экспортированный xlsx в Excel COM без ремонта (маркер контента на месте), PDF разобран Windows PDF-парсером без исключений. Честное ограничение: сетевой/дисковый отказ на отдельном стенде и аудит остальных экспортёров — не выполнялись (в доке помечены «дополнительно»). |
+| BUG-F58 | DONE | Сначала PARTIAL (история допусков/приказов в демо-базе пуста). Сделана отдельная разрешённая тестовая запись штатным production-путём RegisterExport (допуск «list» — реальный xlsx, приказы «order» — папка с реальным .docx, OperationId, rev-ограждение) на демо-базе → повторный SqlRouteAcceptanceChecks: PASS BUG-F58 list/order — file и JSON совпали с прямым SQL ([file]/[data]), roundtrip непустой. |
+
+Сводка брони: 19 ID → 10 DONE (F29, F30, F46, F51, F52, F53, F55, F56, F57, F58), 9 CODE READY (F37–F45, см. выше недостающий элемент).
+
+## Попутно найдено и исправлено в этом же цикле (отдельные коммиты)
+
+1. **Регрессия навигации против эталона (продукт):** AGR-03.01 (92546792) добавил в `Navigation.Documents` условие `parent.StageOf is null`, и этап-в-этап перестал вкладываться: подэтап («Глубокая вложенность», StageOf=5) уезжал на уровень объекта. Эталон python (`ui/main_window.py:612`, `items[c.stage_of] if c.stage_of in items else oi`, `full_of` нерекурсивен) вкладывает подэтапы глубоко; offline-чек 228f1a99 это пинил. Исправлено: `AgreementPresentation.NestsUnder` (StageOf-связь + guard юркарты из AGR-03.01 сохранён, корневость родителя больше не требуется) + xUnit `Stages_NestUnderStagesByReferenceEtalon`. Parity-тест LegalNavigationIdentityTests не пострадал (чужая юркарта по-прежнему не вкладывается).
+2. **Офлайн-стенд App.Checks не запускался на актуальном рантайме** (падал до SQL-фазы): GridSelectionScopeChecks (поячеечное выделение требует приборенного грида — хост в окне, как у соседних чеков), VisualAuditChecks (генерация контейнеров детей TreeViewItem — UpdateLayout перед чтением Items), MenuBehaviorChecks (DataGridCellInfo.Equals учитывает владельца на этом рантайме — семантическое сравнение item+column), CheckEstimateUiSettingsRecovery/ColumnMenuChecks/LiveWorkbookSnapshotChecks (в demo-режиме `--demo` пути настроек/выгрузок redirect-ятся в профиль — фикстуры перенесены в temp профиля). Стенд снова зелёный end-to-end, включая SQL-фазу (см. выше).
+3. **E2E-проект не собирался** (не входит в GmcSmeta.slnx): в PilotActSheetMovementCases отсутствовал `using GmcSmeta.Core;` — добавлен, стенд 48/48.
+
+## Стенды и артефакты
+
+- Одноразовая копия для цикла: GmcSmetaPilot_Test_Agreement_accept_zcode_20261129 (BACKUP/RESTORE демо-базы, оставлена на сервере). Промежуточная GmcSmetaPilot_accept_zcode_main_20261129 удалена (имя не проходило guard схемы 32 — копия Agreement требует префикса GmcSmetaPilot_Test_Agreement_).
+- Golden VOR: C:\Users\user\Desktop\gmc_golden_vor_20261129 (23 файла), PDF/скриншоты: gmc_f56_pdfs, gmc_delegate_shots (26 PNG), логи: Desktop\gmc_accept_scripts_20261129 и %TEMP%\gmc_accept_scripts.
+- Backup-файл копии: MSSQL\DATA\gmc_accept_zcode_main_20261129.bak (можно удалить).
+- Рабочие БД, Cutover, python/, прод-данные — не тронуты; записи в БД только в одноразовые копии и строго разрешённый demo-режим демо-базы (F58-записи истории, инициализация ПТО/паспортов/металла штатными путьями App.Checks).
+
+## Прогон
+
+- Полный Release: **4039/4039 PASS** (12 с; +1 новый тест вложенности).
+- App.Checks офлайн: «Offline WPF checks passed (no SQL)»; SQL-фаза: F52/F53/F58 PASS, F54-маршруты и отказ-сценарии — PASS, EXIT=0.
+- Pilot E2E: 48/48 PASS, skip=6 (вне скоопа), база стенда удалена.
+- KsGoldenChecks: 36/36 PASS, skip=1 (Python-оракул вне скоопа).
