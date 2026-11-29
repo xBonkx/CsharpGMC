@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -32,15 +33,25 @@ public static class SqlServerAgreements
         return ReadEnabled(conn, objectId, tx, token);
     }
 
+    // Both legal reads use exactly the same ordered columns and mapper.
+    private const string AgreementValuesColumns =
+        "a.id,a.number,a.agreement_date,a.company_id,a.subject,a.works_end," +
+        "a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,o.name,o.site_full," +
+        "a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.works_start";
+
+    internal const string DocumentAgreementReadSql =
+        "SELECT " + AgreementValuesColumns + ",c.object_id " +
+        "FROM dbo.contracts c LEFT JOIN dbo.objects o ON o.id=c.object_id " +
+        "LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=o.id AND a.archived=0 " +
+        "WHERE c.id=@id";
+
     // Only for callers that have just checked Enabled on this connection.
     // No persistent schema cache and no change to the public guarded route.
     internal static IReadOnlyList<Values> ReadEnabled(SqlConnection conn, long objectId,
         SqlTransaction? tx = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand("SELECT a.id,a.number,a.agreement_date,a.company_id,a.subject,a.works_end," +
-            "a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,o.name,o.site_full," +
-            "a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.works_start " +
+        using var cmd = new SqlCommand("SELECT " + AgreementValuesColumns + " " +
             "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id WHERE a.object_id=@id AND a.archived=0 ORDER BY a.id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -49,13 +60,33 @@ public static class SqlServerAgreements
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
-            string S(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-            string D(int i) => r.IsDBNull(i) ? "" : Convert.ToDateTime(r.GetValue(i), CultureInfo.InvariantCulture).ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
-            var print = new SqlServerKsRequisites.Values(objectId, S(11), S(10), S(12), S(13), S(14), S(15), S(16), S(17), S(18), S(19), S(20), D(21), "");
-            rows.Add(new(SqlInteger.ReadInt64(r, 0), objectId, S(1), D(2), r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3), S(4), D(5), S(6), S(7), S(8), S(9), print));
+            rows.Add(MapAgreementValues(r, objectId));
         }
         token.ThrowIfCancellationRequested();
         return rows;
+    }
+
+    private static Values MapAgreementValues(DbDataReader r, long objectId)
+    {
+        string S(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+        string D(int i) => r.IsDBNull(i) ? "" : Convert.ToDateTime(r.GetValue(i), CultureInfo.InvariantCulture).ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+        var print = new SqlServerKsRequisites.Values(objectId, S(11), S(10), S(12), S(13), S(14), S(15), S(16), S(17), S(18), S(19), S(20), D(21), "");
+        return new(SqlInteger.ReadInt64(r, 0), objectId, S(1), D(2), r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3), S(4), D(5), S(6), S(7), S(8), S(9), print);
+    }
+
+    // One scoped row even if its legal link is empty, foreign, archived or
+    // missing. A missing document itself must still fail, not fall back.
+    internal static Values? ReadDocumentAgreementRow(DbDataReader r, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var found = r.Read();
+        token.ThrowIfCancellationRequested();
+        if (!found) throw new InvalidOperationException("Документ не найден.");
+        var result = r.IsDBNull(0) ? null : MapAgreementValues(r, SqlInteger.ReadInt64(r, 22));
+        var duplicate = r.Read();
+        token.ThrowIfCancellationRequested();
+        if (duplicate) throw new InvalidOperationException("Неоднозначная юридическая привязка документа.");
+        return result;
     }
 
     internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null)
@@ -258,18 +289,14 @@ public static class SqlServerAgreements
     internal static Values? ForDocument(SqlConnection conn, long documentId, CancellationToken token = default)
     {
         if (!Enabled(conn, token: token)) return null;
-        long objectId; long? id;
-        using (var cmd = new SqlCommand("SELECT object_id,agreement_id FROM dbo.contracts WHERE id=@id", conn))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
-            using var registration = SqlReadCancellation.Register(cmd, token);
-            using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-            var found = r.Read();
-            token.ThrowIfCancellationRequested();
-            if (!found) throw new InvalidOperationException("Документ не найден.");
-            objectId = SqlInteger.ReadInt64(r, 0); id = r.IsDBNull(1) ? null : SqlInteger.ReadInt64(r, 1);
-        }
-        return id is long value ? Read(conn, objectId, token: token).SingleOrDefault(a => a.Id == value) : null;
+        // The schema probe remains uncached for compatibility. The linked
+        // read now needs one scoped command instead of rechecking schema
+        // and materializing every active legal card of the object.
+        using var cmd = new SqlCommand(DocumentAgreementReadSql, conn);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadDocumentAgreementRow(r, token);
     }
 
     // The existing command moves an annex group, not a legal agreement or
