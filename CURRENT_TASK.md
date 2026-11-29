@@ -938,3 +938,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: PR #55 merged ca20041, exact four blobs verified in main; 2 authored tests not run. Shared workspace routes and Windows acceptance open.
+
+
+- 29.11.2026 — PERF-053.03 CODE READY: [Python/C# comparable evidence](docs/PERF_05303_PYTHON_BASELINE_20261129.md#python-cross-client-code-ready-20261129), PR #60 merged fa8444db; 10/10 offline tests PASS, tested hashes match main. Live Qt/WPF/SQL and actual independent parity not run; parent remains PARTIAL. Бронь снимается в рабочей очереди.
