@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows.Controls;
 using System.Windows;
@@ -15,7 +16,25 @@ internal static class EstimateGridRowUpdates
     private const int MaxReplacements = 32;
 
     internal static ObservableCollection<EditableEstimateRow> CreateSource(
-        IEnumerable<EditableEstimateRow> rows) => new(rows);
+        IEnumerable<EditableEstimateRow> rows) => new EstimateBatchRowCollection(rows);
+
+    // WPF ListCollectionView does not support arbitrary range Remove/Replace
+    // notifications. For large changes use one Reset on the existing source,
+    // rather than thousands of events or a new ItemsSource/CollectionView.
+    private sealed class EstimateBatchRowCollection(IEnumerable<EditableEstimateRow> rows)
+        : ObservableCollection<EditableEstimateRow>(rows)
+    {
+        internal void ReplaceSnapshot(IReadOnlyList<EditableEstimateRow> next)
+        {
+            CheckReentrancy();
+            var countChanged = Count != next.Count;
+            Items.Clear();
+            foreach (var row in next) Items.Add(row);
+            if (countChanged) OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+    }
 
     internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next, bool allowSortKeyChange = false)
     {
@@ -104,7 +123,7 @@ internal static class EstimateGridRowUpdates
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
     internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
-        bool preserveViewport = false, bool selectNeighbor = false)
+        bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false)
     {
         var scroll = preserveViewport ? FindScrollViewer(grid) : null;
         var vertical = scroll?.VerticalOffset ?? 0;
@@ -121,7 +140,17 @@ internal static class EstimateGridRowUpdates
         var primaryIndex = selectNeighbor && primary is not null ? grid.Items.IndexOf(primary) : -1;
         var neighbor = oldRows is not null && primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(oldRows, next, primaryIndex) : null;
-        grid.ItemsSource = observable ? CreateSource(next) : next;
+        if (reuseSource && grid.ItemsSource is EstimateBatchRowCollection batch &&
+            grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
+            grid.Items.Filter is null &&
+            grid.Items is not IEditableCollectionView { IsEditingItem: true } &&
+            grid.Items is not IEditableCollectionView { IsAddingNew: true })
+        {
+            if (batch.SequenceEqual(next, ReferenceEqualityComparer.Instance)) return;
+            batch.ReplaceSnapshot(next);
+        }
+        else
+            grid.ItemsSource = observable ? CreateSource(next) : next;
         RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column);
         if (scroll is not null)
         {

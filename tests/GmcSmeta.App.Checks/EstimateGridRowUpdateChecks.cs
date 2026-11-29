@@ -8,6 +8,7 @@ internal static class EstimateGridRowUpdateChecks
     internal static void Run()
     {
         CheckPendingInsertPlacement();
+        CheckLargeDeleteSnapshots();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
         {
             var rows = Enumerable.Range(1, count).Select(id =>
@@ -96,6 +97,68 @@ internal static class EstimateGridRowUpdateChecks
                 throw new Exception("Pending financial label leaked into an authoritative row.");
         }
         Console.WriteLine("Estimate grid incremental readback checks OK (0–25000 rows).");
+    }
+
+    private static void CheckLargeDeleteSnapshots()
+    {
+        foreach (var count in new[] { 300, 2500, 10000, 25000 })
+        {
+            var rows = Enumerable.Range(1, count).Select(id =>
+                new EditableEstimateRow(new EstimateRow(RowKind.Position, 1, id, id,
+                    false, id.ToString(), "Позиция", "шт", 1m, 1m, 1m, null, false, "")
+                { SystemId = 1 })).ToArray();
+            var source = EstimateGridRowUpdates.CreateSource(rows);
+            var grid = new DataGrid
+            {
+                AutoGenerateColumns = false, CanUserAddRows = false,
+                SelectionMode = DataGridSelectionMode.Extended,
+                SelectionUnit = DataGridSelectionUnit.FullRow
+            };
+            var column = new DataGridTextColumn();
+            grid.Columns.Add(column);
+            grid.ItemsSource = source;
+            var actions = new List<NotifyCollectionChangedAction>();
+            source.CollectionChanged += (_, e) => actions.Add(e.Action);
+
+            // Noncontiguous mass removal. Select a surviving row as anchor.
+            var survivor = rows[1];
+            grid.SelectedItem = survivor;
+            grid.CurrentCell = new DataGridCellInfo(survivor, column);
+            var next = rows.Where((_, index) => index % 2 != 0).ToList();
+            EstimateGridRowUpdates.PublishFull(grid, next, preserveViewport: true,
+                selectNeighbor: true, reuseSource: true);
+            if (!ReferenceEquals(grid.ItemsSource, source) ||
+                !source.SequenceEqual(next, ReferenceEqualityComparer.Instance) ||
+                actions.Count != 1 || actions[0] != NotifyCollectionChangedAction.Reset ||
+                !ReferenceEquals(grid.SelectedItem, survivor) ||
+                !ReferenceEquals(grid.CurrentCell.Item, survivor))
+                throw new Exception("Large delete replaced source or lost selection.");
+
+            // Authoritative numbering changes many immutable row models.
+            actions.Clear();
+            var confirmed = next.Select((row, i) => new EditableEstimateRow(
+                row.Source with { SortKey = i, Num = (i + 1).ToString() })).ToList();
+            EstimateGridRowUpdates.PublishFull(grid, confirmed, preserveViewport: true, reuseSource: true);
+            if (!ReferenceEquals(grid.ItemsSource, source) || actions.Count != 1 ||
+                actions[0] != NotifyCollectionChangedAction.Reset ||
+                !ReferenceEquals(grid.SelectedItem, confirmed[0]) ||
+                !ReferenceEquals(grid.CurrentCell.Item, confirmed[0]) ||
+                !source.SequenceEqual(confirmed, ReferenceEqualityComparer.Instance))
+                throw new Exception("Large readback did not preserve source and stable ID.");
+
+            actions.Clear();
+            EstimateGridRowUpdates.PublishFull(grid, confirmed, reuseSource: true);
+            if (actions.Count != 0) throw new Exception("Identical bulk projection emitted Reset.");
+
+            // Rollback restores the exact original order, not a series of
+            // independent inserts or a rebind.
+            EstimateGridRowUpdates.PublishFull(grid, rows.ToList(), preserveViewport: true, reuseSource: true);
+            if (!ReferenceEquals(grid.ItemsSource, source) || actions.Count != 1 ||
+                actions[0] != NotifyCollectionChangedAction.Reset ||
+                !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance) ||
+                !ReferenceEquals(grid.SelectedItem, survivor))
+                throw new Exception("Large delete rollback lost order or selected identity.");
+        }
     }
 
     private static void CheckPendingInsertPlacement()

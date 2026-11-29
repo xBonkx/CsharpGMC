@@ -803,11 +803,14 @@ public partial class EstimateView : UserControl
             !existing.SequenceEqual(visible, ReferenceEqualityComparer.Instance))
         {
             using var timing = StartupTrace.Measure("estimate_ui_items_source");
+            // A stable source reference can now contain a new bulk projection.
+            // Invalidate measured widths explicitly rather than relying on identity.
+            if (deleteReadback || _deletePreview is not null) _estimateMeasuredMinimums = null;
             if ((_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
                 EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null,
-                    selectNeighbor: _deletePreview is not null);
+                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null);
         }
 
         RefreshTemporaryViewControls();

@@ -141,9 +141,12 @@ public partial class EstimateView
 
         projected = ApplyInlineStagesFilter(projected);
         timing?.Dispose();
+        var deletionProjection = deleteReadback || _deletePreview is not null;
+        if (deletionProjection) _estimateMeasuredMinimums = null;
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
-            EstimateGridRowUpdates.PublishFull(EstimateGrid, projected, observable: false,
-                preserveViewport: deleteReadback || _deletePreview is not null, selectNeighbor: _deletePreview is not null);
+            EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
+                preserveViewport: deletionProjection, selectNeighbor: _deletePreview is not null,
+                reuseSource: deletionProjection);
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.
