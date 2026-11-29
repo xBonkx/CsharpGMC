@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-050.03 CODE READY: [read projection inventory and print batching](docs/PERFORMANCE_TODO_20261124.md#perf-05003-reads-0126); PR #67 merged, 20 files reviewed, print data commands 3→1, tests authored not run. Бронь снята.
+
 - 29.11.2026 — ARCH-SIZE-07.03 CODE READY: [workspace reference/search boundaries](docs/ARCHITECTURE_SIZE_TODO_20261126.md#workspace-reference-policy-0128); four xUnit methods authored (seven cases), one stale caption assertion corrected; not run; reserved workspace mutations untouched. Бронь снята.
 
 - 29.11.2026 — PERF-044.01 CODE READY: [frozen cell palette and header shaping cache](docs/PERFORMANCE_TODO_20261124.md#perf-04401-rendering-completion-0124); source and WPF checks authored, not run. Бронь снята.

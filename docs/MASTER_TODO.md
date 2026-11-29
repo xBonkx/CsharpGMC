@@ -1,3 +1,5 @@
+29.11: PERF-050.03 CODE READY — [20-file projection inventory and shipment print batching](PERFORMANCE_TODO_20261124.md#perf-05003-reads-0126); PR #67 merged, independent regression authored, not run; parent remains PARTIAL.
+
 29.11: PERF-044.01 CODE READY — [cell rendering completion](PERFORMANCE_TODO_20261124.md#perf-04401-rendering-completion-0124); PERF-044 parent PARTIAL; actual rendering/profile acceptance pending.
 
 29.11: AGR-07.01 CODE READY — [financial document scope](AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120); scoped cost cache and independent financial/stage regression authored, not run; parent AGR-07 remains PARTIAL.
