@@ -1,3 +1,5 @@
+29.11: PERF-050.01 PARTIAL — [14-file query audit and exact agreement projection](PERFORMANCE_TODO_20261124.md#perf-05001-legal-read-0132); linked read 4→2 by inspection, transactional preview duplicate guards remain reserved.
+
 29.11: PERF-050.02 CODE READY — [stage SQL inventory and redundant reads](PERFORMANCE_TODO_20261124.md#perf-05002-stage-read-inventory-0113b); parent PERF-050 remains PARTIAL, actual parity/plans/measurements pending.
 
 29.11: DEMO-06.01 CODE READY — [historical storage inventory](DEMO_0601_LEGACY_INVENTORY_20261129.md), PR #68 merged; 9 stale test calls fixed, 3/3 inventory tests PASS, full clone scan/build acceptance pending.

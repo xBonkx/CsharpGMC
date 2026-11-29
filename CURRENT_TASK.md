@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-050.01 PARTIAL: exact linked legal-card projection (4→2 commands), 14 files reviewed, four xUnit methods authored not run; transfer preview duplicate guard remains in reserved workspace scope. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05001-legal-read-0132). Бронь снята.
+
 - 29.11.2026 — PERF-050.02 CODE READY: [44-file SQL read inventory](docs/PERFORMANCE_TODO_20261124.md#perf-05002-stage-read-inventory-0113b); unused CreateStage scalar removed; MaterialsOf 2→1 SQL command, same projections/transaction. Two source regressions authored, not run; actual PERF-050.06 acceptance pending. Бронь снята.
 
 - 29.11.2026 — CTX-044.01 PARTIAL: [clipboard metadata-only menu](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04401-clipboard-metadata-20261129); clipboard payload delayed until click, exact text reused; cold column-profile route reserved elsewhere; tests authored not run. Бронь снята.
