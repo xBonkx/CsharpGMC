@@ -1,3 +1,5 @@
+29.11: CTX-009.04 PARTIAL — [workshop batch confirmation](CONTEXT_MENU_TODO_20261124.md#ctx-00904-workshop-confirm-0150); workshop batch no longer defaults to apply; source regression authored, not run; workspace transfer scope and complete inventory remain.
+
 29.11: PERF-053.04 PARTIAL — [endpoint managed group attribution](PERF_05304_HEAP_ATTRIBUTION_20261129.md); opt-in heap producer and offline validation authored, not run; per-cycle comparison and remaining mutation inventory pending.
 
 29.11: DEMO-02.01 PARTIAL — [native auxiliary SQL fixtures](DEMO_MODE_TODO_20261128.md#demo-0201-aux-fixtures-0137); Python repo commits, 4/4 isolated tests PASS; legacy Python archive and file fixtures remain.

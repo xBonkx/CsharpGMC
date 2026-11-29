@@ -26,6 +26,26 @@ public sealed class ConsequentialConfirmationSourceTests
         Assert.Contains(cancelGuard, suffix[..Math.Min(suffix.Length, 120)]);
     }
 
+    [Fact]
+    public void WorkshopBatchPromptRequiresExplicitConfirmationBeforeWrite()
+    {
+        var prompt = Source("PromptDialog.cs");
+        Assert.Contains("IsDefault = allowDefault", prompt);
+        Assert.Contains("IsCancel = true", prompt);
+        Assert.Contains("DialogResult = false", prompt);
+
+        var source = Source("ProcurementPane.Requests.cs");
+        var start = source.IndexOf("private async void ProcurementToShop_Click", StringComparison.Ordinal);
+        var end = source.IndexOf("private async void ProcurementOrder_Click", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var route = source[start..end];
+        var dialog = route.IndexOf("allowDefault: false", StringComparison.Ordinal);
+        var cancel = route.IndexOf("if (prompt.ShowDialog() != true) return;", StringComparison.Ordinal);
+        var write = route.IndexOf("operation.BeginWrite()", StringComparison.Ordinal);
+        Assert.True(dialog >= 0 && cancel > dialog && write > cancel);
+        Assert.Contains("SqlServerProcurement.SetProc(", route[write..]);
+    }
+
     [Theory]
     [InlineData("ReplaceDialog.xaml", "Accept_Click")]
     [InlineData("ArchiveYearDialog.xaml", "Move_Click")]

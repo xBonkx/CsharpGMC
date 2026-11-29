@@ -76,7 +76,7 @@ public partial class ProcurementPane
         var ids = SelectedBuyingIds();
         if (ids.Count == 0) { SetStatus("Выделите позиции для цеха."); return; }
         var prompt = new PromptDialog("Заявка в цех",
-            $"Отдать в цех {ids.Count} позиций. Номер заявки (можно пусто):", "")
+            $"Отдать в цех {ids.Count} позиций. Номер заявки (можно пусто):", "", allowDefault: false)
         { Owner = Window.GetWindow(this) };
         if (prompt.ShowDialog() != true) return;
 
