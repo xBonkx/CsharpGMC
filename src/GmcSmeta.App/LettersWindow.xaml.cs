@@ -246,7 +246,9 @@ public partial class LettersWindow : Window
         if (Selected() is { } source)
         {
             var current = await Task.Run(() => archive.Sql.Get(source.Id));
-            if (!Belongs(current)) return;
+            if (!ReferenceEquals(archive, _archive) || !ReferenceEquals(Selected(), source) ||
+                current.Id != source.Id || current.Revision != source.Revision || !Belongs(current))
+                throw new System.Data.DBConcurrencyException("Исходное письмо изменилось. Повторите выбор.");
             var copy = await Task.Run(() => archive.Sql.Create(current));
             Edit(archive, copy);
         }

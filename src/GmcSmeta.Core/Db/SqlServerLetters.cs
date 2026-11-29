@@ -233,7 +233,7 @@ END;
     {
         var result = source is null ? new LetterDocument() :
             LettersRules.CopyDraft(source, DateTime.Today);
-        SaveCore(result, null, false, false, preserveHistoricalContext: source is not null);
+        SaveCore(result, null, false, false, preserveHistoricalContext: source is not null, copySource: source);
         return result;
     }
 
@@ -269,13 +269,21 @@ END;
         SaveCore(document, release, validateContext, useAgreementRecipient, preserveHistoricalContext: false);
 
     private void SaveCore(LetterDocument document, LetterRelease? release, bool validateContext,
-        bool useAgreementRecipient, bool preserveHistoricalContext)
+        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null)
     {
         LettersRules.Validate(document);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var day = LettersRules.ParseDate(document.Date);
         Lock(conn, tx, "GMC.Letters.Number." + day.Year);
+        if (copySource is not null)
+        {
+            var current = Read(conn, tx, copySource.Id, true);
+            if (current is null || current.Id != copySource.Id || copySource.Revision <= 0 ||
+                current.Revision != copySource.Revision || current.ObjectId != copySource.ObjectId ||
+                current.ContractId != copySource.ContractId || current.AgreementId != copySource.AgreementId)
+                throw new DBConcurrencyException("Исходное письмо изменилось. Повторите выбор.");
+        }
         var existing = Read(conn, tx, document.Id, true);
         if (existing is not null && existing.Revision != document.Revision)
             throw new DBConcurrencyException("Письмо изменено другим сотрудником. Откройте его заново.");

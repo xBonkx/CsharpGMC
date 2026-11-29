@@ -8,6 +8,7 @@ public sealed class PtoPackageListProjectionTests
     public void SearchIncludesNestedPayloadAndPreservesScopeOrderAndStatus()
     {
         var first=PtoRules.New(1,"Объект А","",10,"Договор");
+        first.Revision=7;
         first.Fields["notes"]="Проверить клапан";
         first.Positions.Add(new PtoWork {Name="Воздуховод"});
         var second=PtoRules.New(1,"Объект А","",10,"Договор");
@@ -17,6 +18,11 @@ public sealed class PtoPackageListProjectionTests
         var otherObject=PtoRules.New(2,"Объект Б","",10);
         var rows=PtoPackageListProjection.Build(new[]{first,otherContract,second,otherObject},1,10);
         Assert.Equal(new[]{first.Id,second.Id},rows.Select(r=>r.Id));
+        Assert.Equal(7L,rows[0].Revision);
+        Assert.Equal(1L,rows[0].ObjectId);
+        Assert.Equal(10L,rows[0].ContractId);
+        first.Revision=8;
+        Assert.Equal(7L,rows[0].Revision);
         Assert.Equal(new[]{first.Id,second.Id},PtoPackageListProjection.Filter(rows,"КЛАПАН",null).Select(r=>r.Id));
         Assert.Equal(first.Id,Assert.Single(PtoPackageListProjection.Filter(rows,"воздуховод","Все статусы")).Id);
         Assert.Equal(second.Id,Assert.Single(PtoPackageListProjection.Filter(rows,"клапан","На проверке")).Id);
@@ -72,9 +78,10 @@ public sealed class PtoPackageListProjectionTests
         Assert.Contains("await Task.Run(()=>ReadRows(archive,token),token)",source);
         Assert.Contains("if(_closed || token.IsCancellationRequested)return;",source);
         var actions=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","PtoWindow.Packages.cs"));
-        Assert.Contains("var id=SelectedId();",actions);
-        Assert.Contains("await Task.Run(()=>archive.Sql.Get(id.Value,_scopeObjectId))",actions);
-        Assert.Contains("if(!Belongs(current))",actions);
+        Assert.Contains("Packages.SelectedItem is not PtoPackageListProjection.Row selected",actions);
+        Assert.Contains("await Task.Run(()=>archive.Sql.Get(selected.Id,_scopeObjectId))",actions);
+        Assert.Contains("current.Revision!=selected.Revision",actions);
+        Assert.Contains("!Belongs(current)",actions);
         Assert.Contains("if(_closed || _loading || _initializing)return;",source);
         Assert.Contains("Closing+=(_,e)=>{if(_initializingArchive||_archiveOperation)e.Cancel=true;};",source);
         Assert.Contains("_readCancellation?.Cancel();",source);

@@ -33,7 +33,7 @@ public sealed class CatalogMutationScopeTests
             root = root.Parent;
         Assert.NotNull(root);
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs"));
-        Assert.Contains("UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses)", ui);
+        Assert.Contains("UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses, preview)", ui);
         Assert.Contains("DeleteCatalogItem(_connectionString, item.Id, revision, item.Uses)", ui);
         Assert.Contains("_writablePilot && !string.IsNullOrWhiteSpace(_revision)", ui);
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
@@ -41,4 +41,26 @@ public sealed class CatalogMutationScopeTests
         Assert.Equal(2, sql.Split("DeleteRoot(conn, tx, itemId);").Length - 1);
         Assert.Contains("COUNT_BIG(*) FROM dbo.positions WITH (UPDLOCK,HOLDLOCK)", sql);
     }
+    [Fact]
+    public void MergeConfirmationBindsExactDestinationAndExplicitAbsence()
+    {
+        var destination = new SqlServerCatalog.MergeTarget(2, "Клапан", "шт", 5);
+        var preview = new SqlServerCatalog.MergePreview(1, "key", "rev", destination);
+        SqlServerCatalog.RequireMergePreview(preview, 1, "key", "rev", destination);
+        foreach (var changed in new SqlServerCatalog.MergeTarget?[] { null,
+            destination with { Id = 3 }, destination with { Uses = 6 }, destination with { Name = "Другой" } })
+            Assert.Throws<DBConcurrencyException>(() =>
+                SqlServerCatalog.RequireMergePreview(preview, 1, "key", "rev", changed));
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerCatalog.RequireMergePreview(preview, 4, "key", "rev", destination));
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerCatalog.RequireMergePreview(preview, 1, "other", "rev", destination));
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerCatalog.RequireMergePreview(preview, 1, "key", "new", destination));
+        var absent = preview with { Target = null };
+        SqlServerCatalog.RequireMergePreview(absent, 1, "key", "rev", null);
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerCatalog.RequireMergePreview(absent, 1, "key", "rev", destination));
+    }
+
 }

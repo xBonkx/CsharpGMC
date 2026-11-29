@@ -15,12 +15,61 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 public static class SqlServerCatalog
 {
+    public sealed record MergeTarget(long Id, string Name, string Unit, long Uses);
+    public sealed record MergePreview(long SourceId, string Key, string Revision, MergeTarget? Target);
+
+    // Explicit no-target is also a confirmation: a newly appearing destination
+    // must not turn a rename into a merge without the user's approval.
+    public static MergePreview PreviewMerge(string connectionString, long itemId, string name, string unit,
+        string expectedRevision, long expectedUses)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        ValidateMutationScope(itemId, expectedRevision, expectedUses);
+        name = (name ?? "").Trim();
+        unit = (unit ?? "").Trim();
+        var key = Catalog.Key(name, unit);
+        if (name.Length == 0 || unit.Length > 32 || key.Length > 600)
+            throw new ArgumentException("Некорректное имя, единица или ключ каталога.");
+        using var conn = SqlServerDatabase.Open(connectionString);
+        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+            throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
+        var target = ReadMergeTarget(conn, null, itemId, key);
+        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+            throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
+        return new MergePreview(itemId, key, expectedRevision, target);
+    }
+
+    private static MergeTarget? ReadMergeTarget(SqlConnection conn, SqlTransaction? tx, long itemId, string key)
+    {
+        var hint = tx is null ? "" : " WITH (UPDLOCK,HOLDLOCK)";
+        using var cmd = new SqlCommand(
+            "SELECT c.id,c.name,c.unit,(SELECT COUNT_BIG(*) FROM dbo.positions p" + hint +
+            " WHERE p.catalog_item_id=c.id) FROM dbo.catalog_items c" + hint +
+            " WHERE c.[key]=@key AND c.id<>@id", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var target = new MergeTarget(SqlInteger.ReadInt64(r, 0), r.GetString(1),
+            r.IsDBNull(2) ? "" : r.GetString(2), SqlInteger.ReadInt64(r, 3));
+        if (r.Read()) throw new DBConcurrencyException("Найдено несколько элементов назначения.");
+        return target;
+    }
+
+    internal static void RequireMergePreview(MergePreview preview, long itemId, string key,
+        string revision, MergeTarget? actual)
+    {
+        if (preview.SourceId != itemId || preview.Key != key || preview.Revision != revision ||
+            preview.Target != actual)
+            throw new DBConcurrencyException("Назначение объединения изменилось. Повторите подтверждение.");
+    }
+
     /// <summary>
     /// Переименовать элемент каталога или, если такой ключ уже есть, слить позиции в него.
     /// Возвращает идентификатор результата: чужой элемент при слиянии, свой — при переименовании.
     /// </summary>
     public static long UpdateCatalogItem(string connectionString, long itemId, string name, string unit,
-        string expectedRevision, long? expectedUses = null)
+        string expectedRevision, long? expectedUses = null, MergePreview? preview = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         ValidateMutationScope(itemId, expectedRevision, expectedUses);
@@ -46,23 +95,13 @@ public static class SqlServerCatalog
 
         RequireUsageCount(conn, tx, itemId, expectedUses);
 
-        long? otherId = null;
-        string? otherName = null;
-        using (var other = new SqlCommand(
-            "SELECT id,name FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK) WHERE [key]=@key AND id != @id", conn, tx))
-        {
-            other.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
-            other.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-            using var r = other.ExecuteReader();
-            if (r.Read())
-            {
-                otherId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                otherName = r.IsDBNull(1) ? null : r.GetString(1);
-            }
-        }
+        var target = ReadMergeTarget(conn, tx, itemId, key);
+        if (preview is not null) RequireMergePreview(preview, itemId, key, expectedRevision, target);
 
-        if (otherId is long mergeInto)
+        if (target is { } mergeTarget)
         {
+            var mergeInto = mergeTarget.Id;
+            var otherName = mergeTarget.Name;
             // Preserve the source item's historic prices when merging duplicate keys.
             // FK cascading deletion would otherwise silently erase its price history.
             using (var prices = new SqlCommand(

@@ -297,9 +297,10 @@ public sealed class CatalogWindow : Window
     private CancellationTokenSource? _historyCancellation;
     private bool _closed;
     private bool _writing;
+    private bool _previewing;
     private string _revision = "";
 
-    private bool CanWrite => !_closed && !_writing && !_delay.IsEnabled &&
+    private bool CanWrite => !_closed && !_writing && !_previewing && !_delay.IsEnabled &&
         _writablePilot && !string.IsNullOrWhiteSpace(_revision);
     private readonly bool _writablePilot;
 
@@ -504,13 +505,30 @@ public sealed class CatalogWindow : Window
         var unit = new PromptDialog("Единица измерения", "Ед. изм.", item.Unit) { Owner = this };
         if (unit.ShowDialog() != true) return;
         if (name.Value == item.Name && unit.Value == item.Unit) return;
-        if (MessageBox.Show(this,
-            $"Переименовать «{item.Name}» ({item.Unit}) в «{name.Value}» ({unit.Value})? Связано позиций: {item.Uses}. Если такой элемент уже есть, записи будут объединены. Продолжить?",
-            "Справочник", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var newName = name.Value;
         var newUnit = unit.Value;
+        if (!CanWrite || generation != _request || revision != _revision || !ReferenceEquals(Selected, item)) return;
+        SqlServerCatalog.MergePreview preview;
+        _previewing = true; // allow page reload/close, but not another mutation
+        try
+        {
+            preview = await Task.Run(() => SqlServerCatalog.PreviewMerge(
+                _connectionString, item.Id, newName, newUnit, revision, item.Uses));
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) WorkspaceWindowUi.Error(this, ex, "Справочник");
+            return;
+        }
+        finally { _previewing = false; }
+        if (!CanWrite || generation != _request || revision != _revision || !ReferenceEquals(Selected, item)) return;
+        var message = preview.Target is { } target
+            ? $"Объединить «{item.Name}» ({item.Unit}, {item.Uses} поз.) с «{target.Name}» ({target.Unit}, {target.Uses} поз.)? История цен и привязки исходного элемента будут перенесены в элемент назначения."
+            : $"Переименовать «{item.Name}» ({item.Unit}) в «{newName}» ({newUnit})? Связано позиций: {item.Uses}.";
+        if (MessageBox.Show(this, message, "Справочник", MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await RunCatalogWriteAsync(item, revision, generation, "Переименование", () =>
-            SqlServerCatalog.UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses));
+            SqlServerCatalog.UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses, preview));
     }
 
     private async Task DeleteAsync()

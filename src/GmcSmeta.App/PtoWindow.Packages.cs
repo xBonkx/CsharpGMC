@@ -19,11 +19,12 @@ public partial class PtoWindow
 
     private async Task<PtoPackage?> SelectedAsync()
     {
-        var id=SelectedId();
-        if(id is null)return null;
+        if(Packages.SelectedItem is not PtoPackageListProjection.Row selected)return null;
         var archive=_archive;
-        var current=await Task.Run(()=>archive.Sql.Get(id.Value,_scopeObjectId));
-        if(!Belongs(current))
+        var current=await Task.Run(()=>archive.Sql.Get(selected.Id,_scopeObjectId));
+        if(!ReferenceEquals(archive,_archive) || !ReferenceEquals(Packages.SelectedItem,selected) ||
+            current.Id!=selected.Id || current.Revision!=selected.Revision ||
+            current.ObjectId!=selected.ObjectId || current.ContractId!=selected.ContractId || !Belongs(current))
         {
             await ReloadAfterArchiveChangeAsync();
             return null;
@@ -126,7 +127,7 @@ public partial class PtoWindow
         if(await SelectedAsync() is not { } p)return;
         var archive=_archive;
         _packageWriteNeedsRefresh=true;
-        var copy=await Task.Run(()=>archive.Sql.Copy(p.Id));
+        var copy=await Task.Run(()=>archive.Sql.Copy(p.Id,p.Revision,p.ObjectId));
         await EditAsync(copy);
     });
 

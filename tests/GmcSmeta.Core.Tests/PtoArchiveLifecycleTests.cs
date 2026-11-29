@@ -51,7 +51,7 @@ public sealed class PtoArchiveLifecycleTests
         var window=Source("PtoWindow.xaml.cs");
         Assert.Contains("RequirePackageListCurrent();",code);
         Assert.Contains("_packageWriteNeedsRefresh=true;",code);
-        Assert.Contains("await Task.Run(()=>archive.Sql.Copy(p.Id))",code);
+        Assert.Contains("await Task.Run(()=>archive.Sql.Copy(p.Id,p.Revision,p.ObjectId))",code);
         Assert.Contains("await Task.Run(()=>archive.Sql.Delete(p))",code);
         Assert.Contains("await ReloadAfterArchiveChangeAsync(p.Id);",code);
         Assert.Contains("if(_packageWriteNeedsRefresh)",window);

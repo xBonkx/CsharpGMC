@@ -7,7 +7,12 @@ namespace GmcSmeta.Core.Domain;
 public static class PtoPackageListProjection
 {
     public sealed record Row(Guid Id,string ObjectLabel,string Section,string Number,
-        string Date,string Status,int Attachments,string Findings,string SearchText);
+        string Date,string Status,int Attachments,string Findings,string SearchText)
+    {
+        public long ObjectId {get;init;}
+        public long? ContractId {get;init;}
+        public long Revision {get;init;}
+    }
 
     public static IReadOnlyList<Row> Build(IEnumerable<PtoPackage> packages,
         long? objectId=null,long? contractId=null,CancellationToken token=default)
@@ -24,7 +29,7 @@ public static class PtoPackageListProjection
                 PtoRules.Text(p,"section"),PtoRules.Text(p,"number"),
                 PtoRules.Text(p,"date"),p.Status,p.Attachments.Count,
                 $"{findings.Errors.Count} ошибок · {findings.Warnings.Count} предупрежд.",
-                JsonSerializer.Serialize(p,PtoRules.Json)));
+                JsonSerializer.Serialize(p,PtoRules.Json)) {ObjectId=p.ObjectId,ContractId=p.ContractId,Revision=p.Revision});
         }
         token.ThrowIfCancellationRequested();
         return rows.ToArray();

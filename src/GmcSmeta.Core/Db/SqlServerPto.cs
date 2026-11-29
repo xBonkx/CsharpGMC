@@ -192,7 +192,10 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
 
     public void Save(PtoPackage p) => Save(p,null);
 
-    public void Save(PtoPackage p,string? expectedSourceRevision)
+    public void Save(PtoPackage p,string? expectedSourceRevision) =>
+        SaveCore(p,expectedSourceRevision,null);
+
+    private void SaveCore(PtoPackage p,string? expectedSourceRevision,PtoPackage? copySource)
     {
         PtoRules.ValidateShape(p);
         if(p.Status is "Готов" or "Подписан")
@@ -216,6 +219,19 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
             throw new DBConcurrencyException("Данные источника изменились до сохранения ПТО. Повторите выбор.");
         Lock(conn,tx,"GMC.PTO.Object."+p.ObjectId);
         CheckObject(conn,tx,p.ObjectId);
+        if(copySource is not null)
+        {
+            if(copySource.ObjectId!=p.ObjectId || copySource.Revision<=0 || copySource.Id==p.Id)
+                throw new DBConcurrencyException("Неверный источник копии АОСР.");
+            using var source=new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) "+
+                "WHERE id=@id AND object_id=@obj AND revision=@rev",conn,tx);
+            source.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=copySource.Id;
+            source.Parameters.Add("@obj",SqlDbType.BigInt).Value=copySource.ObjectId;
+            source.Parameters.Add("@rev",SqlDbType.BigInt).Value=copySource.Revision;
+            if(SqlInteger.RequireInt64(source.ExecuteScalar())!=1)
+                throw new DBConcurrencyException("Исходный АОСР изменился. Повторите выбор.");
+        }
         long? oldRev=null;
         using(var check=new SqlCommand(
             "SELECT revision,contract_id,payload_json FROM dbo.gmc_pto_packages WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND object_id=@obj",
@@ -293,16 +309,18 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.gmc_pto_r
         CommitPreservingFiles(tx);p.Revision=rev;
     }
 
-    public PtoPackage Copy(Guid sourceId)
+    public PtoPackage Copy(Guid sourceId,long? expectedRevision=null,long? expectedObjectId=null)
     {
-        var existing=Get(sourceId);
+        var existing=Get(sourceId,expectedObjectId);
+        if(existing.Id!=sourceId || (expectedRevision.HasValue && existing.Revision!=expectedRevision.Value))
+            throw new DBConcurrencyException("Исходный АОСР изменился. Повторите выбор.");
         // Optimistic unique constraint protects a racing copy from silent duplicate numbers.
         for(var attempt=0;attempt<128;attempt++)
         {
             var all=Packages(existing.ObjectId);
             var next=PtoRules.NextNumber(all,existing);
             var copy=PtoRules.Duplicate(existing,next);
-            try {Save(copy);return copy;}
+            try {SaveCore(copy,null,existing);return copy;}
             catch(ArgumentException e) when(e.Message.Contains("Номер",StringComparison.OrdinalIgnoreCase) && attempt<127)
             { Thread.Sleep(Random.Shared.Next(3,30)); /* number taken by another client */ }
         }
