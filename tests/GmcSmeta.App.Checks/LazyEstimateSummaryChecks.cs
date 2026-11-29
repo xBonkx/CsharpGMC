@@ -31,6 +31,25 @@ internal static class LazyEstimateSummaryChecks
             BindingOperations.GetBindingExpression(bands, SummaryHeaderBands.SourceGridProperty)
                 ?.ParentBinding.ElementName != "SummaryGrid")
             throw new Exception("Summary frame or two-tier header binding changed.");
+        var firstColumn = new DataGridTextColumn { SortMemberPath = "name" };
+        var secondColumn = new DataGridTextColumn { SortMemberPath = "qty" };
+        var columns = new DataGridColumn[] { firstColumn, secondColumn };
+        var geometry = new GmcSmeta.Core.Domain.SummaryHeaderLayout.Column[]
+        {
+            new("name", firstColumn.ActualWidth), new("qty", secondColumn.ActualWidth)
+        };
+        if (!SummaryHeaderBands.ColumnsMatch(columns, geometry) ||
+            SummaryHeaderBands.ColumnsMatch(new[] { secondColumn, firstColumn }, geometry) ||
+            SummaryHeaderBands.ColumnsMatch(new[] { firstColumn }, geometry))
+            throw new Exception("Header geometry cache lost column order or count.");
+        geometry[1] = geometry[1] with { Width = geometry[1].Width + 1 };
+        if (SummaryHeaderBands.ColumnsMatch(columns, geometry))
+            throw new Exception("Header geometry cache accepted a width change.");
+        geometry[1] = new("qty", secondColumn.ActualWidth);
+        secondColumn.SortMemberPath = "unit";
+        if (SummaryHeaderBands.ColumnsMatch(columns, geometry))
+            throw new Exception("Header geometry cache accepted a column-key change.");
+
         host.Visibility = Visibility.Visible;
         host.Visibility = Visibility.Collapsed;
         var second = EstimateView.EnsureSummaryView(host, null);

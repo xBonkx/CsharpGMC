@@ -28,6 +28,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
     private double _dpi = 1;
     private FontFamily? _renderFamily;
     private SummaryHeaderLayout.Column[] _lastColumns = [];
+    private readonly List<DataGridColumn> _visibleColumns = new();
     private double _lastOrigin;
     private static readonly CultureInfo DisplayCulture = CultureInfo.GetCultureInfo("ru-RU");
     private readonly Dictionary<SummaryHeaderLayout.Band, FormattedText> _bandText = new();
@@ -63,6 +64,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
         _subscribed = null;
         _presenter = null;
         _lastColumns = [];
+        _visibleColumns.Clear();
         _bandText.Clear();
         _textFamily = null;
         _textTypeface = null;
@@ -100,8 +102,13 @@ public sealed class SummaryHeaderBands : FrameworkElement
             return;
         }
 
-        var visible = grid.Columns.Where(c => c.Visibility == Visibility.Visible)
-            .OrderBy(c => c.DisplayIndex).ToArray();
+        // LayoutUpdated may be raised by an unrelated row or another control.
+        // Reuse a per-visual buffer instead of sorting into a fresh array each pass.
+        var visible = _visibleColumns;
+        visible.Clear();
+        foreach (var column in grid.Columns)
+            if (column.Visibility == Visibility.Visible) visible.Add(column);
+        visible.Sort(static (left, right) => left.DisplayIndex.CompareTo(right.DisplayIndex));
         var anchor = Descendants<DataGridColumnHeader>(presenter)
             .FirstOrDefault(h => h.Column is not null && visible.Contains(h.Column) && h.ActualWidth > 0);
         if (anchor is null)
@@ -122,15 +129,27 @@ public sealed class SummaryHeaderBands : FrameworkElement
         viewport.Intersect(new Rect(0, 0, ActualWidth, ActualHeight));
         // LayoutUpdated also fires for unrelated row/edit/selection layout.
         // Keep the last column geometry when its inputs are unchanged.
-        var columns = visible.Select(c => new SummaryHeaderLayout.Column(c.SortMemberPath, c.ActualWidth)).ToArray();
-        if (_runs.Length != 0 && _lastOrigin == origin && _lastColumns.AsSpan().SequenceEqual(columns))
+        if (_runs.Length != 0 && _lastOrigin == origin && ColumnsMatch(visible, _lastColumns))
         {
             SetGeometry(viewport, _runs);
             return;
         }
-        _lastColumns = columns;
+        _lastColumns = new SummaryHeaderLayout.Column[visible.Count];
+        for (var i = 0; i < visible.Count; i++)
+            _lastColumns[i] = ColumnGeometry(visible[i]);
         _lastOrigin = origin;
-        SetGeometry(viewport, SummaryHeaderLayout.Build(columns, origin).ToArray());
+        SetGeometry(viewport, SummaryHeaderLayout.Build(_lastColumns, origin).ToArray());
+    }
+
+    private static SummaryHeaderLayout.Column ColumnGeometry(DataGridColumn column) =>
+        new(column.SortMemberPath, column.ActualWidth);
+
+    internal static bool ColumnsMatch(IReadOnlyList<DataGridColumn> visible, SummaryHeaderLayout.Column[] previous)
+    {
+        if (visible.Count != previous.Length) return false;
+        for (var i = 0; i < visible.Count; i++)
+            if (ColumnGeometry(visible[i]) != previous[i]) return false;
+        return true;
     }
 
     private void SetGeometry(Rect viewport, SummaryHeaderLayout.Run[] runs)

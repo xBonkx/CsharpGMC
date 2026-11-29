@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-044.02 CODE READY: [layout/binding hot paths](docs/PERFORMANCE_TODO_20261124.md#perf-04402-layout-binding-0133); reusable header geometry input and hidden totals layout guard, source/WPF regressions authored not run. Бронь снята.
+
 - 29.11.2026 — PERF-042.01 CODE READY: [full DataGrid inventory](docs/PERF_04201_GRID_INVENTORY_20261129.md), Director flags, 46 XAML/260 C# reviewed; two source tests authored not run. Бронь снята.
 
 - 29.11.2026 — PERF-050.01 PARTIAL: exact linked legal-card projection (4→2 commands), 14 files reviewed, four xUnit methods authored not run; transfer preview duplicate guard remains in reserved workspace scope. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05001-legal-read-0132). Бронь снята.

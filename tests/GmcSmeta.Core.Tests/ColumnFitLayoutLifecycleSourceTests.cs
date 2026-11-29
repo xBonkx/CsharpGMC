@@ -16,13 +16,31 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     {
         var code = Source("SummaryHeaderBands.cs");
         Assert.Contains("_lastOrigin == origin", code);
-        Assert.Contains("_lastColumns.AsSpan().SequenceEqual(columns)", code);
+        Assert.Contains("ColumnsMatch(visible, _lastColumns)", code);
+        Assert.Contains("visible.Clear();", code);
+        Assert.Contains("visible.Sort(static (left, right)", code);
+        Assert.Contains("ColumnGeometry(visible[i]) != previous[i]", code);
+        Assert.True(code.IndexOf("ColumnsMatch(visible, _lastColumns)", StringComparison.Ordinal) <
+                    code.IndexOf("new SummaryHeaderLayout.Column[visible.Count]", StringComparison.Ordinal));
         Assert.Contains("SetGeometry(viewport, _runs);", code);
         Assert.Contains("_dpi == dpi && Equals(_renderFamily, family)", code);
         Assert.Contains("_lastColumns = [];", code);
         Assert.Contains("pen.Freeze();", code);
         Assert.Contains("GlyphPens[run.Group]", code);
         Assert.DoesNotContain("new Pen(design.Icon", code);
+    }
+
+    [Fact]
+    public void HiddenTotalsDoNotPollOnUnrelatedLayoutAndVisibleGuardIsPreserved()
+    {
+        var code = Source("EstimateView.CostTotals.cs");
+        Assert.Contains("if (view.TotalsGrid.IsVisible) SyncTotalsEditAvailability();", code);
+        Assert.Contains("IsVisibleChanged += (_, _) => SyncTotalsEditAvailability();", code);
+        Assert.Contains("var ready = TotalsSnapshotReady;", code);
+        Assert.Contains("grid.Tag is not bool current || current != ready", code);
+        Assert.Contains("grid.Tag = ready;", code);
+        Assert.Contains("if (!TotalsSnapshotReady || e.Row.Item is not TotalsRow row)", code);
+        Assert.Contains("if (!TotalsSnapshotReady) { e.Cancel = true; return; }", code);
     }
 
     [Fact]

@@ -75,7 +75,13 @@ public partial class EstimateView
         view.TotalsGrid.BeginningEdit += TotalsGrid_BeginningEdit;
         view.TotalsGrid.PreparingCellForEdit += TotalsGrid_PreparingCellForEdit;
         view.TotalsGrid.CellEditEnding += TotalsGrid_CellEditEnding;
-        view.TotalsGrid.LayoutUpdated += (_, _) => SyncTotalsEditAvailability();
+        // LayoutUpdated is global to the dispatcher: a hidden cached totals tab
+        // does not need to poll its tag during layout of another document.
+        view.TotalsGrid.LayoutUpdated += (_, _) =>
+        {
+            if (view.TotalsGrid.IsVisible) SyncTotalsEditAvailability();
+        };
+        view.TotalsGrid.IsVisibleChanged += (_, _) => SyncTotalsEditAvailability();
         TotalsPanel.Child = view;
         SyncTotalsEditAvailability();
         return view;
@@ -85,8 +91,12 @@ public partial class EstimateView
     // must not advertise an editor that BeginningEdit would reject.
     private void SyncTotalsEditAvailability()
     {
-        if (TotalsGrid is { } grid && !Equals(grid.Tag, TotalsSnapshotReady))
-            grid.Tag = TotalsSnapshotReady;
+        if (TotalsGrid is not { } grid) return;
+        var ready = TotalsSnapshotReady;
+        // Avoid boxing a bool on every visible layout; keep the exact bool Tag
+        // consumed by the existing cell styles, and notify only on a transition.
+        if (grid.Tag is not bool current || current != ready)
+            grid.Tag = ready;
     }
 
     // ------------------------------------------------------------------ load
