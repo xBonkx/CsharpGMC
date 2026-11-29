@@ -544,7 +544,13 @@ internal static class Program
         var setup=sheet.Root!.Element(ns+"pageSetup")!;
         Assert((string?)setup.Attribute("firstPageNumber")=="1",form+" first page must be 1");
         Assert(IsTrue(setup.Attribute("useFirstPageNumber")),form+" explicit first-page number");
-        Assert((string?)setup.Attribute("fitToWidth")=="1",form+" print width");
+        // ClosedXML 0.104.2 omits fitToWidth when PagesWide==1 (its writer emits
+        // fitToWidth only for PagesWide != 1); ECMA-376 defaults fitToWidth to 1,
+        // so require the fit-to-page switch instead and tolerate the defaulted attr.
+        Assert(IsTrue(sheet.Root.Element(ns+"sheetPr")?.Element(ns+"pageSetUpPr")?.Attribute("fitToPage")),
+            form+" fit-to-page mode must be enabled");
+        var fitToWidth=(string?)setup.Attribute("fitToWidth");
+        Assert(fitToWidth is null || fitToWidth=="1",form+" print width");
         var hf=sheet.Root.Element(ns+"headerFooter");
         var first=hf?.Element(ns+"firstFooter")?.Value??"";
         var odd=hf?.Element(ns+"oddFooter")?.Value??"";

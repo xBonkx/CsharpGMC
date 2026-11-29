@@ -9,8 +9,8 @@ public sealed class ProcurementShipmentAcceptanceTests
     {
         var source = Read("GmcSmeta.Core/Db/SqlServerShipments.cs");
         var fix = Slice(source, "SaveResult Fix(", "SaveResult Unfix(");
-        var unfix = Slice(source, "SaveResult Unfix(", "private static string? FixedLedgerProblem(");
-        var ledger = Slice(source, "private static string? FixedLedgerProblem(", "private static bool IsActiveShipment(");
+        var unfix = Slice(source, "SaveResult Unfix(", "internal static string? FixedLedgerProblem(");
+        var ledger = Slice(source, "internal static string? FixedLedgerProblem(", "private static bool IsActiveShipment(");
         InOrder(fix, "BeginTransaction(IsolationLevel.Serializable)", "if (alreadyFixed)",
             "FixedLedgerProblem(conn, tx, shipmentId)", "SaveResult.Fail(problem, rev)",
             "SaveResult(true, null, rev)");
