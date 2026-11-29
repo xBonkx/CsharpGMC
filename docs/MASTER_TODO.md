@@ -1,3 +1,5 @@
+29.11: PERF-050.02 CODE READY — [stage SQL inventory and redundant reads](PERFORMANCE_TODO_20261124.md#perf-05002-stage-read-inventory-0113b); parent PERF-050 remains PARTIAL, actual parity/plans/measurements pending.
+
 29.11: DEMO-06.01 CODE READY — [historical storage inventory](DEMO_0601_LEGACY_INVENTORY_20261129.md), PR #68 merged; 9 stale test calls fixed, 3/3 inventory tests PASS, full clone scan/build acceptance pending.
 
 29.11: PERF-050.03 CODE READY — [20-file projection inventory and shipment print batching](PERFORMANCE_TODO_20261124.md#perf-05003-reads-0126); PR #67 merged, independent regression authored, not run; parent remains PARTIAL.

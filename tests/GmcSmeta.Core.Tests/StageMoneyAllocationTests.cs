@@ -32,4 +32,41 @@ public sealed class StageMoneyAllocationTests
         Assert.Equal(0.01m, StageMoneyAllocation.MaterialLine(1m, 0.006m, true));
         Assert.Equal(-0.01m, StageMoneyAllocation.MaterialLine(-1m, 0.005m, true));
     }
+
+    [Fact]
+    public void StageMaterialReadUsesOneCommandAndPreservesBothScopedProjections()
+    {
+        var source = Source("SqlServerStages.MoneyRefresh.cs");
+        var method = source[source.IndexOf("private static decimal MaterialsOf", StringComparison.Ordinal)..];
+        Assert.Equal(1, method.Split("new SqlCommand(", StringSplitOptions.None).Length - 1);
+        Assert.Contains("WHERE c.id=@id;", method);
+        Assert.Contains("WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", method);
+        Assert.Contains("command.Parameters.Add(\"@id\", SqlDbType.BigInt).Value = contractId", method);
+        Assert.Contains("conn, tx", method);
+        Assert.Contains("if (!reader.NextResult())", method);
+        Assert.Contains("StageMoneyAllocation.MaterialLine(qty, price, roundRows)", method);
+        Assert.Contains("return Money.Round2(materials)", method);
+    }
+
+    [Fact]
+    public void CreateStageCopiesPercentInInsertWithoutUnusedScalarRead()
+    {
+        var source = Source("SqlServerStages.cs");
+        var start = source.IndexOf("public static long CreateStage(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static SqlServerDatabase.SaveResult SetStageQty(", start, StringComparison.Ordinal);
+        var method = source[start..end];
+        Assert.DoesNotContain("SELECT smr_percent FROM dbo.contracts", method);
+        Assert.Contains("c.smr_mode,c.smr_percent", method);
+        Assert.Contains("IsolationLevel.Serializable", method);
+        Assert.Contains("RequireEditableFull(conn, tx, fullId)", method);
+    }
+
+    private static string Source(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+    }
 }

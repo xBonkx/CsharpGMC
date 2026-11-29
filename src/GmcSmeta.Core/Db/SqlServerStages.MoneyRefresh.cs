@@ -144,41 +144,40 @@ public static partial class SqlServerStages
         // Totals.ReadOne reads with a separate DbCommand and cannot be used
         // while conn has an active SQL Server transaction. Compute the same
         // material rows (and form-specific round_rows rule) within this tx.
-        var roundRows = false;
-        using (var form = new SqlCommand(
+        // Preserve the two original projections and their order in one round trip.
+        using var command = new SqlCommand(
             "SELECT t.rules FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form " +
-            "WHERE c.id=@id", conn, tx))
-        {
-            form.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            var json = Convert.ToString(form.ExecuteScalar(), CultureInfo.InvariantCulture);
-            if (!string.IsNullOrWhiteSpace(json))
-            {
-                try
-                {
-                    using var parsed = System.Text.Json.JsonDocument.Parse(json);
-                    roundRows = parsed.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                        parsed.RootElement.TryGetProperty("round_rows", out var option) &&
-                        option.ValueKind == System.Text.Json.JsonValueKind.True;
-                }
-                catch (System.Text.Json.JsonException) { /* same as TagRules.Load */ }
-            }
-        }
-        decimal materials = 0m;
-        using (var rows = new SqlCommand(
+            "WHERE c.id=@id;" +
             "SELECT p.qty,p.price FROM dbo.positions p " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx))
+            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
+        command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var reader = command.ExecuteReader();
+        var roundRows = false;
+        var json = reader.Read() && !reader.IsDBNull(0)
+            ? Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) : null;
+        if (!string.IsNullOrWhiteSpace(json))
         {
-            rows.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var reader = rows.ExecuteReader();
-            while (reader.Read())
+            try
             {
-                var qty = reader.IsDBNull(0) ? 0m :
-                    Money.FromDouble(Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture));
-                var price = reader.IsDBNull(1) ? 0m :
-                    Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
-                materials += StageMoneyAllocation.MaterialLine(qty, price, roundRows);
+                using var parsed = System.Text.Json.JsonDocument.Parse(json);
+                roundRows = parsed.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    parsed.RootElement.TryGetProperty("round_rows", out var option) &&
+                    option.ValueKind == System.Text.Json.JsonValueKind.True;
             }
+            catch (System.Text.Json.JsonException) { /* same as TagRules.Load */ }
+        }
+        if (!reader.NextResult())
+            throw new InvalidOperationException("Не получены материалы этапа.");
+
+        decimal materials = 0m;
+        while (reader.Read())
+        {
+            var qty = reader.IsDBNull(0) ? 0m :
+                Money.FromDouble(Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture));
+            var price = reader.IsDBNull(1) ? 0m :
+                Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
+            materials += StageMoneyAllocation.MaterialLine(qty, price, roundRows);
         }
         return Money.Round2(materials);
     }
