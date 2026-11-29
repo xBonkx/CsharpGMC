@@ -50,6 +50,24 @@ public static class EstimateDeletePreview
         return source with { Rows = rows, PositionsInOrder = remaining, Positions = remaining.Length };
     }
 
+    /// <summary>Compare exact IDs after an uncertain SQL result. This describes
+    /// the observed server state, not which client committed the deletion.</summary>
+    public static (int Expected, int Remaining)? CompareReadback(EstimateDocument before,
+        EstimateDocument current, IReadOnlyCollection<long> selectedIds)
+    {
+        if (before.ContractId != current.ContractId) return null;
+        var hidden = TryHideRows(before, selectedIds);
+        if (hidden is null) return null;
+        var originalIds = before.Rows.Where(row => !row.IsSystem).Select(row => row.Id).ToHashSet();
+        var currentIds = current.Rows.Where(row => !row.IsSystem).Select(row => row.Id).ToHashSet();
+        // An incomplete tree cannot prove absence from SQL.
+        if (originalIds.Count != before.Totals.Positions || originalIds.Count != before.Positions ||
+            currentIds.Count != current.Totals.Positions || currentIds.Count != current.Positions ||
+            current.Rows.Count(row => !row.IsSystem) != currentIds.Count) return null;
+        originalIds.ExceptWith(hidden.PositionsInOrder.Select(row => row.Id));
+        return (originalIds.Count, originalIds.Count(currentIds.Contains));
+    }
+
     private static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)
     {
         var positions = rows.Where(r => !r.IsSystem).ToArray();

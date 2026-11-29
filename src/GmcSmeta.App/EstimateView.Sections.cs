@@ -648,20 +648,26 @@ public partial class EstimateView
             }, showDeleteFailure: true, targetCurrent: () =>
                 CommandWriteCurrent(snapshot, revision) && CommandSelectionCurrent(selected),
             beforeWrite: () => ShowDeletePreview(snapshot, positionIds),
-            onRejected: () => RestoreRejectedDelete(snapshot, selected));
+            onRejected: () => RestoreRejectedDelete(snapshot, selected),
+            confirmDeleteReadback: () => ConfirmDeleteReadback(snapshot, positionIds));
     }
 
     /// <summary>Run every structural command behind the same save lock as cell editing.</summary>
     private async Task RunSectionCommandAsync(Func<string, SqlServerDatabase.SaveResult> operation,
         string busy, string success, Action? onSuccess = null, bool showDeleteFailure = false,
-        Func<bool>? targetCurrent = null, Action? beforeWrite = null, Action? onRejected = null)
+        Func<bool>? targetCurrent = null, Action? beforeWrite = null, Action? onRejected = null,
+        Func<(int Expected, int Remaining)?>? confirmDeleteReadback = null)
     {
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"{busy}… ({count})", false);
+        UpdateUndoButtons();
         string? deleteError = null;
+        var sqlAttempted = false;
+        var receiptReceived = false;
+        var unknownOutcome = false;
         await _writeLock.WaitAsync();
         try
         {
@@ -670,16 +676,18 @@ public partial class EstimateView
                 throw new InvalidOperationException("Смета или выделение изменились. Обнови её.");
             var revision = _serverRevision;
             beforeWrite?.Invoke(); // UI thread, after the exact selection/revision guard and before SQL.
+            sqlAttempted = true;
             var result = await Task.Run(() => operation(revision));
+            receiptReceived = true;
             if (!result.Saved)
             {
+                if (showDeleteFailure) deleteError = result.Error ?? "Сервер отклонил удаление.";
                 if (result.Revision != _serverRevision) _serverConflict = true;
                 if (onRejected is not null)
                 {
                     _serverConflict = true;
                     onRejected(); // A negative receipt, not a lost COMMIT acknowledgement.
                 }
-                if (showDeleteFailure) deleteError = result.Error ?? "Сервер отклонил удаление.";
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил команду.");
             }
             _serverRevision = result.Revision;
@@ -693,9 +701,19 @@ public partial class EstimateView
             _saveAwaitingReadback = true;
             if (showDeleteFailure && deleteError is null)
             {
-                _serverConflict = true;
-                _saveAwaitingReadback = true;
-                deleteError = "Удаление не подтверждено SQL Server. Обнови смету перед повтором.\n" + ex.Message;
+                unknownOutcome = sqlAttempted && !receiptReceived;
+                if (!sqlAttempted && onRejected is not null)
+                {
+                    try { onRejected(); }
+                    catch (Exception restoreError)
+                    {
+                        _saveError += "; восстановление отображения: " + restoreError.Message;
+                    }
+                }
+                deleteError = (unknownOutcome
+                    ? "Удаление не подтверждено SQL Server. Обнови смету перед повтором."
+                    : !sqlAttempted ? "Удаление не отправлено на SQL Server."
+                    : "Запись получена, но обновление интерфейса не завершилось.") + "\n" + _saveError;
             }
         }
         finally
@@ -714,6 +732,18 @@ public partial class EstimateView
         {
             _reloadTimer.Stop();
             await ReloadDocumentAsync();
+        }
+        if (unknownOutcome && confirmDeleteReadback?.Invoke() is { } observed)
+        {
+            if (observed.Remaining == 0)
+            {
+                // SQL receipt was lost. Absence is proven by readback, not
+                // attributed to this client; there is nothing to retry.
+                SetStatus("Сверка SQL Server: выбранные позиции отсутствуют. Повторять удаление не нужно.", false);
+                return;
+            }
+            deleteError = $"Сверка SQL Server: осталось {observed.Remaining} из {observed.Expected} " +
+                "выбранных позиций и комплектующих. Проверь актуальную смету перед новой командой.";
         }
         if (deleteError is not null) ShowPositionDeleteError(deleteError);
     }

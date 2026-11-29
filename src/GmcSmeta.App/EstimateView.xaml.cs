@@ -30,7 +30,7 @@ public partial class EstimateView : UserControl
     public string ServerRevision => _serverRevision;
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0;
-    internal bool HasUnsettledCacheWrites => Volatile.Read(ref _pendingWrites) > 0 ||
+    internal bool HasUnsettledCacheWrites => _deletePreview is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
@@ -1047,7 +1047,6 @@ public partial class EstimateView : UserControl
                         MainWindow.Undo?.CheckpointSnapshot(_contractId, loaded.Undo);
                     Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
                 }
-                UpdateUndoButtons();
                 CheckSpecNews(loaded.SpecHead, foreignRevision);
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
@@ -1060,6 +1059,7 @@ public partial class EstimateView : UserControl
                 _saveError = null;
                 SelectPositionFromSearch();
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                UpdateUndoButtons();
                 if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
                         _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
                         _saveError is not null, _serverConflict) == EstimateEditorPolicy.CloseAction.Allow)

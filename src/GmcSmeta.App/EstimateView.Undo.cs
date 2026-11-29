@@ -22,7 +22,7 @@ public partial class EstimateView
     private void UpdateUndoButtons()
     {
         var canEdit = _estimate?.Locked == false && !_serverConflict &&
-            Volatile.Read(ref _pendingWrites) == 0;
+            Volatile.Read(ref _pendingWrites) == 0 && !HasUnsettledCacheWrites;
         UndoButton.IsEnabled = canEdit && MainWindow.Undo?.CanUndo(_contractId) == true;
         RedoButton.IsEnabled = canEdit && MainWindow.Undo?.CanRedo(_contractId) == true;
     }
@@ -65,7 +65,7 @@ public partial class EstimateView
             SetStatus("Отмена недоступна: документ заблокирован или есть конфликт SQL.", true);
             return;
         }
-        if (Volatile.Read(ref _pendingWrites) > 0 || _refreshing)
+        if (Volatile.Read(ref _pendingWrites) > 0 || _refreshing || HasUnsettledCacheWrites)
         {
             SetStatus("Сохранение или обновление ещё выполняется.", false);
             return;

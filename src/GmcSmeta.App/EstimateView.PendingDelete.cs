@@ -59,6 +59,15 @@ public partial class EstimateView
         }
     }
 
+    private (int Expected, int Remaining)? ConfirmDeleteReadback(EstimateDocument before,
+        IReadOnlyCollection<long> positionIds)
+    {
+        if (_estimate is not { } current || ReferenceEquals(before, current) ||
+            HasUnsettledCacheWrites || _serverConflict || string.IsNullOrWhiteSpace(_publishedEstimateRevision) ||
+            _publishedEstimateRevision != _serverRevision) return null;
+        return EstimateDeletePreview.CompareReadback(before, current, positionIds);
+    }
+
     private void RestoreRejectedDelete(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection)
     {
         if (_deletePreview is null) return;

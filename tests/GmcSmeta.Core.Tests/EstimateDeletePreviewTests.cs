@@ -74,5 +74,12 @@ public sealed class EstimateDeletePreviewTests
         var componentOnly = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 2 }));
         Assert.Equal(Canonical(new[] { a, b, outside }), componentOnly.Totals);
         Assert.Equal(new[] { 1, 3, 4 }, componentOnly.PositionsInOrder.Select(r => r.Id));
+        // A missing COMMIT acknowledgement is resolved by observed IDs only.
+        Assert.Equal((2, 0), EstimateDeletePreview.CompareReadback(doc, result, new long[] { 1 })!.Value);
+        Assert.Equal((2, 2), EstimateDeletePreview.CompareReadback(doc, doc, new long[] { 1 })!.Value);
+        Assert.Equal((2, 1), EstimateDeletePreview.CompareReadback(doc, componentOnly, new long[] { 1 })!.Value);
+        Assert.Null(EstimateDeletePreview.CompareReadback(doc, result with { ContractId = 99 }, new long[] { 1 }));
+        Assert.Null(EstimateDeletePreview.CompareReadback(doc, result with { Totals = doc.Totals }, new long[] { 1 }));
+        Assert.Null(EstimateDeletePreview.CompareReadback(doc, result, new long[] { 999 }));
     }
 }
