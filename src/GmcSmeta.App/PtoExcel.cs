@@ -176,6 +176,13 @@ public static class PtoExcel
     }
 
     /// <summary>All extra indices retain the same Python registry.xlsx layout and print margins.</summary>
+    private static void SaveWorkbook(XLWorkbook book,string path)
+    {
+        if(GmcSmeta.Core.Demo.DemoMode.Active)
+            GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path),stream=>book.SaveAs(stream));
+        else book.SaveAs(path);
+    }
+
     private static string CreateIndex(PtoPackage p,string target,string label,string fileStem,
         string title,IReadOnlyList<string> entries,IReadOnlyDictionary<string,string>? templates)
     {
@@ -188,7 +195,7 @@ public static class PtoExcel
         RegistryRows(ws,entries);
         ws.PageSetup.PrintAreas.Clear();
         ws.PageSetup.PrintAreas.Add("A1:C"+Math.Max(5,entries.Count+4));
-        book.SaveAs(file);
+        SaveWorkbook(book,file);
         return file;
     }
 
@@ -200,7 +207,7 @@ public static class PtoExcel
         var quality=files.Where(f=>PtoRules.QualityKinds.Contains(f.Kind)).ToList();
         var label=Regex.Replace(PtoRules.Text(package,"number"),@"[^\w\.-]+","_").Trim('.');
         if(label.Length==0)label="draft";
-        Directory.CreateDirectory(target);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(target);
         var aosrPath=Path.Combine(target,"АОСР_"+label+".xlsx");
         var registryPath=Path.Combine(target,"Реестр_"+label+".xlsx");
         string? qualityPath=null;
@@ -224,7 +231,7 @@ public static class PtoExcel
                 RegistryRows(ws,quality.Select(f=>f.Title+(f.Pages.HasValue?" ("+f.Pages+" л.)":"")).ToArray());
                 ws.PageSetup.PrintAreas.Clear();
                 ws.PageSetup.PrintAreas.Add("A1:C"+(quality.Count+4));
-                book.SaveAs(qualityPath);
+                SaveWorkbook(book,qualityPath);
             }
             requisites["materials"]=string.Join("\n",new[]{
                 PtoRules.Text(package,"materials"),qualityTitle+" (прилагается)."
@@ -256,7 +263,7 @@ public static class PtoExcel
                     Text(ws,year,date.Year.ToString("0000")[2..]);
                 }
             }
-            book.SaveAs(aosrPath);
+            SaveWorkbook(book,aosrPath);
         }
         using(var book=Load("registry",Template("registry",customTemplates)))
         {
@@ -274,7 +281,7 @@ public static class PtoExcel
             Text(ws,"B"+(titles.Count+9),"Принял: "+PtoRules.Text(package,"accepted_by"));
             ws.PageSetup.PrintAreas.Clear();
             ws.PageSetup.PrintAreas.Add("A1:C"+(titles.Count+9));
-            book.SaveAs(registryPath);
+            SaveWorkbook(book,registryPath);
         }
         // Dedicated indices are generated from the exact selected attachment ordering.
         // The supplied Python registry workbook remains the visual and print template.
@@ -336,6 +343,6 @@ public static class PtoExcel
                     ws.Cell(address).Value="";
         }
         else ClearRegistry(ws);
-        book.SaveAs(destination);
+        SaveWorkbook(book,destination);
     }
 }

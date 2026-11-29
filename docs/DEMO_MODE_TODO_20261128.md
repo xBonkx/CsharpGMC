@@ -72,3 +72,6 @@
 ## Launcher pointer preflight 20261129
 
 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: pointer publication preflights both destinations before writing either and rejects identical normalized current/previous paths. Failed DEMO update revalidates fallback capability and package integrity before launch. Three pointer regression cases authored, not run; original release smoke, actual Windows restart, concurrent filesystem replacement and SQL acceptance still open. No DB/schema/release changes. Бронь снята.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: PTO workbooks and letter PDF rendering use guarded staged publication in DEMO; access-list XLSX retains no-overwrite publication; VOR imports/exports use guarded temporary directory creation and cleanup, original selected import files remain readable. Office mode retains former file creation/rendering behavior. One source-route test added and existing VOR route test adapted; tests not run. Remaining: direct archive/attachment writers, Windows path alias/hardlink/concurrent ancestor substitution, full filesystem/SQL acceptance. No DB/schema/launcher/release change. Reservation released.

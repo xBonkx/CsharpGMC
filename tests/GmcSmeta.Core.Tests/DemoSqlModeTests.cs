@@ -289,4 +289,19 @@ public sealed class DemoSqlModeTests
         Assert.Contains("GmcSmeta.Core.Demo.DemoMode.IsWithin(docs, demoValue.GetString())", config);
     }
 
+
+    [Fact]
+    public void DirectDocumentWritersUseGuardedDemoPublication()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        Assert.Contains("ExportFilePublication.Write", Source("PtoExcel.cs"));
+        Assert.Contains("ExportFilePublication.Write", Source("LettersPdf.cs"));
+        Assert.Contains("prepared.Publish(overwrite: false)", Source("PeopleDocuments.cs"));
+        Assert.Contains("DemoArchivePaths.CreateTemporaryDirectory", Source("PtoEditorWindow.xaml.cs"));
+    }
+
 }

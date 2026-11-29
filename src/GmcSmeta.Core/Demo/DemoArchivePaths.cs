@@ -25,6 +25,13 @@ public static class DemoArchivePaths
         }
     }
 
+    public static string CreateTemporaryDirectory(string prefix)
+    {
+        if (DemoMode.Active)
+            DemoMode.ProfilePath(Path.GetTempPath());
+        return DemoMode.ProfilePath(Directory.CreateTempSubdirectory(prefix).FullName);
+    }
+
     public static void DeleteProfileTree(string path)
     {
         if (DemoMode.Active)
