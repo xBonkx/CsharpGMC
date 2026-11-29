@@ -140,6 +140,7 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs under the existing SERIALIZABLE/meta.rev transaction, before INSERT.
         TrashRestoreSafety.ValidateSnapshot(snapshot.RootElement, kind, allowStage: true);
+        RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
 
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
         TrashRestoreSafety.ValidateLegalSchema(snapshot.RootElement, legalEnabled);
@@ -362,7 +363,17 @@ public static partial class SqlServerTrash
             payload = r.GetString(1);
         }
         using (var snapshot = JsonDocument.Parse(payload))
+        {
             TrashRestoreSafety.ValidateForget(snapshot.RootElement, kind);
+            RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
+            // Do not permanently discard an unknown field which the current
+            // restore would refuse. Only supported independent tables can be
+            // nonempty after ValidateForget (legal cards are explicitly blocked).
+            var tables = new[] { "objects", "contracts", "systems", "positions" };
+            var columns = LoadColumns(conn, tx, tables);
+            foreach (var table in tables)
+                _ = SnapshotRows(snapshot.RootElement, table, columns[table]);
+        }
         long removed;
         using (var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))
         {

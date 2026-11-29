@@ -62,7 +62,9 @@ public static partial class SqlServerTrash
 
         // Fail closed BEFORE the caller deletes rows in its transaction: only a
         // lossless, independently restorable open snapshot may enter the trash.
-        TrashRestoreSafety.ValidateSnapshot(JsonSerializer.SerializeToElement(dump, JsonOptions), "object");
+        var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "object");
+        RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
 
@@ -97,7 +99,9 @@ public static partial class SqlServerTrash
             expectedObjectId: expectedObjectId);
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
         // Do not allow irreversible loss that the current restore cannot recover.
-        TrashRestoreSafety.ValidateSnapshot(JsonSerializer.SerializeToElement(dump, JsonOptions), "contract", allowStage);
+        var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage);
+        RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
 

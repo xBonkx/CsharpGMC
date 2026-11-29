@@ -125,6 +125,14 @@ public partial class TrashWindow : Window
             TrashGrid.SelectedItem is not Row row) return;
         var id = row.Id;
         var revision = _revision;
+        if (MessageBox.Show(this, $"Восстановить «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
+                "Записи получат новые ID. Связанные архивы, движения и файлы проверяются на сервере. " +
+                "При обнаружении защищённых зависимостей операция будет отменена.",
+                "Восстановление из корзины", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+            _revision != revision || TrashGrid.SelectedItems.Count != 1 ||
+            !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
         BeginMutation();
         try
         {
@@ -152,7 +160,8 @@ public partial class TrashWindow : Window
             TrashGrid.SelectedItem is not Row row) return;
         var id = row.Id;
         var revision = _revision;
-        if (MessageBox.Show(this, $"Удалить навсегда «{row.Title}»? Вернуть будет уже нельзя.",
+        if (MessageBox.Show(this, $"Удалить навсегда «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
+                "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере.",
                 "Удалить навсегда", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy ||
             _revision != revision || TrashGrid.SelectedItems.Count != 1 ||

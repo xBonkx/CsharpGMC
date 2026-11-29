@@ -1,0 +1,141 @@
+using System.Data;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Exact old IDs that would disappear or be reassigned by the
+/// restricted trash workflow. A document snapshot does not own its object.</summary>
+public sealed class TrashDependencyScope
+{
+    private readonly HashSet<long> _objects, _contracts, _agreements;
+    private TrashDependencyScope(HashSet<long> objects, HashSet<long> contracts, HashSet<long> agreements)
+    {
+        _objects = objects; _contracts = contracts; _agreements = agreements;
+    }
+
+    public static TrashDependencyScope FromSnapshot(JsonElement snapshot)
+    {
+        HashSet<long> Ids(string section) => snapshot.TryGetProperty(section, out var rows)
+            ? rows.EnumerateArray().Select(row => row.GetProperty("id").GetInt64()).ToHashSet()
+            : [];
+        return new(Ids("objects"), Ids("contracts"), Ids("agreements"));
+    }
+
+    internal bool OwnsObject => _objects.Count != 0;
+    internal bool OwnsDocument => _contracts.Count != 0;
+    internal bool OwnsAgreement => _agreements.Count != 0;
+    public bool MatchesObject(long? id) => id is long value && _objects.Contains(value);
+    public bool MatchesDocument(long? id) => id is long value && _contracts.Contains(value);
+    public bool MatchesAgreement(long? id) => id is long value && _agreements.Contains(value);
+
+    // Letters and PTO use PascalCase in persisted JSON and read case-insensitively.
+    // Accept the historical snake_case spelling too; never ignore an ambiguous,
+    // malformed or nonintegral context that cannot be classified safely.
+    public bool MatchesPayload(string payload)
+    {
+        using var doc = JsonDocument.Parse(payload);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Некорректный архивный JSON.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool match = false;
+        foreach (var field in doc.RootElement.EnumerateObject())
+        {
+            var key = field.Name.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+            if (key is not ("objectid" or "contractid" or "agreementid")) continue;
+            if (!seen.Add(key)) throw new InvalidDataException("Неоднозначная ссылка архивного JSON.");
+            if (field.Value.ValueKind == JsonValueKind.Null) continue;
+            if (field.Value.ValueKind != JsonValueKind.Number ||
+                !field.Value.TryGetInt64(out var id) || id <= 0)
+                throw new InvalidDataException("Некорректный ID архивной ссылки.");
+            match |= key switch
+            {
+                "objectid" => MatchesObject(id),
+                "contractid" => MatchesDocument(id),
+                _ => MatchesAgreement(id)
+            };
+        }
+        return match;
+    }
+}
+
+public static partial class SqlServerTrash
+{
+    private sealed record DependencyTable(string Name, string Label, bool ObjectOnly,
+        string Projection, int ObjectIndex = -1, int DocumentIndex = -1,
+        int AgreementIndex = -1, int PayloadIndex = -1);
+
+    // These are independently stored archives, without the FK guarantees of
+    // DumpContracts. Historical versions matter even if a current row is gone.
+    // No archive, PDF or UNC path is opened, rewritten or deleted here.
+    private static readonly DependencyTable[] ExternalDependencyTables =
+    [
+        new("gmc_letters", "письма", false, "payload_json", PayloadIndex: 0),
+        new("gmc_letter_history", "история писем", false, "payload_json", PayloadIndex: 0),
+        new("gmc_pto_packages", "комплекты ПТО", false, "object_id,contract_id,payload_json",
+            ObjectIndex: 0, DocumentIndex: 1, PayloadIndex: 2),
+        new("gmc_pto_history", "история ПТО", false, "object_id,payload_json",
+            ObjectIndex: 0, PayloadIndex: 1),
+        new("gmc_pto_object_profiles", "реквизиты ПТО", true, "object_id", ObjectIndex: 0),
+        new("gmc_pto_releases", "выпуски ПТО", true, "object_id", ObjectIndex: 0),
+        new("gmc_passports", "паспорта", true, "object_id", ObjectIndex: 0),
+        new("gmc_passport_history", "история паспортов", true, "object_id", ObjectIndex: 0),
+        new("gmc_passport_exports", "экспорт паспортов", true, "object_id", ObjectIndex: 0),
+        new("agreement_migration_links", "история юридических привязок", false,
+            "document_id,agreement_id", DocumentIndex: 0, AgreementIndex: 1)
+    ];
+
+    private static void RequireNoExternalDependencies(SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
+    {
+        var scope = TrashDependencyScope.FromSnapshot(snapshot);
+        if (!scope.OwnsObject && !scope.OwnsDocument && !scope.OwnsAgreement) return;
+
+        // Coordinate absent optional module tables with their existing schema
+        // writers. SERIALIZABLE/HOLDLOCK also keeps the scanned table ranges
+        // stable until capture/delete, restore or forget commits.
+        foreach (var resource in new[] { "GMC.Letters.Schema", "GMC.PTO.Schema", "GMC.Passports.Schema" })
+        {
+            using var schema = new SqlCommand("""
+                DECLARE @result int;
+                EXEC @result=sys.sp_getapplock @Resource=@resource,@LockMode='Shared',
+                    @LockOwner='Transaction',@LockTimeout=15000;
+                SELECT @result;
+                """, conn, tx);
+            schema.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = resource;
+            if (SqlInteger.RequireInt64(schema.ExecuteScalar()) < 0)
+                throw new TimeoutException("Не удалось проверить зависимости корзины.");
+        }
+
+        foreach (var table in ExternalDependencyTables)
+        {
+            if (table.ObjectOnly && !scope.OwnsObject) continue;
+            // All identifiers in this query come exclusively from the closed
+            // list above. The metadata test itself is parameterized.
+            using (var exists = new SqlCommand("SELECT OBJECT_ID(@table,N'U')", conn, tx))
+            {
+                exists.Parameters.Add("@table", SqlDbType.NVarChar, 128).Value = "dbo." + table.Name;
+                if (exists.ExecuteScalar() is null or DBNull) continue;
+            }
+            using var check = new SqlCommand(
+                $"SELECT {table.Projection} FROM dbo.[{table.Name}] WITH (HOLDLOCK)", conn, tx);
+            using var reader = check.ExecuteReader();
+            while (reader.Read())
+            {
+                long? Id(int index) => index < 0 || reader.IsDBNull(index)
+                    ? null : SqlInteger.ReadInt64(reader, index);
+                bool referenced = scope.MatchesObject(Id(table.ObjectIndex)) ||
+                    scope.MatchesDocument(Id(table.DocumentIndex)) ||
+                    scope.MatchesAgreement(Id(table.AgreementIndex));
+                if (!referenced && table.PayloadIndex >= 0)
+                {
+                    if (reader.IsDBNull(table.PayloadIndex))
+                        throw new InvalidDataException("Отсутствует архивный JSON: " + table.Label);
+                    referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));
+                }
+                if (referenced)
+                    throw new InvalidOperationException("Есть связанные записи: " + table.Label +
+                        ". Удаление или восстановление со сменой ID требует отдельной процедуры.");
+            }
+        }
+    }
+}

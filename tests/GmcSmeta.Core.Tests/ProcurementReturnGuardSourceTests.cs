@@ -25,6 +25,17 @@ public sealed class ProcurementReturnGuardSourceTests
     }
 
     [Fact]
+    public void EditingReturnConfirmsQuantityAndRechecksHistoryBeforeWrite()
+    {
+        var source = Source("GmcSmeta.App/ProcurementPane.MovementFlows.cs");
+        var confirm = source.IndexOf("Подтверждение изменения возврата", StringComparison.Ordinal);
+        var guard = source.IndexOf("!CurrentHistoryTarget(position, movement, operation.Revision)", confirm, StringComparison.Ordinal);
+        var write = source.IndexOf("operation.BeginWrite()", guard, StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && guard > confirm && write > guard);
+        Assert.Contains("MessageBoxResult.No", source[confirm..guard]);
+    }
+
+    [Fact]
     public void CommittedWriteCannotReportReadbackWhenNoSnapshotWasPublished()
     {
         var source = Source("GmcSmeta.App/ProcurementPane.Incremental.cs");

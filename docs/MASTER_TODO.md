@@ -1,3 +1,5 @@
+29.11: CTX-009.03 CODE READY — [return/trash dependency closure](CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); parent CTX-009 remains PARTIAL, actual Pilot/WPF acceptance pending.
+
 29.11: PERF-042.02 CODE READY — [grouped and dynamic hosts](PERFORMANCE_TODO_20261124.md#perf-04202-grouped-dynamic-0117); actual Windows acceptance and .01 inventory remain.
 
 29.11: AGR-08.02 CODE READY — [auxiliary legal snapshots](AGREEMENT_ANNEX_TODO_20261127.md#agr-0802-auxiliary-snapshots-20261129); exact legal vs construction source, historical snapshots preserved; six xUnit methods and SQL fixture authored, actual acceptance pending. Parent AGR-08 remains PARTIAL.

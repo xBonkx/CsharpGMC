@@ -34,7 +34,8 @@ public partial class ProcurementPane
         {
             if (MessageBox.Show(Window.GetWindow(this),
                 $"{SqlServerProcurement.MovementKindLabel(kind)}: {items.Length} позиций, дата {date:dd.MM.yyyy}.\n" +
-                "Изменятся остатки и статусы выбранных позиций. Провести возврат?",
+                $"Количество по строкам: {string.Join("; ", items.Take(8).Select(item => $"{item.PositionId}: {item.Quantity:0.######}"))}" +
+                (items.Length > 8 ? "; …" : "") + "\nИзменятся остатки и статусы выбранных позиций. Провести возврат?",
                 "Подтверждение возврата", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!operation.IsCurrent() || !CurrentBuyingSelection(chosen))
@@ -105,6 +106,17 @@ public partial class ProcurementPane
             var date = dialog.MovementDate;
             var document = dialog.Document;
             var note = dialog.Note;
+            if (movement.Kind is "back" or "back_supplier")
+            {
+                if (MessageBox.Show(Window.GetWindow(this),
+                    $"Изменить «{movement.KindLabel}» для позиции «{position.EstimateName}»?\n" +
+                    $"{movement.Qty:0.######} → {item.Quantity:0.######} {position.Unit}. " +
+                    "Изменятся складские остатки и статус позиции.",
+                    "Подтверждение изменения возврата", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                if (!CurrentHistoryTarget(position, movement, operation.Revision))
+                    throw new InvalidOperationException("Запись истории изменилась.");
+            }
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.EditMovement(
                 _connectionString, _contractId, position.PositionId, movement.Id,

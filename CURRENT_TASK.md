@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-009.03 CODE READY: [возвраты, корзина, архивные зависимости](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); тесты добавлены, не запускались. Бронь снята.
+
 - 29.11.2026 — PERF-042.02 CODE READY: grouped and dynamic host checks, specification preview/history explicit recycling, compiled WPF and source cases authored (not run). [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-04202-grouped-dynamic-0117). Бронь снята.
 
 - 29.11.2026 — CTX-047.02 CODE READY (inventory): [full pinned Python inventory](docs/CTX_04702_PYTHON_INVENTORY_20261129.md), code/evidence `2ea46ffc`; 163/163 files, 1,415 classified lexical candidates. Command-level semantic mapping and runtime acceptance pending; parent remains PARTIAL. Бронь снята.
