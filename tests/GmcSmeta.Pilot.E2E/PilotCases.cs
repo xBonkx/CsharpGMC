@@ -89,6 +89,8 @@ internal static class PilotCases
         p.RunCase("agreement-estimate-cost-and-stage-financial-scope",
             () => PilotAgreementEstimateCases.Run(p));
 
+        p.RunCase("generic-dbconnection-sql-server-reader-parity", () => PilotSqlReadParityCases.SharedReaders(p));
+
         p.Skip("full-production-v28-schema-and-migrations",
             "Only a synthetic v28 subset is available in this repository; " +
             "schema_reference.sql is SQLite-oriented and is not runnable SQL Server DDL");

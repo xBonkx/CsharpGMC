@@ -1,32 +1,10 @@
-using System.Data.Common;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
-using Microsoft.Data.Sqlite;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class GenericReaderAndSqlPilotTests
 {
-    [Fact]
-    public void SharedReaders_WorkWithDbConnectionInterface()
-    {
-        using var sqlite = new SqliteConnection("Data Source=:memory:");
-        sqlite.Open();
-        Database.EnsureSchema(sqlite);
-        var objectId = LegacyDocuments.CreateObject(sqlite, "Проверка SQL-адаптера");
-        var contractId = LegacyDocuments.CreateContract(sqlite, objectId, "kp", "15", "", "Расценки");
-        var systemId = LegacyDocuments.AddSystem(sqlite, contractId, "П1");
-        LegacyDocuments.AddPosition(sqlite, systemId, "Воздуховод", "м2", 3m, 100m);
-
-        DbConnection generic = sqlite;
-        Assert.Contains(Workspace.Objects(generic), x => x.Id == objectId);
-        Assert.Contains(Workspace.Documents(generic), x => x.Id == contractId);
-        var estimate = EstimateReader.Load(generic, checked((int)contractId));
-        Assert.Equal("Проверка SQL-адаптера", estimate.ObjectName);
-        Assert.Equal(1, estimate.Positions);
-        Assert.Equal(300m, estimate.Totals.Materials);
-    }
-
     [Theory]
     [InlineData("invalid_field", "hello")]
     public void SqlServerPilot_RejectsUnsupportedFieldsBeforeNetwork(string field, string value)
