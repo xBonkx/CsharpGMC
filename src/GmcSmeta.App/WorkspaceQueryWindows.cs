@@ -300,7 +300,8 @@ public sealed class CatalogWindow : Window
     private string _revision = "";
 
     private bool CanWrite => !_closed && !_writing && !_delay.IsEnabled &&
-        !string.IsNullOrWhiteSpace(_revision);
+        _writablePilot && !string.IsNullOrWhiteSpace(_revision);
+    private readonly bool _writablePilot;
 
     private void InvalidatePage()
     {
@@ -316,6 +317,8 @@ public sealed class CatalogWindow : Window
     public CatalogWindow(string connectionString)
     {
         _connectionString = connectionString;
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        _writablePilot = SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
         Title = "Справочник номенклатуры"; Width = 1180; Height = 680;
         MinWidth = 780; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
@@ -502,12 +505,12 @@ public sealed class CatalogWindow : Window
         if (unit.ShowDialog() != true) return;
         if (name.Value == item.Name && unit.Value == item.Unit) return;
         if (MessageBox.Show(this,
-            "Если позиция с таким названием и единицей уже есть, записи будут объединены. Продолжить?",
+            $"Переименовать «{item.Name}» ({item.Unit}) в «{name.Value}» ({unit.Value})? Связано позиций: {item.Uses}. Если такой элемент уже есть, записи будут объединены. Продолжить?",
             "Справочник", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var newName = name.Value;
         var newUnit = unit.Value;
         await RunCatalogWriteAsync(item, revision, generation, "Переименование", () =>
-            SqlServerCatalog.UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision));
+            SqlServerCatalog.UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses));
     }
 
     private async Task DeleteAsync()
@@ -519,7 +522,7 @@ public sealed class CatalogWindow : Window
             $"Удалить «{item.Name}» из каталога? Привязки у {item.Uses} существующих позиций будут сняты, сами позиции останутся.",
             "Удаление", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await RunCatalogWriteAsync(item, revision, generation, "Удаление", () =>
-            SqlServerCatalog.DeleteCatalogItem(_connectionString, item.Id, revision));
+            SqlServerCatalog.DeleteCatalogItem(_connectionString, item.Id, revision, item.Uses));
     }
 
     private async Task RunCatalogWriteAsync(SqlServerWorkspaceNavigation.CatalogEntry item,
