@@ -442,3 +442,9 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 ### 29.11.2026 — CTX-008.03: transactional act-line integrity
 
 - Under the existing serializable revision lock, delete, single quantity, formula quantity, batch and signature transitions now reject existing act lines referencing missing, foreign-document or child positions, or duplicate position IDs. Prevents deletion from cleaning an unrelated document's extra and formula updates from processing ambiguous legacy rows. Idempotent signature no-op unchanged. Six source regression cases authored, not run; no new DB schema or calculation rules. Full UI/SQL mutation inventory and actual Pilot acceptance pending, PARTIAL.
+
+
+### CTX-008.04 inline edit scope — 2026-11-29
+
+- Integrated prepared PR30 source and test. BuyGrid inline editor captures the exact row/column reference, revision, attachment and reload generations when editing starts. Commit rejects missing or stale capture before parsing or SQL; cancel clears capture. BeginningEdit validates current material row. Deferred WPF row commit checks lease and row again before committing, and existing BeginWrite rechecks after that. Automatic order status uses original stage rather than mutable binding.
+- Three ProcurementInlineEditScopeSourceTests authored; not run. Exact source base blob checked. Full remaining command inventory and Windows/Pilot acceptance still open. No schema, monetary rules or database changes. PARTIAL.

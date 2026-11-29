@@ -813,15 +813,17 @@ public partial class ProcurementPane : UserControl
         _ => null,
     };
 
-    private sealed record BuyEditSnapshot(long PositionId, string Field, string Text, decimal? Cost, DateTime? Due);
+    private sealed record BuyEditSnapshot(ProcurementPreviewRow Row, DataGridColumn Column, string Field,
+        string Revision, int Attachment, int Generation, string Text, decimal? Cost, DateTime? Due, string Stage);
     private BuyEditSnapshot? _buyEditSnapshot;
 
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _buyEditSnapshot = null;
-        if (!CanStartOperation || e.Row.Item is not ProcurementPreviewRow row) { e.Cancel = true; return; }
+        if (!CanStartOperation || e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row))
+        { e.Cancel = true; return; }
         var field = Field(e.Column);
-        if (field is null || row.Work && field != "supplier") { e.Cancel = true; return; }
+        if (field is null) { e.Cancel = true; return; }
         _buySnapshotMayReuse = false;
         var original = field switch
         {
@@ -831,7 +833,8 @@ public partial class ProcurementPane : UserControl
             "note" => row.Note,
             _ => ""
         };
-        _buyEditSnapshot = new BuyEditSnapshot(row.PositionId, field, original.Trim(), row.CostValue, row.DueOn?.Date);
+        _buyEditSnapshot = new BuyEditSnapshot(row, e.Column, field, _revision,
+            _attachmentGeneration, _reloadGeneration, original.Trim(), row.CostValue, row.DueOn?.Date, row.Stage);
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
@@ -847,11 +850,24 @@ public partial class ProcurementPane : UserControl
 
     private async void BuyGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (e.EditAction != DataGridEditAction.Commit ||
-            e.Row.Item is not ProcurementPreviewRow row) return;
+        if (e.EditAction != DataGridEditAction.Commit)
+        {
+            _buyEditSnapshot = null;
+            return;
+        }
+        if (e.Row.Item is not ProcurementPreviewRow row) return;
         var field = Field(e.Column);
         if (field is null) return;
-        if (!CanStartOperation) { e.Cancel = true; return; }
+        if (!CanStartOperation || _buyEditSnapshot is not { } original ||
+            !ReferenceEquals(original.Row, row) || !ReferenceEquals(original.Column, e.Column) ||
+            original.Field != field || original.Revision != _revision ||
+            original.Attachment != _attachmentGeneration || original.Generation != _reloadGeneration ||
+            !CurrentBuyingRow(row))
+        {
+            e.Cancel = true;
+            SetStatus("Редактирование устарело. Отмените ввод и обновите закупки.");
+            return;
+        }
 
         // DataGridTemplateColumn uses ComboBox for stage codes, while other
         // editable columns use text. The SQL backend accepts stable codes.
@@ -863,7 +879,7 @@ public partial class ProcurementPane : UserControl
                 ?? FindVisualChild<TextBox>(presenter)?.Text.Trim(),
             _ => null,
         };
-        if (input is null) return;
+        if (input is null) { e.Cancel = true; return; }
 
         decimal? cost = null;
         DateTime? due = null;
@@ -897,17 +913,13 @@ public partial class ProcurementPane : UserControl
 
         // The grid editor may have updated its TwoWay binding already.
         // Compare the normalized input against the captured original, not that mutable row.
-        if (_buyEditSnapshot is { } original && original.PositionId == row.PositionId &&
-            original.Field == field)
+        var unchanged = field switch
         {
-            var unchanged = field switch
-            {
-                "cost_price" => cost == original.Cost,
-                "due_date" => due?.Date == original.Due,
-                _ => string.Equals(input, original.Text, StringComparison.Ordinal)
-            };
-            if (unchanged) { _buyEditSnapshot = null; return; }
-        }
+            "cost_price" => cost == original.Cost,
+            "due_date" => due?.Date == original.Due,
+            _ => string.Equals(input, original.Text, StringComparison.Ordinal)
+        };
+        if (unchanged) { _buyEditSnapshot = null; return; }
         _buyEditSnapshot = null;
         using var operation = TryBeginOperation(deferDisable: true);
         if (operation is null) { e.Cancel = true; return; }
@@ -918,6 +930,8 @@ public partial class ProcurementPane : UserControl
         {
             // Finish the WPF edit before disabling/replacing its grid.
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if (!operation.IsCurrent() || !CurrentBuyingRow(row))
+                throw new InvalidOperationException("Редактируемая строка или снимок изменились до фиксации ввода.");
             if (!BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
             {
                 SetStatus("Завершите редактирование строки. В SQL ничего не записано.");
@@ -931,7 +945,7 @@ public partial class ProcurementPane : UserControl
                 _connectionString, _contractId, new[] { row.PositionId },
                 field == "supplier" ? input : null,
                 field == "stage" ? (input == "none" ? "" : input) :
-                    field == "order_ref" && input.Length > 0 && (row.Stage is "" or "skip" or "plan") ? "ordered" : null,
+                    field == "order_ref" && input.Length > 0 && (original.Stage is "" or "skip" or "plan") ? "ordered" : null,
                 field == "order_ref" ? input : null,
                 field == "invoice_ref" ? input : null,
                 field == "cost_price" ? cost : null,
