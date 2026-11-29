@@ -1,0 +1,32 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ShipmentInlineEditScopeSourceTests
+{
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+
+    [Fact]
+    public void QuantityEditRequiresOriginalShipmentRowAndRevision()
+    {
+        var source = Source("ShipmentsPane.xaml.cs");
+        Assert.Contains("_quantityEditSnapshot = new(row, current.Id, _revision, _attachmentGeneration", source);
+        Assert.Contains("!ReferenceEquals(original.Row, row)", source);
+        Assert.Contains("original.ShipmentId != current.Id || original.Revision != _revision", source);
+        Assert.Contains("original.Attachment != _attachmentGeneration || original.Generation != _loadGeneration", source);
+        Assert.Contains("original.EditingFixedId != _editingFixedId", source);
+        Assert.Contains("qty == original.RecordedQty", source);
+    }
+
+    [Fact]
+    public void DetailEditorRespectsReadOnlySnapshot()
+    {
+        Assert.Contains("_snapshotCanWrite && row is not null && CurrentBuyingRow(row)", Source("ProcurementPane.xaml.cs"));
+        Assert.Contains("SaveDetailButton.IsEnabled = _snapshotCanWrite && SelectedHistoryRow()", Source("ProcurementPane.Navigation.cs"));
+    }
+}

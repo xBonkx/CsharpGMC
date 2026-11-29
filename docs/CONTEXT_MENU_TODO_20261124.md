@@ -475,3 +475,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 <a id="ctx-041-target-fixture-0034"></a>
 
 29.11 — CTX-041.01 PARTIAL: common keyboard cell/row target methods verify the nearest focused DataGrid belongs to the invoked grid, excluding nested keyboard focus. Existing menu entrypoints call these methods. MenuBehaviorChecks now constructs actual WPF grids with synthetic full-row and cell selection and verifies selected current target, stale selection refusal and outside focus refusal. Fixture authored, not run; physical Shift+F10/Menu, popup navigation and focus return acceptance still open. No SQL, release or live GUI changes. Reservation released.
+
+
+### CTX-008.04 route inventory — 2026-11-29
+
+- Integrated prepared PR37. Procurement mutation calls (15): AddExtra, EditExtra, CreateDopFromExtras, DeleteExtras, IssueViaListBatch, AddMovements, EditMovement, DeleteMovement, SetProc (bulk, inline, details, supplier request, workshop, order/payment), ApplySheet. Shared OperationLease captures revision, attachment, generation, selection and single-use write; structural/full and sparse readback routes use prior fixes. Remaining: confirm every route at actual WPF/Pilot, including user role and read-only behaviour; static inventory does not by itself establish complete parity.
+- Shipment calls (9): Create, DeleteList, SaveDetails, Fix, Unfix, RemoveRowsBatch, AddRowsBatch, SetQty checkbox, SetQty editor. Existing write helper checks selected shipment/revision and confirmation; new quantity edit captures row, shipment, revision, attachment, load generation and fixed-edit ID at BeginningEdit and rejects missing/stale capture at CellEditEnding. Compare against original recorded quantity; cancel clears snapshot.
+- Procurement detail controls now respect writable snapshot and current row at selection and after saving. Two source tests authored (ShipmentInlineEditScopeSourceTests), not run. No DB/schema/monetary changes. PARTIAL.

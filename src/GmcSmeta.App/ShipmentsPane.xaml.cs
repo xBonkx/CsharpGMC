@@ -731,23 +731,42 @@ public partial class ShipmentsPane : UserControl
             changedPositions: new[] { row.PositionId }, targetCurrent: () => CurrentShipmentRow(row));
     }
 
+    private sealed record QuantityEditSnapshot(ShipmentPreviewRow Row, long ShipmentId, string Revision,
+        long Attachment, long Generation, long EditingFixedId, decimal RecordedQty);
+    private QuantityEditSnapshot? _quantityEditSnapshot;
+
     private void LinesGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        _quantityEditSnapshot = null;
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() ||
-            !ReferenceEquals(e.Column, QtyColumn) || e.Row.Item is not ShipmentPreviewRow { CanChange: true })
+            !ReferenceEquals(e.Column, QtyColumn) || e.Row.Item is not ShipmentPreviewRow { CanChange: true } row ||
+            !CurrentShipmentRow(row) || Current is not { } current)
+        {
             e.Cancel = true;
-        else
-            _shipmentSnapshotMayReuse = false; // TwoWay input may survive even a cancelled edit.
+            return;
+        }
+        _shipmentSnapshotMayReuse = false; // TwoWay input may survive even a cancelled edit.
+        _quantityEditSnapshot = new(row, current.Id, _revision, _attachmentGeneration,
+            _loadGeneration, _editingFixedId, row.RecordedQty);
     }
 
     private async void LinesGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (e.EditAction != DataGridEditAction.Commit || _building) return;
-        if (!CanStartWrite || !IsEditable || !RequireSavedHeader()) { e.Cancel = true; return; }
+        if (e.EditAction != DataGridEditAction.Commit) { _quantityEditSnapshot = null; return; }
+        if (_building || !CanStartWrite || !IsEditable || !RequireSavedHeader()) { e.Cancel = true; return; }
         if (e.Row.Item is not ShipmentPreviewRow { CanChange: true } row ||
             !CurrentShipmentRow(row) || Current is not { } current) { e.Cancel = true; return; }
         // Do not dispatch by a translated header ("Кол-во" was renamed).
-        if (!ReferenceEquals(e.Column, QtyColumn) || e.EditingElement is not TextBox editor) return;
+        if (!ReferenceEquals(e.Column, QtyColumn) || e.EditingElement is not TextBox editor ||
+            _quantityEditSnapshot is not { } original || !ReferenceEquals(original.Row, row) ||
+            original.ShipmentId != current.Id || original.Revision != _revision ||
+            original.Attachment != _attachmentGeneration || original.Generation != _loadGeneration ||
+            original.EditingFixedId != _editingFixedId)
+        {
+            e.Cancel = true;
+            SetStatus("Редактирование устарело. Отмените ввод и обновите ведомость.");
+            return;
+        }
         var input = editor.Text.Trim();
         if (!ShipmentQuantityPolicy.TryParseEdit(input, out var qty))
         {
@@ -755,7 +774,8 @@ public partial class ShipmentsPane : UserControl
             e.Cancel = true;
             return;
         }
-        if (qty == row.RecordedQty) return;
+        _quantityEditSnapshot = null;
+        if (qty == original.RecordedQty) return;
         var revision = ServerRevision();
         var allowOver = ShipmentQuantityPolicy.ExceedsRemaining(row.Remaining, qty);
         // Reserve the operation synchronously, then let WPF finish the edit transaction.
