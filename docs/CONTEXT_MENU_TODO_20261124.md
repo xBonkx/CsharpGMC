@@ -513,3 +513,7 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 ### CTX-008.04 permission cache 0050
 
 29.11.2026 — PARTIAL. Reconciled previously prepared commit 084bf9f3 (PR #43 code and three source regression cases) against fresh main cfd1f6df by exact unique patch contexts, preserving concurrent edits. Procurement warm cache rechecks DB updateability and contract/object state plus revision, publishes writeability before binding; shipment warm cache also rechecks object/database writeability and revision. No SQL writes or schema changes. Integration of prior code, not a new CODE READY package. Source patch context verified; .NET/WPF/SQL role acceptance not run. Reservation released.
+
+<a id="ctx-00805-catalog-mutation-scope-20261129"></a>
+
+29.11 — CTX-008.05 PARTIAL: integrated prepared PR47 source/test hunks against fresh main, explicit System.Data import added to test. Catalog rename/merge/delete validates ID/revision and confirmed source usage count in serializable transaction; root deletion must affect one row. UI freezes source count and rejects non-writable pilot. Existing optional count preserves non-UI callers. Six authored cases not run; exact merge destination preflight, complete auxiliary role/mutation inventory, live SQL/WPF remain open. No DB/release changes. Reservation released.

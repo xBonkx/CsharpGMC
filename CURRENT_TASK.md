@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.05 PARTIAL: [catalog mutation scope](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00805-catalog-mutation-scope-20261129), PR47 source integrated; 6 cases not run. Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: [permission cache reconciliation](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); PR #43 code + 3 source cases reconciled, tests not run. Бронь снята.
 
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy CRUD boundary](docs/DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); four internal legacy components, shared domain types separated, two regression tests added (not run). Бронь снята.
