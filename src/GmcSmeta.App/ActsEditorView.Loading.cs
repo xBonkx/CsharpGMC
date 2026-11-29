@@ -1,4 +1,6 @@
 using System.Threading;
+using System.Data;
+using Microsoft.Data.SqlClient;
 using System.Windows;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -10,7 +12,7 @@ public partial class ActsEditorView
     private sealed record ActLoadSnapshot(
         List<SqlServerActs.ActInfo> Acts, long ActId, string Revision,
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
-        ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds);
+        ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite);
 
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
         IReadOnlyList<SqlServerActs.ActInfo> Acts, ContractTotals? Totals, TagRules? Rules);
@@ -40,6 +42,8 @@ public partial class ActsEditorView
         {
             token.ThrowIfCancellationRequested();
             var before = Revision();
+            // Read document access even when there are no acts yet. The same revision fence covers it.
+            var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);
             var acts = cachedActs is not null && KsReadRevisionPolicy.IsStable(cachedRevision, before)
                 ? cachedActs : SqlServerActs.ActsOf(conn, contractId, token: token);
             var id = KsWorkspaceProjection.ResolveActId(acts, requestedId);
@@ -63,11 +67,23 @@ public partial class ActsEditorView
             var after = Revision();
             token.ThrowIfCancellationRequested();
             if (KsReadRevisionPolicy.IsStable(before, after))
-                return new ActLoadSnapshot(acts, id, after, sheet, details, totals, rules, sharedExtras);
+                return new ActLoadSnapshot(acts, id, after, sheet, details, totals, rules, sharedExtras, contractCanWrite);
             cachedActs = null; // A concurrent change invalidates the cached list too.
             cachedContext = null;
         }
         throw new InvalidOperationException("КС-2 изменилась во время чтения. Повторите загрузку.");
+    }
+
+    private static bool ReadContractWriteAccess(SqlConnection conn, int contractId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts c " +
+            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id " +
+            "AND ISNULL(c.locked,0)=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        var result = token.CanBeCanceled ? cmd.ExecuteScalarAsync(token).GetAwaiter().GetResult() : cmd.ExecuteScalar();
+        token.ThrowIfCancellationRequested();
+        return SqlInteger.RequireInt64(result) == 1L;
     }
 
     // Only ordinary reads can be cancelled by navigation. The default protects
@@ -155,6 +171,7 @@ public partial class ActsEditorView
         var cachedRevision = _actsRevision;
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
         _loadingAct = true;
+        _contractLocked = true;
         _loadFailed = false;
         _publishedActRevision = "";
         _revision = "";
@@ -191,6 +208,7 @@ public partial class ActsEditorView
             _revision = "";
             _actsRevision = "";
             _loadFailed = true;
+            _contractLocked = true;
             _actReadContext = null;
             _actId = requested; // Retry the requested act, not the retained old one.
             ShowActUnavailable(ex.Message);

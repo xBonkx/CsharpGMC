@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.03 PARTIAL: revision-fenced KS document access, frozen create/header/batch targets; five source cases authored (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-ks-access-0037). Бронь снята.
+
 - 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: [метаданные пакета и указатели восстановления](docs/DEMO_MODE_TODO_20261128.md#launcher-metadata-0039); 5 тестовых случаев добавлены, не запускались. Бронь снята.
 
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy catalog/DDL isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-catalog-ddl-isolation-20261129); historical read and DDL moved to test-only files, retained old tests; build not run. Бронь снята.

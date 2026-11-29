@@ -482,3 +482,11 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 - Integrated prepared PR37. Procurement mutation calls (15): AddExtra, EditExtra, CreateDopFromExtras, DeleteExtras, IssueViaListBatch, AddMovements, EditMovement, DeleteMovement, SetProc (bulk, inline, details, supplier request, workshop, order/payment), ApplySheet. Shared OperationLease captures revision, attachment, generation, selection and single-use write; structural/full and sparse readback routes use prior fixes. Remaining: confirm every route at actual WPF/Pilot, including user role and read-only behaviour; static inventory does not by itself establish complete parity.
 - Shipment calls (9): Create, DeleteList, SaveDetails, Fix, Unfix, RemoveRowsBatch, AddRowsBatch, SetQty checkbox, SetQty editor. Existing write helper checks selected shipment/revision and confirmation; new quantity edit captures row, shipment, revision, attachment, load generation and fixed-edit ID at BeginningEdit and rejects missing/stale capture at CellEditEnding. Compare against original recorded quantity; cancel clears snapshot.
 - Procurement detail controls now respect writable snapshot and current row at selection and after saving. Two source tests authored (ShipmentInlineEditScopeSourceTests), not run. No DB/schema/monetary changes. PARTIAL.
+
+
+<a id="ctx-00803-ks-access-0037"></a>
+
+### 29.11.2026 — CTX-008.03: KS access and frozen mutation targets
+
+- Read contract writable state (locked, archived, computed remainder) under the existing before/after revision fence, including empty act list. Fail closed during load/failure and preview; enable creation only for confirmed writable document, disable signed/props/fill/clear controls when locked. The existing SQL mutation guards remain authoritative; no new roles or schema introduced.
+- Freeze create, header charge and SMR toggle arguments on UI thread, pass expected contract to SaveDraft, and carry confirmed target through fill-issued, section closure and all-rest batch. Preserve read commands for locked/signed acts. Five source regression cases authored; not executed. Added one bounded scalar read per snapshot. No live SQL/WPF/build or production/release changes. PARTIAL pending complete mutation inventory and acceptance.

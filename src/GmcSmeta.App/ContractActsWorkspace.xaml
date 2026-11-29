@@ -101,7 +101,7 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,12,0" LastChildFill="True">
-                <Button DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
+                <Button x:Name="NewActButton" IsEnabled="False" DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
                         Click="NewAct_Click" Height="32" Margin="0,0,0,6"
                         ToolTip="Номер и период поставятся сами"/>
                 <Border Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="12">

@@ -140,6 +140,7 @@ public partial class ContractActsWorkspace : UserControl
         _connectionString = connectionString;
         _contractId = contractId;
         _title = title;
+        NewActButton.IsEnabled = false;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
         EmbeddedEditor.ShowListToggle(true);
@@ -194,6 +195,7 @@ public partial class ContractActsWorkspace : UserControl
         if (!_bound) return;
         // The editor and list use exactly the same snapshot and selected ID.
         // No second synchronous SQL read while handling a selection event.
+        NewActButton.IsEnabled = EmbeddedEditor.CanCreateAct;
         _acts = EmbeddedEditor.ActsSnapshot.ToList();
         var selectedId = EmbeddedEditor.SelectedActId;
         var items = _acts.Select(a => new KsActListVm(a.Id,

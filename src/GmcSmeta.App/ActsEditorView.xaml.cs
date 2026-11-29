@@ -42,7 +42,7 @@ public partial class ActsEditorView : UserControl
     private SqlServerActs.ActDetails? _details;
     private ContractTotals? _totals;
     private bool _signed;
-    private bool _contractLocked;
+    private bool _contractLocked = true;
     private bool _isPosSmr;
     private bool _dsPerAct;
     private bool _roundRows;
@@ -73,6 +73,9 @@ public partial class ActsEditorView : UserControl
     public long SelectedActId => _resumeActId ?? (_loadingAct ? _activeReadActId : _actId);
     public IReadOnlyList<SqlServerActs.ActInfo> ActsSnapshot => _acts;
     public bool HasActs => _acts.Count > 0;
+    internal bool CanCreateAct => IsLoaded && !_building && !_loadingAct && !_loadFailed &&
+        !_actLoadRequired && !ActWritePending && !_contractLocked && _contractId > 0 &&
+        !string.IsNullOrWhiteSpace(_revision);
 
     public ActsEditorView()
     {
@@ -111,6 +114,7 @@ public partial class ActsEditorView : UserControl
         _connectionString = connectionString;
         _contractId = contractId;
         _title = title;
+        _contractLocked = true;
         _revision = "";
         _ = ReloadAsync(selectedActId, reuseList: false, requiredReadback: false);
     }
@@ -333,6 +337,8 @@ public partial class ActsEditorView : UserControl
 
     private void ApplyActSnapshot(ActLoadSnapshot loaded)
     {
+            _contractLocked = !loaded.ContractCanWrite || (loaded.Details?.ContractLocked ?? false) ||
+                SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
             var current = Current;
             SyncActSelector();
             if (current is null)
@@ -352,8 +358,6 @@ public partial class ActsEditorView : UserControl
             _vatTop = rules.Has(_form, "vat_top") || _form == "dns";
             _vatRate = _totals?.VatRate ?? 0m;
             _isPosSmr = _details?.SmrMode == "pos";
-            _contractLocked = (_details?.ContractLocked ?? false) ||
-                SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
             _isContract = _totals is not null && _totals.Kind is "main" or "dop";
             _signed = current.Signed;
 
@@ -371,11 +375,12 @@ public partial class ActsEditorView : UserControl
 
             // подписанный акт (или заблокированный договор) запрещает правки
             SignedCheck.IsChecked = _signed;
-            PropsButton.IsEnabled = !_signed;
+            SignedCheck.IsEnabled = !_contractLocked;
+            PropsButton.IsEnabled = !_signed && !_contractLocked;
             ExtraMenuItem.IsEnabled = !_signed && !_contractLocked;
             DeleteActMenuItem.IsEnabled = !_signed && !_contractLocked;
-            FillRestButton.IsEnabled = !_signed;
-            ClearButton.IsEnabled = !_signed;
+            FillRestButton.IsEnabled = !_signed && !_contractLocked;
+            ClearButton.IsEnabled = !_signed && !_contractLocked;
             IssuedMenuItem.IsEnabled = !_signed && !_contractLocked;
             var manualSections=!string.IsNullOrEmpty(_details?.SectionAmountsJson);
             SmrInput.IsEnabled = !_signed && !_contractLocked && !_isPosSmr && !manualSections;
@@ -1128,7 +1133,8 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Сдать то, что выдано на объект» (acts.fill mode=issued).</summary>
     private async void FillIssued_Click(object sender, RoutedEventArgs e)
     {
-        if (CaptureMoreCommand(sender, selectionRequired: true) is null || _signed || _contractLocked) return;
+        var target = CaptureMoreCommand(sender, selectionRequired: true);
+        if (target is null || _signed || _contractLocked) return;
         var current = Current;
         if (current is null || current.Signed) return;
         var states = SelectedPositionStates();
@@ -1145,7 +1151,7 @@ public partial class ActsEditorView : UserControl
             SetStatus("Нечего добавлять: всё уже сдано или не выдано");
             return;
         }
-        await SaveBatchAsync(edits, $"В акт вписано строк: {edits.Count}");
+        await SaveBatchAsync(edits, $"В акт вписано строк: {edits.Count}", target);
     }
 
     /// <summary>«Сдать весь остаток по договору (закрыть на 100 %)…» (acts.fill_all_rest).</summary>
@@ -1180,7 +1186,7 @@ public partial class ActsEditorView : UserControl
         var (smr, tr, pnr) = KsClosePlan.RemainingCharges(totals.Smr, totals.Transport, totals.Pnr,
             _acts.Where(a => a.Id != current.Id).Select(a => (a.Smr, a.Transport, a.Pnr)), _isPosSmr);
         await SaveBatchAndChargesAsync(edits, smr, tr, pnr,
-            $"Остатки вписаны в акт: строк {edits.Count}");
+            $"Остатки вписаны в акт: строк {edits.Count}", target);
     }
 
     /// <summary>«Закрыть разделы…» — галочки по системам, весь остаток раздела в акт.</summary>
@@ -1206,7 +1212,7 @@ public partial class ActsEditorView : UserControl
             SetStatus("Нечего добавлять: всё уже сдано или не выдано");
             return;
         }
-        await SaveBatchAsync(edits, $"Закрыто разделов: {chosenTops.Count}, вписано строк: {edits.Count}");
+        await SaveBatchAsync(edits, $"Закрыто разделов: {chosenTops.Count}, вписано строк: {edits.Count}", target);
     }
 
     /// <summary>Пакет объёмов одной транзакцией (acts.apply_quantities).</summary>
@@ -1239,13 +1245,13 @@ public partial class ActsEditorView : UserControl
 
     /// <summary>Пакет объёмов + суммы СМР/транспорта/ПНР одной операцией (fill_all_rest).</summary>
     private async Task SaveBatchAndChargesAsync(List<(long PositionId, decimal Qty)> edits,
-        decimal? smr, decimal tr, decimal pnr, string doneMessage)
+        decimal? smr, decimal tr, decimal pnr, string doneMessage, ActCommandTarget target)
     {
-        if (ActWritePending || !IsLoaded || string.IsNullOrEmpty(_revision)) return;
-        var revision = _revision;
-        var actId = _actId;
-        var contractId = _contractId;
-        var connectionString = _connectionString;
+        if (!IsCurrentActCommand(target) || _signed || _contractLocked) return;
+        var revision = target.Revision;
+        var actId = target.ActId;
+        var contractId = target.ContractId;
+        var connectionString = target.ConnectionString;
         var charges = new SqlServerActs.ActBatchCharges(smr, tr, pnr);
         SetStatus("Сохранение объёмов и сумм одной транзакцией…");
         try
@@ -1303,15 +1309,23 @@ public partial class ActsEditorView : UserControl
 
     private async void NewAct_Click(object sender, RoutedEventArgs e)
     {
-        if (_loadingAct || _loadFailed || ActWritePending || _contractId == 0)
+        if (!CanCreateAct)
         {
-            SetStatus("Сначала завершите успешную загрузку или сохранение КС-2.", true);
+            SetStatus("Создание КС-2 недоступно: завершите загрузку или проверьте доступ к договору.", true);
             return;
         }
+        var connectionString = _connectionString;
+        var contractId = _contractId;
+        var revision = _revision;
+        var generation = _actLoadGeneration;
+        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) || !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
+            !CanCreateAct || _connectionString != connectionString || _contractId != contractId ||
+            _revision != revision || _actLoadGeneration != generation) return;
         try
         {
-            _actId = await RunActWriteAsync(() => SqlServerActs.Create(
-                _connectionString, _contractId, ServerRevision()));
+            var createdId = await RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision));
+            if (_connectionString != connectionString || _contractId != contractId) return;
+            _actId = createdId;
             _revision = string.Empty;
             SetStatus("Новый акт создан — отметьте, что сдаёте");
             Reload();
@@ -1457,7 +1471,7 @@ public partial class ActsEditorView : UserControl
         finally
         {
             _signingAct = false;
-            SignedCheck.IsEnabled = true;
+            SignedCheck.IsEnabled = !_contractLocked;
             if (SameAct() && IsLoaded)
             {
                 // An in-flight cell save owns its own reload; never race it.
@@ -1490,10 +1504,10 @@ public partial class ActsEditorView : UserControl
     /// больше остатка по договору — предупреждение.</summary>
     private async Task SaveChargeAsync(ActChargeKind kind)
     {
+        var target = CaptureActCommand();
         var current = Current;
         var totals = _totals;
-        if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
-            ActWritePending || current is null || current.Signed || _contractLocked || totals is null || _details is null) return;
+        if (target is null || current is null || current.Signed || _contractLocked || totals is null || _details is null) return;
         if(kind!=ActChargeKind.Pnr&&!string.IsNullOrEmpty(_details.SectionAmountsJson))return;
         var input = kind switch
         {
@@ -1535,8 +1549,10 @@ public partial class ActsEditorView : UserControl
             var edit = new SqlServerActs.ActDraftEdit(_details.Number, _details.Date, _details.PeriodFrom,
                 _details.PeriodTo, smr, tr, pnr, _details.SmrBySystem,
                 _details.DsNo, _details.DsDate, _details.DsExtra);
+            if (!IsCurrentActCommand(target) || _signed || _contractLocked) return;
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                _connectionString, _actId, edit, ServerRevision()));
+                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
+            if (_connectionString != target.ConnectionString || _contractId != target.ContractId || _actId != target.ActId) return;
             if (!saved.Saved)
             {
                 SetStatus("Ошибка: " + saved.Error, true);
@@ -1573,8 +1589,9 @@ public partial class ActsEditorView : UserControl
 
     private async void SmrBySystem_Changed(object sender, RoutedEventArgs e)
     {
+        var target = CaptureActCommand();
         var current = Current;
-        if (_building || ActWritePending || current is null || current.Signed || _contractLocked || _details is null) return;
+        if (target is null || current is null || current.Signed || _contractLocked || _details is null) return;
         if(!string.IsNullOrEmpty(_details.SectionAmountsJson))return;
         var value = SmrBySystemCheck.IsChecked == true;
         if (value == _details.SmrBySystem) return;
@@ -1583,8 +1600,10 @@ public partial class ActsEditorView : UserControl
             var edit = new SqlServerActs.ActDraftEdit(_details.Number, _details.Date, _details.PeriodFrom,
                 _details.PeriodTo, _details.Smr, _details.Transport, _details.Pnr, value,
                 _details.DsNo, _details.DsDate, _details.DsExtra);
+            if (!IsCurrentActCommand(target) || _signed || _contractLocked) return;
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                _connectionString, _actId, edit, ServerRevision()));
+                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
+            if (_connectionString != target.ConnectionString || _contractId != target.ContractId || _actId != target.ActId) return;
             if (!saved.Saved)
             {
                 SetStatus("Ошибка: " + saved.Error, true);
@@ -1747,7 +1766,7 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Свойства акта…»: номер, даты, период; ДС — у договора (ds_per_act).</summary>
     private void Props_Click(object sender, RoutedEventArgs e)
     {
-        if (_actId == 0 || _signed)
+        if (_actId == 0 || _signed || _contractLocked)
         {
             if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
             return;
