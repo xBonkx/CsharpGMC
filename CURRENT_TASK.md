@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.02 CODE READY: PR #39 merged; scoped WPF startup/document open timing, CPU/memory and SQL command attempts, cold/warm campaign; [report](docs/PERF_05302_WPF_DOCUMENT_20261129.md). Бронь снята, сборка/Windows/SQL и mock-тесты не запускались.
+
 - 29.11.2026 — PERF-053.03 PARTIAL: [проверка эталона и запрет побочных SQL-операций](docs/PERF_05303_PYTHON_BASELINE_20261129.md#reference-preflight-20261129); 5/5 автономных тестов PASS, SQL/GUI не запускались. Бронь снята.
 
 - 29.11.2026 — CTX-027.02 PARTIAL: независимый XLSX exporter, exact baseline totals, self-read и round-trip fixture (не запускался). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-export-20261129). Бронь снята.
