@@ -1,3 +1,5 @@
+- 29.11.2026 — OFFICE-UPDATE-01.01 CODE READY: [route and restart target guards](docs/SQL_MIGRATION_RELEASE_TODO.md#office-update-route-20261129); 8 regression cases authored, not run; .02 acceptance open. Бронь снята.
+
 - 29.11.2026 — PERF-053.03 PARTIAL: distinct Python Qt startup producer, exact navigation identities and scenario fencing; 8/8 offline controller tests PASS, worker not run. [Evidence](docs/PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129). Бронь снята.
 
 - 29.11.2026 — PERF-044.01/.02 PARTIAL: [общий измеритель ширины и кэш полей таблиц](docs/PERFORMANCE_TODO_20261124.md#perf-044-shared-measure-0054); тесты добавлены, не запускались. Бронь снята. PR #54 merged.

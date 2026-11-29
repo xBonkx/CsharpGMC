@@ -74,5 +74,46 @@ public sealed class InstalledUpdateTargetTests : IDisposable
         Assert.Equal(Exe("1.0.3-fx-123456"), InstalledUpdateTarget.TryRead(Current, Apps)?.Exe);
     }
 
+
+    [Fact]
+    public void DuplicatePointerKeyAndUnpublishedCurrentFolderAreRejected()
+    {
+        Create("1.0.3-fx");
+        Publish("1.0.3", "1.0.3-fx");
+        Create("1.0.2-fx.staging");
+        Assert.Null(InstalledUpdateTarget.TryRead(Exe("1.0.2-fx.staging"), Apps));
+        File.AppendAllText(Path.Combine(_root, "installed.txt"), "VERSION=1.0.3" + Environment.NewLine);
+        Assert.Null(InstalledUpdateTarget.TryRead(Current, Apps));
+    }
+
+    [Theory]
+    [InlineData("state")]
+    [InlineData("version")]
+    [InlineData("exe")]
+    public void RedirectedRestartTargetIsRejected(string entry)
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows link privileges vary.
+        Create("1.0.3-fx");
+        Publish("1.0.3", "1.0.3-fx");
+        var path = entry switch
+        {
+            "state" => Path.Combine(_root, "installed.txt"),
+            "version" => Path.GetDirectoryName(Exe("1.0.3-fx"))!,
+            _ => Exe("1.0.3-fx")
+        };
+        var target = path + ".real";
+        if (Directory.Exists(path))
+        {
+            Directory.Move(path, target);
+            Directory.CreateSymbolicLink(path, target);
+        }
+        else
+        {
+            File.Move(path, target);
+            File.CreateSymbolicLink(path, target);
+        }
+        Assert.Null(InstalledUpdateTarget.TryRead(Current, Apps));
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 }

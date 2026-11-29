@@ -17,10 +17,17 @@ public sealed record InstalledUpdateTarget(string Exe, Version Version)
             var currentDir = Path.GetDirectoryName(current)!;
             if (!Same(Path.GetDirectoryName(currentDir), root) ||
                 !Same(Path.GetFileName(current), AppExeName) ||
-                !TryVersion(Path.GetFileName(currentDir).Split('-')[0], out var currentVersion))
+                !TryInstalledFolder(Path.GetFileName(currentDir), out var currentVersion))
                 return null;
 
-            var statePath = Path.Combine(Path.GetDirectoryName(root)!, "installed.txt");
+            var installRoot = Path.GetDirectoryName(root)!;
+            var statePath = Path.Combine(installRoot, "installed.txt");
+            if (!OfficeLaunchPath.IsOrdinaryEntry(installRoot, directory: true) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(root, directory: true) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(currentDir, directory: true) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(current, directory: false) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(statePath, directory: false))
+                return null;
             using var stream = new FileStream(statePath, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
@@ -28,7 +35,7 @@ public sealed record InstalledUpdateTarget(string Exe, Version Version)
             while (reader.ReadLine() is { } line)
             {
                 var i = line.IndexOf('=');
-                if (i > 0) state[line[..i].Trim()] = line[(i + 1)..].Trim();
+                if (i > 0 && !state.TryAdd(line[..i].Trim(), line[(i + 1)..].Trim())) return null;
             }
             if (!state.TryGetValue("version", out var version) ||
                 !TryVersion(version, out var newer) || newer <= currentVersion ||
@@ -50,7 +57,9 @@ public sealed record InstalledUpdateTarget(string Exe, Version Version)
             if (!Same(Path.GetDirectoryName(fullDir), root) ||
                 !(Same(folder, expectedFolder) || suffixed) ||
                 !Same(fullExe, Path.Combine(fullDir, AppExeName)) ||
-                Same(fullExe, current) || !File.Exists(fullExe))
+                Same(fullExe, current) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(fullDir, directory: true) ||
+                !OfficeLaunchPath.IsOrdinaryEntry(fullExe, directory: false))
                 return null;
 
             return new InstalledUpdateTarget(fullExe, newer);
@@ -65,6 +74,15 @@ public sealed record InstalledUpdateTarget(string Exe, Version Version)
 
     private static bool Same(string? left, string? right) =>
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryInstalledFolder(string folder, out Version version)
+    {
+        version = new Version(0, 0, 0, 0);
+        var parts = folder.Split('-');
+        return parts.Length is 2 or 3 && parts[1] is ("fx" or "sc") &&
+            (parts.Length == 2 || (parts[2].Length == 6 && parts[2].All(char.IsAsciiDigit))) &&
+            TryVersion(parts[0], out version);
+    }
 
     private static bool TryVersion(string text, out Version version)
     {

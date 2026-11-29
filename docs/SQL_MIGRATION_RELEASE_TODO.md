@@ -185,3 +185,8 @@ csc.exe с параметрами /target:winexe /platform:anycpu, ссылка�
 System.Windows.Forms.dll, иконкой src/GmcSmeta.App/Assets/app.ico. Штатная проверка
 DIMA и отказ на подменённом сертификате подтверждены. Установка доверия и вход
 на ПК сотрудников ожидают их запуска.
+
+
+<a id="office-update-route-20261129"></a>
+
+29.11.2026 — OFFICE-UPDATE-01.01 CODE READY (source implementation; parent remains PARTIAL). Reviewed Program/OfficeLauncher stable local install and desktop shortcut, OfficeTaskbarLaunch legacy redirect and relaunch metadata, UpdateRestartCoordinator normal Closing, modal/edit/SQL readiness checks, atomic pointer re-read, synchronous Process.Start failure fallback and preserved document/PID identity. OfficeLaunchPath now validates ordinary application-owned directories and exact existing executable/launcher before shell redirect; InstalledUpdateTarget rejects redirected state/current/target entries, duplicate pointer fields and non-installed current folders. No change to connection settings, restart timing, SQL or release policy. Existing route tests adjusted; 8 new regression cases authored (4 redirect variants, 1 malformed/duplicate pointer, 3 redirected target variants); symbolic link tests skip Windows where privilege varies. Static source review only, no .NET SDK, Windows build or actual process/SQL execution. No security-sandbox claim against concurrent filesystem replacement; immediate launch failure fallback is not a health probe for a later process exit. OFFICE-UPDATE-01.02 remains UNVERIFIED for real Windows/active edits/failed start/first migration/pin/relaunch/rollback/package acceptance. DEMO-08.01 and original DEMO smoke are separate and unchanged. Working DB and release unchanged. Reservation released.
