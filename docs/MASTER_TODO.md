@@ -1,3 +1,5 @@
+29.11: PERF-053.02 CODE READY — [WPF document-open evidence campaign, PR #39](PERF_05302_WPF_DOCUMENT_20261129.md); parent PERF-053 remains PARTIAL, real baseline/acceptance pending.
+
 29.11: PERF-053.03 PARTIAL — [reference preflight and SELECT guard](PERF_05303_PYTHON_BASELINE_20261129.md#reference-preflight-20261129); 5/5 isolated tests PASS; integrated benchmark not run.
 
 29.11: CTX-027.02 PARTIAL — [editable workbook exporter](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-export-20261129).
