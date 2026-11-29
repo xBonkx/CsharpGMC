@@ -100,3 +100,6 @@
 <a id="launcher-metadata-0039"></a>
 
 29.11 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: package metadata reads require a non-redirected package root and regular files; reserved manifest directories and metadata directories cannot be interpreted as absent legacy metadata. Candidate/installed capability metadata use the regular-file check. Publication, DEMO recovery and office rollback share distinct safe pointer destinations. Five regression cases authored, not run; symbolic-link case non-Windows only. Original v1.11.0 smoke, Windows restart/redirect and filesystem/SQL acceptance remain open. No DB/schema/release changes. Бронь снята.
+
+
+29.11.2026 — DEMO-05.01 PARTIAL: Windows profile guard now checks drive type and DOS device target (reject mapped network and SUBST drives), exact root spelling for case-sensitive directories, and normalized handle path for every existing component. Hardlink metadata shares the same file handle. Short aliases are rejected when normalized names differ; case spelling mismatches at the root are deliberately refused. Three Windows regression methods authored, not run; short-name fixture is conditional on volume support. Remaining: full residual inventory, runtime Windows acceptance and performance, concurrency between validation and use (not a security sandbox). No DB/schema/launcher/release change. Reservation released.

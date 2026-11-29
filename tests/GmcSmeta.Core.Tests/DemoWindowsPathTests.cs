@@ -65,6 +65,56 @@ public sealed class DemoWindowsPathTests
             DemoMode.IsWithin(root, Path.Combine(Path.GetDirectoryName(root)!, "DEMO-CASE", "file")));
     }
 
+    [Fact]
+    public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var parent = Path.GetFullPath(Path.GetTempPath());
+        var root = Path.Combine(parent, "demo-case");
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireUnredirectedProfilePath(root, Path.Combine(parent, "DEMO-CASE", "file")));
+    }
+
+    [Fact]
+    public void ExistingOrdinaryDirectoryAndFilePassCanonicalCheck()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = Path.Combine(root, "regular file.txt");
+            File.WriteAllText(file, "demo");
+            Assert.Equal(file, DemoMode.RequireUnredirectedProfilePath(root, file));
+            Assert.Equal(root, DemoMode.RequireUnredirectedProfilePath(root, root));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ExistingShortAliasIsRejectedWhenVolumeProvidesOne()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(root, "Long folder name for demo");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var buffer = new System.Text.StringBuilder(32768);
+            var count = GetShortPathName(folder, buffer, (uint)buffer.Capacity);
+            // 8.3 generation can be disabled. Never create an alias on the user's behalf.
+            if (count == 0 || count >= (uint)buffer.Capacity) return;
+            var alias = buffer.ToString();
+            if (string.Equals(folder, alias, StringComparison.OrdinalIgnoreCase)) return;
+            Assert.Throws<InvalidOperationException>(() =>
+                DemoMode.RequireUnredirectedProfilePath(root, Path.Combine(alias, "new.txt")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetShortPathName(string path, System.Text.StringBuilder buffer, uint capacity);
+
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string newFileName, string existingFileName, IntPtr securityAttributes);

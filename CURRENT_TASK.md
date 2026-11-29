@@ -876,3 +876,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: central Windows aliases/hardlinks guard, staged export raw path check, regression tests authored, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: canonical component/drive checks, three Windows regression methods added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
