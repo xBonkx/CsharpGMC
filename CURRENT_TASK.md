@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-027.02 PARTIAL: независимый XLSX exporter, exact baseline totals, self-read и round-trip fixture (не запускался). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-export-20261129). Бронь снята.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy schema helper isolation](docs/DEMO_MODE_TODO_20261128.md#demo-06-schema-helper-isolation-20261129); three classes moved to test-only sources, resource assembly retained; build not run. Бронь снята.
 
 - 29.11.2026 — CTX-041.01 PARTIAL: [WPF keyboard target fixture](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-target-fixture-0034); защита от фокуса вложенной таблицы, два режима выделения; fixture не запускался. Бронь снята.

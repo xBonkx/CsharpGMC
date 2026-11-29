@@ -1,0 +1,60 @@
+using ClosedXML.Excel;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+internal static class SummaryRoundTripExportChecks
+{
+    internal static void Run()
+    {
+        var material = new CostSummaryRow(7, 8, "=Материал", "шт", 2m, "=Поставщик",
+            13.01m, 20m, 0m, 6.01m, false, false, true, false,
+            5m, 10m, null, 3.005m, true, 4m, true, false, FactPrice: 5m);
+        var summary = new CostSummaryData([(8L, "П1", false)], [material],
+            [("Транспорт", 0m, 30m, "trans"), ("Монтаж", 2m, 0m, "works")], [], 6m);
+        var snapshot = new SummaryRoundTripExport.Snapshot(new(12, 4, "2026-11-29T00:00:00"),
+            "КП", summary, null, 30m);
+        using var book = SummaryRoundTripExport.Create(snapshot);
+        using var bytes = new System.IO.MemoryStream();
+        book.SaveAs(bytes);
+        bytes.Position = 0;
+        using var reopened = new XLWorkbook(bytes);
+        var ws = reopened.Worksheet(SummaryRoundTrip.Sheet);
+        var meta = reopened.Worksheet(SummaryRoundTrip.Meta);
+        Require(meta.Visibility == XLWorksheetVisibility.VeryHidden, "Metadata not hidden.");
+        Require(ws.Cell("B5").GetString() == "=Материал" && !ws.Cell("B5").HasFormula, "Name not literal.");
+        Require(ws.Cell("E5").GetString() == "=Поставщик" && !ws.Cell("E5").HasFormula, "Supplier not literal.");
+        Require(ws.Cell("F5").GetDouble() == 4 && ws.Cell("G5").GetDouble() == 5, "Plan and fact mixed.");
+        Require(ws.Cell("AB5").GetDouble() == 13.01 && ws.Cell("AF5").GetDouble() == 6.01,
+            "Exact untouched totals lost.");
+        Require(ws.Cell("J5").FormulaA1 == SummaryRoundTrip.ClientTotalFormula("price", 5) &&
+            ws.Cell("O5").FormulaA1 == SummaryRoundTrip.PreservedWorkSellFormula(5), "Client total formula.");
+        Require(SummaryRoundTripWorkbook.Read(reopened).Edits.Count == 0, "Untouched workbook contains edits.");
+        ws.Cell("E5").Value = "Новый";
+        ws.Cell("O5").Value = 8d;
+        var edits = SummaryRoundTripWorkbook.Read(reopened).Edits;
+        Require(edits.Count == 2 && edits.Any(e => e.Field == "supplier" && Equals(e.New, "Новый")) &&
+            edits.Any(e => e.Field == "work_sell" && Equals(e.New, 4m) && e.QuantityBasis == 2m),
+            "Edited workbook cannot return typed changes.");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            using var unused = SummaryRoundTripExport.Create(snapshot, cancelled.Token);
+            throw new Exception("Cancelled export must not create workbook.");
+        }
+        catch (OperationCanceledException) { }
+        try
+        {
+            using var unused = SummaryRoundTripExport.Create(snapshot with { TransportAmount = 31m });
+            throw new Exception("Mismatched snapshot accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+        Console.WriteLine("Editable summary workbook identity, original values and changed fields OK.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+}

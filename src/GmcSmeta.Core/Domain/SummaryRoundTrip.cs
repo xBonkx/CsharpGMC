@@ -99,7 +99,8 @@ public static class SummaryRoundTrip
                 {
                     var cell = row.Cells[column - 1];
                     if (field == "price" && work || cell.Blank ||
-                        cell.Formula is not null && SameFormula(cell.Formula, ClientTotalFormula(field, row.Number)))
+                        cell.Formula is not null && (SameFormula(cell.Formula, ClientTotalFormula(field, row.Number)) ||
+                            field == "work_sell" && SameFormula(cell.Formula, PreservedWorkSellFormula(row.Number))))
                         continue;
                     if (ReadInput(cell, field, row.Number) is not decimal total) continue;
                     var qty = (decimal)values["qty"]!;
@@ -232,6 +233,11 @@ public static class SummaryRoundTrip
 
     private static bool SameFormula(string actual, string expected) =>
         string.Equals(actual.TrimStart('=').Replace(" ", ""), expected, StringComparison.OrdinalIgnoreCase);
+
+    // C# export keeps the captured, already rounded work total for untouched
+    // inputs. The original Python v1 formula remains accepted as well.
+    public static string PreservedWorkSellFormula(int row) =>
+        $"IF(AND(D{row}=X{row},N(M{row})=N(AE{row})),AF{row},ROUND(D{row}*M{row},2))";
 
     public static string ClientTotalFormula(string field, int row) => field switch
     {

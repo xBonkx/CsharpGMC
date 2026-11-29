@@ -1,3 +1,5 @@
+29.11: CTX-027.02 PARTIAL — [editable workbook exporter](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-export-20261129).
+
 29.11: CTX-008.03 PARTIAL — [exact act target and contract discount propagation](CONTEXT_MENU_TODO_20261124.md#ctx-00803-exact-target-0032); remaining full UI/rights inventory and live acceptance.
 
 29.11: CTX-027.02 PARTIAL — [editable workbook parser](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-parser-20261129).

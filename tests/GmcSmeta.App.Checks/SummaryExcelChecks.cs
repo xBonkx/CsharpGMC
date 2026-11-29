@@ -53,6 +53,7 @@ internal static class SummaryExcelChecks
         }
         Console.WriteLine("Summary displayed XLSX numeric cells and missing markers OK.");
         CheckKsProgress();
+        SummaryRoundTripExportChecks.Run();
     }
 
     private static void CheckKsProgress()
