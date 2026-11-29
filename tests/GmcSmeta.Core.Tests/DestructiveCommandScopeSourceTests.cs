@@ -40,7 +40,14 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("if (!CurrentSigningTarget()) return;", ui);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", ui);
         var sql = Source("GmcSmeta.Core/Db/SqlServerActs.cs");
-        Assert.Equal(2, sql.Split("if (expectedContractId is long expected && expected != contractId)").Length - 1);
+        // Check the specific routes rather than counting unrelated guards added to other writers.
+        var delete = sql.IndexOf("public static SqlServerDatabase.SaveResult Delete(", StringComparison.Ordinal);
+        var setQty = sql.IndexOf("public static SqlServerDatabase.SaveResult SetQty(", delete, StringComparison.Ordinal);
+        var toggle = sql.IndexOf("private static SqlServerDatabase.SaveResult ToggleSignedCore(", StringComparison.Ordinal);
+        var add = sql.IndexOf("public static long AddExtraLine(", toggle, StringComparison.Ordinal);
+        Assert.True(delete >= 0 && setQty > delete && toggle >= 0 && add > toggle);
+        Assert.Contains("if (expectedContractId is long expected && expected != contractId)", sql[delete..setQty]);
+        Assert.Contains("if (expectedContractId is long expected && expected != contractId)", sql[toggle..add]);
         Assert.Contains("WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", sql);
     }
 

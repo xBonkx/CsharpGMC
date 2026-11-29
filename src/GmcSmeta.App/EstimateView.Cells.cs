@@ -214,13 +214,16 @@ public partial class EstimateView
         { SetStatus("Сначала завершите сохранение и обновите смету.",true); return; }
         var totals=estimate.Totals;
         var baselineRevision=_serverRevision;
+        var targetConnection=_sqlConnectionString;
+        var targetContract=_contractId;
+        bool SameTarget() => _sqlConnectionString==targetConnection && _contractId==targetContract;
         var dialog=new EstimateDiscountDialog(new(
             totals.Total+totals.DiscountAmount,totals.Total,totals.Materials,totals.Smr,
             estimate.SmrMode=="percent",totals.DiscountPercent,
             SqlSchemaCompatibility.Schema31WritesAllowed(_sqlConnectionString)&&estimate.SupportsFinalDiscount&&!_doc.IsStage))
             {Owner=Window.GetWindow(this)};
         if(dialog.ShowDialog()!=true||dialog.Result is not {Changed:true} result)return;
-        if(!CanChangeHeader(estimate, baselineRevision, false))
+        if(!SameTarget() || !CanChangeHeader(estimate, baselineRevision, false))
         { SetStatus("Смета изменилась. Откройте окно скидки заново.",true);return; }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
@@ -230,13 +233,14 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || baselineRevision != _serverRevision ||
+            if (!SameTarget() || _serverConflict || _detached || baselineRevision != _serverRevision ||
                 !ReferenceEquals(estimate, _estimate))
                 throw new DBConcurrencyException("Смета изменилась после подтверждения скидки.");
             var saved=await Task.Run(()=>result.OnTotal
-                ? SqlServerActs.SaveContractDiscount(_sqlConnectionString,_contractId,result.Percent,baselineRevision)
-                : SqlServerEditorOps.ApplyDiscount(_sqlConnectionString,_contractId,result.Percent,result.Smr,
+                ? SqlServerActs.SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)
+                : SqlServerEditorOps.ApplyDiscount(targetConnection,targetContract,result.Percent,result.Smr,
                     result.WholeRubles,baselineRevision));
+            if (!SameTarget()) return;
             if (!saved.Saved) { _saveError = saved.Error ?? "Скидка не применена"; _serverConflict = true; }
             else
             {
