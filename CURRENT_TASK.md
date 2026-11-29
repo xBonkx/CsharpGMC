@@ -1,6 +1,6 @@
 - 29.11.2026 — CTX-009.04 PARTIAL: [workshop batch confirmation](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00904-workshop-confirm-0150); explicit non-default submission, source regression authored not run; workspace transfer still reserved. Бронь снята.
 
-- 29.11.2026 — PERF-053.04 PARTIAL: [endpoint managed group attribution](docs/PERF_05304_HEAP_ATTRIBUTION_20261129.md); optional ClrMD snapshot and validator authored, not run. Бронь снята.
+- 29.11.2026 — PERF-053.04 PARTIAL: [endpoint managed group attribution](docs/PERF_05304_HEAP_ATTRIBUTION_20261129.md); optional ClrMD snapshot authored, not run; 4/4 exact-blob Python validator tests PASS. Бронь снята.
 
 - 29.11.2026 — CTX-037.02 CODE READY: [remaining dynamic menu icons](docs/CTX_03702_OTHER_MENU_ICONS_20261129.md); all 312 pinned App source files, exact Python glyph sources, 50/50 static checks and 43 source cases authored (not run). Five visual assignments corrected, no handlers changed. Parent CTX-037 CODE READY; Windows paired acceptance open. Reservation released.
 
