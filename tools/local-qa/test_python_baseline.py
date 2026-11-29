@@ -50,6 +50,50 @@ class PythonBaselineTests(unittest.TestCase):
             raise TimeoutError()
         self.assertEqual("TIMEOUT", run_case(fail, 30, 3, lambda: 0)[0]["status"])
 
+    def test_memory_is_sampled_after_each_action_without_sql_or_elapsed_overhead(self):
+        order = []
+        def action():
+            order.append("action")
+            return 3, "stable"
+        def memory():
+            order.append("memory")
+            return dict(private_bytes=1024, working_set_bytes=2048)
+        samples = run_case(action, 30, 3, lambda: 0, memory=memory)
+        self.assertEqual(["action", "memory"] * 31, order)
+        self.assertTrue(all(s["private_bytes"] == 1024 and s["working_set_bytes"] == 2048
+                            and s["sql_count"] == 0 for s in samples))
+
+    def test_memory_failure_does_not_invent_zero_or_overwrite_action_failure(self):
+        def memory():
+            raise OSError("probe")
+        sample = run_case(lambda: (3, "stable"), 30, 3, lambda: 0, memory=memory)[0]
+        self.assertEqual(("FAIL", "OSError"), (sample["status"], sample["error_type"]))
+        self.assertNotIn("private_bytes", sample)
+        def action():
+            raise TimeoutError()
+        sample = run_case(action, 30, 3, lambda: 0, memory=memory)[0]
+        self.assertEqual(("TIMEOUT", "TimeoutError"), (sample["status"], sample["error_type"]))
+
+    def test_required_windows_memory_metrics_are_in_matrix(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "r").mkdir()
+            meta = dict(sha="a"*40, dataset="seed", machine_profile="pc-1",
+                        topology="LOCAL", cache="warm", build="Release",
+                        runtime="Python", os="Windows", sql_version="16", schema="31",
+                        rows=3, contracts=1, dpi="N/A", resolution="N/A", runs=30,
+                        memory_scope="windows_process_post_action")
+            samples = run_case(lambda: (3, "stable"), 30, 3, lambda: 0,
+                               memory=lambda: dict(private_bytes=1024, working_set_bytes=2048))
+            self.assertTrue(write_case(root, "r", "estimate", meta, samples, True))
+            run = load_run(root, "r/estimate.json")
+            self.assertEqual(1024, run["metrics"]["private_bytes"]["p50"])
+            self.assertEqual(2048, run["metrics"]["working_set_bytes"]["p50"])
+            self.assertEqual("UNVERIFIED", run["meta"]["correctness"])
+            self.assertIn("private_bytes", run["meta"]["required_metrics"])
+            samples[1].pop("private_bytes")
+            self.assertFalse(write_case(root, "r", "missing", meta, samples, True))
+
     def test_metadata_compatible_but_never_claims_correctness(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

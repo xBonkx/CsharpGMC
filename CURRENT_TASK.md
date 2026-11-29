@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.03 PARTIAL: [замеры памяти процесса Python](docs/PERF_05303_PYTHON_BASELINE_20261129.md#process-memory-20261129); 3 offline-теста добавлены, не запускались. Бронь снята.
+
 - 29.11.2026 — CTX-008.03 PARTIAL: seven extra mutation routes guarded, seven source cases authored (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-extra-mutation-1029). Бронь снята.
 
 - 29.11.2026 — PERF-053.04 PARTIAL: integrated PR #27 source payload, preserved catalog parity registration, previous 8/8 offline results on unchanged adapter/test blobs; not rerun, SQL/WPF not executed. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-batch-integrated-20261129). Бронь снята.

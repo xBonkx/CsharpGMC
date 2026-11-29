@@ -78,7 +78,50 @@ def failure_status(exc):
     return "FAIL"
 
 
-def run_case(action, runs, expected_rows, count):
+MEMORY_METRICS = ("private_bytes", "working_set_bytes")
+
+
+def windows_memory_probe():
+    """Return a process-memory sampler; no extra packages or SQL required."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCountersEx(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    read = psapi.GetProcessMemoryInfo
+    read.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCountersEx), wintypes.DWORD]
+    read.restype = wintypes.BOOL
+    handle = kernel.GetCurrentProcess()
+
+    def sample():
+        counters = ProcessMemoryCountersEx()
+        counters.cb = ctypes.sizeof(counters)
+        if not read(handle, ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return dict(private_bytes=int(counters.PrivateUsage),
+                    working_set_bytes=int(counters.WorkingSetSize))
+    return sample
+
+
+def run_case(action, runs, expected_rows, count, memory=None):
     """Preserve every actual attempt, including warmup and first failure."""
     samples = []
     baseline = None
@@ -99,10 +142,26 @@ def run_case(action, runs, expected_rows, count):
         except (Exception, KeyboardInterrupt) as exc:
             finished = time.perf_counter_ns()
             status, error = failure_status(exc), type(exc).__name__
+        # Sample memory after the timed action: the API overhead is not
+        # included in elapsed/cpu or SQL counters. These are point-in-time
+        # process counters, not peaks, retained allocations or managed bytes.
+        cpu_ms = (time.process_time_ns()-cpu)/1_000_000
+        sql_count = count()-queries_before
+        if memory is not None:
+            try:
+                measured = memory()
+                if set(measured) != set(MEMORY_METRICS) or any(
+                        type(value) is not int or value < 0 for value in measured.values()):
+                    raise ValueError("Invalid process memory counters")
+                result.update(measured)
+            except (Exception, KeyboardInterrupt) as exc:
+                # Preserve the original action failure, if there was one.
+                if not error:
+                    status, error = failure_status(exc), type(exc).__name__
         sample = dict(iteration=i, status=status,
                       elapsed_ms=(finished-started)/1_000_000,
-                      cpu_ms=(time.process_time_ns()-cpu)/1_000_000,
-                      sql_count=count()-queries_before, started_ns=started,
+                      cpu_ms=cpu_ms,
+                      sql_count=sql_count, started_ns=started,
                       finished_ns=finished, error_type=error, **result)
         samples.append(sample)
         if error:
@@ -122,9 +181,15 @@ def write_case(root, run_id, scenario, metadata, samples, stable):
         s["status"] in ("WARMUP", "OK") for s in samples)
     # This producer never marks independent correctness PASS. A stable row
     # count/digest and revision do not prove Python/C# money parity.
+    required_metrics = ["elapsed_ms", "cpu_ms", "sql_count"]
+    if metadata.get("memory_scope") == "windows_process_post_action":
+        required_metrics.extend(MEMORY_METRICS)
+        complete = complete and all(
+            all(type(s.get(key)) is int and s[key] >= 0 for key in MEMORY_METRICS)
+            for s in samples)
     payload = dict(metadata, run_id=run_id, scenario=scenario, client="Python",
                    raw=raw.relative_to(root).as_posix(), correctness="UNVERIFIED",
-                   required_metrics=["elapsed_ms", "cpu_ms", "sql_count"],
+                   required_metrics=required_metrics,
                    revision_stable=stable, complete=complete,
                    timing_clock="perf_counter_ns", timing_frequency=1_000_000_000,
                    scope="SQL/client only; no physical render or editable-ready timing")
@@ -194,6 +259,7 @@ def produce(args):
             return len(rows), fingerprint((rows, c.material_sum(), c.smr(), c.total()))
 
     try:
+        memory = windows_memory_probe()
         with engine.connect() as conn:
             # The reference factory uses SERIALIZABLE for its ORM sessions.
             # Do not keep a revision-row read lock across the entire benchmark:
@@ -216,13 +282,15 @@ def produce(args):
                             schema=schema, dpi="N/A", resolution="N/A", runs=args.runs,
                             contract_id=args.contract, fixture_positions=size,
                             driver_version=pyodbc.version,
-                            sample_isolation="AUTOCOMMIT", orm_isolation="reference_factory")
+                            sample_isolation="AUTOCOMMIT", orm_isolation="reference_factory",
+                            memory_scope=("windows_process_post_action" if memory is not None
+                                          else "unavailable_on_this_platform"))
             all_complete = True
             def record(name, action, rows, contracts=1, **extra):
                 nonlocal all_complete
                 if revision(conn) != rev:
                     raise ValueError("Fixture changed before scenario")
-                samples = run_case(action, args.runs, rows, count)
+                samples = run_case(action, args.runs, rows, count, memory=memory)
                 try:
                     stable = revision(conn) == rev
                 except Exception:
