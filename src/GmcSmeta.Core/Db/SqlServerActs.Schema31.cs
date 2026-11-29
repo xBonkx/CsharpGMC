@@ -100,6 +100,9 @@ public static partial class SqlServerActs
             old = new DiscountPolicy.ActDiscount(Convert.ToBoolean(r.GetValue(7)),
                 Convert.ToInt64(r.GetValue(8)),DiscountPolicy.ReadPercent(r,9));
         }
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
+
         if (old == proposed) return new SqlServerDatabase.SaveResult(true,null,rev);
         using (var update = new SqlCommand("""
             UPDATE dbo.acts SET discount_override=@override,manual_total_cents=@cents,discount_percent=@percent

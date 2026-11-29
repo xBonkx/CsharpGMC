@@ -1100,6 +1100,9 @@ public static partial class SqlServerActs
         }
         if (signed || contractLocked)
             throw new InvalidOperationException("Подписанный акт или заблокированный договор изменять нельзя.");
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            throw new InvalidOperationException("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.");
+
         using (var check = new SqlCommand(
             "SELECT COUNT_BIG(*) FROM dbo.systems WHERE id=@sid AND contract_id=@cid", conn, tx))
         {

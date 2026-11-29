@@ -448,3 +448,11 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 
 - Integrated prepared PR30 source and test. BuyGrid inline editor captures the exact row/column reference, revision, attachment and reload generations when editing starts. Commit rejects missing or stale capture before parsing or SQL; cancel clears capture. BeginningEdit validates current material row. Deferred WPF row commit checks lease and row again before committing, and existing BeginWrite rechecks after that. Automatic order status uses original stage rather than mutable binding.
 - Three ProcurementInlineEditScopeSourceTests authored; not run. Exact source base blob checked. Full remaining command inventory and Windows/Pilot acceptance still open. No schema, monetary rules or database changes. PARTIAL.
+
+
+<a id="ctx-00803-extra-mutation-1029"></a>
+
+### 29.11.2026 — CTX-008.03: remaining act-level mutation integrity
+
+- Reused the existing serializable `ActLinesMatchContract` check for seven additional operations: add/update/move/delete extra line, SaveDraft, SaveDiscountCore and SaveSectionsCore. The check runs before the first write, after revision/ownership and signed/locked checks; existing exception vs SaveResult conventions retained. No SQL schema, permission, signing, allocation or money rules changed. Discount/section schema31 guards retained. Together with the previous five routes, 12 act-level routes have the integrity fence. Create has no existing act lines; contract-level discount propagation and full UI/rights inventory remain separate checks.
+- Seven source test cases added, not run; static anchor/order assertions passed 7/7 while preparing patch. Actual .NET, SQL Pilot and WPF acceptance not executed. PARTIAL; no database or release changes.

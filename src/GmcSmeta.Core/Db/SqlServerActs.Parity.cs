@@ -143,6 +143,9 @@ public static partial class SqlServerActs
             return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.",rev);
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
+        if (!ActLinesMatchContract(conn, tx, actId, contractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
+
         if (smrMode=="pos" && edit.Smr!=oldSmr)
             return SqlServerDatabase.SaveResult.Fail("СМР «по позициям» вычисляются по строкам, ручной ввод запрещён.",rev);
 

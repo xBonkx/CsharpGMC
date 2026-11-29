@@ -188,6 +188,9 @@ public static partial class SqlServerActs
         var snapshot=ReadSchema31Sections(conn,tx,actId,rev);
         if(snapshot.Signed||snapshot.Locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор нельзя изменять.",rev);
+        if (!ActLinesMatchContract(conn, tx, actId, snapshot.ContractId))
+            return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
+
         if(!snapshot.Supported)
             return SqlServerDatabase.SaveResult.Fail("Ручная разбивка не поддерживается этой формой КС.",rev);
         var perPosition=snapshot.SmrMode=="pos";
