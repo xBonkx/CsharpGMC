@@ -1,3 +1,5 @@
+29.11: DEMO-06.01 CODE READY — [historical storage inventory](DEMO_0601_LEGACY_INVENTORY_20261129.md), PR #68 merged; 9 stale test calls fixed, 3/3 inventory tests PASS, full clone scan/build acceptance pending.
+
 29.11: PERF-050.03 CODE READY — [20-file projection inventory and shipment print batching](PERFORMANCE_TODO_20261124.md#perf-05003-reads-0126); PR #67 merged, independent regression authored, not run; parent remains PARTIAL.
 
 29.11: PERF-044.01 CODE READY — [cell rendering completion](PERFORMANCE_TODO_20261124.md#perf-04401-rendering-completion-0124); PERF-044 parent PARTIAL; actual rendering/profile acceptance pending.

@@ -128,3 +128,6 @@
 
 
 29.11.2026 — DEMO-06.02 CODE READY: [runtime SQL-only boundary](DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), PR #59 merged 4a43392f; runtime path API removed, build and publish guard added. Actual build/test/SQL acceptance pending; .01/.03 remain PARTIAL. Reservation released.
+
+
+29.11.2026 — DEMO-06.01 CODE READY: [classified historical storage inventory](DEMO_0601_LEGACY_INVENTORY_20261129.md), PR #68 merged 3d7cad7; all 12 changed source/report blobs verified on main. Pinned tree and indexed candidate map; nine stale Database.Open test calls corrected to existing-copy read-only fixture; 3/3 isolated inventory tests PASS, two xUnit cases authored not run. Actual full-clone tracked-content scan and build acceptance pending; .03 historical removal remains PARTIAL. No runtime, DB or release changes. Reservation released.
