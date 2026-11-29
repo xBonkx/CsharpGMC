@@ -118,8 +118,10 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connection);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, revision);
-        SqlServerTrash.ValidateObjectDeletion(conn, tx, id);
-        return new(DescribeObjectForDelete(conn, tx, id), ReadDeletionDocumentIds(conn, tx, id));
+        var rows = SqlServerTrash.ValidateObjectDeletion(conn, tx, id);
+        var info = DescribeObjectForDelete(conn, tx, id);
+        return new(info with { Details = info.Details.Concat(rows).ToArray() },
+            ReadDeletionDocumentIds(conn, tx, id));
     }
 
     public static ContractDeleteInfo PrepareContractDelete(string connection, long id, long objectId, string revision)
@@ -128,8 +130,9 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connection);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, revision);
-        SqlServerTrash.ValidateContractDeletion(conn, tx, id, objectId);
-        return DescribeContractForDelete(conn, tx, id);
+        var rows = SqlServerTrash.ValidateContractDeletion(conn, tx, id, objectId);
+        var info = DescribeContractForDelete(conn, tx, id);
+        return info with { Details = info.Details.Concat(rows).ToArray() };
     }
 
     internal static long[] ReadDeletionDocumentIds(SqlConnection conn, SqlTransaction tx, long objectId)

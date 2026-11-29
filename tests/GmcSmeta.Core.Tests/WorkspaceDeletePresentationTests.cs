@@ -12,6 +12,24 @@ public sealed class WorkspaceDeletePresentationTests
     }
 
     [Fact]
+    public void SnapshotDetailsShowExactRestorableRowsAndOmitEmptyGroups()
+    {
+        Assert.Empty(WorkspaceDeletePresentation.SnapshotDetails(0, 0, 0));
+        Assert.Equal(new[] { "юридические договоры: 2", "системы и разделы: 3", "позиции и комплектующие: 5" },
+            WorkspaceDeletePresentation.SnapshotDetails(2, 3, 5));
+        Assert.Equal(new[] { "позиции и комплектующие: 1" },
+            WorkspaceDeletePresentation.SnapshotDetails(0, 0, 1));
+    }
+
+    [Fact]
+    public void DuplicateTitlesStillHaveDistinctConfirmationTargets()
+    {
+        Assert.Equal("КП (ID 21)", WorkspaceDeletePresentation.TargetLabel("КП", 21));
+        Assert.NotEqual(WorkspaceDeletePresentation.TargetLabel("КП", 21),
+            WorkspaceDeletePresentation.TargetLabel("КП", 22));
+    }
+
+    [Fact]
     public void PreviewRetainsOrderAndLimitsListToFourTitles()
     {
         Assert.Equal("документы: 5 (A, B, C, D …)",
