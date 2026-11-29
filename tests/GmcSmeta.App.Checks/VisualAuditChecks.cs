@@ -118,6 +118,7 @@ internal static class VisualAuditChecks
                 {
                     if (item.Tag is not (string or GmcSmeta.Core.Domain.ObjectRow or GmcSmeta.Core.Domain.DocRow)) continue;
                     item.IsExpanded = true;
+                    item.UpdateLayout(); // контейнеры детей генерируются при layout-проходе
                     yield return item;
                     foreach (var child in Expand(item.Items)) yield return child;
                 }

@@ -103,7 +103,9 @@ internal static class MenuBehaviorChecks
                     grid.UnselectAll();
                     grid.SelectedItems.Add(a);
                 }
-                Require(ContextMenuTarget.KeyboardCell(grid).Equals(current),
+                // На актуальном рантайме DataGridCellInfo.Equals учитывает владельца: info,
+                // созданный вручную, не равен info грида при том же item/column. Сравниваем семантически.
+                Require(SameCell(ContextMenuTarget.KeyboardCell(grid), current),
                     "Keyboard menu must target the selected current cell.");
                 if (unit == DataGridSelectionUnit.FullRow)
                     Require(ReferenceEquals(ContextMenuTarget.KeyboardRow<Row>(grid), a),
@@ -178,6 +180,9 @@ internal static class MenuBehaviorChecks
     }
 
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+    private static bool SameCell(DataGridCellInfo x, DataGridCellInfo y) =>
+        x.IsValid && y.IsValid && ReferenceEquals(x.Item, y.Item) && ReferenceEquals(x.Column, y.Column);
 
     private static void Require(bool condition, string message)
     {

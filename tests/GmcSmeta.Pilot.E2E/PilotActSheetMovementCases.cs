@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;

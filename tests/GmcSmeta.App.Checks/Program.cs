@@ -413,8 +413,11 @@ internal static class Program
     /// <summary>S-20: invalid UI zoom and nullable lists must not break startup.</summary>
     private static void CheckEstimateUiSettingsRecovery()
     {
-        var root = Path.Combine(Path.GetTempPath(),
-            "gmc-settings-check-" + Guid.NewGuid().ToString("N"));
+        // В демо-режиме (--demo-launch) LoadFromPath читает настройки только из профиля:
+        // пишем фикстуру в temp профиля, иначе путь уводится в профиль и чек получает пустые настройки.
+        var root = Path.Combine(GmcSmeta.Core.Demo.DemoMode.Active
+                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath(),
+            "temp", "gmc-settings-check-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {

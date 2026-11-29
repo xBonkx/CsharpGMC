@@ -20,6 +20,11 @@ internal static class GridSelectionScopeChecks
         var second = new DataGridTextColumn { Header = "B", Binding = new Binding(nameof(Row.Name)) };
         grid.Columns.Add(first);
         grid.Columns.Add(second);
+        // Поячеечное выделение существует только у приборенного грида: на нереализованной
+        // сетке WPF хранит выделение по строкам и второй Add в ту же строку отвергает.
+        var host = new Window { Content = grid, Width = 400, Height = 240, ShowInTaskbar = false, ShowActivated = false };
+        host.Show();
+        grid.UpdateLayout();
         Require(!GridSelectionScope.HasSelection(grid), "Empty selection must be distinguished from explicit cells.");
         foreach (var row in new[] { a, b })
             foreach (var column in new[] { first, second })
@@ -66,6 +71,7 @@ internal static class GridSelectionScopeChecks
         grid.SelectedItems.Add(c);
         Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { c }, ReferenceEqualityComparer.Instance),
             "Existing FullRow command scopes must remain unchanged.");
+        host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
     }
 

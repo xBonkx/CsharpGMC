@@ -9,7 +9,11 @@ internal static class ColumnMenuChecks
 {
     internal static void Run()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "GmcSmeta-column-check-" + Guid.NewGuid().ToString("N"));
+        // В демо-режиме (--demo) сохранения TableColumnMenu уводятся в профиль: каталог фикстуры
+        // тоже должен быть внутри профиля, иначе запись молча не выполняется.
+        var directory = Path.Combine(GmcSmeta.Core.Demo.DemoMode.Active
+                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath(),
+            "temp", "GmcSmeta-column-check-" + Guid.NewGuid().ToString("N"));
         TableColumnMenu.TestProfileDirectory = directory;
         try
         {
