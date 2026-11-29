@@ -110,7 +110,8 @@ internal static class DemoLauncher
             var installed = InstalledApp.Load(paths);
             if (installed is null)
             {
-                if (!File.Exists(paths.StateFile) && !File.Exists(paths.PreviousStateFile)) return null;
+                if (!DemoReleasePolicy.HasPathEntry(paths.StateFile) &&
+                    !DemoReleasePolicy.HasPathEntry(paths.PreviousStateFile)) return null;
                 throw new InvalidOperationException("Повреждён указатель тестовой установки.");
             }
             // Reject a modified downloaded DEMO release before executing it.
@@ -127,16 +128,10 @@ internal static class DemoLauncher
         }
     }
 
-    private static void RequireCapability(string directory)
-    {
-        var marker = Path.Combine(directory, DemoReleasePolicy.CapabilityFile);
-        DemoReleasePolicy.RequireCapability(File.Exists(marker) ? File.ReadAllText(marker) : null);
-    }
-
     private static void CheckCandidate(string directory, string version, string database, string launcherRoot, DemoUpdateJournal journal)
     {
         journal.Write("Проверка совместимости", "DEMO capability и схема");
-        RequireCapability(directory); // Old releases may ignore --demo: never execute them.
+        DemoReleasePolicy.RequirePackageCapability(directory); // Old releases may ignore --demo: never execute them.
         DemoReleasePolicy.RequireCandidateMetadata(directory, version); // Reject mismatches before executing.
         var report = Path.Combine(Path.GetDirectoryName(launcherRoot)!, "smoke-error.txt");
         var freshReport = false;

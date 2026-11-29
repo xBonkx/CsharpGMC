@@ -1,3 +1,5 @@
+29.11: DEMO-08.01 PARTIAL — [capability and state entry validation](DEMO_MODE_TODO_20261128.md#demo-capability-entry-20261129); PR #46 source reconciled; original smoke and live acceptance open.
+
 29.11: CTX-008.04 PARTIAL — [permission cache reconciliation](CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); role/SQL/WPF acceptance and build pending.
 
 29.11: DEMO-06.01–03 PARTIAL — [legacy CRUD boundary](DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); shared domain types separated, linked legacy cluster/provider remain.

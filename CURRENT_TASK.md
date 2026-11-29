@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-08.01 PARTIAL: [shared capability and state-entry validation](docs/DEMO_MODE_TODO_20261128.md#demo-capability-entry-20261129); PR #46 source reconciled, 6 test cases authored, not run. Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: [permission cache reconciliation](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); PR #43 code + 3 source cases reconciled, tests not run. Бронь снята.
 
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy CRUD boundary](docs/DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); four internal legacy components, shared domain types separated, two regression tests added (not run). Бронь снята.

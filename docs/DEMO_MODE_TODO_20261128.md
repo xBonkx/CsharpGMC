@@ -112,3 +112,8 @@
 ## DEMO-06 legacy CRUD boundary 20261129
 
 29.11.2026 — DEMO-06.01–03 PARTIAL: split historical catalog writes/lookups, change-log writes, trash snapshots and area/act synchronization into four internal Legacy classes, retaining original SQL, calculations and fixture coverage. Shared Catalog normalization, ChangeLog.CurrentUser, Trash retention and Area calculations no longer expose old storage APIs. Updated linked historical Documents/PositionEditor callers and existing catalog/trash tests; added two reflection regressions (not run). The historical CRUD cluster and provider remain in Core pending complete fixture replacement; indexed reference searches are not a full tracked source scan. No active SQL Server path or production DB changed, no build/test execution or release. Reservation released; 0 new CODE READY/DONE.
+
+
+<a id="demo-capability-entry-20261129"></a>
+
+29.11.2026 — DEMO-08.01 PARTIAL: exact three source blobs from PR #46 reconciled against fresh main. Candidate and installed release share the regular-file and non-redirected package-root capability check. A directory or redirected entry at an installation pointer cannot be interpreted as a fresh installation; existing recovery path handles invalid pointers. Six regression cases authored (four capability variants, one redirected marker, one pointer-entry fixture); Windows symbolic-link test conditional. Build/test not run. Original v1.11.0 smoke and Windows acceptance remain open. No DB/schema/office launcher/release changes. Reservation released; no new CODE READY/DONE.
