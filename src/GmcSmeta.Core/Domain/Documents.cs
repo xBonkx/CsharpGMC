@@ -73,7 +73,7 @@ public static partial class Documents
             ["note"] = values.Note,
             ["form"] = values.Form,
         });
-        ChangeLog.Log(conn, "object", id, "create", values.Name);
+        LegacyChangeLog.Log(conn, "object", id, "create", values.Name);
         tx.Commit();
         return id;
     }
@@ -119,7 +119,7 @@ public static partial class Documents
         if (changes.Count > 0)
         {
             RowWriter.Update(conn, "objects", id, changes);
-            ChangeLog.Log(conn, "object", id, "update", string.Join("; ", details));
+            LegacyChangeLog.Log(conn, "object", id, "update", string.Join("; ", details));
         }
         tx.Commit();
         return changes.Count > 0;
@@ -145,7 +145,7 @@ public static partial class Documents
             ["archived"] = archived,
             ["archived_on"] = archived ? DateOnly.FromDateTime(DateTime.Today) : null,
         });
-        ChangeLog.Log(conn, "object", id, archived ? "archive" : "unarchive", name);
+        LegacyChangeLog.Log(conn, "object", id, archived ? "archive" : "unarchive", name);
         tx.Commit();
     }
 
@@ -172,7 +172,7 @@ public static partial class Documents
         try { target = new DateOnly(year, date.Month, date.Day); }
         catch (ArgumentOutOfRangeException) { target = new DateOnly(year, 2, 28); }   // 29 февраля
         RowWriter.Update(conn, "objects", id, new Dictionary<string, object?> { ["archived_on"] = target });
-        ChangeLog.Log(conn, "object", id, "archive_year", $"{name}: {current} → {year}");
+        LegacyChangeLog.Log(conn, "object", id, "archive_year", $"{name}: {current} → {year}");
         tx.Commit();
     }
 
@@ -182,9 +182,9 @@ public static partial class Documents
         using var tx = conn.BeginTransaction();
         var name = ScalarText(conn, "SELECT name FROM objects WHERE id = $id", id)
             ?? throw new ArgumentException("Объект не найден.");
-        Trash.KeepObject(conn, id);
+        LegacyTrash.KeepObject(conn, id);
         // Запись до каскадного DELETE: после него владелец уже не определяется.
-        ChangeLog.Log(conn, "object", id, "delete", name);
+        LegacyChangeLog.Log(conn, "object", id, "delete", name);
         RowWriter.Delete(conn, "objects", id);
         tx.Commit();
     }
@@ -196,9 +196,9 @@ public static partial class Documents
     {
         using var tx = conn.BeginTransaction();
         var info = DescribeContractForDelete(conn, id);
-        Trash.KeepContract(conn, id);
+        LegacyTrash.KeepContract(conn, id);
         // Запись до каскадного DELETE: после него владелец уже не определяется.
-        ChangeLog.Log(conn, "contract", id, "delete", $"{info.ObjectName}: {info.Title}");
+        LegacyChangeLog.Log(conn, "contract", id, "delete", $"{info.ObjectName}: {info.Title}");
         RowWriter.Delete(conn, "contracts", id);
         tx.Commit();
     }
@@ -317,7 +317,7 @@ public static partial class Documents
             ["order"] = NextContractOrder(conn, objectId),
             ["form"] = form,          // новый документ получает тег объекта (правила заказчика)
         });
-        ChangeLog.Log(conn, "contract", id, "create", $"{ObjectName(conn, objectId)}: {ContractTitle(conn, id)}");
+        LegacyChangeLog.Log(conn, "contract", id, "create", $"{ObjectName(conn, objectId)}: {ContractTitle(conn, id)}");
         tx.Commit();
         return id;
     }
@@ -447,7 +447,7 @@ public static partial class Documents
         if (changes.Count > 0)
         {
             RowWriter.Update(conn, "contracts", id, changes);
-            ChangeLog.Log(conn, "contract", id, "update", string.Join("; ", details));
+            LegacyChangeLog.Log(conn, "contract", id, "update", string.Join("; ", details));
         }
         tx.Commit();
         return changes.Count > 0;
@@ -518,9 +518,9 @@ public static partial class Documents
         }
 
         // Как Python: create_contract пишет «create», затем copy_contract — «copy».
-        ChangeLog.Log(conn, "contract", id, "create",
+        LegacyChangeLog.Log(conn, "contract", id, "create",
             $"{ObjectName(conn, src.ObjectId)}: {ContractTitle(conn, id)}");
-        ChangeLog.Log(conn, "contract", id, "copy", $"из «{src.Title}»");
+        LegacyChangeLog.Log(conn, "contract", id, "copy", $"из «{src.Title}»");
         tx.Commit();
         return id;
     }
@@ -678,7 +678,7 @@ public static partial class Documents
         var parentName = parentSystemId is null
             ? name.Trim()
             : $"{systems.First(s => s.Id == parentSystemId).Name} > {name.Trim()}";
-        ChangeLog.Log(conn, "system", id, "create", $"{ContractTitle(conn, contractId)}: {parentName}");
+        LegacyChangeLog.Log(conn, "system", id, "create", $"{ContractTitle(conn, contractId)}: {parentName}");
         tx.Commit();
         return id;
     }
@@ -780,7 +780,7 @@ public static partial class Documents
         {
             ["system_id"] = systemId,
             ["parent_id"] = parentPositionId,
-            ["catalog_item_id"] = Catalog.ItemId(conn, name, unit),   // как builder.add_position
+            ["catalog_item_id"] = LegacyCatalog.ItemId(conn, name, unit),   // как builder.add_position
             ["name"] = name,
             ["unit"] = unit,
             ["qty"] = qty,
@@ -879,7 +879,7 @@ public static partial class Documents
         using var tx = conn.BeginTransaction();
         RequireEditable(conn, PositionContract(conn, id));
         RowWriter.Update(conn, "positions", id, values);
-        ChangeLog.Log(conn, "position", id, "update",
+        LegacyChangeLog.Log(conn, "position", id, "update",
             string.Join(", ", values.Keys.Select(k => $"{k} = {values[k]}")));
         tx.Commit();
     }
@@ -899,7 +899,7 @@ public static partial class Documents
         }
         var systemId = long.Parse(ScalarText(conn, "SELECT system_id FROM positions WHERE id = $id", id)!);
         // Запись до DELETE: после каскадного удаления владелец уже не определяется.
-        ChangeLog.Log(conn, "position", id, "delete", name);
+        LegacyChangeLog.Log(conn, "position", id, "delete", name);
         var deleted = RowWriter.Delete(conn, "positions", id);
         RenumberPositions(conn, OrderPositions(LoadPositions(conn, systemId)));
         tx.Commit();
@@ -1020,7 +1020,7 @@ public static partial class Documents
         }
 
         RenumberPositions(conn, OrderPositions(LoadPositions(conn, info.SystemId)));
-        ChangeLog.Log(conn, "position", id, "update", log);
+        LegacyChangeLog.Log(conn, "position", id, "update", log);
         tx.Commit();
         return true;
     }
@@ -1063,7 +1063,7 @@ public static partial class Documents
                         ["order"] = baseOrder + 1 + k,
                     });
 
-            ChangeLog.Log(conn, "position", id, "move",
+            LegacyChangeLog.Log(conn, "position", id, "move",
                 $"{Truncate(info.Name, 60)} → система {SystemName(conn, targetSystemId)}");
             moved++;
         }
@@ -1103,7 +1103,7 @@ public static partial class Documents
         if (next.Length == 0 || string.Equals(old, next, StringComparison.Ordinal))
             return false;
 
-        ChangeLog.Log(conn, "system", id, "rename", $"«{old}» → «{next}»");
+        LegacyChangeLog.Log(conn, "system", id, "rename", $"«{old}» → «{next}»");
         RowWriter.Update(conn, "systems", id, new Dictionary<string, object?> { ["name"] = next });
         tx.Commit();
         return true;
@@ -1124,7 +1124,7 @@ public static partial class Documents
         var next = amount ?? 0m;
         if (old == next) return false;
 
-        ChangeLog.Log(conn, "system", id, "update",
+        LegacyChangeLog.Log(conn, "system", id, "update",
             $"{label}: СМР {Money.Format(old)} → {Money.Format(next)}");
         RowWriter.Update(conn, "systems", id,
             new Dictionary<string, object?> { ["smr_amount"] = amount });
@@ -1232,7 +1232,7 @@ public static partial class Documents
         for (var i = doomed.Count - 1; i >= 0; i--)
         {
             var system = doomed[i];
-            ChangeLog.Log(conn, "system", system.Id, "delete",
+            LegacyChangeLog.Log(conn, "system", system.Id, "delete",
                 $"{title}: {SystemLabel(conn, system.Id)} ({counts[system.Id]} поз.)");
             // Явно, не надеясь только на ON DELETE CASCADE: удаление не должно оставлять сирот.
             using (var cmd = conn.CreateCommand())

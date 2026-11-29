@@ -1,3 +1,5 @@
+29.11: DEMO-06.01–03 PARTIAL — [legacy CRUD boundary](DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); shared domain types separated, linked legacy cluster/provider remain.
+
 29.11: PERF-053.03 PARTIAL — [Qt document-open campaign](PERF_05303_PYTHON_BASELINE_20261129.md#qt-document-campaign-20261129); 5/5 offline controller tests PASS, real worker/startup/parity pending. PR #45 merged.
 
 29.11: CTX-009.04 PARTIAL — [bulk markup keyboard guard](CONTEXT_MENU_TODO_20261124.md#ctx-00904-bulk-markup-keyboard-20261129); broader inventory and live acceptance pending.

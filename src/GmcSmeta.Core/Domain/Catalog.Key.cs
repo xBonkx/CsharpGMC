@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Domain;
 /// <summary>
 /// Провайдер-независимая часть каталога — перенос services.catalog_key:
 /// ключ не зависит от регистра, лишних пробелов и точки в конце единицы.
-/// Легаси-чтение SQLite (Unit/ItemId) остаётся в Catalog.cs.
+/// Исторический CRUD изолирован от нормализации ключей.
 /// </summary>
 public static partial class Catalog
 {

@@ -31,7 +31,7 @@ public sealed class CatalogReadTests : IDisposable
         var obj = Documents.CreateObject(_conn, "Школа");
         var doc = Documents.CreateContract(_conn, obj, "kp", "1", "", "Тест");
         var sys = Documents.AddSystem(_conn, doc, "П1");
-        var item = Catalog.ItemId(_conn, "Клапан", "шт")!.Value;
+        var item = LegacyCatalog.ItemId(_conn, "Клапан", "шт")!.Value;
         var p1 = Documents.AddPosition(_conn, sys, "Клапан", "шт", 1, 180m);
         RowWriter.Update(_conn, "positions", p1, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 120m, ["work_price"] = 25m });
@@ -41,7 +41,7 @@ public sealed class CatalogReadTests : IDisposable
         var p3 = Documents.AddPosition(_conn, sys, "Клапан", "шт", 1, 0m);
         RowWriter.Update(_conn, "positions", p3, new Dictionary<string, object?>
         { ["catalog_item_id"] = item, ["purchase_price"] = 5m, ["work_price"] = 0m });
-        var empty = Catalog.ItemId(_conn, "Без цен", "м")!.Value;
+        var empty = LegacyCatalog.ItemId(_conn, "Без цен", "м")!.Value;
 
         var entries = LegacyCatalogRead.Entries(_conn);
         Assert.Equal(2, entries.Count);
@@ -63,7 +63,7 @@ public sealed class CatalogReadTests : IDisposable
         var obj = Documents.CreateObject(_conn, "Магазин");
         var doc = Documents.CreateContract(_conn, obj, "main", "7", "01.11.2026", "ОВ");
         var sys = Documents.AddSystem(_conn, doc, "ПВ1");
-        var item = Catalog.ItemId(_conn, "Труба", "м")!.Value;
+        var item = LegacyCatalog.ItemId(_conn, "Труба", "м")!.Value;
         var p1 = Documents.AddPosition(_conn, sys, "Труба", "м", 2, 10m);
         var p2 = Documents.AddPosition(_conn, sys, "Труба", "м", 3, 0m);
         RowWriter.Update(_conn, "positions", p1, new Dictionary<string, object?>

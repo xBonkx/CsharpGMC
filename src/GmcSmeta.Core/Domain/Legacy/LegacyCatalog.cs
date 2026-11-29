@@ -1,14 +1,12 @@
-using System.Text.RegularExpressions;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.Sqlite;
 
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>
-/// Каталог позиций — перенос services.catalog_key / _catalog_item.
-/// Ключ не зависит от регистра, лишних пробелов и точки в конце единицы.
+/// Исторические операции каталога, используемые только старым CRUD-контуром.
 /// </summary>
-public static partial class Catalog
+internal static class LegacyCatalog
 {
     /// <summary>
     /// Единица из каталога по имени (как self.catalog в Python): null, если такого имени нет.
@@ -30,7 +28,7 @@ public static partial class Catalog
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
 
-        var key = Key(name, unit);
+        var key = Catalog.Key(name, unit);
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id FROM catalog_items WHERE key = $key LIMIT 1";

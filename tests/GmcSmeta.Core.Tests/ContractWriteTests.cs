@@ -251,7 +251,7 @@ public sealed class ContractWriteTests : IDisposable
         var otherSystem = Documents.AddSystem(_conn, other, "Другой раздел");
         Documents.AddPosition(_conn, otherSystem, "Другая позиция", "шт", 1m, 1m);
 
-        var trashId = Trash.KeepContract(_conn, _contract);
+        var trashId = LegacyTrash.KeepContract(_conn, _contract);
 
         Assert.Equal(1, RowWriter.Count(_conn, "trash"));
         using var cmd = _conn.CreateCommand();

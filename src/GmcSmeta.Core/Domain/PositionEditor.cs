@@ -41,7 +41,7 @@ public static partial class PositionEditor
             throw new InvalidOperationException("Смета подписана. Изменение недоступно.");
         var changed = Apply(conn, snapshot, changes);
         if (snapshot.ParentId is long parentId)
-            Area.RefreshSummary(conn, parentId);
+            LegacyArea.RefreshSummary(conn, parentId);
         tx.Commit();
         return changed;
     }
@@ -134,7 +134,7 @@ public static partial class PositionEditor
                 RowWriter.Update(conn, "positions", id,
                     new Dictionary<string, object?> { ["area_manual"] = number });
                 if (snapshot.ParentId is long summaryId)
-                    Area.RefreshSummary(conn, summaryId);
+                    LegacyArea.RefreshSummary(conn, summaryId);
                 tx.Commit();
                 return new CellSaveResult(true, true, null);
             }
@@ -159,7 +159,7 @@ public static partial class PositionEditor
 
         // Строка внутри строки «м²»: площадь сводной строки пересчитывается.
         if (snapshot.ParentId is long parentId)
-            Area.RefreshSummary(conn, parentId);
+            LegacyArea.RefreshSummary(conn, parentId);
 
         tx.Commit();
         return new CellSaveResult(true, changed, null);
@@ -233,14 +233,14 @@ public static partial class PositionEditor
                 while (r.Read()) actIds.Add(r.GetInt64(0));
             }
             if (old.SmrMode == "pos")
-                foreach (var actId in actIds.Distinct()) Area.SyncActSmr(conn, actId);
+                foreach (var actId in actIds.Distinct()) LegacyArea.SyncActSmr(conn, actId);
         }
 
         var newName = TextValue(values, "name", old.Name);
         var details = $"{old.ContractTitle} / {old.SystemName} / {Truncate(newName, 60)}: " +
                       string.Join("; ", changed.Select(c =>
                           $"{c.Field}: «{c.OldText}» → «{PythonText(c.Value)}»"));
-        ChangeLog.Log(conn, "position", old.Id, "update", details);
+        LegacyChangeLog.Log(conn, "position", old.Id, "update", details);
         return true;
     }
 
@@ -250,11 +250,11 @@ public static partial class PositionEditor
     public static string CatalogKey(string name, string unit) => Catalog.Key(name, unit);
 
     /// <summary>Единица из каталога по имени (как self.catalog в Python): пусто, если имени нет.</summary>
-    private static string? CatalogUnit(SqliteConnection conn, string name) => Catalog.Unit(conn, name);
+    private static string? CatalogUnit(SqliteConnection conn, string name) => LegacyCatalog.Unit(conn, name);
 
     /// <summary>Найти или создать элемент каталога по нормализованному имени и единице.</summary>
     private static long CatalogItemId(SqliteConnection conn, string name, string unit) =>
-        Catalog.ItemId(conn, name, unit) ?? 0;
+        LegacyCatalog.ItemId(conn, name, unit) ?? 0;
 
     private static string Formula(string formulas, string field)
     {

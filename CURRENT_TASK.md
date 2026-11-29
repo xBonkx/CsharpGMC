@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy CRUD boundary](docs/DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); four internal legacy components, shared domain types separated, two regression tests added (not run). Бронь снята.
+
 - 29.11.2026 — PERF-053.03 PARTIAL: [Qt cold/warm document-open producer](docs/PERF_05303_PYTHON_BASELINE_20261129.md#qt-document-campaign-20261129); 5/5 controller tests PASS (mock subprocess, no live Qt/SQL). Бронь снята. PR #45 merged.
 
 - 29.11.2026 — PERF-050.05 PARTIAL: [auxiliary query scope](docs/PERFORMANCE_TODO_20261124.md#perf-05005-auxiliary-query-scope-0047); 3 modules reviewed, narrowed price-like candidate SQL; one source test authored, not run. Бронь снята.

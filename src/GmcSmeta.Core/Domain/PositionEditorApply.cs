@@ -17,7 +17,7 @@ public static partial class PositionEditor
             throw new InvalidOperationException("Смета подписана. Изменение недоступно.");
         var changed = Apply(conn, snapshot, changes);
         if (snapshot.ParentId is long parentId)
-            Area.RefreshSummary(conn, parentId);
+            LegacyArea.RefreshSummary(conn, parentId);
         return changed;
     }
 }
