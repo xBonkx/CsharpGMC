@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -49,17 +50,9 @@ public static class SqlServerWorkspaceNavigation
         string Note, long Documents, long Objects);
 
     /// <summary>Literal LIKE pattern: %, _, [, and escape marker are not interpreted as wildcards.</summary>
-    public static string LikePattern(string word) => "%" +
-        (word ?? "").Replace("~", "~~", StringComparison.Ordinal)
-            .Replace("%", "~%", StringComparison.Ordinal)
-            .Replace("_", "~_", StringComparison.Ordinal)
-            .Replace("[", "~[", StringComparison.Ordinal) + "%";
+    public static string LikePattern(string word) => WorkspaceSearchPolicy.LikePattern(word);
 
-    public static string[] Words(string? query) =>
-        (query ?? "").Trim().Replace(',', '.')
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Where(w => w.Length > 0).Take(6)
-            .Select(w => w.Length <= 80 ? w : w[..80]).ToArray();
+    public static string[] Words(string? query) => WorkspaceSearchPolicy.Words(query);
 
     // All column names and generated parameter names below are hard-coded by callers.
     private static string MatchSql(string[] columns, string[] words)
@@ -120,17 +113,12 @@ public static class SqlServerWorkspaceNavigation
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 var kind = reader.IsDBNull(2) ? "" : reader.GetString(2);
-                var caption = kind switch { "main" => legalEnabled ? "Приложение" : "Договор", "dop" => "ДС", _ => "КП" };
                 var number = reader.IsDBNull(4) ? "" : reader.GetString(4);
                 var date = reader.IsDBNull(5) ? "" : reader.GetString(5);
                 var name = reader.IsDBNull(3) ? "" : reader.GetString(3);
                 var annex = reader.GetString(7);
                 hits.Add(new SearchHit("contract", Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), 0,
-                    caption + (kind == "main" && legalEnabled
-                        ? (annex.Length > 0 ? " № " + annex : "") + (number.Length > 0 ? " · прежний № " + number : "")
-                        : (number.Length > 0 ? " № " + number : "")) +
-                    (date.Length > 0 ? " от " + date : "") +
-                    (name.Length > 0 ? " — " + name : ""),
+                    WorkspaceSearchPolicy.DocumentTitle(kind, legalEnabled, annex, number, date, name),
                     reader.GetString(6)));
             }
         }
@@ -184,10 +172,7 @@ public static class SqlServerWorkspaceNavigation
     }
 
     public static string AgreementSearchTitle(long id, string number, string date, string subject) =>
-        (string.IsNullOrWhiteSpace(number) ? "Договор без номера" : "Договор № " + number) +
-        (string.IsNullOrWhiteSpace(date) ? "" : " от " + date) +
-        $" (ID {id})" +
-        (string.IsNullOrWhiteSpace(subject) ? "" : " — " + subject);
+        WorkspaceSearchPolicy.AgreementSearchTitle(id, number, date, subject);
 
     public static IReadOnlyList<CatalogEntry> Catalog(string connectionString, string? query, int skip = 0, int take = 200) =>
         CatalogSnapshot(connectionString, query, skip, take).Rows;

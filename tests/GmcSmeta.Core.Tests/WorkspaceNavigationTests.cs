@@ -55,7 +55,7 @@ public sealed class WorkspaceNavigationTests
     }
 
     [Theory]
-    [InlineData(12, "Д-77", "28.11.2026", "Монтаж", "Договор № Д-77 от 28.11.2026 — Монтаж")]
+    [InlineData(12, "Д-77", "28.11.2026", "Монтаж", "Договор № Д-77 от 28.11.2026 (ID 12) — Монтаж")]
     [InlineData(14, "", "", "", "Договор без номера (ID 14)")]
     public void LegalSearchCaptionPreservesIndependentNumber(long id, string number, string date, string subject, string expected) =>
         Assert.Equal(expected, SqlServerWorkspaceNavigation.AgreementSearchTitle(id, number, date, subject));
