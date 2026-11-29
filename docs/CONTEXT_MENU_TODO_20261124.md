@@ -501,3 +501,8 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 ### CTX-046.02 Metal form focus
 
 29.11.2026 — PARTIAL. `MetalFormDialog` is shared by operation, new lot and receive lot forms. Explicit non-default buttons, Cancel before submit in declared Tab order, and retry focus on each enabled, visible, focusable tab stop before falling back to Cancel. Existing action/validation paths unchanged. `MetalFormFocusSourceTests` covers the source contract (two cases authored, not run); Windows keyboard/Tab/ESC acceptance and full dialog inventory remain open. No SQL, release or preview confirmation edits.
+
+
+### CTX-009.04 bulk markup keyboard 20261129
+
+29.11.2026 — CTX-009.04 PARTIAL (base 316d7be4): two confirmed bulk financial routes (materials markup with preset 1,44 and SMR markup with preset 50%) previously used the shared PromptDialog default Save button. Both now explicitly opt out of default Enter; ordinary prompts retain default Save, Escape/Cancel remain available and no money formula or persistence changes. Updated existing keyboard source contract and added two scoped source cases; exact replacement and static call-site checks only, no .NET/WPF runtime or SQL Pilot available. Indexed search is not a full tree inventory; remaining destructive routes and live acceptance open. Reservation released.

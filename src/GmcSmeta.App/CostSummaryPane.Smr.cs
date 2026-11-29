@@ -63,7 +63,7 @@ public partial class CostSummaryPane
         }
         var dialog = new PromptDialog("Наценка на СМР",
             $"Выбрано {ids.Count} строк. Розница = закуп × (1 + наценка / 100).\nНаценка, %",
-            "50") { Owner = Window.GetWindow(this) };
+            "50", allowDefault: false) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         if (!decimal.TryParse(dialog.Value.Trim().Replace(',', '.'),
                 NumberStyles.Number, CultureInfo.InvariantCulture, out var percent) ||

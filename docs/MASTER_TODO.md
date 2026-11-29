@@ -1,3 +1,5 @@
+29.11: CTX-009.04 PARTIAL — [bulk markup keyboard guard](CONTEXT_MENU_TODO_20261124.md#ctx-00904-bulk-markup-keyboard-20261129); broader inventory and live acceptance pending.
+
 29.11: CTX-046.02 PARTIAL — [metal form focus fallback](CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus); full inventory and Windows acceptance pending.
 
 29.11: CTX-027.02 PARTIAL — [revision-fenced snapshot and preview](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-preview-20261129).

@@ -11,7 +11,7 @@ public sealed class PromptDialog : Window
     public string Value => Box.Text.Trim();
     private readonly TextBox Box;
 
-    public PromptDialog(string title, string label, string value)
+    public PromptDialog(string title, string label, string value, bool allowDefault = true)
     {
         Title = title;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -47,7 +47,7 @@ public sealed class PromptDialog : Window
         cancel.Click += (_, _) => DialogResult = false;
         var ok = new Button
         {
-            Content = "Сохранить", IsDefault = true, TabIndex = 1
+            Content = "Сохранить", IsDefault = allowDefault, TabIndex = 1
         };
         ok.SetResourceReference(StyleProperty, "PythonToolbarPrimary");
         ok.Click += (_, _) => DialogResult = true;

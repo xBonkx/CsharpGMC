@@ -15,11 +15,20 @@ public sealed class ScopedDialogKeyboardSourceTests
     public void PromptDelegatesEnterAndEscapeToDialogButtons()
     {
         var source = Source("PromptDialog.cs");
-        Assert.Contains("IsDefault = true, TabIndex = 1", source);
+        Assert.Contains("bool allowDefault = true", source);
+        Assert.Contains("IsDefault = allowDefault, TabIndex = 1", source);
         Assert.Contains("IsCancel = true, TabIndex = 2", source);
         Assert.Contains("TabIndex = 0", source);
         Assert.Contains("Box.Focus(); Box.SelectAll();", source);
         Assert.DoesNotContain("Box.KeyDown", source);
+    }
+
+    [Theory]
+    [InlineData("CostSummaryPane.Materials.cs", "\"1,44\", allowDefault: false")]
+    [InlineData("CostSummaryPane.Smr.cs", "\"50\", allowDefault: false")]
+    public void BulkFinancialPromptRequiresExplicitConfirmation(string file, string expected)
+    {
+        Assert.Contains(expected, Source(file));
     }
 
     [Fact]

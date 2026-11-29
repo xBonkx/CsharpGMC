@@ -165,7 +165,7 @@ public partial class CostSummaryPane
         }
         var d = new PromptDialog("Массовая наценка материалов",
             $"Выбрано {ids.Count} строк. Укажите коэффициент пересчёта (например 1,44):",
-            "1,44") { Owner = Window.GetWindow(this) };
+            "1,44", allowDefault: false) { Owner = Window.GetWindow(this) };
         if (d.ShowDialog() != true) return;
         if (!decimal.TryParse(d.Value.Replace(',', '.'), NumberStyles.Number,
                 CultureInfo.InvariantCulture, out var factor) || factor <= 0m)
