@@ -154,6 +154,8 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("!CommandSelectionCurrent(selection)", policy);
         Assert.Contains("!CanAppendImport(_serverRevision)", policy);
         Assert.Contains("Key.Delete => single || positionsOnly", policy);
+        Assert.Contains("Key.Up or Key.Down when modifiers == ModifierKeys.Alt", policy);
+        Assert.Contains("CanReorderEstimateRows && (single || positionsOnly && IsDragPilot())", policy);
         Assert.Contains("Key.K => single", policy);
         Assert.Contains("Key.M => positionsOnly && CanPlaceEstimateRows", policy);
         Assert.Contains("row.Source.ParentPositionId is null && !row.Source.OutOfKp", policy);

@@ -9,6 +9,7 @@ internal static class EstimateGridRowUpdateChecks
     {
         CheckPendingInsertPlacement();
         CheckLargeDeleteSnapshots();
+        CheckMoveSelection();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
         {
             var rows = Enumerable.Range(1, count).Select(id =>
@@ -97,6 +98,47 @@ internal static class EstimateGridRowUpdateChecks
                 throw new Exception("Pending financial label leaked into an authoritative row.");
         }
         Console.WriteLine("Estimate grid incremental readback checks OK (0–25000 rows).");
+    }
+
+    private static void CheckMoveSelection()
+    {
+        var rows = Enumerable.Range(1, 300).Select(id =>
+            new EditableEstimateRow(new EstimateRow(RowKind.Position, 1, id, id,
+                false, id.ToString(), "Позиция", "шт", 1m, 1m, 1m, null, false, "")
+            { SystemId = 1 })).ToArray();
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false, CanUserAddRows = false,
+            SelectionMode = DataGridSelectionMode.Extended,
+            SelectionUnit = DataGridSelectionUnit.FullRow
+        };
+        var column = new DataGridTextColumn();
+        grid.Columns.Add(column);
+        var source = EstimateGridRowUpdates.CreateSource(rows);
+        grid.ItemsSource = source;
+        var moved = rows.Where(r => r.Id % 3 == 0).ToArray();
+        foreach (var row in moved) grid.SelectedItems.Add(row);
+        grid.CurrentCell = new DataGridCellInfo(moved[0], column);
+        var ids = moved.Select(r => r.Id).ToHashSet();
+        var preview = moved.Concat(rows.Where(r => !ids.Contains(r.Id)))
+            .Select((r, i) => new EditableEstimateRow(r.Source with { SortKey = i, Num = (i + 1).ToString() }))
+            .ToList();
+        var notifications = new List<NotifyCollectionChangedAction>();
+        source.CollectionChanged += (_, e) => notifications.Add(e.Action);
+        EstimateGridRowUpdates.PublishFull(grid, preview, reuseSource: true, preserveViewport: true,
+            preserveAllSelection: true);
+        if (!ReferenceEquals(grid.ItemsSource, source) || notifications.Count != 1 ||
+            notifications[0] != NotifyCollectionChangedAction.Reset ||
+            !grid.SelectedItems.OfType<EditableEstimateRow>().Select(r => r.Id).ToHashSet().SetEquals(ids) ||
+            grid.CurrentCell.Item is not EditableEstimateRow active || active.Id != moved[0].Id)
+            throw new Exception("Block move lost selected IDs or current cell.");
+        notifications.Clear();
+        EstimateGridRowUpdates.PublishFull(grid, rows.ToList(), reuseSource: true, preserveViewport: true,
+            preserveAllSelection: true);
+        if (!ReferenceEquals(grid.ItemsSource, source) || notifications.Count != 1 ||
+            !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance) ||
+            !grid.SelectedItems.OfType<EditableEstimateRow>().Select(r => r.Id).ToHashSet().SetEquals(ids))
+            throw new Exception("Move rollback lost selected IDs or original order.");
     }
 
     private static void CheckLargeDeleteSnapshots()

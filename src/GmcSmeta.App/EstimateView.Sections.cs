@@ -542,7 +542,7 @@ public partial class EstimateView
         }
         // A single root follows the same optimistic block route in Pilot.
         // A single component retains its existing sibling-only reorder.
-        if (!row.IsSystem && !row.IsSub && IsDragPilot())
+        if (!row.IsSystem && !row.IsSub && IsDragPilot() && _estimate.Positions <= EstimateDragPlan.MaxPositions)
         {
             await MoveSelectedBlockAsync(selection, direction);
             return;
