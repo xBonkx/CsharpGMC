@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.04 PARTIAL: integrated PR #27 source payload, preserved catalog parity registration, previous 8/8 offline results on unchanged adapter/test blobs; not rerun, SQL/WPF not executed. [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-05304-batch-integrated-20261129). Бронь снята.
+
 - 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: [проверка обоих указателей и резервной сборки](docs/DEMO_MODE_TODO_20261128.md#launcher-pointer-preflight-20261129); 3 тестовых случая добавлены, не запускались. Бронь снята.
 
 - 29.11.2026 — ARCH-SIZE-07.02 / CTX-008.03 PARTIAL: KS progress/extras projection from PR #29; five mutation routes fail closed on invalid existing lines. Ten cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-act-line-integrity-1024). Бронь снята.

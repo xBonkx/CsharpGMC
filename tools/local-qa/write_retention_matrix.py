@@ -1,6 +1,6 @@
 """Convert verified Pilot write or WPF retention evidence to the offline matrix.
 
-Usage: python write_retention_matrix.py write|readback|retention SOURCE CONTEXT OUTPUT
+Usage: python write_retention_matrix.py write|readback|batch-write|batch-readback|retention SOURCE CONTEXT OUTPUT
 CONTEXT is a JSON object with the existing matrix comparison keys (dataset, machine,
 SQL version, etc.). OUTPUT must be a new directory directly under the manifest
 directory. No SQL or GUI is invoked.
@@ -45,20 +45,32 @@ def identity(header, sha_key):
     return header[sha_key], header["run_id"], header["stopwatch_frequency"]
 
 
+WRITE_SCENARIOS = {
+    "write": ("public_save_cell", "public-save-cell-latencies", 1, False),
+    "readback": ("public_save_cell", "public-save-cell-latencies", 1, True),
+    "batch-write": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, False),
+    "batch-readback": ("public_set_work_price_batch", "batch-120-work-prices-public-api", 120, True),
+}
+
+
 def writes(source, mode):
+    operation, case, affected_rows, readback_mode = WRITE_SCENARIOS[mode]
     report = json.loads(source)
     sha, run_id, frequency = identity(report, "git_sha")
     require(report["fail"] == 0 and report["fixture_kind"] == "synthetic partial schema v28, not production migration",
             "failed or non-owned fixture report")
-    cases = [s for s in report["scenarios"] if s["Scenario"] == "public-save-cell-latencies"]
+    cases = [s for s in report["scenarios"] if s["Scenario"] == case]
     require(len(cases) == 1 and cases[0]["Status"] == "PASS", "write scenario not passed")
-    rows = report["write_evidence"]
+    all_rows = report["write_evidence"]
+    require(all(row["Operation"] in {"public_save_cell", "public_set_work_price_batch"}
+                for row in all_rows), "unknown write operation")
+    rows = [row for row in all_rows if row["Operation"] == operation]
     require(len(rows) == 31, "need 30 writes and warmup")
     result = []
     previous = 0
     for i, row in enumerate(rows):
         status = "WARMUP" if i == 0 else "OK"
-        require(row["Operation"] == "public_save_cell" and row["Iteration"] == i and
+        require(row["Iteration"] == i and integer(row.get("Rows", 1)) == affected_rows and
                 row["Status"] == status and row["Phase"] == "complete" and row["ErrorType"] == "" and
                 row["CommitAcknowledged"] is True and row["ReadbackVerified"] is True,
                 "incomplete or unverified write")
@@ -68,7 +80,7 @@ def writes(source, mode):
         elapsed = interval(start, end, frequency)
         same_time(row["ElapsedMs"], elapsed)
         readback = interval(rs, rf, frequency)
-        result.append(dict(iteration=i, status=status, elapsed_ms=elapsed if mode == "write" else readback))
+        result.append(dict(iteration=i, status=status, elapsed_ms=readback if readback_mode else elapsed))
         previous = rf
     return sha, run_id, result, "PASS", 1, ["elapsed_ms"]
 
@@ -119,16 +131,17 @@ def retention(source):
 
 
 def convert(mode, source_path, context_path, output):
-    require(mode in ("write", "readback", "retention"), "unknown mode")
+    require(mode in (*WRITE_SCENARIOS, "retention"), "unknown mode")
     raw = source_path.read_bytes()
     source = raw.decode("utf-8-sig")
     sha, run_id, rows, correctness, contracts, metrics = (
         retention(source) if mode == "retention" else writes(source, mode))
     context = json.loads(context_path.read_text(encoding="utf-8-sig"))
     scenario = {"write": "public_save_cell", "readback": "public_save_cell_readback",
+                "batch-write": "public_set_work_price_batch", "batch-readback": "public_set_work_price_batch_readback",
                 "retention": "workspace_retention"}[mode]
     require(context["client"] == "CSharp" and context["scenario"] == scenario and
-            context["contracts"] == contracts and (mode == "retention" or context["rows"] == 1),
+            context["contracts"] == contracts and (mode == "retention" or integer(context["rows"]) == WRITE_SCENARIOS[mode][2]),
             "context scope mismatch")
     meta = {k: context[k] for k in matrix.KEYS}
     meta.update(sha=sha, run_id=run_id + "-" + mode, runs=len(rows) - 1,
@@ -156,7 +169,7 @@ def convert(mode, source_path, context_path, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("write", "readback", "retention"))
+    parser.add_argument("mode", choices=(*WRITE_SCENARIOS, "retention"))
     parser.add_argument("source", type=Path)
     parser.add_argument("context", type=Path)
     parser.add_argument("output", type=Path)

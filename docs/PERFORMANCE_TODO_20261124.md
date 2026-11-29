@@ -699,3 +699,7 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 
 
 29.11: PERF-050.02 PARTIAL — [stage existing row lookup](ARCHITECTURE_SIZE_TODO_20261126.md#stage-row-lookup-20261129); one fewer SQL roundtrip on existing nonnull stage row per source inspection; four tests authored, not run.
+
+## PERF-05304-batch-integrated-20261129
+
+- Integrated source/test payload of [PR #27](https://github.com/xBonkx/CsharpGMC/pull/27) against fresh main. Five files transferred as exact blobs, PilotCases.WorkPrices replaced by exact method-only patch, preserving concurrently added catalog parity registration. Warmup + 30 batches of 120 work-price positions; independent fresh readback checks prices, formulas, journal count and unaffected snapshots. Raw save/readback intervals and row count, separate matrix modes. Prior recorded 8/8 offline tests apply to identical adapter/test blobs, not rerun this pass. C# source test authored in PR, build/SQL/WPF not executed. Other mutation/cancellation scenarios and retained-byte attribution remain, PARTIAL. No app/core, production DB, schema or release changes.

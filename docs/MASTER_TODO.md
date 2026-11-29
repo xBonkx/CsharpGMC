@@ -1,3 +1,5 @@
+29.11: PERF-053.04 PARTIAL — [batch evidence integrated](PERFORMANCE_TODO_20261124.md#perf-05304-batch-integrated-20261129); remaining cancellation/other mutations and retained bytes.
+
 29.11: DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL — [pointer transaction preflight](DEMO_MODE_TODO_20261128.md#launcher-pointer-preflight-20261129); current build/Windows/SQL not run.
 
 29.11: ARCH-SIZE-07.02 / CTX-008.03 PARTIAL — [pure projection](ARCHITECTURE_SIZE_TODO_20261126.md#acts-progress-projection-1024), [transactional integrity](CONTEXT_MENU_TODO_20261124.md#ctx-00803-act-line-integrity-1024); tests authored, not run.

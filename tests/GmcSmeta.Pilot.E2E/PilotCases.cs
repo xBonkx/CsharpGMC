@@ -615,33 +615,7 @@ internal static class PilotCases
             """, ("@system", system)) == 0, "Remaining order was not compacted");
     }
 
-    private static void WorkPrices(PilotRunner p)
-    {
-        using var conn = p.Conn();
-        // The test fixture prepares the existing documented 'pos' mode explicitly.
-        // Product-facing writes still go exclusively through SetWorkPrice().
-        PilotRunner.Execute(conn, "UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id=@id",
-            ("@id", p.LargeContract));
-        var ids = new List<long>();
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (120) id FROM dbo.positions WHERE system_id=@id ORDER BY id", conn))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = p.LargeSystem;
-            using var r = cmd.ExecuteReader();
-            while (r.Read()) ids.Add(r.GetInt64(0));
-        }
-        PilotRunner.Check(ids.Count == 120, "Not enough rows to exercise batch");
-        var timer = Stopwatch.StartNew();
-        var result = SqlServerDatabase.SetWorkPrice(p.PilotConnection, p.LargeContract,
-            ids, 48m, p.Revision());
-        timer.Stop();
-        PilotRunner.Check(result.Updated == ids.Count, "Partial SetWorkPrice success");
-        PilotRunner.Check(PilotRunner.Long(conn,
-            "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@id AND work_price=48",
-            ("@id", p.LargeSystem)) == ids.Count, "Bulk price not saved");
-        p.MetricOne("public_set_work_price_batch", ids.Count, timer.Elapsed.TotalMilliseconds,
-            "Actual transactional Core API");
-    }
+    private static void WorkPrices(PilotRunner p) => PilotBatchWriteEvidence.Run(p);
 
     private static void WriteLatencies(PilotRunner p)
     {
