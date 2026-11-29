@@ -729,3 +729,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 29.11: DEMO-05.01 PARTIAL — [canonical Windows path and drive checks](DEMO_MODE_TODO_20261128.md); residual inventory/Windows acceptance open.
 
 29.11: PERF-050.05 PARTIAL — [auxiliary query scope](PERFORMANCE_TODO_20261124.md#perf-05005-auxiliary-query-scope-0047); full inventory and SQL acceptance pending.
+
+
+29.11: DEMO-05.01 PARTIAL — [PR #55](https://github.com/xBonkx/CsharpGMC/pull/55) merged and verified; signed-PDF/DOCX/Pilot backup guards. Shared workspace routes and acceptance open.
