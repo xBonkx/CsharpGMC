@@ -1086,7 +1086,7 @@ public partial class EstimateView
             item.Click += async (_, _) =>
             {
                 if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds))
-                    await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision);
+                    await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision, cell.Column);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
             menu.Items.Add(item);
@@ -1131,18 +1131,19 @@ public partial class EstimateView
         if (MaterialsGrid.CurrentColumn is { } column &&
             GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell))
             await ClearMaterialsAsync(field.Value.Field, field.Value.Label,
-                MaterialsClearIds(field.Value.Field, column), _materialsRevision);
+                MaterialsClearIds(field.Value.Field, column), _materialsRevision, column);
     }
 
-    private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision)
+    private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision,
+        DataGridColumn column)
     {
         var contractId = _contractId;
         var connectionString = _sqlConnectionString;
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||
-            !MaterialsClearIds(field).SequenceEqual(ids) || (field is "price" or "cost_price") && MaterialsLocked ||
+            !MaterialsClearIds(field, column).SequenceEqual(ids) || (field is "price" or "cost_price") && MaterialsLocked ||
             !MaterialsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !MaterialsGrid.CommitEdit(DataGridEditingUnit.Row, true) || !MaterialsSnapshotReady ||
-            revision != _materialsRevision || !MaterialsClearIds(field).SequenceEqual(ids))
+            revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids))
         {
             SetStatus("Очистка недоступна: проверьте выделение, блокировку и обновите материалы.", true);
             return;
@@ -1154,7 +1155,7 @@ public partial class EstimateView
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
-                !CanContinueMaterialsWrite(revision) || !MaterialsClearIds(field).SequenceEqual(ids) ||
+                !CanContinueMaterialsWrite(revision) || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 (field is "price" or "cost_price") && MaterialsLocked) return;
             _materialsRevision = "";
             var result = await Task.Run(() => SqlServerCostOperations.ClearMaterialCells(

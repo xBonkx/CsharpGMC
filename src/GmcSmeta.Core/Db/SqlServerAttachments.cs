@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -72,7 +73,7 @@ public static class SqlServerAttachments
         "SELECT COALESCE(o.folder,N''),o.archived FROM dbo.contracts c" + hint +
         " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c";
 
-    private static (string Folder, bool Archived) ReadContextRow(SqlDataReader reader) =>
+    private static (string Folder, bool Archived) ReadContextRow(DbDataReader reader) =>
         (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)));
 
     private static string Check(SqlConnection conn, SqlTransaction tx, long contractId, string expected)

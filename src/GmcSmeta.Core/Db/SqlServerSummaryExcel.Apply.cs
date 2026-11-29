@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -256,9 +257,9 @@ public static partial class SqlServerSummaryExcel
             rows, [], [], 0m), dependencies, revision);
     }
 
-    private static string Text(SqlDataReader reader, int index) => reader.IsDBNull(index) ? "" : reader.GetString(index);
-    private static bool Flag(SqlDataReader reader, int index) => !reader.IsDBNull(index) &&
+    private static string Text(DbDataReader reader, int index) => reader.IsDBNull(index) ? "" : reader.GetString(index);
+    private static bool Flag(DbDataReader reader, int index) => !reader.IsDBNull(index) &&
         Convert.ToBoolean(reader.GetValue(index), CultureInfo.InvariantCulture);
-    private static decimal? Raw(SqlDataReader reader, int index) => reader.IsDBNull(index) ? null :
+    private static decimal? Raw(DbDataReader reader, int index) => reader.IsDBNull(index) ? null :
         Convert.ToDecimal(reader.GetValue(index), CultureInfo.InvariantCulture);
 }
