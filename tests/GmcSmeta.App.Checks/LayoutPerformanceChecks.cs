@@ -49,6 +49,7 @@ internal static class LayoutPerformanceChecks
         GridCase("document_table_wide", document, document,
             count => Enumerable.Range(1, count).Select(i => "Позиция " + i).ToArray());
 
+        GroupedAndDynamicGridChecks.Run(directory);
         CardCase();
         output.Flush();
         Console.WriteLine("Layout evidence: " + path);

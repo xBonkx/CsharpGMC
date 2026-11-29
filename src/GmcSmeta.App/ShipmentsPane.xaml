@@ -485,7 +485,7 @@
                   Background="#FFFFFF" BorderBrush="#E4E8EF" BorderThickness="1" x:Name="LinesGrid" Grid.Row="4" Margin="0,2,0,0" CanUserResizeRows="False"
                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="All" RowHeaderWidth="0"
-                  SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" AlternationCount="0" CanUserSortColumns="False" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
+                  SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" AlternationCount="0" CanUserSortColumns="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                   BeginningEdit="LinesGrid_BeginningEdit" CellEditEnding="LinesGrid_CellEditEnding" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="False">
             <DataGrid.Resources>
                 <Style TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}"/>

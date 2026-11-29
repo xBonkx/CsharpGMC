@@ -242,6 +242,9 @@ internal sealed class SpecUpdatePreviewWindow : Window
             EnableRowVirtualization = true,
             EnableColumnVirtualization = true,
         };
+        VirtualizingPanel.SetIsVirtualizing(grid, true);
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        ScrollViewer.SetCanContentScroll(grid, true);
         grid.Columns.Add(new DataGridCheckBoxColumn { Header = "✓",
             Binding = new Binding(nameof(CheckRow.Apply)) { Mode = BindingMode.TwoWay },
             Width = 40 });
@@ -353,8 +356,12 @@ internal sealed class SpecUpdateHistoryWindow : Window
         var table = new DataGrid
         {
             ItemsSource = revisions, AutoGenerateColumns = false,
-            IsReadOnly = true, CanUserAddRows = false, SelectionMode = DataGridSelectionMode.Single
+            IsReadOnly = true, CanUserAddRows = false, SelectionMode = DataGridSelectionMode.Single,
+            EnableRowVirtualization = true, EnableColumnVirtualization = true
         };
+        VirtualizingPanel.SetIsVirtualizing(table, true);
+        VirtualizingPanel.SetVirtualizationMode(table, VirtualizationMode.Recycling);
+        ScrollViewer.SetCanContentScroll(table, true);
         table.Columns.Add(new DataGridTextColumn { Header = "Изм.", Binding = new Binding("Title"), Width = 90 });
         table.Columns.Add(new DataGridTextColumn { Header = "Когда", Binding = new Binding("CreatedAt") { StringFormat="dd.MM.yyyy HH:mm" }, Width = 155 });
         table.Columns.Add(new DataGridTextColumn { Header = "Пользователь", Binding = new Binding("User"), Width = 135 });
