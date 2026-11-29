@@ -80,6 +80,7 @@ internal sealed class AppInstaller
     {
         if (!AppVersion.CanOfferRelease(null, release.Version))
             throw new InvalidOperationException("Некорректная версия выпуска.");
+        if (_paths.IsDemo) DemoReleasePolicy.RequireSmokeValidator(validateCandidate);
         var preferred = PreferredFlavor;
         var asset = release.Assets.FirstOrDefault(a =>
             string.Equals(a.Name, AssetNameFor(preferred), StringComparison.OrdinalIgnoreCase));
@@ -161,7 +162,13 @@ internal sealed class AppInstaller
                 InstalledUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
             };
             using (StartupTrace.Measure("launcher_install_pointer_publish"))
-                installed.Save(_paths);
+            {
+                if (_paths.IsDemo)
+                    DemoReleasePolicy.PublishVerifiedCandidate(installed, _paths.Apps,
+                        _paths.StateFile, _paths.PreviousStateFile);
+                else
+                    installed.Save(_paths);
+            }
             return installed;
         }
         finally

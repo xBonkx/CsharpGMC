@@ -363,4 +363,124 @@ public sealed class DemoLauncherPolicyTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("directory", false)]
+    [InlineData("incompatible", false)]
+    [InlineData("valid", true)]
+    public void PackageCapabilityMustBeRegularAndCompatible(string kind, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-capability-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var marker = Path.Combine(root, DemoReleasePolicy.CapabilityFile);
+            if (kind == "directory") Directory.CreateDirectory(marker);
+            else if (kind != "missing")
+                File.WriteAllText(marker, "GMC-DEMO-1\nschema=" + (valid ? "32" : "33") + "\n");
+            if (valid) DemoReleasePolicy.RequirePackageCapability(root);
+            else Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequirePackageCapability(root));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void PackageCapabilityRejectsRedirectedMarker()
+    {
+        if (OperatingSystem.IsWindows()) return; // Windows link privileges vary.
+        var root = Path.Combine(Path.GetTempPath(), "gmc-capability-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var target = Path.Combine(root, "external.txt");
+            File.WriteAllText(target, "GMC-DEMO-1\nschema=32\n");
+            File.CreateSymbolicLink(Path.Combine(root, DemoReleasePolicy.CapabilityFile), target);
+            Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequirePackageCapability(root));
+            Assert.Equal("GMC-DEMO-1\nschema=32\n", File.ReadAllText(target));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ExistingDirectoryCannotBeMistakenForMissingInstallationPointer()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-state-entry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var state = Path.Combine(root, "installed.txt");
+            Assert.False(DemoReleasePolicy.HasPathEntry(state));
+            Directory.CreateDirectory(state);
+            Assert.True(DemoReleasePolicy.HasPathEntry(state));
+            Directory.Delete(state);
+            File.WriteAllText(state, "existing");
+            Assert.True(DemoReleasePolicy.HasPathEntry(state));
+            Assert.False(DemoReleasePolicy.HasPathEntry(Path.Combine(root, "absent", "previous-installed.txt")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+
+    [Fact]
+    public void DemoUpdateRequiresSmokeValidator()
+    {
+        Assert.Throws<InvalidOperationException>(() => DemoReleasePolicy.RequireSmokeValidator(null));
+        DemoReleasePolicy.RequireSmokeValidator(_ => { });
+    }
+
+    [Theory]
+    [InlineData("success", true)]
+    [InlineData("tampered", false)]
+    [InlineData("schema", false)]
+    [InlineData("outside", false)]
+    public void FinalCandidateVerificationPrecedesPointerSwitch(string outcome, bool valid)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-final-candidate-" + Guid.NewGuid().ToString("N"));
+        var apps = Path.Combine(root, "apps");
+        Directory.CreateDirectory(apps);
+        try
+        {
+            InstalledApp Create(string version, string parent)
+            {
+                var folder = Path.Combine(parent, version + "-sc");
+                Directory.CreateDirectory(folder);
+                var exe = Path.Combine(folder, "GMC-Smeta-Next.exe");
+                File.WriteAllText(exe, "verified package");
+                File.WriteAllText(Path.Combine(folder, DemoReleasePolicy.CapabilityFile), "GMC-DEMO-1\nschema=32\n");
+                File.WriteAllText(Path.Combine(folder, PackageIntegrity.VersionFile), version);
+                File.WriteAllText(Path.Combine(folder, PackageIntegrity.SchemaFile), "32");
+                var seal = PackageIntegrity.Seal(folder, version);
+                return new InstalledApp { Version = version, Flavor = "sc", Directory = folder, Exe = exe,
+                    Sha256 = new string('a', 64), PackageSchema = seal.Schema, ManifestHash = seal.ManifestHash };
+            }
+            var old = Create("1.2.3", apps);
+            var older = Create("1.2.2", apps);
+            var candidate = Create("1.2.4", outcome == "outside" ? root : apps);
+            var current = Path.Combine(root, "installed.txt");
+            var previous = Path.Combine(root, "previous-installed.txt");
+            older.Publish(apps, current, previous, allowDemoSeed: true);
+            old.Publish(apps, current, previous, allowDemoSeed: true);
+            var currentBytes = File.ReadAllBytes(current);
+            var previousBytes = File.ReadAllBytes(previous);
+            if (outcome == "tampered") File.WriteAllText(candidate.Exe, "changed after staging");
+            if (outcome == "schema") candidate = candidate with { PackageSchema = 33 };
+            if (valid)
+            {
+                DemoReleasePolicy.PublishVerifiedCandidate(candidate, apps, current, previous);
+                Assert.Equal(candidate.Exe, InstalledApp.Read(apps, current, allowDemoSeed: true)?.Exe);
+                Assert.Equal(currentBytes, File.ReadAllBytes(previous));
+            }
+            else
+            {
+                Assert.Throws<InvalidOperationException>(() =>
+                    DemoReleasePolicy.PublishVerifiedCandidate(candidate, apps, current, previous));
+                Assert.Equal(currentBytes, File.ReadAllBytes(current));
+                Assert.Equal(previousBytes, File.ReadAllBytes(previous));
+            }
+            Assert.True(File.Exists(old.Exe));
+            Assert.True(File.Exists(older.Exe));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
 }

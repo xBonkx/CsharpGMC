@@ -1,3 +1,5 @@
+29.11: DEMO-08.01 CODE READY — [mandatory smoke and final candidate integrity](DEMO_MODE_TODO_20261128.md#demo-08-code-ready-0106); actual Windows/Pilot and original v1.11.0 reproduction pending DEMO-08.02, parent remains PARTIAL.
+
 29.11: CTX-008.04 CODE READY — [final target and 24-route audit](CONTEXT_MENU_TODO_20261124.md#ctx-00804-final-target-0100); parent CTX-008 remains PARTIAL; actual acceptance pending.
 
 29.11: PERF-053.03 PARTIAL — [Qt workspace startup producer](PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129); 8/8 offline controller tests PASS; independent parity and live Qt/SQL pending.

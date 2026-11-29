@@ -43,6 +43,31 @@ internal static class DemoReleasePolicy
     internal static bool IsSeedFolder(string folder) =>
         Regex.IsMatch(folder, @"\Aseed-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\z", RegexOptions.CultureInvariant);
 
+    // DEMO candidates must always pass the smoke callback. An accidental
+    // caller of the shared installer may not bypass it.
+    internal static void RequireSmokeValidator(Action<string>? validateCandidate)
+    {
+        if (validateCandidate is null)
+            throw new InvalidOperationException("Для тестового обновления обязательна проверка сметы.");
+    }
+
+    // Recheck the final published directory, not just the staging tree, before
+    // switching the active pointer. Failure leaves both old pointers untouched.
+    internal static void PublishVerifiedCandidate(InstalledApp candidate, string apps,
+        string stateFile, string previousStateFile)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(apps));
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Directory));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(Path.GetDirectoryName(directory), root, comparison) ||
+            !string.Equals(Path.GetFullPath(candidate.Exe), Path.Combine(directory, "GMC-Smeta-Next.exe"), comparison) ||
+            candidate.PackageSchema != 32 || !PackageIntegrity.IsHash(candidate.Sha256) ||
+            !PackageIntegrity.IsHash(candidate.ManifestHash))
+            throw new InvalidOperationException("Непроверенный кандидат тестового обновления.");
+        RequireInstalledIntegrity(candidate, verifyFiles: true);
+        candidate.Publish(apps, stateFile, previousStateFile, allowDemoSeed: true);
+    }
+
     internal static void RequireCandidateMetadata(string directory, string version)
     {
         PackageIntegrity.RequirePackageRoot(directory);
@@ -50,6 +75,22 @@ internal static class DemoReleasePolicy
         var schema = PackageIntegrity.ReadRegularText(Path.Combine(directory, PackageIntegrity.SchemaFile)).Trim();
         if (!string.Equals(declared, version, StringComparison.Ordinal) || schema != "32")
             throw new InvalidOperationException("Метаданные пакета не подтверждают версию релиза и тестовую схему 32.");
+    }
+
+    // Unlike File.Exists, this also detects a directory or redirected state
+    // entry. An invalid existing installation must not look like a fresh one.
+    internal static bool HasPathEntry(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal static void RequirePackageCapability(string directory)
+    {
+        PackageIntegrity.RequirePackageRoot(directory);
+        var marker = Path.Combine(directory, CapabilityFile);
+        RequireCapability(HasPathEntry(marker) ? PackageIntegrity.ReadRegularText(marker) : null);
     }
 
     internal static void RequireCapability(string? contents)
@@ -71,9 +112,7 @@ internal static class DemoReleasePolicy
             if (!File.Exists(Path.Combine(app.Directory, "GMC-Smeta-Next.exe")))
                 throw new InvalidOperationException("В начальной тестовой сборке отсутствует EXE программы.");
         }
-        PackageIntegrity.RequirePackageRoot(app.Directory);
-        var marker = Path.Combine(app.Directory, CapabilityFile);
-        RequireCapability(File.Exists(marker) ? PackageIntegrity.ReadRegularText(marker) : null);
+        RequirePackageCapability(app.Directory);
         if (seed) return;
         RequireCandidateMetadata(app.Directory, app.Version);
         if (app.PackageSchema != 32 || !PackageIntegrity.IsHash(app.Sha256) ||
