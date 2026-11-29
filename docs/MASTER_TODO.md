@@ -1,3 +1,5 @@
+29.11: PERF-056.01 CODE READY — [controlled SQL/HTTP and integrated delayed WPF harness](PERF_05601_DELAYED_WPF_20261129.md), PR #34; parent PERF-056 PARTIAL pending actual acceptance .02/.03.
+
 29.11: PERF-053.03 PARTIAL — [Python process memory evidence](PERF_05303_PYTHON_BASELINE_20261129.md#process-memory-20261129); current tests/Windows/SQL not run.
 
 29.11: CTX-008.03 PARTIAL — [remaining act-level mutation guards](CONTEXT_MENU_TODO_20261124.md#ctx-00803-extra-mutation-1029); 12 routes guarded, contract-discount/UI/rights inventory pending.
