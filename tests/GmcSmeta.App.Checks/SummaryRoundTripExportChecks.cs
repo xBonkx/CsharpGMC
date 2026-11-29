@@ -36,6 +36,18 @@ internal static class SummaryRoundTripExportChecks
         Require(edits.Count == 2 && edits.Any(e => e.Field == "supplier" && Equals(e.New, "Новый")) &&
             edits.Any(e => e.Field == "work_sell" && Equals(e.New, 4m) && e.QuantityBasis == 2m),
             "Edited workbook cannot return typed changes.");
+        // Raw persisted values can exceed the normal six-decimal display projection.
+        // An untouched export still represents the original financial sums.
+        var precise = snapshot with { TransportAmount = 30.000000123m,
+            Summary = summary with { Rows = [material with { Qty = 2.000000123m, UPrice = 10.000000321m }] } };
+        using (var rawBook = SummaryRoundTripExport.Create(precise))
+        {
+            var rawSheet = rawBook.Worksheet(SummaryRoundTrip.Sheet);
+            Require(rawSheet.Cell("D5").GetDouble() == (double)2.000000123m, "Raw quantity lost.");
+            Require(rawSheet.Cell("H6").GetDouble() == (double)30.000000123m &&
+                rawSheet.Cell("Z6").GetDouble() == 30d, "Raw transport or original amount lost.");
+            Require(SummaryRoundTripWorkbook.Read(rawBook).Edits.Count == 0, "Precise untouched workbook contains edits.");
+        }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try

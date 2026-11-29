@@ -32,6 +32,28 @@ public static class SummaryRoundTripPlan
             && first.Kind == second.Kind && first.Ticks == second.Ticks;
     }
 
+    /// <summary>Preserve financial projections while using exact persisted editable inputs.
+    /// Both sets must come from the same revision-fenced document.</summary>
+    public static Snapshot CombineExportInputs(Snapshot raw, CostSummaryData financial)
+    {
+        var inputs = raw.Summary.Rows.ToDictionary(r => r.Id);
+        if (financial.Rows.Select(r => r.Id).Distinct().Count() != financial.Rows.Count ||
+            !inputs.Keys.ToHashSet().SetEquals(financial.Rows.Select(r => r.Id)))
+            throw new System.Data.DBConcurrencyException("Состав сводной изменился.");
+        var rows = financial.Rows.Select(row =>
+        {
+            var value = inputs[row.Id];
+            if (row.SystemId != value.SystemId || row.Name.Trim() != value.Name.Trim() ||
+                row.Unit.Trim() != value.Unit.Trim() || row.Supplier.Trim() != value.Supplier.Trim() ||
+                row.Work != value.Work)
+                throw new System.Data.DBConcurrencyException("Строка сводной изменилась.");
+            return row with { Qty = value.Qty, UPrice = value.UPrice, Plan = value.Plan,
+                UWcost = value.UWcost, UWsell = value.UWsell,
+                UCost = row.Fact ? row.UCost : value.Plan };
+        }).ToArray();
+        return raw with { Summary = financial with { Rows = rows } };
+    }
+
     public static Preview Build(Snapshot snapshot, SummaryRoundTrip.ReadResult file)
     {
         var doc = snapshot.Document;
@@ -98,6 +120,19 @@ public static class SummaryRoundTripPlan
             if (!Equal(qty, basis)) changes[i] = c with { Status = Status.QuantityChanged };
         }
         return new Preview(doc.Identity, snapshot.Revision, changes.AsReadOnly());
+    }
+
+    /// <summary>Compare the complete confirmed preview, not just its applicable count.
+    /// No write may begin until all changes have been reproduced under the revision lock.</summary>
+    public static IReadOnlyList<SummaryRoundTrip.Edit> Confirm(Preview expected, Preview current)
+    {
+        if (!SameDocument(expected.Identity, current.Identity) ||
+            string.IsNullOrWhiteSpace(expected.Revision) || expected.Revision != current.Revision ||
+            !expected.Changes.SequenceEqual(current.Changes))
+            throw new System.Data.DBConcurrencyException("Данные изменились после предпросмотра. Загрузите файл заново.");
+        var edits = current.Changes.Where(c => c.Status == Status.Apply).Select(c => c.Edit).ToArray();
+        if (edits.Length == 0) throw new InvalidOperationException("Нет изменений для загрузки.");
+        return edits;
     }
 
     private static void ValidateEdit(SummaryRoundTrip.Edit edit)

@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using ClosedXML.Excel;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -38,8 +39,8 @@ internal static class SummaryRoundTripExport
             SummaryRoundTrip.MaxRows)
             throw new InvalidDataException("Слишком много строк сводной.");
         var transport = summary.Extra.Where(x => x.Kind == "trans").ToArray();
-        if (transport.Length != 1 || transport[0].Cost != (snapshot.TransportCost ?? 0m) ||
-            transport[0].Sell != snapshot.TransportAmount)
+        if (transport.Length != 1 || transport[0].Cost != Money.FromDouble((double)(snapshot.TransportCost ?? 0m)) ||
+            transport[0].Sell != Money.FromDouble((double)snapshot.TransportAmount))
             throw new InvalidDataException("Транспорт не соответствует снимку сводной.");
 
         var book = new XLWorkbook();
@@ -107,8 +108,12 @@ internal static class SummaryRoundTripExport
                 {
                     Number(ws.Cell(row, 6), snapshot.TransportCost, true);
                     Number(ws.Cell(row, 8), snapshot.TransportAmount, true);
-                    Formula(ws.Cell(row, 9), $"F{row}");
-                    Formula(ws.Cell(row, 10), $"H{row}");
+                    Number(ws.Cell(row, 24), snapshot.TransportCost);
+                    Number(ws.Cell(row, 25), snapshot.TransportAmount);
+                    Number(ws.Cell(row, 28), extra.Cost);
+                    Number(ws.Cell(row, 26), extra.Sell);
+                    Formula(ws.Cell(row, 9), $"IF(N(F{row})=N(X{row}),AB{row},F{row})");
+                    Formula(ws.Cell(row, 10), $"IF(H{row}=Y{row},Z{row},H{row})");
                 }
                 else if (extra.Kind == "works")
                 {

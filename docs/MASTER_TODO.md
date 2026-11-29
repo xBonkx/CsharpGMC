@@ -1,3 +1,5 @@
+29.11: CTX-027.02 CODE READY — [editable Excel transaction, UI and Undo](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129); real acceptance CTX-027.03 remains.
+
 29.11: PERF-053.04 PARTIAL — [raw retention counter validation integrated](PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122); exact PR57 source/test blobs, no new runtime tests.
 
 29.11: CTX-009.03 CODE READY — [return/trash dependency closure](CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); parent CTX-009 remains PARTIAL, actual Pilot/WPF acceptance pending.

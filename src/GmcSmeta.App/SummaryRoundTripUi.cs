@@ -1,0 +1,159 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Threading;
+using ClosedXML.Excel;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Microsoft.Win32;
+
+namespace GmcSmeta.App;
+
+internal static class SummaryRoundTripUi
+{
+    internal sealed record Target(string ConnectionString, int ContractId, string Revision);
+    internal sealed record ImportRequest(SummaryRoundTrip.ReadResult File, SummaryRoundTripPlan.Preview Preview);
+
+    internal static bool PilotWritable(string connectionString)
+    {
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        return SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
+    }
+
+    internal static void OpenMenu(Button button, bool canImport, Action export, Action import, Action report)
+    {
+        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        void Add(string text, Action action, bool enabled = true)
+        {
+            var item = new MenuItem { Header = text, IsEnabled = enabled };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        // Python cost_summary_view.py uses the download icon on the parent,
+        // with plain text menu actions. Keep the existing C# report separately.
+        Add("Выгрузить сводную…", export);
+        Add("Загрузить изменения…", import, canImport);
+        menu.Items.Add(new Separator());
+        Add("Выгрузить текущий вид (отчёт)…", report);
+        button.ContextMenu = menu;
+        menu.IsOpen = true;
+    }
+
+    internal static Task<bool> ExportAsync(Window? owner, Target target, CancellationToken token) =>
+        ContractDocumentSave.XlsxAsync(owner, $"Сводная для правки — {target.ContractId}", () =>
+        {
+            var snapshot = SqlServerSummaryExcel.Capture(target.ConnectionString, target.ContractId, target.Revision, token);
+            return SummaryRoundTripExport.Create(new(snapshot.Document.Identity, snapshot.Document.Title,
+                snapshot.Summary, snapshot.Document.TransportCost, snapshot.Document.TransportAmount), token);
+        }, token);
+
+    internal static async Task<ImportRequest?> ReadPreviewAsync(Window? owner, Target target, CancellationToken token)
+    {
+        var picker = new OpenFileDialog { Title = "Загрузить изменения сводной",
+            Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
+        if ((owner is null ? picker.ShowDialog() : picker.ShowDialog(owner)) != true) return null;
+        var path = picker.FileName;
+        return await Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            using var book = new XLWorkbook(path);
+            var file = SummaryRoundTripWorkbook.Read(book);
+            token.ThrowIfCancellationRequested();
+            var preview = SqlServerSummaryExcel.Preview(target.ConnectionString, target.ContractId,
+                target.Revision, file, token);
+            return new ImportRequest(file, preview);
+        }, token);
+    }
+
+    private sealed record DisplayChange(string Position, string Field, string Old, string Current, string New, string Status);
+    private static string Value(object? value) => value switch
+    {
+        null => "—",
+        decimal n => n.ToString("0.###############", CultureInfo.CurrentCulture),
+        _ => value.ToString() ?? ""
+    };
+    private static string Field(string field) => field switch
+    {
+        "name" => "Наименование", "unit" => "Ед.", "qty" => "Количество", "supplier" => "Поставщик",
+        "purchase_price" => "Материалы: план закупа", "price" => "Материалы: клиенту",
+        "work_cost" => "СМР: закуп", "work_sell" => "СМР: клиенту",
+        "transport_cost" => "Транспорт: закуп", "transport_amount" => "Транспорт: клиенту",
+        _ => field
+    };
+    private static string Status(SummaryRoundTripPlan.Status status) => status switch
+    {
+        SummaryRoundTripPlan.Status.Apply => "Будет загружено",
+        SummaryRoundTripPlan.Status.AlreadyApplied => "Уже применено",
+        SummaryRoundTripPlan.Status.MissingOrMoved => "Строка удалена или перемещена",
+        SummaryRoundTripPlan.Status.IdentityChanged => "Изменены реквизиты строки",
+        SummaryRoundTripPlan.Status.Linked => "Есть связанные акты или этапы",
+        SummaryRoundTripPlan.Status.HasChildren => "Есть комплектующие",
+        SummaryRoundTripPlan.Status.WorkType => "Изменение типа работ запрещено",
+        SummaryRoundTripPlan.Status.StageMoney => "Сумма из этапов",
+        SummaryRoundTripPlan.Status.StaleValue => "Значение изменено на сервере",
+        SummaryRoundTripPlan.Status.QuantityChanged => "Не совпадает количество",
+        _ => "Не будет загружено"
+    };
+
+    internal static bool Confirm(Window? owner, SummaryRoundTripPlan.Preview preview)
+    {
+        var window = new Window
+        {
+            Title = "Предпросмотр изменений сводной", Owner = owner,
+            WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+            Width = 1040, Height = 580, MinWidth = 720, MinHeight = 360, ShowInTaskbar = false
+        };
+        var layout = new Grid { Margin = new Thickness(12) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var caption = new TextBlock { Text =
+            $"Документ №{preview.Identity.ContractId}. Изменений: {preview.Changes.Count}; " +
+            $"будет загружено: {preview.ApplicableCount}; остальные строки не изменятся.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+        layout.Children.Add(caption);
+        var grid = new DataGrid { IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false,
+            CanUserDeleteRows = false, EnableRowVirtualization = true, EnableColumnVirtualization = true,
+            ItemsSource = preview.Changes.Select(c => new DisplayChange(
+                $"{c.Edit.PositionId?.ToString() ?? "—"} · {c.Title}", Field(c.Edit.Field),
+                Value(c.Edit.Old), Value(c.Current), Value(c.Edit.New), Status(c.Status))).ToArray() };
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        void Column(string header, string property, double width, bool star = false) =>
+            grid.Columns.Add(new DataGridTextColumn { Header = header, Binding = new Binding(property),
+                Width = new DataGridLength(width, star ? DataGridLengthUnitType.Star : DataGridLengthUnitType.Pixel) });
+        Column("Позиция", nameof(DisplayChange.Position), 2, true);
+        Column("Поле", nameof(DisplayChange.Field), 160);
+        Column("В файле было", nameof(DisplayChange.Old), 115);
+        Column("На сервере", nameof(DisplayChange.Current), 115);
+        Column("Будет", nameof(DisplayChange.New), 115);
+        Column("Статус", nameof(DisplayChange.Status), 190);
+        Grid.SetRow(grid, 1);
+        layout.Children.Add(grid);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0) };
+        var accept = new Button { Content = "Загрузить изменения", IsEnabled = preview.ApplicableCount > 0,
+            IsDefault = false, MinWidth = 160, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, IsDefault = true,
+            MinWidth = 90, Padding = new Thickness(10, 5, 10, 5) };
+        accept.Click += (_, _) => window.DialogResult = true;
+        buttons.Children.Add(accept);
+        buttons.Children.Add(cancel);
+        Grid.SetRow(buttons, 2);
+        layout.Children.Add(buttons);
+        window.Content = layout;
+        window.Loaded += (_, _) => cancel.Focus();
+        return window.ShowDialog() == true && preview.ApplicableCount > 0;
+    }
+}
+
+// The document Undo manager is bound to the active main-window SQL connection.
+// Never record a snapshot from another isolated pilot with the same contract ID.
+public partial class MainWindow
+{
+    internal static UndoManager? GetSummaryRoundTripUndo(string connectionString) =>
+        Application.Current?.MainWindow is MainWindow main &&
+        string.Equals(main._sqlConnectionString, connectionString, StringComparison.Ordinal) ? Undo : null;
+}

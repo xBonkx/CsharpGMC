@@ -87,6 +87,49 @@ public sealed class SummaryRoundTripPlanTests
     }
 
     [Fact]
+    public void ConfirmationRequiresExactPreviewAndReturnsOnlyApplicableChanges()
+    {
+        var preview = Plan(Data(), Edit("price", 10m, 12m), Edit("supplier", "Старый", "Новый"));
+        Assert.Equal("price", Assert.Single(Confirm(preview, preview)).Field);
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Revision = "43" }));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Changes = preview.Changes.Reverse().ToArray() }));
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            Confirm(preview, preview with { Changes = preview.Changes.Select(c =>
+                c with { Current = c.Edit.Field == "price" ? 10.0000001m : c.Current }).ToArray() }));
+        var none = Plan(Data(), Edit("price", 10m, 10m));
+        Assert.Throws<InvalidOperationException>(() => Confirm(none, none));
+    }
+
+    [Fact]
+    public void ApplyRejectsNonPilotBeforeOpeningSql()
+    {
+        var preview = Plan(Data(), Edit("price", 10m, 12m));
+        Assert.Throws<InvalidOperationException>(() => SqlServerSummaryExcel.Apply(
+            "Server=invalid;Database=Production;Integrated Security=true", 12,
+            new(Id, [Edit("price", 10m, 12m)]), preview));
+    }
+
+    [Fact]
+    public void ExportUsesExactInputsWithoutChangingFinancialTotals()
+    {
+        var financial = Data();
+        var input = financial.Summary.Rows[0] with { Qty = 2.000000123m, UPrice = 10.000000321m,
+            Plan = 4.000000123m, UWsell = 3.000000123m };
+        var raw = financial with { Summary = financial.Summary with { Rows = [input] } };
+        var result = CombineExportInputs(raw, financial.Summary);
+        Assert.Equal(input.Qty, result.Summary.Rows[0].Qty);
+        Assert.Equal(input.UPrice, result.Summary.Rows[0].UPrice);
+        Assert.Equal(input.Plan, result.Summary.Rows[0].Plan);
+        Assert.Equal(input.UWsell, result.Summary.Rows[0].UWsell);
+        Assert.Equal(financial.Summary.TotalCost, result.Summary.TotalCost);
+        Assert.Equal(financial.Summary.TotalSell, result.Summary.TotalSell);
+        Assert.Throws<System.Data.DBConcurrencyException>(() => CombineExportInputs(raw,
+            financial.Summary with { Rows = [] }));
+    }
+
+    [Fact]
     public void WrongIdentityDuplicateEditsAndInvalidTypesReject()
     {
         Assert.Throws<InvalidDataException>(() => Build(Data(), new(Id with { ObjectId = 5 }, [])));

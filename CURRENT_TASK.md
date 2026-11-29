@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-027.02 CODE READY: PR52 integrated, editable workbook menu/preview/apply and transaction Undo pair, both summary hosts. [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129). Tests authored, not run; бронь снята.
+
 - 29.11.2026 — PERF-050.05 CODE READY: [auxiliary inventory and PR53 integration](docs/PERFORMANCE_TODO_20261124.md#perf-05005-final-0119); 24 auxiliary files classified, two regressions authored earlier, not run. Бронь снята.
 
 - 29.11.2026 — PERF-053.04 PARTIAL: [PR57 exact source integration](docs/PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122), previous 6/6 helper tests; full adapter/live and remaining retention scope open. Бронь снята.
