@@ -56,6 +56,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-046.02 PARTIAL: four prepared dynamic dialog scenarios integrated, 4 source cases added (not run); markup deferred due to overlapping scope. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: shipment read snapshot carries write availability (active object, approved pilot, READ_WRITE); write controls and command fence honor it, read/export remains available. Four source test cases added, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-shipment-write-access-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-008.04 PARTIAL: PR26 SQL source/test integrated; duplicate procurement targets/storage refused; reuse of fixed shipment validates complete ledger; direct-to-site insert supplies required fields. Four tests authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-procurement-write-integrity-20261129). Бронь снята.
