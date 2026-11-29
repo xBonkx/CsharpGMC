@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-07.01 CODE READY: exact financial snapshot origin and independent same-number legal IDs / signed stage-rest regression; three xUnit methods + owned Pilot case authored, not run. [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120). Бронь снята.
+
 - 29.11.2026 — CTX-027.02 CODE READY: PR52 integrated, editable workbook menu/preview/apply and transaction Undo pair, both summary hosts. [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-complete-20261129). Tests authored, not run; бронь снята.
 
 - 29.11.2026 — PERF-050.05 CODE READY: [auxiliary inventory and PR53 integration](docs/PERFORMANCE_TODO_20261124.md#perf-05005-final-0119); 24 auxiliary files classified, two regressions authored earlier, not run. Бронь снята.

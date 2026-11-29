@@ -201,6 +201,6 @@ public static partial class SqlServerCostSummary
             : null;
         token.ThrowIfCancellationRequested();
         return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
-            { SystemParents = systemParents };
+            { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId) };
     }
 }

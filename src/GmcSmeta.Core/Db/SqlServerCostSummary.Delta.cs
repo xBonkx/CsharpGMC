@@ -36,7 +36,8 @@ public static partial class SqlServerCostSummary
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0 || positionId <= 0 || !SupportsCostRowDelta(field) ||
-            string.IsNullOrWhiteSpace(committedRevision)) return null;
+            string.IsNullOrWhiteSpace(committedRevision) ||
+            !CostSummaryOrigin.Matches(baseline, conn, contractId)) return null;
         var rows = baseline.Rows.ToArray();
         var index = Array.FindIndex(rows, row => row.Id == positionId);
         if (index < 0 || rows.Count(row => row.Id == positionId) != 1) return null;
