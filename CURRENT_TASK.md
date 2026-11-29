@@ -831,3 +831,6 @@
 
 
 - 29.11.2026 — DEMO-05.01 PARTIAL: export publication, order files/history; 5 tests added, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
+
+
+- 29.11.2026 — DEMO-05.01 PARTIAL: direct PTO XLSX, letter PDF, access XLSX and VOR temporary paths; source regression added/updated, not run. [Evidence](docs/DEMO_MODE_TODO_20261128.md). Бронь снята.
