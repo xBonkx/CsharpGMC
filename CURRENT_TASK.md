@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.04 PARTIAL: [permission cache reconciliation](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); PR #43 code + 3 source cases reconciled, tests not run. Бронь снята.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [legacy CRUD boundary](docs/DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); four internal legacy components, shared domain types separated, two regression tests added (not run). Бронь снята.
 
 - 29.11.2026 — PERF-053.03 PARTIAL: [Qt cold/warm document-open producer](docs/PERF_05303_PYTHON_BASELINE_20261129.md#qt-document-campaign-20261129); 5/5 controller tests PASS (mock subprocess, no live Qt/SQL). Бронь снята. PR #45 merged.

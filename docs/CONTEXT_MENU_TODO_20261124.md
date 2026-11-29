@@ -508,3 +508,8 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 29.11.2026 — CTX-009.04 PARTIAL (base 316d7be4): two confirmed bulk financial routes (materials markup with preset 1,44 and SMR markup with preset 50%) previously used the shared PromptDialog default Save button. Both now explicitly opt out of default Enter; ordinary prompts retain default Save, Escape/Cancel remain available and no money formula or persistence changes. Updated existing keyboard source contract and added two scoped source cases; exact replacement and static call-site checks only, no .NET/WPF runtime or SQL Pilot available. Indexed search is not a full tree inventory; remaining destructive routes and live acceptance open. Reservation released.
 
 29.11 — CTX-022.01 PARTIAL: [exclusive column-fit ownership on profile reuse](PERFORMANCE_TODO_20261124.md#perf-044-fit-owner-0046); existing menu flags retained, stale queued fitter callbacks guarded; source cases not run.
+
+
+### CTX-008.04 permission cache 0050
+
+29.11.2026 — PARTIAL. Reconciled previously prepared commit 084bf9f3 (PR #43 code and three source regression cases) against fresh main cfd1f6df by exact unique patch contexts, preserving concurrent edits. Procurement warm cache rechecks DB updateability and contract/object state plus revision, publishes writeability before binding; shipment warm cache also rechecks object/database writeability and revision. No SQL writes or schema changes. Integration of prior code, not a new CODE READY package. Source patch context verified; .NET/WPF/SQL role acceptance not run. Reservation released.
