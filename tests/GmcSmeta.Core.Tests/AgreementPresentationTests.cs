@@ -42,4 +42,45 @@ public sealed class AgreementPresentationTests
         Assert.Equal("Длинное название приложения", AgreementPresentation.AnnexTitle(7, " Длинное название приложения "));
         Assert.Equal("Приложение (ID 7)", AgreementPresentation.AnnexTitle(7, " "));
     }
+
+    [Theory]
+    [InlineData("", "", "Приложение (ID 7)", "Приложение (ID 7)")]
+    [InlineData("  ", "23.01.2025", "Приложение (ID 7) · дата договора 23.01.2025", "Приложение (ID 7)")]
+    [InlineData(" Д-1 ", "", "Приложение (ID 7) · договор № Д-1", "Приложение (ID 7) · договор № Д-1")]
+    [InlineData("Д-1", "23.01.2025", "Приложение (ID 7) · договор № Д-1 от 23.01.2025", "Приложение (ID 7) · договор № Д-1")]
+    public void MissingAnnexNameUsesIdentityAndLabelsOnlyActualLegalRequisites(string number, string date,
+        string full, string navigation)
+    {
+        var doc = Main(7, number, date) with { Name = " ", Title = "Старый заголовок" };
+        Assert.Equal(full, AgreementPresentation.FullAnnexTitle(doc));
+        Assert.Equal(navigation, AgreementPresentation.NavigationName(doc));
+        Assert.Equal("Приложение (ID 7)", AgreementPresentation.NavigationName(doc, shortTitle: true));
+        Assert.Equal("Старый заголовок", doc.Title);
+    }
+
+    [Fact]
+    public void SupplementCaptionUsesActualAnnexNameOrIdWithoutLegalNumber()
+    {
+        var main = Main(7) with { Name = "", Title = "Договор № Д-1 от 23.01.2025" };
+        Assert.Equal("Приложение (ID 7)", AgreementPresentation.LinkedDocumentTitle(main));
+        Assert.Equal("Монтаж — этап 1", AgreementPresentation.LinkedDocumentTitle(main with { Name = " Монтаж — этап 1 " }));
+        Assert.Equal("", AgreementPresentation.LinkedDocumentTitle(null));
+        var supplement = Main(8) with { Kind = "dop", BaseContractId = 7, Title = "Допсоглашение № 3 от 24.01.2025" };
+        var totals = new ContractTotals(8, "dop", "", 22m, 1000m, 500m, 1500m, 1500m, 0m, 20);
+        var estimate = new EstimateCardData("А", "", 22m, false, 2, 20,
+            totals, new EstimateStatistics(1000m, 500m, 0));
+        var card = new ObjectDocumentCard(supplement, estimate, main.Title, "")
+        {
+            BasePrefix = "к приложению: ",
+            BaseDisplayTitle = AgreementPresentation.LinkedDocumentTitle(main),
+            ShortAgreementTitle = true
+        };
+        Assert.Equal("к приложению: Приложение (ID 7)", card.BaseCaption);
+        Assert.Equal(supplement.Title, card.DisplayTitle);
+        Assert.Equal(main.Title, card.BaseTitle);
+        Assert.Equal("", (card with { BaseDisplayTitle = "" }).BaseCaption);
+        var proposal = supplement with { Kind = "kp", Title = "КП № 10" };
+        Assert.Equal(proposal.Title, (card with { Document = proposal }).DisplayTitle);
+        Assert.Equal("Приложение (ID 7)", (card with { Document = main }).DisplayTitle);
+    }
 }

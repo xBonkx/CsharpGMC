@@ -47,12 +47,23 @@ public static class AgreementPresentation
 
     public static string AnnexTitle(DocRow doc) => AnnexTitle(doc.Id, doc.Name);
 
-    public static string FullAnnexTitle(DocRow doc) =>
-        AnnexTitle(doc) + (string.IsNullOrWhiteSpace(doc.Number) ? "" : " · договор № " + doc.Number.Trim()) +
-        (string.IsNullOrWhiteSpace(doc.Date) ? "" : " от " + doc.Date.Trim());
+    public static string FullAnnexTitle(DocRow doc)
+    {
+        var title = AnnexTitle(doc);
+        var number = doc.Number.Trim();
+        var date = doc.Date.Trim();
+        if (number.Length > 0) title += " · договор № " + number;
+        if (date.Length > 0) title += number.Length > 0 ? " от " + date : " · дата договора " + date;
+        return title;
+    }
+
+    // Display the actual linked document, without parsing a legal contract title
+    // into a fictitious annex name. Preserve the legacy caption for other kinds.
+    public static string LinkedDocumentTitle(DocRow? document) => document is null ? "" :
+        document.Kind == "main" ? AnnexTitle(document) : document.Title.Split(" — ", 2)[^1];
 
     // Existing NavigationName and NavigationTip are deliberately not changed.
     public static string NavigationName(DocRow doc, bool shortTitle = false) => doc.Kind == "main"
-        ? AnnexTitle(doc) + (shortTitle || string.IsNullOrWhiteSpace(doc.Number) ? "" : " · № " + doc.Number.Trim())
+        ? AnnexTitle(doc) + (shortTitle || string.IsNullOrWhiteSpace(doc.Number) ? "" : " · договор № " + doc.Number.Trim())
         : doc.NavigationName;
 }
