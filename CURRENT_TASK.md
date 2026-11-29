@@ -1026,3 +1026,5 @@
 
 
 - 29.11.2026 — PERF-053.03 CODE READY: [Python/C# comparable evidence](docs/PERF_05303_PYTHON_BASELINE_20261129.md#python-cross-client-code-ready-20261129), PR #60 merged fa8444db; 10/10 offline tests PASS, tested hashes match main. Live Qt/WPF/SQL and actual independent parity not run; parent remains PARTIAL. Бронь снимается в рабочей очереди.
+
+- 29.11.2026 — приёмка CTX r2 (zcode-acc-ctx-r2-20261129, base fc6fc8f0): базис 4039/4039 Release, E2E 48/48, Golden 36/36; живой интерактив (lock+confirm→SQL, гварды locked, price-batch→SQL→undo, indent→SQL, Материалы, «Новый акт», «Ещё» КС) — [отчёт §r2](docs/ACCEPTANCE_CTX_20261129.md); найден дефект silent-write (unlock/удаление строки) → CTX-020 PARTIAL + [CTX-020.01](docs/EXECUTION_TODO_20261128.md); 28 ID CODE READY, 0 DONE; demo: КП-2 locked=True и пустая строка id=2822 в КП-1 не восстанавливаются приложением до исправления.
