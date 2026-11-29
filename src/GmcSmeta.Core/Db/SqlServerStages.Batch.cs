@@ -25,28 +25,9 @@ public static partial class SqlServerStages
         IReadOnlyCollection<StageBatchPlanner.Snapshot> expectedRows,
         string expectedRevision)
     {
-        if (fullId <= 0 || positionIds is null || expectedRows is null ||
-            expectedStageIds is null || positionIds.Count == 0 ||
-            positionIds.Count > StageBatchPlanner.MaxPositions ||
-            positionIds.Any(x => x <= 0) ||
-            positionIds.Distinct().Count() != positionIds.Count ||
-            expectedStageIds.Count > 1000 ||
-            expectedStageIds.Distinct().Count() != expectedStageIds.Count ||
-            expectedStageIds.Any(x => x <= 0) ||
-            expectedRows.Count != positionIds.Count)
-            return StageBatchResult.Fail("Недопустимое выделение или список этапов.",
-                expectedRevision);
-
-        if (action is not (StageBatchPlanner.Action.PutRemaining or
-                            StageBatchPlanner.Action.ReturnSelected))
-            return StageBatchResult.Fail("Недопустимая массовая операция.", expectedRevision);
-        if (action == StageBatchPlanner.Action.PutRemaining &&
-            (targetStageId is not long target || !expectedStageIds.Contains(target)))
-            return StageBatchResult.Fail("Выбранного этапа нет в загруженном КП.",
-                expectedRevision);
-        if (action == StageBatchPlanner.Action.ReturnSelected && targetStageId is not null)
-            return StageBatchResult.Fail("Для возврата строк не выбирают конкретный этап.",
-                expectedRevision);
+        if (StageAllocationCommandPolicy.BatchInputError(fullId, targetStageId, action,
+                positionIds, expectedStageIds, expectedRows) is { } inputError)
+            return StageBatchResult.Fail(inputError, expectedRevision);
 
         // This new multi-row write is intentionally pilot-gated pending live
         // acceptance. No production SQL connection is even opened here.

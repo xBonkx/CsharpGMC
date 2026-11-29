@@ -180,13 +180,10 @@ public static partial class SqlServerStages
         long srcPositionId, decimal qty, string expectedRevision,
         decimal? expectedStageQty = null, decimal? expectedRest = null, string? qtyFormula = null)
     {
-        if (stageId <= 0 || srcPositionId <= 0 || qty < 0m || qty > NumberText.MaxNumber)
-            return SqlServerDatabase.SaveResult.Fail("Недопустимый этап, позиция или количество.", expectedRevision);
-        qty = decimal.Round(qty, 6);
-        if (!string.IsNullOrEmpty(qtyFormula) &&
-            (qty <= (decimal)Eps || NumberText.Parse(qtyFormula) is not decimal calculated ||
-             decimal.Round(calculated, 6) != qty || NumberText.FormulaText(qtyFormula) != qtyFormula))
-            return SqlServerDatabase.SaveResult.Fail("Формула этапа должна давать указанное положительное количество.", expectedRevision);
+        var prepared = StageAllocationCommandPolicy.PrepareQuantity(stageId, srcPositionId, qty, qtyFormula);
+        if (prepared.Error is { } inputError)
+            return SqlServerDatabase.SaveResult.Fail(inputError, expectedRevision);
+        qty = prepared.Quantity;
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -240,7 +237,7 @@ public static partial class SqlServerStages
         oldQty = current?.Quantity ?? 0m;
 
         if (expectedStageQty is decimal seen &&
-            Math.Abs(oldQty - seen) > (decimal)Eps)
+            !StageAllocationCommandPolicy.MatchesQuantity(oldQty, seen))
             return SqlServerDatabase.SaveResult.Fail(
                 "Количество этапа изменено в другом окне. Обнови смету.", rev);
         if (expectedRest is decimal expectedRemaining)
@@ -263,7 +260,7 @@ public static partial class SqlServerStages
                         Money.FromDouble(Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture));
             }
             var actualRest = srcQty - assignedElsewhere;
-            if (Math.Abs(actualRest - expectedRemaining) > (decimal)Eps)
+            if (!StageAllocationCommandPolicy.MatchesQuantity(actualRest, expectedRemaining))
                 return SqlServerDatabase.SaveResult.Fail(
                     "Распределение по этапам изменилось. Сначала обнови смету.", rev);
         }
@@ -407,9 +404,7 @@ public static partial class SqlServerStages
             var value = read.ExecuteScalar();
             childQty = value is null or DBNull ? 0d : Convert.ToDouble(value, CultureInfo.InvariantCulture);
         }
-        if (srcQty > (decimal)Eps)
-            return Math.Round(childQty * (double)newQty / (double)srcQty, 3, MidpointRounding.AwayFromZero);
-        return childQty;
+        return StageAllocationCommandPolicy.ScaleChild(childQty, srcQty, newQty);
     }
 
     /// <summary>Раздел этапа по источнику: создаются недостающие с привязкой stage_sys_src.</summary>
@@ -925,7 +920,7 @@ public static partial class SqlServerStages
         var restBySource = originalRestRows.ToDictionary(row => row.SrcId, row => row.RowId);
         foreach (var row in rows)
         {
-            var want = Math.Max(0m, decimal.Round(row.Rest, 6));
+            var want = StageAllocationCommandPolicy.ComputedRest(row.Rest);
             long? mine = restBySource.TryGetValue(row.SrcId, out var existing) ? existing : null;
             if (mine is null)
             {
@@ -944,7 +939,7 @@ public static partial class SqlServerStages
                 DropStageRow(conn, tx, mine.Value);
                 changed++;
             }
-            else if (Math.Abs(CurrentQty(conn, tx, mine.Value) - want) > (decimal)Eps)
+            else if (!StageAllocationCommandPolicy.MatchesQuantity(CurrentQty(conn, tx, mine.Value), want))
             {
                 SetQtyCore(conn, tx, restId, fullId, row, want, mine.Value);
                 changed++;
@@ -992,7 +987,7 @@ public static partial class SqlServerStages
         var (_, rows) = StageTable(conn, fullId, tx);
         foreach (var row in rows)
         {
-            if (row.Rest <= (decimal)Eps) continue;
+            if (!StageAllocationCommandPolicy.HasTransferableRest(row.Rest)) continue;
             var mine = StageRowId(conn, tx, stageId, row.SrcId);
             var current = mine is long id ? CurrentQty(conn, tx, id) : 0m;
             SetQtyCore(conn, tx, stageId, fullId, row, current + row.Rest, mine);

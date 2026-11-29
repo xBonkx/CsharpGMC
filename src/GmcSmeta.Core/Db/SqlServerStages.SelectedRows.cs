@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -38,7 +39,7 @@ public static partial class SqlServerStages
         var changed = 0;
         foreach (var row in selected)
         {
-            if (putRest && row.Rest <= (decimal)Eps) continue;
+            if (putRest && !StageAllocationCommandPolicy.HasTransferableRest(row.Rest)) continue;
             var mine = StageRowId(conn, tx, stageId, row.SrcId);
             if (!putRest && mine is null) continue;
             var qty = putRest

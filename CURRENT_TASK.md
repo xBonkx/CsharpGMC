@@ -1,3 +1,5 @@
+- 29.11.2026 — ARCH-SIZE-07.01 CODE READY: [stage allocation command policy](docs/ARCHITECTURE_SIZE_TODO_20261126.md#stage-command-policy-0115); all eight partial responsibilities classified; five xUnit methods authored, not run; SQL/guard anchors preserved. Бронь снята.
+
 - 29.11.2026 — AGR-08.02 CODE READY: letters/order/PTO legal snapshot IDs, PTO transactional source revision, technical access/passport scope retained; six xUnit methods and SQL fixture authored, not run. [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0802-auxiliary-snapshots-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-027.01 CODE READY: [summary command parity](docs/SUMMARY_COMMAND_GUARDS_20261129.md#summary-command-parity-20261129); optional supplier column and active-tab write guard, 7 new offline cases authored (not run). Бронь снята.
