@@ -123,7 +123,8 @@ internal static class EstimateGridRowUpdates
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
     internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
-        bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false)
+        bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false,
+        bool preserveAllSelection = false)
     {
         var scroll = preserveViewport ? FindScrollViewer(grid) : null;
         var vertical = scroll?.VerticalOffset ?? 0;
@@ -131,7 +132,7 @@ internal static class EstimateGridRowUpdates
         var primary = grid.SelectedItem as EditableEstimateRow;
         var previousCell = grid.CurrentCell;
         var current = previousCell.IsValid ? previousCell.Item as EditableEstimateRow : null;
-        var selection = grid.SelectedItems.Count <= MaxReplacements
+        var selection = grid.SelectedItems.Count <= (preserveAllSelection ? 10_000 : MaxReplacements)
             ? grid.SelectedItems.OfType<EditableEstimateRow>().ToArray()
             : primary is null ? Array.Empty<EditableEstimateRow>() : new[] { primary };
 

@@ -30,7 +30,7 @@ public partial class EstimateView : UserControl
     public string ServerRevision => _serverRevision;
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0;
-    internal bool HasUnsettledCacheWrites => _deletePreview is not null || Volatile.Read(ref _pendingWrites) > 0 ||
+    internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
@@ -218,7 +218,11 @@ public partial class EstimateView : UserControl
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         var deleteReadback = _deletePreview is not null;
-        var previousRows = _deletePreviewIndex?.Rows as List<EditableEstimateRow> ?? _rows;
+        var moveReadback = _moveReadbackPending;
+        var previousRows = (_deletePreviewIndex ?? _movePreviewIndex)?.Rows as List<EditableEstimateRow> ?? _rows;
+        _movePreview = null;
+        _movePreviewIndex = null;
+        _moveReadbackPending = false;
         _deletePreview = null;
         _deletePreviewIndex = null;
         _deleteMoneyPending = false;
@@ -242,7 +246,7 @@ public partial class EstimateView : UserControl
             section.IsCollapsed = _collapsedSectionIds.Contains(section.Source.SystemId);
         foreach (var summary in _rows.Where(r => r.IsAreaSummary))
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
-        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback);
+        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback);
         var focusId = _focusAfterReload ?? selectedId;
         var focusSystem = _focusSystemAfterReload;
         var editAfterReload = _editAfterReload;
@@ -740,13 +744,13 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false)
+    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false)
     {
         _estimateSearchTimer?.Stop();
         _searchPending = false;
-        var display = _deletePreview ?? _estimate;
+        var display = _deletePreview ?? _movePreview ?? _estimate;
         if (display is null) return;
-        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback)) return;
+        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback)) return;
 
         // The temporary view is a read-only projection of authoritative
         // SQL-loaded rows. SortKey and position IDs remain unchanged.
@@ -759,7 +763,7 @@ public partial class EstimateView : UserControl
             foreach (var row in projected.Where(row => !row.IsSystem && !row.IsSub))
                 if (!_frozenTemporaryOrder.ContainsKey(row.Id))
                     _frozenTemporaryOrder[row.Id] = _frozenTemporaryOrder.Count;
-        var index = _deletePreviewIndex ?? RowViewIndex;
+        var index = _deletePreviewIndex ?? _movePreviewIndex ?? RowViewIndex;
 
         // A stage filter must still reveal rows hidden inside collapsed
         // systems, or the user could see a blank result with no expandable
@@ -805,12 +809,14 @@ public partial class EstimateView : UserControl
             using var timing = StartupTrace.Measure("estimate_ui_items_source");
             // A stable source reference can now contain a new bulk projection.
             // Invalidate measured widths explicitly rather than relying on identity.
-            if (deleteReadback || _deletePreview is not null) _estimateMeasuredMinimums = null;
-            if ((_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
+            var moving = moveReadback || _moveReadbackPending;
+            if (deleteReadback || _deletePreview is not null || moving) _estimateMeasuredMinimums = null;
+            if (moving || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null,
-                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null);
+                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null || moving,
+                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null || moving,
+                    preserveAllSelection: moving);
         }
 
         RefreshTemporaryViewControls();

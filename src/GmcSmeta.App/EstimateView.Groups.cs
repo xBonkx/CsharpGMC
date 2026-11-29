@@ -19,9 +19,9 @@ public partial class EstimateView
     private readonly Dictionary<string, int> _frozenGroupedOrder = new(StringComparer.Ordinal);
     private EstimateGroups.Prepared? _preparedGroups;
 
-    private bool ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false)
+    private bool ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false, bool moveReadback = false)
     {
-        var displayEstimate = _deletePreview ?? _estimate;
+        var displayEstimate = _deletePreview ?? _movePreview ?? _estimate;
         if (_temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type) ||
             displayEstimate is null)
         {
@@ -41,7 +41,7 @@ public partial class EstimateView
                 if (group.Members.Count > 1)
                     _expandedGroupKeys.Add(group.Key);
 
-        var index = _deletePreviewIndex ?? RowViewIndex;
+        var index = _deletePreviewIndex ?? _movePreviewIndex ?? RowViewIndex;
         var byId = index.ByPositionId;
         var projected = new List<EditableEstimateRow>(_rows.Count);
         var virtualKey = -1;
@@ -141,12 +141,13 @@ public partial class EstimateView
 
         projected = ApplyInlineStagesFilter(projected);
         timing?.Dispose();
-        var deletionProjection = deleteReadback || _deletePreview is not null;
+        var moving = moveReadback || _moveReadbackPending;
+        var deletionProjection = deleteReadback || _deletePreview is not null || moving;
         if (deletionProjection) _estimateMeasuredMinimums = null;
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
             EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
                 preserveViewport: deletionProjection, selectNeighbor: _deletePreview is not null,
-                reuseSource: deletionProjection);
+                reuseSource: deletionProjection, preserveAllSelection: moving);
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.

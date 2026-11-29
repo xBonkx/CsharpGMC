@@ -1,3 +1,4 @@
+using System.Threading;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -26,33 +27,111 @@ public partial class EstimateView
             step.SystemId, step.AfterId, selection, $"Перемещение {step.Roots.Count} позиций");
     }
 
+    private EstimateDocument? _movePreview;
+    private EstimateRowViewIndex? _movePreviewIndex;
+    private bool _moveReadbackPending;
+
+    private void PublishMovePreview(EstimateDocument preview)
+    {
+        var index = RowViewIndex;
+        var rows = preview.Rows.Select(row =>
+        {
+            var old = row.IsSystem ? index.FindSection(row.SystemId) : index.ByPositionId.GetValueOrDefault(row.Id);
+            return old is not null && old.Source == row ? old : new EditableEstimateRow(row)
+            {
+                IsCollapsed = old?.IsCollapsed ?? false
+            };
+        }).ToList();
+        _movePreviewIndex = new EstimateRowViewIndex(rows);
+        _movePreview = preview;
+        ApplyFilter();
+        if (_inlineStagesOn)
+        {
+            InlineStagesCards.IsEnabled = false;
+            InlineStagesSummary.Text = "Порядок предварительный · сверка с SQL Server…";
+            RefreshInlineStagesSelectionButtons();
+        }
+    }
+
+    private void RestoreRejectedMove(EstimateDocument snapshot)
+    {
+        if (_movePreview is null) return;
+        _movePreview = null;
+        _movePreviewIndex = null;
+        ApplyFilter(moveReadback: true);
+        if (_inlineStagesOn && _inlineStagesData is { } data && data.Revision == _serverRevision)
+            DrawInlineStageCards();
+    }
+
     private async Task MovePositionBlockAsync(EstimateDocument snapshot, string revision, long[] roots,
         long targetSystem, long? after, EditableEstimateRow[] selected, string caption)
     {
         if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected) ||
-            !IsDragPilot() || roots.Length == 0) return;
-        var ids = selected.Select(row => row.Id).ToHashSet();
-        var saved = false;
-        await RunSectionCommandAsync(rev => rev != revision
-                ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повтори перенос.", rev)
-                : SqlServerDatabase.DragPositions(_sqlConnectionString, _contractId, roots, targetSystem, after, revision),
-            caption, "Порядок обновлён", () => saved = true,
-            targetCurrent: () => CommandWriteCurrent(snapshot, revision) && CommandSelectionCurrent(selected));
-        if (!saved) return;
-        // Preserve the user's selection only if it was not changed while the
-        // worker was running. Never select hidden/foreign rows after a reload.
-        var restoreSelection = CommandSelectionCurrent(selected);
+            !CanAppendImport(revision) || !IsDragPilot() || roots.Length == 0) return;
+        // A preview never updates _estimate, the revision, or the Undo/export
+        // snapshot. Only pure within-system order changes have proven money parity.
+        var preview = !HasNestedCacheActivity
+            ? EstimateMovePreview.TryCreate(snapshot, roots, targetSystem, after) : null;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        Interlocked.Increment(ref _pendingWrites);
+        InvalidateSparseReadback();
+        _moveReadbackPending = true;
+        var acquired = false;
+        var attempted = false;
+        string? failure = null;
+        try
+        {
+            if (preview is not null) PublishMovePreview(preview);
+            SetStatus(caption + " · сохранение…", false);
+            UpdateUndoButtons();
+            await _writeLock.WaitAsync();
+            acquired = true;
+            // Do not revalidate the old row references against the preview.
+            // Revalidate the authoritative snapshot, permission and revision.
+            if (!ReferenceEquals(snapshot, _estimate) || !ActiveEstimateDeleteWriter() ||
+                _visibleEstimateMode != "estimate" || _serverConflict || _cellSaveQueue.Blocked ||
+                _saveError is not null || revision != _serverRevision || revision != _publishedEstimateRevision ||
+                Volatile.Read(ref _pendingWrites) != 1 || _cellSaveQueue.PendingCount != 0)
+                throw new InvalidOperationException("Смета изменилась. Перенос не отправлен.");
+            attempted = true;
+            var result = await Task.Run(() => SqlServerDatabase.DragPositions(
+                _sqlConnectionString, _contractId, roots, targetSystem, after, revision));
+            if (!result.Saved)
+            {
+                attempted = false; // a definitive refusal, not an unknown COMMIT
+                throw new InvalidOperationException(result.Error ?? "SQL Server отклонил перенос.");
+            }
+            if (string.IsNullOrWhiteSpace(result.Revision))
+                throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
+            _serverRevision = result.Revision;
+        }
+        catch (Exception ex)
+        {
+            _serverConflict = true;
+            failure = attempted ? "Перенос не подтверждён: " + ex.Message : ex.Message;
+            _saveError = failure;
+            if (!attempted)
+            {
+                try { RestoreRejectedMove(snapshot); }
+                catch (Exception restoreError)
+                {
+                    _saveError = failure += "; восстановление отображения: " + restoreError.Message;
+                }
+            }
+        }
+        finally
+        {
+            if (acquired) _writeLock.Release();
+            _saveAwaitingReadback = true;
+            Interlocked.Decrement(ref _pendingWrites);
+            _reloadTimer.Stop();
+            SetStatus(failure ?? "Перенос записан · сверка с SQL Server…", failure is not null);
+            _reloadTimer.Start();
+        }
+        // Never repeat an uncertain command. The authoritative reload owns the
+        // clearing of the preview and restores the actual order and selection.
         _reloadTimer.Stop();
         await ReloadDocumentAsync();
-        if (!restoreSelection || _detached || _serverConflict || HasUnsettledCacheWrites ||
-            _publishedEstimateRevision != _serverRevision || ReferenceEquals(snapshot, _estimate)) return;
-        var visible = EstimateGrid.Items.OfType<EditableEstimateRow>()
-            .Where(row => !row.IsSystem && !row.IsVirtual && ids.Contains(row.Id)).ToArray();
-        if (visible.Length == 0) return;
-        // Do not steal selection if the user moved to a different position
-        // during the asynchronous readback.
-        if (EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().Any(row => !ids.Contains(row.Id))) return;
-        foreach (var row in visible)
-            if (!EstimateGrid.SelectedItems.Contains(row)) EstimateGrid.SelectedItems.Add(row);
     }
 }
