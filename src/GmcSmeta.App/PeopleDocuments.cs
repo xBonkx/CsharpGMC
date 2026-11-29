@@ -231,6 +231,12 @@ public static class PeopleDocuments
         ws.PageSetup.PrintAreas.Add("A1:D" + (row + 1));
         // Direct CreateNew prevents accidental overwrite of a list already issued.
         // A failed write is rolled back at the filesystem level before SQL registration.
+        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        {
+            using var prepared = GmcSmeta.Core.ExportFilePublication.Stage(path, stream => book.SaveAs(stream));
+            prepared.Publish(overwrite: false);
+            return;
+        }
         var created = false;
         try
         {

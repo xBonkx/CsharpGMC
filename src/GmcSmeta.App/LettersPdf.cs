@@ -147,7 +147,7 @@ public static class LettersPdf
         var ratio = Math.Min(width / image.PixelWidth, height / image.PixelHeight);
         gfx.DrawImage(image, ((double)page.Width - image.PixelWidth * ratio) / 2, 51,
             image.PixelWidth * ratio, image.PixelHeight * ratio);
-        pdf.Save(output);
+        SavePdf(pdf,output);
     }
 
     public static void Merge(IEnumerable<string> paths, string output)
@@ -159,7 +159,14 @@ public static class LettersPdf
             if (input.PageCount == 0) throw new InvalidDataException("PDF не содержит страниц: " + path);
             for (var i = 0; i < input.PageCount; i++) result.AddPage(input.Pages[i]);
         }
-        result.Save(output);
+        SavePdf(result,output);
+    }
+
+    private static void SavePdf(PdfDocument book,string output)
+    {
+        if (GmcSmeta.Core.Demo.DemoMode.Active)
+            GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(output),stream=>book.Save(stream,false));
+        else book.Save(output);
     }
 
     public static void Render(LetterDocument letter, string output, Func<LetterAttachment, string> locate)
@@ -171,7 +178,13 @@ public static class LettersPdf
             var files = scans.Select(locate).ToArray();
             if (files.Length == 1 && Path.GetExtension(files[0]).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             {
-                File.Copy(files[0], output, true);
+                if (GmcSmeta.Core.Demo.DemoMode.Active)
+                    GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(output), stream =>
+                    {
+                        using var source = File.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(files[0]));
+                        source.CopyTo(stream);
+                    });
+                else File.Copy(files[0], output, true);
                 return;
             }
             var conversionDir = Path.Combine(Path.GetTempPath(), "gmc-letter-" + Guid.NewGuid().ToString("N"));
@@ -220,7 +233,7 @@ public static class LettersPdf
             canvas.Gap(12);
             canvas.Paragraph(letter.Signer);
         }
-        book.Save(output);
+        SavePdf(book,output);
     }
 
     private sealed class Canvas : IDisposable
