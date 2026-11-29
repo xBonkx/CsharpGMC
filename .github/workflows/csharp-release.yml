@@ -129,6 +129,11 @@ jobs:
             }
           }
 
+          # Package metadata required by the demo launcher for update verification.
+          Set-Content -Path (Join-Path 'artifacts/app-sc' 'gmc-package-version.txt') -Value $env:VERSION -Encoding utf8
+          Set-Content -Path (Join-Path 'artifacts/app-sc' 'gmc-package-schema.txt') -Value $env:SQL_SCHEMA_VERSION -Encoding utf8
+          Set-Content -Path (Join-Path 'artifacts/app-fx' 'gmc-package-version.txt') -Value $env:VERSION -Encoding utf8
+          Set-Content -Path (Join-Path 'artifacts/app-fx' 'gmc-package-schema.txt') -Value $env:SQL_SCHEMA_VERSION -Encoding utf8
           Compress-Archive -Path (Join-Path 'artifacts/app-sc' '*') `
             -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64.zip') -CompressionLevel Optimal
           Compress-Archive -Path (Join-Path 'artifacts/app-fx' '*') `
