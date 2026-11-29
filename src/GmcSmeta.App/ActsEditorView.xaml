@@ -8,6 +8,7 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
+        <local:NonBlankToolTipConverter x:Key="NonBlankToolTip"/>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
         <Style x:Key="KsTileInput" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -24,7 +25,7 @@
             <Setter Property="Background" Value="{Binding NowCellBack}"/>
             <Setter Property="Foreground" Value="{Binding NowCellFore}"/>
             <Setter Property="FontWeight" Value="{Binding NowCellWeight}"/>
-            <Setter Property="ToolTip" Value="{Binding NowToolTip}"/>
+            <Setter Property="ToolTip" Value="{Binding NowToolTip, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding HasReference}" Value="True">
                     <Setter Property="BorderBrush" Value="{Binding ReferenceBrush}"/>
@@ -50,7 +51,7 @@
         </Style>
         <Style x:Key="KsLeftCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
             <Setter Property="Foreground" Value="{Binding LeftCellFore}"/>
-            <Setter Property="ToolTip" Value="{Binding LeftToolTip}"/>
+            <Setter Property="ToolTip" Value="{Binding LeftToolTip, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
                 <Trigger Property="IsSelected" Value="True">
                     <Setter Property="Foreground" Value="{Binding LeftCellFore}"/>
@@ -58,13 +59,13 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="KsNameCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
-            <Setter Property="ToolTip" Value="{Binding NameToolTip}"/>
+            <Setter Property="ToolTip" Value="{Binding NameToolTip, Converter={StaticResource NonBlankToolTip}}"/>
         </Style>
         <DataTemplate x:Key="KsTileTemplate">
             <Border Style="{StaticResource PythonTile}" MinWidth="150" Margin="0,0,10,0">
                 <StackPanel>
                     <TextBlock Style="{StaticResource PythonTileLabel}" Text="{Binding Caption}"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Caption}"/>
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}"/>
                     <TextBlock x:Name="ValueText" Style="{StaticResource PythonTileValue}" Text="{Binding Value}"
                                Margin="0,2,0,0" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -133,7 +134,7 @@
 
             <!-- период и ДС под шапкой -->
             <TextBlock Grid.Row="1" x:Name="ActSub" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,5,0,0"
-                       TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                       TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
 
             <!-- панель над таблицей: закрыть/разделы/убрать, «Ещё», справа фильтры и поиск -->
             <WrapPanel Grid.Row="2" Margin="0,5,0,0">
@@ -274,7 +275,7 @@
                                    TextWrapping="Wrap" ToolTip="Материалы в акте"/>
                         <TextBlock x:Name="MatValue" Style="{StaticResource PythonTileValue}" Text="0,00"
                                    Margin="0,2,0,0" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}" x:Name="SmrTile">
@@ -284,7 +285,7 @@
                                  LostFocus="SmrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="SmrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="Wrap" Margin="0,2,0,0"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,4,0,0"
                                   Checked="SmrBySystem_Changed" Unchecked="SmrBySystem_Changed"
                                   ToolTip="В КС-2 строка «СМР:» под каждой системой (как в актах по Анне)"/>
@@ -298,7 +299,7 @@
                                  LostFocus="TrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="TrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="Wrap" Margin="0,2,0,0"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}" x:Name="PnrTile"
@@ -309,7 +310,7 @@
                                  LostFocus="PnrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="PnrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="Wrap" Margin="0,2,0,0"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTileAccent}">
@@ -317,20 +318,20 @@
                         <TextBlock x:Name="TotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Foreground="#DDE7FF" Text="ИТОГО по акту с НДС"
                                    TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" Foreground="White"
                                    Text="0,00" Margin="0,2,0,0" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}">
                     <StackPanel>
                         <TextBlock x:Name="DoneCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Сдано по договору (подписано)" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <TextBlock x:Name="DoneValue" Style="{StaticResource PythonTileValue}" Text="0%"
                                    Margin="0,2,0,0" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
             </local:EqualGapTilePanel>

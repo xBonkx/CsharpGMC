@@ -23,6 +23,22 @@ internal static class KsRowNotificationChecks
 
     public static void Run()
     {
+        var tooltips = new NonBlankToolTipConverter();
+        object? Tip(object? value) => tooltips.Convert(value, typeof(object), null,
+            System.Globalization.CultureInfo.InvariantCulture);
+        var empty = new KsRowVm();
+        if (Tip(null) is not null || Tip("") is not null || Tip("  \t\r\n") is not null ||
+            Tip(empty.NowToolTip) is not null || Tip(empty.LeftToolTip) is not null ||
+            Tip(empty.NameToolTip) is not null)
+            throw new Exception("Empty KS tooltips must not create a popup.");
+        empty.NowToolTip = "К15*2";
+        empty.OverLeft = true;
+        if (!Equals(Tip(empty.NowToolTip), "К15*2") || !Equals(Tip(empty.LeftToolTip), "Больше, чем по смете!"))
+            throw new Exception("Formula and warning tooltips must remain readable.");
+        empty.NowToolTip = " ";
+        empty.OverLeft = false;
+        if (Tip(empty.NowToolTip) is not null || Tip(empty.LeftToolTip) is not null)
+            throw new Exception("Cleared/recycled tooltip must become null.");
         var rows = Enumerable.Range(1, 25000).Select(id => new KsRowVm { PositionId = id }).ToArray();
         foreach (var row in rows) Apply(row, 2m, false);
         var notifications = new List<string?>();
