@@ -1,3 +1,5 @@
+29.11: PERF-044.01/.02 PARTIAL — [shared measurement hot path](PERFORMANCE_TODO_20261124.md#perf-044-shared-measure-0054); source and WPF regressions authored, not run. PR #54 merged.
+
 29.11: CTX-008.03 CODE READY — [15 ordinary KS mutation call sites and access guards](CONTEXT_MENU_TODO_20261124.md#ctx-00803-route-inventory-0048); PR #49 code integrated; parent CTX-008 remains PARTIAL, actual acceptance pending.
 
 29.11: CTX-008.04 PARTIAL — [permission cache reconciliation](CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); role/SQL/WPF acceptance and build pending.
