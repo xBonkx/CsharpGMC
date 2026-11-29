@@ -130,12 +130,15 @@ public partial class PassportsWindow
         DockPanel.SetDock(label, Dock.Top); panel.Children.Add(label);
         var ok = new Button { Content = "Добавить", Padding = LayoutSpacing.Get("LayoutPickerActionPadding"),
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
-        DockPanel.SetDock(ok, Dock.Bottom); panel.Children.Add(ok);
-        var multiline = new TextBox { AcceptsReturn = true, AcceptsTab = true,
+        var cancel = ModalFormKeyboard.Cancel();
+        var footer = ModalFormKeyboard.Footer(ok, cancel);
+        DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer);
+        var multiline = new TextBox { AcceptsReturn = true, AcceptsTab = false,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(multiline);
         ok.Click += (_, _) => window.DialogResult = true;
         window.Content = panel;
+        ModalFormKeyboard.Configure(window, multiline, cancel, multiline, ok, cancel);
         if (window.ShowDialog() != true || _current < 0) return;
         var template = _rows[_current];
         var text = multiline.Text;

@@ -276,17 +276,26 @@ public partial class PtoEditorWindow : Window
             catch(Exception ex){if(!closed)MessageBox.Show(dlg,ex.Message,"История выпусков");}
             finally{opening=false;if(!closed)list.IsEnabled=true;}
         };
-        panel.Children.Add(list);dlg.Content=panel;dlg.ShowDialog();
+        var close=ModalFormKeyboard.Cancel("Закрыть");
+        DockPanel.SetDock(close,Dock.Bottom);panel.Children.Add(close);
+        panel.Children.Add(list);dlg.Content=panel;
+        ModalFormKeyboard.Configure(dlg,list,close,list,close);
+        dlg.ShowDialog();
     });
 
     private void ShowText(string title,string text)
     {
         var dlg=new Window{Title=title,Owner=this,Width=870,Height=660,
             WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        dlg.Content=new TextBox{Text=text,IsReadOnly=true,AcceptsReturn=true,
+        var details=new TextBox{Text=text,IsReadOnly=true,AcceptsReturn=true,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
             TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
+        var dock=new DockPanel();
+        var close=ModalFormKeyboard.Cancel("Закрыть");
+        DockPanel.SetDock(close,Dock.Bottom);dock.Children.Add(close);dock.Children.Add(details);
+        dlg.Content=dock;
+        ModalFormKeyboard.Configure(dlg,details,close,details,close);
         dlg.ShowDialog();
     }
     private void UseWorks_Click(object sender,RoutedEventArgs e)=>Run(()=>
@@ -316,7 +325,9 @@ public partial class PtoEditorWindow : Window
         var dock=new DockPanel{Margin=LayoutSpacing.Get("LayoutSmallPickerInset")};
         var button=new Button{Content="Выбрать",Padding=LayoutSpacing.Get("LayoutPickerActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutCompactPickerFooterGap")};
-        DockPanel.SetDock(button,Dock.Bottom);dock.Children.Add(button);
+        var cancel=ModalFormKeyboard.Cancel();
+        var footer=ModalFormKeyboard.Footer(button,cancel);
+        DockPanel.SetDock(footer,Dock.Bottom);dock.Children.Add(footer);
         var list=new ListBox{ItemsSource=data};
         list.MouseDoubleClick+=(_,e)=>
         {
@@ -327,6 +338,7 @@ public partial class PtoEditorWindow : Window
         };
         button.Click+=(_,_)=>{if(list.SelectedItem is not null)dialog.DialogResult=true;};
         dock.Children.Add(list);dialog.Content=dock;
+        ModalFormKeyboard.Configure(dialog,list,cancel,list,button,cancel);
         return dialog.ShowDialog()==true?list.SelectedItem as T:null;
     }
 
@@ -488,7 +500,8 @@ public partial class PtoEditorWindow : Window
         var systems=Add("Системы вентиляции через запятую",string.Join(", ",file.Systems));
         var save=new Button{Content="Сохранить",Padding=LayoutSpacing.Get("LayoutCompactActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutPreviewSectionGap")};
-        stack.Children.Add(save);
+        var cancel=ModalFormKeyboard.Cancel();
+        stack.Children.Add(ModalFormKeyboard.Footer(save,cancel));
         save.Click+=(_,_)=>
         {
             try
@@ -506,6 +519,7 @@ public partial class PtoEditorWindow : Window
             catch(Exception ex){MessageBox.Show(dlg,ex.Message,"Приложение");}
         };
         dlg.Content=new ScrollViewer{Content=stack};
+        ModalFormKeyboard.Configure(dlg,title,cancel,title,kind,pages,systems,save,cancel);
         if(dlg.ShowDialog()!=true)return;
         try{await Task.Run(()=>_archive.Sql.Save(_data));}
         finally{RefreshFiles();InvalidateReview();UpdateRevisionLabel();}

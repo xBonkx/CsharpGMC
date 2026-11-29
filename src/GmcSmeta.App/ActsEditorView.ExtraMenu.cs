@@ -88,6 +88,7 @@ public partial class ActsEditorView
             buttons.Children.Add(cancel);
             panel.Children.Add(buttons);
             dialog.Content = panel;
+            ModalFormKeyboard.Configure(dialog, picker, cancel, picker, ok, cancel);
             if (dialog.ShowDialog() != true || picker.SelectedItem is not ExtraAnchor anchor) return;
             anchorId = anchor.Id;
         }

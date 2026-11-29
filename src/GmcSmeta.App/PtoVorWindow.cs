@@ -100,6 +100,8 @@ public sealed class PtoVorWindow : Window
         dock.Children.Add(_preview);
         Content=dock;
         SetBusy(true);
+        ModalFormKeyboard.Configure(this,cancel,cancel,
+            _sheets,_first,_name,_qty,_unit,_system,parse,_preview,_confirmed,accept,cancel);
         Closed+=(_,_)=>{_closed=true;_generation++;_readCancellation?.Cancel();};
         Loaded+=LoadSheetsAsync;
         foreach(var edit in new[]{_first,_name,_qty,_unit,_system})

@@ -115,12 +115,12 @@ public partial class ProcurementPane
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
         var ok = new Button { Content = "Выбрать", MinWidth = 90, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
         ok.Click += (_, _) => { dialog.DialogResult = true; };
-        var cancel = new Button { Content = "Отмена", MinWidth = 90 };
-        cancel.Click += (_, _) => { dialog.DialogResult = false; };
+        var cancel = ModalFormKeyboard.Cancel();
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
         dialog.Content = panel;
+        ModalFormKeyboard.Configure(dialog, combo, cancel, combo, ok, cancel);
         return dialog.ShowDialog() == true ? combo.SelectedItem as string : null;
     }
 

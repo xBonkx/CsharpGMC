@@ -485,7 +485,11 @@ public partial class PassportsWindow : Window
                     (x.Draft ? "ЧЕРНОВИК" : "Заполнено") + $" · {x.Pages} стр.").ToArray(),
                 Margin = LayoutSpacing.Get("LayoutSmallPickerInset")
             };
-            picker.Content = list;
+            var dock = new DockPanel();
+            var close = ModalFormKeyboard.Cancel("Закрыть");
+            DockPanel.SetDock(close, Dock.Bottom); dock.Children.Add(close); dock.Children.Add(list);
+            picker.Content = dock;
+            ModalFormKeyboard.Configure(picker, list, close, list, close);
             bool opening = false, pickerClosed = false;
             picker.Closed += (_, _) => pickerClosed = true;
             list.MouseDoubleClick += async (_, e) =>

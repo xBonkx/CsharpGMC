@@ -21,7 +21,7 @@ public partial class ObjectDialog : Window
         FolderInput.Text = value.Folder; NoteInput.Text = value.Note;
         TagInput.ItemsSource = tags; TagInput.SelectedValue = value.Form;
         if (TagInput.SelectedIndex < 0) TagInput.SelectedIndex = 0;
-        Loaded += (_, _) => NameInput.Focus();
+        Loaded += (_, _) => { NameInput.Focus(); NameInput.SelectAll(); };
     }
     public bool TryReadValues()
     {

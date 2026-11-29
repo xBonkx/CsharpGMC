@@ -288,6 +288,7 @@ public partial class LettersWindow : Window
         buttons.Children.Add(attach); buttons.Children.Add(cancel);
         DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons); panel.Children.Add(list);
         picker.Content = panel;
+        ModalFormKeyboard.Configure(picker, list, cancel, list, attach, cancel);
         if (picker.ShowDialog() != true || list.SelectedIndex < 0) return;
         var chosen = choices[list.SelectedIndex];
         await Task.Run(() =>

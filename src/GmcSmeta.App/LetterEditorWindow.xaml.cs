@@ -187,14 +187,17 @@ public partial class LetterEditorWindow : Window
         var root = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         var ok = new Button { Content = "Выбрать", Padding = LayoutSpacing.Get("LayoutLetterPickerActionPadding"),
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
-        DockPanel.SetDock(ok, Dock.Bottom);
-        root.Children.Add(ok);
+        var cancel = ModalFormKeyboard.Cancel();
+        var footer = ModalFormKeyboard.Footer(ok, cancel);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
         var list = new ListBox { ItemsSource = items.Select(x => $"{x.Id}: {x.Name}").ToArray() };
         list.SelectedIndex = 0;
         root.Children.Add(list);
         ok.Click += (_, _) => { if (list.SelectedIndex >= 0) dlg.DialogResult = true; };
         list.MouseDoubleClick += (_, _) => { if (list.SelectedIndex >= 0) dlg.DialogResult = true; };
         dlg.Content = root;
+        ModalFormKeyboard.Configure(dlg, list, cancel, list, ok, cancel);
         return dlg.ShowDialog() == true ? items[list.SelectedIndex] : null;
     }
 
@@ -403,7 +406,7 @@ public partial class LetterEditorWindow : Window
         if (release is null) return;
         var dialog = new Window
         {
-            Owner = this, Title = "Учёт отправки", Width = 540, Height = 315,
+            Owner = this, Title = "Учёт отправки", Width = 540, SizeToContent = SizeToContent.Height, MinHeight = 315,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutReviewInset") };
@@ -422,8 +425,10 @@ public partial class LetterEditorWindow : Window
         var confirm = new Button { Content = "Отметить отправленным", Padding = LayoutSpacing.Get("LayoutLetterSendActionPadding"),
             HorizontalAlignment = HorizontalAlignment.Right };
         confirm.Click += (_, _) => dialog.DialogResult = true;
-        panel.Children.Add(confirm);
+        var cancel = ModalFormKeyboard.Cancel();
+        panel.Children.Add(ModalFormKeyboard.Footer(confirm, cancel));
         dialog.Content = panel;
+        ModalFormKeyboard.Configure(dialog, date, cancel, date, channel, destination, confirm, cancel);
         if (dialog.ShowDialog() != true) return;
         try
         {
@@ -464,6 +469,9 @@ public partial class LetterEditorWindow : Window
                 Width = 245, Margin = LayoutSpacing.Get("LayoutFormPairGap"),
                 ItemsSource = history.Select(h => $"Версия {h.Revision} — {h.SavedUtc:dd.MM.yyyy HH:mm:ss}").ToArray()
             };
+            var close = ModalFormKeyboard.Cancel("Закрыть");
+            DockPanel.SetDock(close, Dock.Bottom);
+            dock.Children.Add(close);
             DockPanel.SetDock(list, Dock.Left);
             dock.Children.Add(list);
             var details = new TextBox
@@ -493,6 +501,7 @@ public partial class LetterEditorWindow : Window
             dock.Children.Add(details);
             dialog.Content = dock;
             if (history.Count > 0) list.SelectedIndex = 0;
+            ModalFormKeyboard.Configure(dialog, list, close, list, details, close);
             dialog.ShowDialog();
         }
         catch (Exception ex)

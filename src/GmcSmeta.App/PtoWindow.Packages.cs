@@ -61,7 +61,7 @@ public partial class PtoWindow
         }
         var picker=new Window
         {
-            Owner=this,Title="Создать комплект ПТО",Width=610,Height=285,
+            Owner=this,Title="Создать комплект ПТО",Width=610,SizeToContent=SizeToContent.Height,MinHeight=285,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize
         };
         var panel=new StackPanel{Margin=LayoutSpacing.Get("LayoutComfortableDialogInset")};
@@ -85,8 +85,10 @@ public partial class PtoWindow
         var create=new Button {Content="Создать",Padding=LayoutSpacing.Get("LayoutWideActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right};
         create.Click+=(_,_)=>picker.DialogResult=true;
-        panel.Children.Add(create);
+        var cancel=ModalFormKeyboard.Cancel();
+        panel.Children.Add(ModalFormKeyboard.Footer(create,cancel));
         picker.Content=panel;
+        ModalFormKeyboard.Configure(picker,objBox,cancel,objBox,contractBox,create,cancel);
         if(picker.ShowDialog()!=true || objBox.SelectedItem is not PtoSqlSource.ObjectChoice obj)return;
         var contract=contractBox.SelectedItem as PtoContractContext;
         await CreateForAsync(obj,contract);
@@ -180,7 +182,9 @@ public partial class PtoWindow
         DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
         var save=new Button{Content="Сохранить заготовку ПТО",Padding=LayoutSpacing.Get("LayoutPickerActionPadding"),
             HorizontalAlignment=HorizontalAlignment.Right,Margin=LayoutSpacing.Get("LayoutCompactFooterGap")};
-        DockPanel.SetDock(save,Dock.Bottom);panel.Children.Add(save);
+        var cancel=ModalFormKeyboard.Cancel();
+        var footer=ModalFormKeyboard.Footer(save,cancel);
+        DockPanel.SetDock(footer,Dock.Bottom);panel.Children.Add(footer);
         var fields=new Dictionary<string,TextBox>();
         var stack=new StackPanel();
         foreach(var key in new[]{"designer","designer_rep","contractor_rep","control_rep",
@@ -216,7 +220,10 @@ public partial class PtoWindow
                     "Карточка ПТО",MessageBoxButton.OK,MessageBoxImage.Warning);
             }
         };
-        dialog.Content=panel;dialog.ShowDialog();
+        dialog.Content=panel;
+        ModalFormKeyboard.Configure(dialog,fields.Values.First(),cancel,
+            fields.Values.Cast<Control>().Append(save).Append(cancel).ToArray());
+        dialog.ShowDialog();
     });
 
     private async void Templates_Click(object sender,RoutedEventArgs e)=>await RunArchiveOperationAsync(async ()=>

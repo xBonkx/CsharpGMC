@@ -23,19 +23,19 @@
                     <Setter Property="Background" Value="White"/>
                 </Style>
             </Grid.Resources>
-            <Label Content="Название карточки"/><TextBox x:Name="NameInput" Grid.Column="1" ToolTip="ЖК Зелёный бульвар-2, корпус 1"/>
-            <Label Grid.Row="1" Content="Заказчик"/><TextBox x:Name="CustomerInput" Grid.Row="1" Grid.Column="1"/>
-            <Label Grid.Row="2" Content="Адрес стройки"/><TextBox x:Name="AddressInput" Grid.Row="2" Grid.Column="1"/>
+            <Label Content="Название карточки"/><TextBox x:Name="NameInput" TabIndex="0" Grid.Column="1" ToolTip="ЖК Зелёный бульвар-2, корпус 1"/>
+            <Label Grid.Row="1" Content="Заказчик"/><TextBox x:Name="CustomerInput" TabIndex="1" Grid.Row="1" Grid.Column="1"/>
+            <Label Grid.Row="2" Content="Адрес стройки"/><TextBox x:Name="AddressInput" TabIndex="2" Grid.Row="2" Grid.Column="1"/>
             <Label Grid.Row="3" Content="Папка документов"/>
             <DockPanel Grid.Row="3" Grid.Column="1" Margin="{StaticResource LayoutFormFieldMargin}">
-                <Button DockPanel.Dock="Right" Style="{StaticResource PythonToolbarButton}" Content="Обзор…" Click="Browse_Click" Margin="8,0,0,0"/>
-                <TextBox x:Name="FolderInput" Margin="0" ToolTip="Папка для сохранения КП, КС и сводных"/>
+                <Button DockPanel.Dock="Right" Style="{StaticResource PythonToolbarButton}" Content="Обзор…" TabIndex="4" Click="Browse_Click" Margin="8,0,0,0"/>
+                <TextBox x:Name="FolderInput" TabIndex="3" Margin="0" ToolTip="Папка для сохранения КП, КС и сводных"/>
             </DockPanel>
             <Label Grid.Row="4" Content="Тег заказчика"/>
-            <ComboBox x:Name="TagInput" Grid.Row="4" Grid.Column="1" DisplayMemberPath="Caption" SelectedValuePath="Key" Margin="{StaticResource LayoutFormFieldMargin}"
+            <ComboBox x:Name="TagInput" TabIndex="5" Grid.Row="4" Grid.Column="1" DisplayMemberPath="Caption" SelectedValuePath="Key" Margin="{StaticResource LayoutFormFieldMargin}"
                       ToolTip="Новые документы карточки получат этот тег (правила заказчика)"/>
             <Label Grid.Row="5" Content="Примечание" VerticalAlignment="Top" Margin="0,6,9,0"/>
-            <TextBox x:Name="NoteInput" Grid.Row="5" Grid.Column="1" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="70" VerticalAlignment="Top"/>
+            <TextBox x:Name="NoteInput" TabIndex="6" Grid.Row="5" Grid.Column="1" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="70" VerticalAlignment="Top"/>
         </Grid>
         </ScrollViewer>
         <TextBlock x:Name="ValidationMessage" Grid.Row="2" Foreground="#DC2626" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,8">
@@ -48,8 +48,8 @@
                 </TextBlock.Style>
         </TextBlock>
         <WrapPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="SaveButton" Content="Сохранить" IsDefault="True" Click="Save_Click" Style="{StaticResource PrimaryButton}" MinWidth="122" MinHeight="34" Margin="{StaticResource LayoutDialogActionGap}"/>
-            <Button Style="{StaticResource PythonToolbarButton}" Content="Отмена" IsCancel="True" MinWidth="122" MinHeight="34"/>
+            <Button x:Name="SaveButton" TabIndex="7" Content="Сохранить" IsDefault="False" Click="Save_Click" Style="{StaticResource PrimaryButton}" MinWidth="122" MinHeight="34" Margin="{StaticResource LayoutDialogActionGap}"/>
+            <Button Style="{StaticResource PythonToolbarButton}" Content="Отмена" TabIndex="8" IsCancel="True" MinWidth="122" MinHeight="34"/>
         </WrapPanel>
     </Grid>
 </Window>

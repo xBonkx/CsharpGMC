@@ -286,7 +286,7 @@ public partial class RateTransferDialog : Window
         var dialog = new Window
         {
             Title = "Выбрать позицию в смете",
-            Width = 680, Height = 165,
+            Width = 680, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
         };
@@ -302,8 +302,10 @@ public partial class RateTransferDialog : Window
         var ok = new Button { Content = "Выбрать", IsEnabled = false, Padding = LayoutSpacing.Get("LayoutWideToolbarPadding") };
         panel.Children.Add(search);
         panel.Children.Add(choice);
-        panel.Children.Add(ok);
+        var cancel = ModalFormKeyboard.Cancel();
+        panel.Children.Add(ModalFormKeyboard.Footer(ok, cancel));
         dialog.Content = panel;
+        ModalFormKeyboard.Configure(dialog, search, cancel, search, choice, ok, cancel);
 
         void Fill()
         {

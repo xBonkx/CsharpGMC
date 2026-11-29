@@ -1704,6 +1704,7 @@ public partial class ActsEditorView : UserControl
         dialog.Content = panel;
         (string Name, string Unit, decimal Price)? edit = null;
         cancel.IsCancel = true;
+        ModalFormKeyboard.Configure(dialog, nameBox, cancel, nameBox, unitBox, priceBox, ok, cancel);
         ok.Click += (_, _) =>
         {
             try

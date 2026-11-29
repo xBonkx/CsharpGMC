@@ -55,6 +55,7 @@ public partial class ContractDialog : Window
                           IReadOnlyDictionary<long, long?>? baseCompanies = null)
     {
         InitializeComponent();
+        Loaded += FocusInitialField;
         _isNew = false;
         _preserveLegacyLegalMetadata=info.Kind=="main" && !makeContract;
         _agreement = makeContract ? agreement : null;
@@ -87,6 +88,7 @@ public partial class ContractDialog : Window
                           IReadOnlyDictionary<long, long?>? baseCompanies = null)
     {
         InitializeComponent();
+        Loaded += FocusInitialField;
         _isNew = true;
         _agreement = agreement;
         ImportExcelButton.Visibility = allowExcelImport ? Visibility.Visible : Visibility.Collapsed;
@@ -179,6 +181,21 @@ public partial class ContractDialog : Window
             !_baseCompanies.TryGetValue(id, out var companyId)) return;
         if (CompanyCombo.ItemsSource is IEnumerable<IdItem> items)
             CompanyCombo.SelectedItem = items.FirstOrDefault(c => c.Id == companyId) ?? items.First();
+    }
+
+    private void FocusInitialField(object sender, RoutedEventArgs e)
+    {
+        Loaded -= FocusInitialField;
+        if (LegalAgreementPanel.Visibility == Visibility.Visible && LegalAgreementCombo.IsEnabled &&
+            LegalAgreementCombo.Focus()) return;
+        if (NumberBox.IsEnabled && !NumberBox.IsReadOnly && NumberBox.Focus())
+        {
+            NumberBox.SelectAll();
+            return;
+        }
+        if (NameBox.IsEnabled && !NameBox.IsReadOnly && NameBox.Focus())
+            NameBox.SelectAll();
+        else KindCombo.Focus();
     }
 
     private void SyncKind()

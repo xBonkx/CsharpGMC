@@ -146,6 +146,8 @@ public partial class ActsEditorView
         dialog.Content = panel;
         (long SystemId, string Name, string Unit, decimal Qty, decimal Price)? draft = null;
         cancel.IsCancel = true;
+        ModalFormKeyboard.Configure(dialog, nameBox, cancel,
+            systemCombo, nameBox, unitBox, qtyBox, priceBox, ok, cancel);
         ok.Click += (_, _) =>
         {
             var name = nameBox.Text.Trim();
