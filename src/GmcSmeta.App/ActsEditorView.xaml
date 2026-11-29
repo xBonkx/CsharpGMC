@@ -21,13 +21,24 @@
             <Setter Property="BorderBrush" Value="#D0D7E2"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
+        <Style x:Key="KsNowHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource KsQuantityHeader}">
+            <Setter Property="Background" Value="#EAF1FC"/>
+            <Setter Property="Foreground" Value="#315C99"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
         <Style x:Key="KsNowCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
-            <!-- Keep the underlying zebra, section and in-act row colors visible. -->
-            <Setter Property="Background" Value="Transparent"/>
+            <!-- Subtle translucent column cue; preserve the underlying row striping. -->
+            <Setter Property="Background" Value="#0F3B82F6"/>
             <Setter Property="Foreground" Value="{Binding NowCellFore}"/>
             <Setter Property="FontWeight" Value="{Binding NowCellWeight}"/>
             <Setter Property="ToolTip" Value="{Binding NowToolTip, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSection}" Value="True">
+                    <Setter Property="Background" Value="Transparent"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding InAct}" Value="True">
+                    <Setter Property="Background" Value="Transparent"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding HasReference}" Value="True">
                     <Setter Property="BorderBrush" Value="{Binding ReferenceBrush}"/>
                     <Setter Property="BorderThickness" Value="2"/>
@@ -246,7 +257,7 @@
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Before" Header="Сдано ранее" Binding="{Binding Before}" Width="92" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Binding="{Binding Now}" Width="96"
-                                        CellStyle="{StaticResource KsNowCell}" ElementStyle="{StaticResource CompactCostCenter}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
+                                        CellStyle="{StaticResource KsNowCell}" ElementStyle="{StaticResource CompactCostCenter}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsNowHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Left" Header="Остаток" Binding="{Binding Left}" Width="80" IsReadOnly="True"
                                         CellStyle="{StaticResource KsLeftCell}"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
