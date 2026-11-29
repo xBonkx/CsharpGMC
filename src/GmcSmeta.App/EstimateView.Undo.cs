@@ -203,6 +203,17 @@ public partial class EstimateView
             return;
         }
 
+        // Use the same focused-cell and command-selection contract as the
+        // context menu. A column header, scrollbar or nested grid may have
+        // focus while CurrentCell still refers to an old selected row.
+        if (inTable && IsEditingClipboardShortcut(key, modifiers) &&
+            !CanRunEditingClipboardShortcut(key, modifiers))
+        {
+            e.Handled = true;
+            SetStatus("Выбери актуальную строку и заверши сохранение перед командой.", true);
+            return;
+        }
+
         // Python editor shortcuts: safe navigation and explicit delete
         // confirmation (CanUserDeleteRows remains disabled).
         if (ctrl && e.Key == Key.F)
@@ -349,6 +360,54 @@ public partial class EstimateView
         // Only the existing optimistic position insert path may target a local draft.
         return positionInsert && anchor.IsPendingInsert && !anchor.IsVirtual &&
             anchor.Source.SystemId > 0 && FindPendingInsert(anchor.Id) is not null;
+    }
+
+    private static bool IsEditingClipboardShortcut(Key key, ModifierKeys modifiers) =>
+        (modifiers == ModifierKeys.None && key is Key.F2 or Key.Delete) ||
+        (modifiers == ModifierKeys.Control && key is Key.C or Key.V or Key.D or Key.M or Key.K) ||
+        (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.V);
+
+    private bool CanRunEditingClipboardShortcut(Key key, ModifierKeys modifiers)
+    {
+        if (_detached || !IsLoaded || !IsEnabled || !EstimateGrid.IsEnabled) return false;
+        // An explicitly empty estimate can still use the existing Excel
+        // import route; a filtered-out document or stale selection cannot.
+        if (EstimateGrid.Items.Count == 0)
+            return key == Key.V && modifiers == ModifierKeys.Control &&
+                ReferenceEquals(Keyboard.FocusedElement, EstimateGrid) &&
+                _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
+                CanAppendImport(_serverRevision);
+
+        var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
+        if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor) return false;
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+
+        // F2 on a normal cell belongs to the native DataGrid editor, whose
+        // BeginningEdit handler validates the precise field (including grouped
+        // or pending insert rows). Section rename is a different row command.
+        if (key == Key.F2 && !anchor.IsSystem)
+            return selection.Length == 1 && ReferenceEquals(selection[0], anchor);
+
+        if (!CommandSelectionCurrent(selection) || !selection.Any(row => ReferenceEquals(row, anchor)))
+            return false;
+        if (key == Key.C)
+            return _estimate?.Locked == false;
+        if (!CanAppendImport(_serverRevision)) return false;
+
+        var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);
+        var positionsOnly = selection.All(row => !row.IsSystem);
+        return key switch
+        {
+            Key.F2 => single && anchor.IsSystem,
+            Key.Delete => single || positionsOnly,
+            Key.K => single,
+            Key.D => positionsOnly,
+            Key.M => positionsOnly && CanPlaceEstimateRows,
+            Key.V when modifiers == (ModifierKeys.Control | ModifierKeys.Shift) =>
+                positionsOnly && selection.All(row => row.Source.ParentPositionId is null && !row.Source.OutOfKp),
+            Key.V => single,
+            _ => false
+        };
     }
 
     private static bool IsOneShotEstimateShortcut(Key key, ModifierKeys modifiers, bool inTable)

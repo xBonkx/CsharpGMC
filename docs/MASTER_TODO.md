@@ -1,3 +1,5 @@
+29.11: CTX-041.02 PARTIAL — [editing shortcut focus and menu scope](CONTEXT_MENU_TODO_20261124.md#ctx-04102-edit-keys-0111); workspace F2 interception remains in CTX-008.01 reserved scope.
+
 29.11: DEMO-06.02 CODE READY — [runtime SQL-only boundary](DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), PR #59 merged; parent DEMO-06 remains PARTIAL (.01/.03, actual acceptance).
 
 29.11: DEMO-08.01 CODE READY — [mandatory smoke and final candidate integrity](DEMO_MODE_TODO_20261128.md#demo-08-code-ready-0106); actual Windows/Pilot and original v1.11.0 reproduction pending DEMO-08.02, parent remains PARTIAL.

@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-041.02 PARTIAL: [editing shortcut focus and menu scope](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04102-edit-keys-0111); one source case authored, not run; global F2 interception remains. Бронь снята.
+
 - 29.11.2026 — DEMO-06.02 CODE READY: SQL-only runtime boundary, PR #59 merged 4a43392f; three regression methods authored, not run. [Evidence](docs/DEMO_0602_RUNTIME_SQL_ONLY_20261129.md). Бронь снята.
 
 - 29.11.2026 — CTX-014.02 CODE READY: [main popup and exact Python icon comparison](docs/CONTEXT_MENU_TODO_20261124.md#ctx-01402--main-popup-and-python-icon-parity-20261129), 16 paired commands / 11 resources, three unpaired icons removed, 3 source tests authored (not run). Parent CTX-014 CODE READY, Windows/Pilot acceptance open. Бронь снята.
