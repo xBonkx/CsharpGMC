@@ -1249,7 +1249,7 @@ public sealed class SummaryMarkupDialog : Window
         });
         _percent = new TextBox
         {
-            Text = "50", HorizontalAlignment = HorizontalAlignment.Stretch,
+            Text = "50", TabIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Right,
         };
         DynamicFormLayout.Field(_percent);
@@ -1260,11 +1260,11 @@ public sealed class SummaryMarkupDialog : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutReviewFooterGap"),
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 2 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         var ok = new Button
         {
-            Content = "Применить", IsDefault = true,
+            Content = "Применить", TabIndex = 1,
         };
         ok.Click += (_, _) => Apply();
         row.Children.Add(cancel);

@@ -1057,17 +1057,20 @@ public partial class EstimateView
         {
             var cancel = new Button
             {
-                Content = "Отмена", IsCancel = true, MinWidth = 100,
+                Content = "Отмена", IsCancel = true, TabIndex = 0, MinWidth = 100,
                 Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), Margin = LayoutSpacing.Get("LayoutWideDialogActionGap")
             };
             footer.Children.Add(cancel);
+            window.Loaded += (_, _) => cancel.Focus();
         }
         var accept = new Button
         {
             Content = action, Style = (Style)window.FindResource("PrimaryButton"),
-            MinWidth = 128, Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), IsDefault = true
+            MinWidth = 128, Padding = LayoutSpacing.Get("LayoutLargeActionPadding"),
+            IsDefault = !confirmation, IsCancel = !confirmation, TabIndex = confirmation ? 1 : 0
         };
-        accept.Click += (_, _) => window.DialogResult = true;
+        accept.Click += (_, _) => window.DialogResult = !confirmation ? false : true;
+        if (!confirmation) window.Loaded += (_, _) => accept.Focus();
         footer.Children.Add(accept);
         var chrome = (Border)window.Content;
         chrome.Child = null;

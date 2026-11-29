@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-046.02 PARTIAL: all five prepared dynamic dialog scenarios integrated, including markup rebased on current supplier changes; 5 source regression cases added (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md). Бронь снята.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [PR35 source integrated](docs/DEMO_MODE_TODO_20261128.md#demo-06-file-opener-isolation-20261129); runtime file openers/lock moved into tests; build not run. Бронь снята.
 
 - 29.11.2026 — CTX-027.02 PARTIAL: независимый v1 XLSX parser, типизированные изменения, проверки ID/формул/сумм; тесты добавлены, не запускались. [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-parser-20261129). Бронь снята.

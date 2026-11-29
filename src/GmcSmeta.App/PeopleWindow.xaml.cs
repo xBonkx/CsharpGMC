@@ -549,7 +549,7 @@ public partial class PeopleView : UserControl
             var caption = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
             caption.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogListItemGap");
             root.Children.Add(caption);
-            var box = new TextBox { Text = value };
+            var box = new TextBox { Text = value, TabIndex = boxes.Count };
             DynamicFormLayout.Field(box);
             System.Windows.Automation.AutomationProperties.SetName(box, label);
             box.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
@@ -557,8 +557,8 @@ public partial class PeopleView : UserControl
             boxes.Add(box);
         }
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var ok = new Button { Content = "Сохранить", IsDefault = true };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
+        var ok = new Button { Content = "Сохранить", TabIndex = boxes.Count };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = boxes.Count + 1 };
         DynamicFormLayout.StyleActions(ok, cancel);
         ok.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         ok.Click += (_, _) => dialog.DialogResult = true;
@@ -566,6 +566,11 @@ public partial class PeopleView : UserControl
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         dialog.Content = DynamicFormLayout.WithFooter(root, buttons);
+        dialog.Loaded += (_, _) =>
+        {
+            if (boxes.Count > 0) { boxes[0].Focus(); boxes[0].SelectAll(); }
+            else cancel.Focus();
+        };
         if (dialog.ShowDialog() != true) return null;
         return boxes.Select(x => PeopleRules.Clean(x.Text)).ToArray();
     }
