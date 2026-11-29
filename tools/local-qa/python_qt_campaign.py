@@ -1,8 +1,9 @@
-"""Opt-in real Python Qt document-open comparison, from an external checkout.
+"""Opt-in real Python Qt workspace startup and document-open comparison.
 
-Controller runs one fresh process per attempt. Cold = first document after
-workspace startup; warm = reopen same document in that process. Neither means
-cold OS/server cache. No business mutations; no physical scan-out claim.
+Controller runs one fresh process per attempt. Startup = QApplication through
+ready workspace after reference imports and guarded SQL preflight. Document cold
+= first document after workspace startup; warm = reopen in the same process.
+None means cold OS/server cache. No business mutations or physical scan-out claim.
 """
 import argparse
 import csv
@@ -17,7 +18,9 @@ import time
 
 METRICS = ("elapsed_ms", "sql_count", "ui_stall_ms", "private_bytes", "working_set_bytes",
            "managed_bytes", "cpu_ms", "retained_bytes", "bytes_received")
-EXTRA = ("entry_ns", "first_render_ns", "ready_ns", "first_render_ms", "error_type")
+EXTRA = ("entry_ns", "first_render_ns", "ready_ns", "first_render_ms", "navigation_contracts", "error_type")
+DOCUMENT = "python_qt_document_open"
+STARTUP = "python_qt_workspace_startup"
 REQUIRED = ("elapsed_ms", "sql_count", "cpu_ms", "private_bytes", "working_set_bytes")
 LABEL = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 DATABASE = re.compile(r"GmcSmetaPilot_Demo_Python_[0-9a-f]{12}")
@@ -28,14 +31,17 @@ def validate(meta, database):
         raise ValueError("invalid demo database or reference identity")
     if not LABEL.fullmatch(meta["run_id"]) or meta["run_id"] == "UNSPECIFIED":
         raise ValueError("invalid run ID")
-    if (meta["client"], meta["scenario"], meta["topology"], meta["build"]) != (
-            "Python", "python_qt_document_open", "LOCAL", "Release") or meta["cache"] not in ("cold", "warm"):
+    scenario = meta["scenario"]
+    if (meta["client"], meta["topology"], meta["build"]) != ("Python", "LOCAL", "Release") or \
+            scenario not in (DOCUMENT, STARTUP) or meta["cache"] not in ("cold", "warm"):
         raise ValueError("invalid comparison scope")
+    if scenario == STARTUP and (meta["cache"] != "cold" or meta.get("nav_mode") not in ("contracts", "kp")):
+        raise ValueError("startup requires cold process and explicit active navigation mode")
     for key in ("runs", "rows", "contract_id", "contracts"):
         if type(meta[key]) is not int or meta[key] <= 0:
             raise ValueError("invalid fixture or run count")
-    if not 30 <= meta["runs"] <= 300 or meta["contracts"] != 1:
-        raise ValueError("need 30-300 measured attempts and one contract")
+    if not 30 <= meta["runs"] <= 300 or (scenario == DOCUMENT and meta["contracts"] != 1):
+        raise ValueError("need 30-300 measured attempts and valid document scope")
     for key in ("dataset", "machine_profile", "runtime", "os", "sql_version", "schema", "dpi", "resolution"):
         if meta[key] in ("", None, "UNSPECIFIED", "N/A"):
             raise ValueError("missing measured environment label")
@@ -53,7 +59,13 @@ def check_sample(sample):
             raise ValueError("invalid derived interval")
     if not math.isfinite(sample["cpu_ms"]) or sample["cpu_ms"] < 0:
         raise ValueError("invalid CPU")
-    return {key: sample[key] for key in (*REQUIRED, *EXTRA[:-1])}
+    result = {key: sample[key] for key in (*REQUIRED, "entry_ns", "first_render_ns", "ready_ns", "first_render_ms")}
+    if "navigation_contracts" in sample:
+        count = sample["navigation_contracts"]
+        if type(count) is not int or count <= 0:
+            raise ValueError("invalid navigation count")
+        result["navigation_contracts"] = count
+    return result
 
 
 def run_attempt(directory, request, index, timeout, runner=subprocess.run):
@@ -77,6 +89,14 @@ def run_attempt(directory, request, index, timeout, runner=subprocess.run):
                     raw["cache"] != request["meta"]["cache"] or raw["contract_id"] != request["meta"]["contract_id"] or \
                     raw["rows"] != request["meta"]["rows"] or raw["revision_stable"] is not True:
                 raise ValueError("worker identity mismatch")
+            if raw.get("scenario") != request["meta"]["scenario"]:
+                raise ValueError("worker scenario mismatch")
+            if raw["scenario"] == STARTUP:
+                if raw.get("nav_mode") != request["meta"]["nav_mode"] or \
+                        raw.get("navigation_contracts") != request["meta"]["contracts"]:
+                    raise ValueError("worker navigation scope mismatch")
+            elif "navigation_contracts" in raw:
+                raise ValueError("unexpected startup evidence in document sample")
             return dict(iteration=index, status=status, **check_sample(raw))
     except subprocess.TimeoutExpired:
         status = "TIMEOUT"
@@ -96,9 +116,13 @@ def campaign(root, request, timeout=180, runner=subprocess.run):
     directory.mkdir(parents=True, exist_ok=False)
     data = dict(meta, raw="raw.csv", correctness="UNVERIFIED",
                 required_metrics=list(REQUIRED), timing_clock="perf_counter_ns",
-                cache_scope=("first document in new process after workspace startup" if meta["cache"] == "cold"
-                             else "same document reopened after warmup in new process"),
-                scope="Qt viewport paint and enabled editor checkpoints; no physical presentation")
+                cache_scope=("fresh process; SQL preflight and reference imports precede timing"
+                             if meta["scenario"] == STARTUP else
+                             ("first document in new process after workspace startup" if meta["cache"] == "cold"
+                              else "same document reopened after warmup in new process")),
+                scope=("QApplication through navigation viewport paint and ready workspace; no physical presentation"
+                       if meta["scenario"] == STARTUP else
+                       "Qt viewport paint and enabled editor checkpoints; no physical presentation"))
     data.pop("correctness_evidence", None)
     with (directory / "run.json").open("x", encoding="utf-8") as f:
         json.dump(data, f, indent=2, allow_nan=False)
@@ -161,7 +185,15 @@ def worker(request):
                 (meta["contract_id"],))}
             if not rev or str(schema) != str(meta["schema"]) or str(version) != str(meta["sql_version"]) or len(ids) != meta["rows"]:
                 raise ValueError("fixture identity, schema, version or row count mismatch")
-            return rev, ids
+            nav_ids = None
+            if meta["scenario"] == STARTUP:
+                kinds = ("main", "dop") if meta["nav_mode"] == "contracts" else ("kp", "kp")
+                nav_ids = {int(r[0]) for r in conn.exec_driver_sql(
+                    "SELECT c.id FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id "
+                    "WHERE o.archived=0 AND c.kind IN (?,?)", kinds)}
+                if len(nav_ids) != meta["contracts"] or meta["contract_id"] not in nav_ids:
+                    raise ValueError("navigation fixture scope mismatch")
+            return rev, ids, nav_ids
 
     def pump_until(predicate):
         deadline = time.monotonic() + 60
@@ -186,6 +218,10 @@ def worker(request):
             doc = session.get(Contract, meta["contract_id"])
             if doc is None or doc.locked or doc.stage_of is not None or doc.stage_rest or doc.obj.archived:
                 raise ValueError("need unlocked active non-stage document")
+        memory = windows_memory_probe()
+        if memory is None:
+            raise RuntimeError("Windows process memory unavailable")
+        startup_queries, startup_cpu, startup_entry = queries, time.process_time_ns(), time.perf_counter_ns()
         app = QApplication([])
         apply_theme(app)
         # Reuse the already guarded factory only within this isolated process.
@@ -201,6 +237,53 @@ def worker(request):
         editor = window.editor
         if editor.contract_id is not None:
             raise RuntimeError("workspace already opened a document")
+        if meta["scenario"] == STARTUP:
+            if window._nav_mode() != meta["nav_mode"]:
+                raise ValueError("isolated profile navigation mode differs from metadata")
+            navigation = window.tree.viewport()
+            startup_probe = PaintProbe(navigation)
+            navigation.installEventFilter(startup_probe)
+            window.show()
+            window._show(None)
+            navigation.update()
+            pump_until(lambda: startup_probe.paints >= 1)
+            first = time.perf_counter_ns()
+
+            def workspace_ready():
+                return (window.isVisible() and window.isEnabled() and window.Session is factory
+                        and window.pages.currentWidget() is window.empty
+                        and editor.contract_id is None and window.tree.isVisible() and window.tree.isEnabled()
+                        and not window.tree.signalsBlocked() and app.activeModalWidget() is None)
+
+            pump_until(workspace_ready)
+            seen = startup_probe.paints
+            navigation.update()
+            pump_until(lambda: startup_probe.paints > seen and workspace_ready())
+            finished = time.perf_counter_ns()
+            cpu_ms = (time.process_time_ns()-startup_cpu)/1e6
+            sql_count = queries-startup_queries
+            result = dict(entry_ns=startup_entry, first_render_ns=first, ready_ns=finished,
+                          elapsed_ms=(finished-startup_entry)/1e6, first_render_ms=(first-startup_entry)/1e6,
+                          cpu_ms=cpu_ms, sql_count=sql_count, **memory())
+            # Compare the complete tree, including collapsed child documents, to
+            # independent SQL IDs outside the timing interval.
+            ids, stack = [], [window.tree.topLevelItem(i) for i in range(window.tree.topLevelItemCount())]
+            while stack:
+                item = stack.pop()
+                key = item.data(0, ROLE)
+                if key and key[0] == "contract":
+                    ids.append(int(key[1]))
+                stack.extend(item.child(i) for i in range(item.childCount()))
+            if len(ids) != len(before[2]) or set(ids) != before[2]:
+                raise RuntimeError("workspace navigation identities differ from fixture")
+            result["navigation_contracts"] = len(ids)
+            check_sample(result)
+            if snapshot() != before or clean_sha(repo) != meta["sha"]:
+                raise RuntimeError("fixture or source changed during attempt")
+            return dict(result, revision_stable=True, sha=meta["sha"], run_id=meta["run_id"],
+                        scenario=STARTUP, nav_mode=meta["nav_mode"], cache=meta["cache"],
+                        contract_id=meta["contract_id"], rows=meta["rows"])
+
         window.show()
         window._show(None)
         pump_until(lambda: window.isVisible())
@@ -208,9 +291,6 @@ def worker(request):
         viewport = editor.tree.viewport()
         probe = PaintProbe(viewport)
         viewport.installEventFilter(probe)
-        memory = windows_memory_probe()
-        if memory is None:
-            raise RuntimeError("Windows process memory unavailable")
 
         def ready():
             return (window.pages.currentWidget() is editor and editor.contract_id == meta["contract_id"]
@@ -261,7 +341,7 @@ def worker(request):
         if snapshot() != before or clean_sha(repo) != meta["sha"]:
             raise RuntimeError("fixture or source changed during attempt")
         return dict(result, revision_stable=True, sha=meta["sha"], run_id=meta["run_id"],
-                    cache=meta["cache"], contract_id=meta["contract_id"], rows=meta["rows"])
+                    scenario=DOCUMENT, cache=meta["cache"], contract_id=meta["contract_id"], rows=meta["rows"])
     finally:
         sql_server.open_sql_server = original_open
         if window is not None:
