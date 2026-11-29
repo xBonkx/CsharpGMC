@@ -67,6 +67,16 @@ internal static class Program
                 auditApp.Shutdown();
                 return 0;
             }
+            if (args.Length == 6 && args[0] == "--wpf-document-open-check")
+            {
+                WorkspaceRetentionChecks.RequireIsolatedPilot();
+                var documentApp = CreateApplication();
+                try { WpfDocumentOpenChecks.Run(args[1], args[2], args[3],
+                    int.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture),
+                    int.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture)); }
+                finally { documentApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--workspace-retention-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();

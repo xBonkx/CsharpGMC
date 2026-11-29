@@ -6,7 +6,7 @@ using GmcSmeta.Core;
 
 namespace GmcSmeta.App;
 
-/// <summary>Opt-in startup-only evidence. Provider Execute attempts, not SQL round trips.
+/// <summary>Opt-in startup or explicitly scoped document-open evidence. Provider Execute attempts, not SQL round trips.
 /// No command text, connection data, user data or SQL operations are collected.</summary>
 internal sealed class WpfStartupEvidence : IObserver<DiagnosticListener>,
     IObserver<KeyValuePair<string, object?>>, IDisposable
@@ -39,18 +39,41 @@ internal sealed class WpfStartupEvidence : IObserver<DiagnosticListener>,
             cache is not ("cold" or "warm") || string.IsNullOrWhiteSpace(directory))
             return null;
 
+        var evidence = Create(directory, runId, cache, "startup");
+        _current = evidence;
+        return evidence;
+    }
+
+    // Separate instance: the document measurement never replaces the startup scope.
+    internal static WpfStartupEvidence BeginDocument(string directory, string runId, string cache)
+    {
+        if (!Regex.IsMatch(runId, @"\A[A-Za-z0-9_.-]{1,80}\z") ||
+            cache is not ("cold" or "warm") || string.IsNullOrWhiteSpace(directory))
+            throw new ArgumentException("Invalid document evidence labels.");
+        return Create(directory, runId, cache, "document")
+            ?? throw new InvalidOperationException("Could not start document evidence.");
+    }
+
+    internal void DocumentCheckpoint(string phase)
+    {
+        if (phase is not ("first_render" or "editable_ready_render"))
+            throw new ArgumentException("Unknown document checkpoint.");
+        Capture(phase);
+    }
+
+    private static WpfStartupEvidence? Create(string directory, string runId, string cache, string scope)
+    {
         WpfStartupEvidence? evidence = null;
         try
         {
             Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, $"wpf-startup-{Environment.ProcessId}-{Guid.NewGuid():N}.csv");
+            var path = Path.Combine(directory, $"wpf-{scope}-{Environment.ProcessId}-{Guid.NewGuid():N}.csv");
             using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             using (var writer = new StreamWriter(stream))
                 writer.WriteLine("RunId,Cache,ProcessId,Phase,MonotonicTicks,Frequency,ProcessCpuMs,PrivateBytes,WorkingSetBytes,ManagedBytes,SqlCommandAttempts");
             evidence = new WpfStartupEvidence(path, runId, cache);
             evidence._all = DiagnosticListener.AllListeners.Subscribe(evidence);
             evidence.Capture("entry");
-            _current = evidence;
             return evidence;
         }
         catch (Exception ex) when (IsDiagnosticFailure(ex))
