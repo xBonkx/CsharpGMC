@@ -40,22 +40,22 @@ public static class BackupPilotPackage
         string zipPath)
     {
         var db = RequirePilot(connectionString);
-        var source = RequireDisposableDirectory(sourceDirectory, mustExist: true);
-        var destination = Path.GetFullPath(zipPath);
+        var source = RequireDisposableDirectory(GmcSmeta.Core.Demo.DemoMode.ProfilePath(sourceDirectory), mustExist: true);
+        var destination = Path.GetFullPath(GmcSmeta.Core.Demo.DemoMode.ProfilePath(zipPath));
         RejectReparseAncestors(destination);
         if (Inside(destination, source))
             throw new InvalidOperationException("Архив нельзя помещать внутрь исходного каталога.");
         if (File.Exists(destination) || Directory.Exists(destination))
             throw new IOException("Архив уже существует; перезапись запрещена.");
 
-        var paths = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
+        var paths = GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(source)
             .OrderBy(p => p, StringComparer.Ordinal).ToList();
         if (paths.Count > MaxFiles) throw new InvalidDataException("Слишком много вложений.");
         foreach (var path in paths) RejectReparseAncestors(path);
 
         var parent = Path.GetDirectoryName(destination)!;
-        Directory.CreateDirectory(parent);
-        var temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(parent);
+        var temp = GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             var files = new List<PilotBackupEntry>();
@@ -71,7 +71,7 @@ public static class BackupPilotPackage
                     var relative = Path.GetRelativePath(source, path).Replace('\\', '/');
                     ValidateName(relative);
                     if (!seen.Add(relative)) throw new InvalidDataException("Повторяющийся путь вложения.");
-                    using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using var input = new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
                     if (input.Length > MaxFileBytes || total + input.Length > MaxTotalBytes)
                         throw new InvalidDataException("Превышен лимит размера вложений.");
                     var entry = zip.CreateEntry("files/" + relative, CompressionLevel.Optimal);
@@ -88,12 +88,12 @@ public static class BackupPilotPackage
                 using (var output = item.Open())
                     JsonSerializer.Serialize(output, writtenManifest, JsonOptions);
             }
-            File.Move(temp, destination); // never overwrite an existing backup
+            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp), GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination)); // never overwrite an existing backup
             return writtenManifest!;
         }
         finally
         {
-            if (File.Exists(temp)) File.Delete(temp);
+            if (File.Exists(temp)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp));
         }
     }
 
@@ -114,18 +114,18 @@ public static class BackupPilotPackage
         string zipPath, string targetDirectory)
     {
         var db = RequirePilot(connectionString);
-        var target = RequireDisposableDirectory(targetDirectory, mustExist: false);
+        var target = RequireDisposableDirectory(GmcSmeta.Core.Demo.DemoMode.ProfilePath(targetDirectory), mustExist: false);
         if (File.Exists(target) || Directory.Exists(target))
             throw new IOException("Папка восстановления уже существует.");
         var parent = Path.GetDirectoryName(target)!;
-        Directory.CreateDirectory(parent);
-        var staging = Path.Combine(parent, "." + Path.GetFileName(target) +
-            "." + Guid.NewGuid().ToString("N") + ".tmp");
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(parent);
+        var staging = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(parent, "." + Path.GetFileName(target) +
+            "." + Guid.NewGuid().ToString("N") + ".tmp"));
         using var zip = ZipFile.OpenRead(zipPath);
         var manifest = CheckArchive(zip, db);
         try
         {
-            Directory.CreateDirectory(staging);
+            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(staging);
             foreach (var file in manifest.Files)
             {
                 var entry = zip.GetEntry("files/" + file.Name)!;
@@ -133,9 +133,9 @@ public static class BackupPilotPackage
                 var path = Path.GetFullPath(Path.Combine(staging, relative));
                 if (!Inside(path, staging) || path == staging)
                     throw new InvalidDataException("Выход за пределы пилотного каталога.");
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
                 using var input = entry.Open();
-                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                using var output = new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), FileMode.CreateNew, FileAccess.Write,
                     FileShare.None, 4096, FileOptions.WriteThrough);
                 var (size, sha) = CopyAndHash(input, output, MaxFileBytes);
                 output.Flush(flushToDisk: true);
@@ -143,12 +143,12 @@ public static class BackupPilotPackage
                     !sha.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Вложение повреждено при восстановлении.");
             }
-            Directory.Move(staging, target); // atomic publish after complete verification
+            Directory.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging), GmcSmeta.Core.Demo.DemoMode.ProfilePath(target)); // atomic publish after complete verification
             return manifest;
         }
         finally
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            if (Directory.Exists(staging)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(staging);
         }
     }
 
