@@ -71,6 +71,7 @@ public static class KsWorkspaceProjection
 
     public static string GroupKey(SqlServerActs.ActInfo act)
     {
+        if (!string.IsNullOrWhiteSpace(act.PreviewKs3Group)) return act.PreviewKs3Group;
         var number = (act.Number ?? "").Trim();
         if (act.GrossAdjustmentCents != 0)
         {

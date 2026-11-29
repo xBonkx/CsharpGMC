@@ -14,6 +14,7 @@ public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
     public long Id => Info.Id;
     public string Title => "КС-2 № " + Info.Number;
     public string Source => Info.SourceName;
+    public string TreeLabel => $"{Title} · {Source}";
     public string Caption => $"{Info.SourceName} · {Info.Date:dd.MM.yyyy} · {Money.Format(Info.Total)} ₽";
     public string Date => Info.Date.ToString("dd.MM.yyyy");
     public string Period => $"{Info.PeriodFrom:dd.MM.yyyy} — {Info.PeriodTo:dd.MM.yyyy}";
@@ -26,6 +27,7 @@ public sealed record Ks3GroupVm(KsWorkspaceProjection.Ks3Group Info, IReadOnlyLi
 {
     public string Title => Info.Title;
     public string Amount => Money.Format(Info.Total) + " ₽";
+    public string Caption => $"{Title} · {Acts.Count} КС-2 · {Amount}";
 }
 
 /// <summary>
@@ -33,7 +35,7 @@ public sealed record Ks3GroupVm(KsWorkspaceProjection.Ks3Group Info, IReadOnlyLi
 /// список актов всех приложений и ДС одного договора, группы КС-3 (ks3_key),
 /// суммы и статусы. Открытие акта — окно КС-2 этого документа.
 /// </summary>
-public partial class AllContractActsWindow : Window
+public partial class AllContractActsWindow : UserControl, IDisposable
 {
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
     private readonly string _connectionString;
@@ -55,6 +57,9 @@ public partial class AllContractActsWindow : Window
     private bool _closed;
     private bool _loading;
     private readonly CancellationTokenSource _readLifetime = new();
+    public event EventHandler? BackRequested;
+    public event EventHandler<long>? LocalActRequested;
+    internal bool IsBusy => _loading;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
     {
@@ -64,8 +69,18 @@ public partial class AllContractActsWindow : Window
         InitializeComponent();
         _initialized = true;
         Loaded += (_, _) => _ = RefreshActsAsync();
-        Closed += (_, _) => { _closed = true; _requestVersion++; _readLifetime.Cancel(); _readLifetime.Dispose(); };
     }
+
+    public void Dispose()
+    {
+        if (_closed) return;
+        _closed = true;
+        _requestVersion++;
+        _readLifetime.Cancel();
+        _readLifetime.Dispose();
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
 
     private async Task RefreshActsAsync()
     {
@@ -219,7 +234,10 @@ public partial class AllContractActsWindow : Window
     private void UpdateSelectedButtons()
     {
         if (!_initialized || _closed) return;
-        OpenSelectedButton.IsEnabled = !_loading && _scope is not null && _selectedActId != 0 &&
+        var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
+        MergePreviewButton.IsEnabled = !_loading && _scope is not null && selected.Length >= 2 &&
+            selected.All(r => !r.Info.Signed);
+        OpenSelectedButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 && _selectedActId != 0 &&
             _visibleRows.ContainsKey(_selectedActId);
         OpenKs3Button.IsEnabled = OpenSelectedButton.IsEnabled && _scope is not null &&
             !string.IsNullOrWhiteSpace(_selectedGroupKey) &&
@@ -234,13 +252,18 @@ public partial class AllContractActsWindow : Window
 
     private void OpenSelected()
     {
-        if (_loading || _scope is null) return;
+        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1) return;
         var act = _visibleRows.GetValueOrDefault(_selectedActId)?.Info;
         if (act is null) return;
+        if (act.ContractId == _contractId && LocalActRequested is not null)
+        {
+            LocalActRequested.Invoke(this, act.Id);
+            return;
+        }
         try
         {
             var window = new ActsWindow(_connectionString, checked((int)act.ContractId), act.SourceName, act.Id)
-            { Owner = this };
+            { Owner = Window.GetWindow(this) };
             window.ShowDialog();
             _ = RefreshActsAsync();
         }
@@ -255,12 +278,12 @@ public partial class AllContractActsWindow : Window
 
     private void OpenGroupKs3()
     {
-        if (_loading || _scope is null || string.IsNullOrWhiteSpace(_selectedGroupKey) ||
+        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1 || string.IsNullOrWhiteSpace(_selectedGroupKey) ||
             !_groups.Any(g => g.Key == _selectedGroupKey)) return;
         try
         {
-            var report = new KsGroupReportWindow(_connectionString, _contractId, _selectedGroupKey)
-            { Owner = this };
+            var report = new KsGroupReportWindow(_connectionString, _contractId, _selectedGroupKey, _scope.Revision)
+            { Owner = Window.GetWindow(this) };
             report.ShowDialog();
         }
         catch (Exception ex)
@@ -268,6 +291,27 @@ public partial class AllContractActsWindow : Window
             System.Diagnostics.Trace.TraceError("Open KS-3: {0}", ex);
             OverviewStatus.Text = "Не удалось открыть КС-3: " + ex.Message;
         }
+    }
+
+    private void MergePreview_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _scope is not { } scope) return;
+        var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
+        if (selected.Length < 2) return;
+        var ids = selected.Select(r => r.Id).ToArray();
+        var owner = Window.GetWindow(this);
+        var dialog = new KsSelectedGroupDialog(selected) { Owner = owner };
+        if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope) ||
+            !ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
+        try
+        {
+            // Validate before opening; the print reader repeats exact ID and revision checks.
+            _ = KsSelectedGroupPreview.Create(scope, ids, dialog.GroupNumber);
+            var report = new KsGroupReportWindow(_connectionString, _contractId, dialog.GroupNumber,
+                scope.Revision, ids) { Owner = owner };
+            report.ShowDialog();
+        }
+        catch (Exception ex) { OverviewStatus.Text = ex.Message; }
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshActsAsync();

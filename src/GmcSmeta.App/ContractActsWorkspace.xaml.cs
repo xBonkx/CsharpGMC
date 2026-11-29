@@ -92,7 +92,9 @@ public partial class ContractActsWorkspace : UserControl
     private CancellationTokenSource? _summaryCancellation;
     private bool _bound;
     private bool _syncingList;
-    internal bool HasCacheActivity => EmbeddedEditor.HasCacheActivity ||
+    private AllContractActsWindow? _allActs;
+    private string _modeBeforeOverview = "acts";
+    internal bool HasCacheActivity => EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
     private IReadOnlyList<SqlServerActs.ExtraRow> _extras = Array.Empty<SqlServerActs.ExtraRow>();
     private ContractTotals? _totals;
@@ -112,13 +114,14 @@ public partial class ContractActsWorkspace : UserControl
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.ListToggleChanged += Editor_ListToggleChanged;
         EmbeddedEditor.CompactChanged += Editor_CompactChanged;
-        Unloaded += (_, _) => InvalidateSummary();
+        Unloaded += (_, _) => { CloseAllActs(refresh: false); InvalidateSummary(); };
         Loaded += (_, _) => ResumeSummaryIfNeeded();
         IsVisibleChanged += (_, _) =>
         {
             // A cached contract tab can be collapsed without being unloaded.
             if (!IsVisible)
             {
+                CloseAllActs(refresh: false);
                 CancelSummaryRead();
             }
             else ResumeSummaryIfNeeded();
@@ -136,6 +139,7 @@ public partial class ContractActsWorkspace : UserControl
                 _ = RefreshSummaryAsync();
             return;
         }
+        CloseAllActs(refresh: false);
         InvalidateSummary();
         _bound = true;
         _connectionString = connectionString;
@@ -234,21 +238,41 @@ public partial class ContractActsWorkspace : UserControl
 
     private void ContractActs_Click(object sender, RoutedEventArgs e)
     {
-        if (!_bound) return;
-        try
+        if (!_bound || _allActs is not null) return;
+        if (EmbeddedEditor.HasCacheActivity)
         {
-            var window = new AllContractActsWindow(_connectionString, _contractId, _title);
-            var owner = Window.GetWindow(this);
-            if (owner is not null) window.Owner = owner;
-            window.ShowDialog();
-            EmbeddedEditor.RefreshFromServer();
+            MessageBox.Show("Завершите редактирование или сохранение акта.", "Все КС договора");
+            return;
         }
-        catch (Exception ex)
+        _modeBeforeOverview = SummaryPage.Visibility == Visibility.Visible ? "progress" : "acts";
+        CancelSummaryRead();
+        var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
+        overview.BackRequested += (_, _) => CloseAllActs(refresh: true);
+        overview.LocalActRequested += (_, actId) =>
         {
-            System.Diagnostics.Trace.TraceError("AllContractActsWindow: {0}", ex);
-            MessageBox.Show("Не удалось открыть все КС договора:\n" + ex.Message,
-                "КС-2 / КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
+            CloseAllActs(refresh: false);
+            ActsMode.IsChecked = true;
+            ShowMode("acts");
+            EmbeddedEditor.SelectAct(actId);
+        };
+        _allActs = overview;
+        ActsPage.Visibility = SummaryPage.Visibility = ModeBarPanel.Visibility = HintBar.Visibility = Visibility.Collapsed;
+        AllActsHost.Content = overview;
+        AllActsHost.Visibility = Visibility.Visible;
+    }
+
+    private void CloseAllActs(bool refresh)
+    {
+        if (_allActs is not { } overview) return;
+        _allActs = null;
+        overview.Dispose();
+        AllActsHost.Content = null;
+        AllActsHost.Visibility = Visibility.Collapsed;
+        var compact = EmbeddedEditor.CompactToggle.IsChecked == true;
+        ModeBarPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        HintBar.Visibility = compact || _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
+        ShowMode(_modeBeforeOverview);
+        if (refresh) EmbeddedEditor.RefreshFromServer();
     }
 
     // ------------------------------------------------------------------ режимы

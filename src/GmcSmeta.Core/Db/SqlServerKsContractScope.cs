@@ -24,7 +24,10 @@ public static class SqlServerKsContractScope
 
     public sealed record Scope(long SelectedDocumentId, string AgreementNumber,
         IReadOnlyList<Document> Documents, IReadOnlyList<SqlServerActs.ActInfo> Acts,
-        Ks3OpeningBalance? Opening = null);
+        Ks3OpeningBalance? Opening = null)
+    {
+        public string? Revision { get; init; }
+    }
 
     public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
     {
@@ -73,7 +76,7 @@ public static class SqlServerKsContractScope
             {
                 if (ownership is not null)
                     KsLegalScopePolicy.RequireOverview(result, ownership);
-                return result;
+                return result with { Revision = before };
             }
         }
         throw new InvalidOperationException("Данные договора изменились во время чтения КС. Повторите обновление.");

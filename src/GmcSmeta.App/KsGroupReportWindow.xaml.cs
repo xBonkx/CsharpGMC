@@ -17,17 +17,21 @@ public partial class KsGroupReportWindow : Window
     private readonly long _contractId;
     private readonly string _groupKey;
     private readonly string? _expectedRevision;
+    private readonly long[]? _selectedActIds;
+    private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
     private bool _closed;
     private readonly CancellationTokenSource _lifetime = new();
 
-    public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null)
+    public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
+        IReadOnlyList<long>? selectedActIds = null)
     {
         _connectionString=connectionString;
         _contractId=contractId;
         _groupKey=groupKey;
         _expectedRevision=expectedRevision;
+        _selectedActIds = selectedActIds?.ToArray();
         InitializeComponent();
         TitleText.Text="КС-3 № " + groupKey;
         Loaded += OnLoaded;
@@ -40,12 +44,14 @@ public partial class KsGroupReportWindow : Window
         try
         {
             var token = _lifetime.Token;
-            var package=await Task.Run(() => SqlServerKsPrintData.Read(
-                _connectionString,_contractId,_groupKey, token, _expectedRevision), token);
+            var package=await Task.Run(() => _selectedActIds is null ? SqlServerKsPrintData.Read(
+                _connectionString,_contractId,_groupKey, token, _expectedRevision)
+                : SqlServerKsPrintData.ReadSelected(_connectionString, _contractId, _groupKey,
+                    _selectedActIds, _expectedRevision, token), token);
             if (_closed || !IsLoaded) return;
             _package=package;
             var r=package.Report;
-            TitleText.Text="КС-3 № " + r.Key;
+            TitleText.Text=DraftPrefix + "КС-3 № " + r.Key;
             SubtitleText.Text="Договор № " + r.AgreementNumber +
                 " · " + r.Date.ToString("dd.MM.yyyy") + " · период " +
                 r.PeriodFrom?.ToString("dd.MM.yyyy") + " — " +
@@ -62,7 +68,8 @@ public partial class KsGroupReportWindow : Window
             PreviousGrid.ItemsSource=r.Previous;
             StatusText.Text=$"Группа из {r.Acts.Count} КС-2, " +
                 $"{package.Scope.Documents.Count} документ(ов) договора. " +
-                $"Прочитано {package.Lines.Count} строк.";
+                $"Прочитано {package.Lines.Count} строк." +
+                (_selectedActIds is null ? "" : " Предварительный состав: не сохранён в базе.");
             ExcelButton.IsEnabled=true;
             VorButton.IsEnabled=true;
             PdfButton.IsEnabled=true;
@@ -76,14 +83,14 @@ public partial class KsGroupReportWindow : Window
     private async void Excel_Click(object sender, RoutedEventArgs e)
     {
         if (_package is not { } p) return;
-        await ExportFileAsync("КС-2 и КС-3 №" + p.Report.Key, false,
+        await ExportFileAsync(DraftPrefix + "КС-2 и КС-3 №" + p.Report.Key, false,
             stream => SaveWorkbook(stream, () => KsCustomerForms.Create(p)));
     }
 
     private async void Pdf_Click(object sender, RoutedEventArgs e)
     {
         if (_package is not { } p) return;
-        await ExportFileAsync("КС-2 + КС-3 №" + p.Report.Key, true, stream =>
+        await ExportFileAsync(DraftPrefix + "КС-2 + КС-3 №" + p.Report.Key, true, stream =>
         {
             var pdf = KsPdfForms.Create(p);
             if (pdf.Length < 10 || pdf[0] != '%' || pdf[1] != 'P' || pdf[2] != 'D' || pdf[3] != 'F')

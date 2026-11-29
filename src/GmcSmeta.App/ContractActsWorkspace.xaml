@@ -251,5 +251,6 @@
                 </Border>
             </StackPanel>
         </Grid>
+        <ContentControl Grid.Row="0" Grid.RowSpan="3" x:Name="AllActsHost" Visibility="Collapsed"/>
     </Grid>
 </UserControl>

@@ -26,6 +26,9 @@ public static partial class SqlServerActs
         string SectionAmountsJson = "", bool SmrBySystem = false)
     {
         public string DsExtra { get; init; } = "";
+        // Set only on a temporary selected-group report snapshot; the KS-2
+        // number is never rewritten by this projection.
+        public string? PreviewKs3Group { get; init; }
     }
 
     /// <summary>

@@ -62,6 +62,26 @@ public static partial class SqlServerKsPrintData
         throw new InvalidOperationException("КС изменились во время подготовки экспорта. Повторите выгрузку.");
     }
 
+    public static Package ReadSelected(string connectionString, long contractId, string groupKey,
+        IReadOnlyList<long> selectedActIds, string? expectedRevision, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(expectedRevision))
+            throw new InvalidOperationException("Обновите список КС перед объединением.");
+        using var conn = SqlReadCancellation.Open(connectionString, token);
+        var before = SqlReadCancellation.Revision(conn, token);
+        if (before != expectedRevision)
+            throw new InvalidOperationException("КС изменились. Обновите список.");
+        var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, token);
+        if (ownership is not null) KsLegalScopePolicy.RequireOverview(scope, ownership);
+        var preview = KsSelectedGroupPreview.Create(scope, selectedActIds, groupKey);
+        var package = ReadPackage(conn, contractId, preview, KsGroupReport.Calculate(preview, groupKey),
+            groupReport: true, token: token);
+        if (before != SqlReadCancellation.Revision(conn, token))
+            throw new InvalidOperationException("КС изменились во время подготовки объединения.");
+        return package;
+    }
+
     public static Package ReadSingle(string connectionString, long contractId, long actId, string expectedRevision, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
