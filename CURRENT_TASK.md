@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-050.05 CODE READY: [auxiliary inventory and PR53 integration](docs/PERFORMANCE_TODO_20261124.md#perf-05005-final-0119); 24 auxiliary files classified, two regressions authored earlier, not run. Бронь снята.
+
 - 29.11.2026 — PERF-053.04 PARTIAL: [PR57 exact source integration](docs/PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122), previous 6/6 helper tests; full adapter/live and remaining retention scope open. Бронь снята.
 
 - 29.11.2026 — AGR-08.04 CODE READY: [legal export identity](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0804-legal-print-0120); KP Excel/PDF legal requisites and title unified, four tests authored not run; legacy/saved files unchanged. Бронь снята.

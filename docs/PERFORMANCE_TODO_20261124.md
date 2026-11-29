@@ -736,3 +736,46 @@ Integrated via PR #54, squash commit `23a00e28cca565d0f3aee7b40f3dc59e6937d36b`.
 ### PERF-053.04 raw retention integration 0122
 
 29.11.2026 — PARTIAL. Reconciled [draft PR #57](https://github.com/xBonkx/CsharpGMC/pull/57) against pinned fresh main `205159eb71a039b08b2f909ac81c9dfa1bfd604c`: original four adapter/helper/test paths matched the PR base, no concurrent source change overwritten. Integrated exact PR head blobs (`8cb248140e4d7902d43511d43782a6bc02cabf89`), including mandatory raw sample counters for modern endpoint evidence, monotonic observed-view count, per-sample nonnegative integer validation, impossible live-view count rejection and final count consistency. Legacy reports without counters remain unverified. Earlier six isolated helper tests passed on the same helper/test blobs; not rerun here. Full adapter suite, Windows/.NET/Pilot execution, remaining write scenario inventory and object retained-byte attribution remain open. No production app/SQL/schema/release changes. Parent PERF-053 remains PARTIAL. Reservation released.
+
+
+<a id="perf-05005-final-0119"></a>
+
+### PERF-050.05 — CODE READY (29.11.2026)
+
+Pinned source inventory: `54b90bc26cbbdf9767c188cfa31b083ef8cf9164`, complete recursive tree (not truncated). All 92 SqlServer*.cs files in Core/Db classified below. The 24 auxiliary files were reviewed by their SELECT projections, command/reader routes and transaction purpose; no claim that other PERF-050 packages are complete. No rewrite of full recovery snapshots, speculative cache, indexes, or transactional validation. Distinct independent result sets are not duplicate data; further batching, JSON filtering and execution-plan changes require measured evidence and equivalence testing, not speculative changes to scope/ordering/locks. The maintenance backup/migration tools and pure policies outside this family belong to their own release/financial/restore contracts; existing non-prefixed Finance/Totals/TagRules/EstimateReader/ProcurementRequestPlanner routes are assigned to .01/.02/.03/.04, not re-audited here.
+
+| Auxiliary file (Core/Db, .cs) | Classification / decision |
+|---|---|
+| SqlServerAgreementFiles | Signed PDF metadata, exact legal/object/selected-file scope; hash and write checks are required, not duplicated reads. |
+| SqlServerAttachments | Two result sets batched in PR53; same contract projection, cancellation and before/after revision; transaction HOLDLOCK preserved. |
+| SqlServerCompare | Two independent document snapshots through one guarded connection; revision fence retained. |
+| SqlServerDirector | Active objects and bounded selected IDs; separate finance and movement aggregates are distinct metrics. |
+| SqlServerHistory | Bounded TOP limit, document plus object-level history, separate heading existence check and revision retry; preserve missing-document behavior. |
+| SqlServerLetters.AgreementContext | Exact agreement/contract context inside save transaction; not a cache. |
+| SqlServerLetters | Explicit JSON/revision projections; list/history and numbering have different semantics; preserve .NET text/status filtering and lock checks. |
+| SqlServerLettersBackup | Complete history export and create-only archive restore; explicit projections and dependency checks. |
+| SqlServerMetalLegacyImport | Maintenance-only historical import; exact object references, provenance and readback verification retained. |
+| SqlServerMetalWarehouse.Reads | Serializable read with distinct stock/object/reservation/lot aggregates and paged/keyset journal; unassigned reservations intentionally separate. |
+| SqlServerMetalWarehouse.Writes | Material ledger read for validation, lot/register revision and lock checks; bounded workbook payload. |
+| SqlServerMetalWarehouse | Schema/lock helpers and distinct directory projections; no speculative DDL. |
+| SqlServerPassports | Object-scoped JSON/revision and history; catalog distinct from exports; write collision checks required. |
+| SqlServerPeopleAccess.OrderSite | Exact legal context for order vs construction site projection; schema check retained. |
+| SqlServerPeopleAccess.Snapshot | One guarded connection/outer revision fence; different people/car/site/company/history projections retained. |
+| SqlServerPeopleAccess | Directory, scoped site and history, per-transaction duplicate/dependency/receipt validation; retain distinct guard reads. |
+| SqlServerPriceLike | Earlier candidate projection excludes child/outside rows; separate revision/affected-count guard retained. |
+| SqlServerPto | Package/object/contract queries, certificates, profiles and releases are distinct JSON projections; revision and source ownership checks retained. |
+| SqlServerPtoBackup | Five result sets batched in PR53; exact order, payload and serializable transaction; restore untouched. |
+| SqlServerPtoContractContext | Explicit document/legal projection with optional object and contract filters; schema-dependent columns require probe. |
+| SqlServerTransactionFinalizer | No SELECT; revision bump/commit ordering helper. |
+| SqlServerTrash | Full row snapshots intentionally include all fields for restoration, not a display projection; owned by CTX-009.03, no edits. |
+| SqlServerTrashRestore | Bounded display metadata plus complete serialized snapshot, schema column validation and exact dependency checks; reserved CTX-009.03. |
+| SqlServerUndo | Full-row snapshots intentionally preserve all fields and schema shape; already batched snapshot result sets. Retain protected movement/shipment verification. |
+
+Other pinned SQL families (ownership classification only, not status promotion):
+
+- PERF-050.03 (20): `SqlServerActs.ActList`, `SqlServerActs.Extras`, `SqlServerActs.Grid`, `SqlServerActs.Parity`, `SqlServerActs.ProgressSummary`, `SqlServerActs.Schema31`, `SqlServerActs.Schema31ContractDiscount`, `SqlServerActs.Schema31Sections`, `SqlServerActs`, `SqlServerKsContractScope`, `SqlServerKsPrintData.Contractors`, `SqlServerKsPrintData`, `SqlServerKsRequisites`, `SqlServerProcurement.BulkExtras`, `SqlServerProcurement.Extras`, `SqlServerProcurement.Movements`, `SqlServerProcurement.SheetImport`, `SqlServerProcurement`, `SqlServerShipmentPrintData`, `SqlServerShipments`.
+- PERF-050.01 (7): `SqlServerAgreements`, `SqlServerWorkspace.AgreementCard`, `SqlServerWorkspace.ContractTransfer`, `SqlServerWorkspace.DeletePreview`, `SqlServerWorkspace`, `SqlServerWorkspaceNavigation`, `SqlServerWorkspaceReferenceWrites`.
+- PERF-050.04 (1): `SqlServerCatalog`.
+- PERF-050.02 (40): `SqlServerCostOperations.Batch`, `SqlServerCostOperations.Transport`, `SqlServerCostOperations`, `SqlServerCostSummary.Delta`, `SqlServerCostSummary.Materials`, `SqlServerCostSummary.Read`, `SqlServerCostSummary`, `SqlServerCostTotals`, `SqlServerDatabase.AreaCollapse`, `SqlServerDatabase.DragDrop`, `SqlServerDatabase.Indent`, `SqlServerDatabase.SpecialColumns`, `SqlServerDatabase`, `SqlServerEditorOps`, `SqlServerExcelAppend`, `SqlServerExcelExistingUpdate.Undo`, `SqlServerExcelExistingUpdate`, `SqlServerExcelImport`, `SqlServerGroupEdit`, `SqlServerKpRequisites`, `SqlServerNumericPaste`, `SqlServerPaste`, `SqlServerPositions.BulkDelete`, `SqlServerPositions`, `SqlServerRateTransfer`, `SqlServerSectionActions`, `SqlServerSections`, `SqlServerSmrExpenses`, `SqlServerSmrMode`, `SqlServerSpecUpdate`, `SqlServerStages.Batch`, `SqlServerStages.Links`, `SqlServerStages.Money`, `SqlServerStages.MoneyRefresh`, `SqlServerStages.Safety`, `SqlServerStages.SelectedRows`, `SqlServerStages.SystemMoney`, `SqlServerStages`, `SqlServerSummaryExcel`, `SqlServerSystemCopy`.
+
+Integrated exact four previously unmerged source/test blobs from PR #53 (`2ac6725b488d937b9c6e9023197cd32ab9688fb7`); original blobs matched current main before replacement. Attachments context and entries 2→1 data command, PTO export 5→1 data command (5 fewer commands across the two routes, source count only, not measured network latency). Same projections/order, NULL conversion, revision and serializable transaction, missing result set throws; restore and mutation guards unchanged. Two source regressions authored in PR53, not run; .NET/Windows/SQL unavailable. Source inspection and pinned path classification only. Actual plans/IO/TIME/RTT and independent result parity remain PERF-050.06 acceptance. Parent PERF-050 remains PARTIAL. No database, DDL, file storage path, money, or release changes. Reservation released.

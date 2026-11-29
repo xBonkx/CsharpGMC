@@ -64,4 +64,20 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, connection, doc.Id, doc.Title, () =>", main);
     }
 
+
+    [Fact]
+    public void ReadBatchesContextAndEntriesButRetainsRevisionAndWriteLocks()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerAttachments.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerAttachments.cs"));
+        Assert.Contains("context = ReadContextRow(reader);", sql);
+        Assert.Contains("if (!reader.NextResult())", sql);
+        Assert.Contains("WHERE contract_id=@c ORDER BY added_at,id", sql);
+        Assert.Contains("revision != Revision()", sql);
+        Assert.Contains("ReadContext(conn, tx, contractId)", sql);
+        Assert.Contains(" WITH (HOLDLOCK)", sql);
+    }
 }
