@@ -124,16 +124,16 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var footer = new WrapPanel { Margin = LayoutSpacing.Get("LayoutFormFooterGap"), HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(footer, Dock.Bottom);
         layout.Children.Add(footer);
-        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 8, MinWidth = 100, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         cancel.Click += (_, _) => { DialogResult = false; };
         WorkspaceWindowUi.StyleButton(cancel);
         _confirm.Click += Confirm;
-        var safe = new Button { Content = "Выбрать безопасные", MinWidth = 155 };
+        var safe = new Button { Content = "Выбрать безопасные", TabIndex = 4, MinWidth = 155 };
         safe.Click += (_, _) => ChooseSafe(true);
         footer.Children.Add(safe);
         var clear = new Button
         {
-            Content = "Снять выбор", MinWidth = 110, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap")
+            Content = "Снять выбор", TabIndex = 5, MinWidth = 110, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap")
         };
         clear.Click += (_, _) => ChooseSafe(false);
         footer.Children.Add(clear);
@@ -212,6 +212,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         TableColumnMenu.SetProtect(_grid, "Статус|Применить|Excel / SQL ID|Наименование|Объём до → после|Причина / последствия");
         TableColumnMenu.SetKey(_grid, "excel-update-preview");
         layout.Children.Add(_grid);
+        _contracts.TabIndex = 0;
+        _blocks.TabIndex = 1;
+        _compare.TabIndex = 2;
+        _grid.TabIndex = 3;
+        _resolve.TabIndex = 6;
+        _confirm.TabIndex = 7;
+        Loaded += (_, _) => _contracts.Focus();
 
         _contracts.SelectionChanged += (_, _) => ResetPlan();
         _blocks.SelectionChanged += (_, _) => ResetPlan();
@@ -384,15 +391,15 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         };
         DockPanel.SetDock(buttons, Dock.Bottom);
         panel.Children.Add(buttons);
-        var accept = new Button { Content = "Подтвердить 1:1", MinWidth = 150 };
-        var cancel = new Button { Content = "Оставить SKIP", MinWidth = 130, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
+        var accept = new Button { Content = "Подтвердить 1:1", MinWidth = 150, TabIndex = 1, IsEnabled = false };
+        var cancel = new Button { Content = "Оставить SKIP", IsCancel = true, TabIndex = 2, MinWidth = 130, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         WorkspaceWindowUi.StyleButton(accept, primary: true, icon: "IconLabelCheck");
         WorkspaceWindowUi.StyleButton(cancel);
         buttons.Children.Add(accept);
         buttons.Children.Add(cancel);
         cancel.Click += (_, _) => dialog.DialogResult = false;
 
-        var choices = new ListBox { ItemsSource = candidates.Select(row => new MappingChoice(row)).ToArray() };
+        var choices = new ListBox { TabIndex = 0, ItemsSource = candidates.Select(row => new MappingChoice(row)).ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
         var itemStyle = new Style(typeof(ListBoxItem));
         itemStyle.Setters.Add(new Setter(Control.PaddingProperty, LayoutSpacing.Get("LayoutListItemPadding")));
@@ -408,6 +415,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         panel.Children.Add(choices);
         bool dialogClosed = false;
         bool mapping = false;
+        choices.SelectionChanged += (_, _) => accept.IsEnabled = !mapping && choices.SelectedItem is MappingChoice;
+        dialog.Loaded += (_, _) => choices.Focus();
         CancellationTokenSource? mappingCancellation = null;
         dialog.Closed += (_, _) =>
         {
@@ -454,7 +463,11 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             {
                 mappingCancellation = null;
                 mapping = false;
-                if (!dialogClosed && !_closed) accept.IsEnabled = choices.IsEnabled = true;
+                if (!dialogClosed && !_closed)
+                {
+                    choices.IsEnabled = true;
+                    accept.IsEnabled = choices.SelectedItem is MappingChoice;
+                }
             }
         };
         dialog.ShowDialog();

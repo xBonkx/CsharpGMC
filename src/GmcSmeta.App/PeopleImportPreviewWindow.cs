@@ -82,7 +82,7 @@ public sealed class PeopleImportPreviewWindow : Window
         mapping.Children.Add(Labeled("Дата рождения", _birth));
         mapping.Children.Add(Labeled("Марка/модель", _model));
         mapping.Children.Add(Labeled("Госномер", _plate));
-        var apply = new Button { Content = "Перечитать с указанными колонками",
+        var apply = new Button { Content = "Перечитать с указанными колонками", TabIndex = 5,
             Padding = LayoutSpacing.Get("LayoutCompactActionPadding"), Margin = LayoutSpacing.Get("LayoutPreviewMappingActionGap"),
             VerticalAlignment = VerticalAlignment.Bottom };
         WorkspaceWindowUi.StyleButton(apply, icon: "IconLabelRefresh");
@@ -96,7 +96,7 @@ public sealed class PeopleImportPreviewWindow : Window
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutReviewFooterGap") };
-        var import = new Button { Content = "Импортировать",
+        var import = new Button { Content = "Импортировать", TabIndex = 7,
             Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), FontWeight = FontWeights.SemiBold,
             Background = new System.Windows.Media.SolidColorBrush(
                 System.Windows.Media.Color.FromRgb(249, 115, 22)),
@@ -109,11 +109,10 @@ public sealed class PeopleImportPreviewWindow : Window
                 return;
             }
             DialogResult = true;
-            Close();
         };
-        var cancel = new Button { Content = "Отмена", Padding = LayoutSpacing.Get("LayoutLargeActionPadding"),
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 8, Padding = LayoutSpacing.Get("LayoutLargeActionPadding"),
             Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
-        cancel.Click += (_, _) => { DialogResult = false; Close(); };
+        cancel.Click += (_, _) => DialogResult = false;
         WorkspaceWindowUi.StyleButton(import, primary: true, icon: "IconLabelUpload");
         WorkspaceWindowUi.StyleButton(cancel);
         footer.Children.Add(import);
@@ -121,11 +120,17 @@ public sealed class PeopleImportPreviewWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
 
-        var tabs = new TabControl();
+        var tabs = new TabControl { TabIndex = 6 };
         tabs.Items.Add(new TabItem { Header = "Сотрудники", Content = _people });
         tabs.Items.Add(new TabItem { Header = "Автомобили", Content = _cars });
         root.Children.Add(tabs);
         Content = root;
+        _fio.TabIndex = 0;
+        _post.TabIndex = 1;
+        _birth.TabIndex = 2;
+        _model.TabIndex = 3;
+        _plate.TabIndex = 4;
+        Loaded += (_, _) => { _fio.Focus(); _fio.SelectAll(); };
         ShowRows();
     }
 

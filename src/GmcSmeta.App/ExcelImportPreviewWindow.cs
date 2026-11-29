@@ -200,7 +200,7 @@ internal sealed class ExcelImportPreviewWindow : Window
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
-        var cancel = new Button { Content = "Отмена", Width = 105, Height = 32 };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 9, Width = 105, Height = 32 };
         cancel.Click += (_, _) => DialogResult = false;
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(_confirm, primary: true);
@@ -210,6 +210,16 @@ internal sealed class ExcelImportPreviewWindow : Window
         Grid.SetRow(actions, 5); layout.Children.Add(actions);
 
         Content = layout;
+        _objects.TabIndex = 0;
+        _newName.TabIndex = 1;
+        _baseDocs.TabIndex = 2;
+        _annexCompany.TabIndex = 3;
+        _legalAgreement.TabIndex = 4;
+        _agreementDefaults.TabIndex = 5;
+        _table.TabIndex = 6;
+        _report.TabIndex = 7;
+        _confirm.TabIndex = 8;
+        Loaded += (_, _) => _objects.Focus();
         var many = result.Blocks.Count > 1;
         foreach (var b in result.Blocks)
             _rows.Add(new PreviewRow

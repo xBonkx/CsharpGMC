@@ -247,7 +247,7 @@ public sealed class PtoCertificatesWindow : Window
         var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         var stack=new StackPanel();
         scroll.Content=stack;panel.Children.Add(scroll);
-        var types=new ComboBox{ItemsSource=PtoRules.QualityKinds,SelectedItem=c.Kind,MinHeight=32};
+        var types=new ComboBox{TabIndex=0,ItemsSource=PtoRules.QualityKinds,SelectedItem=c.Kind,MinHeight=32};
         PtoFormUi.AddRow(stack,"Тип документа",types,230);
         var fields=new Dictionary<string,TextBox>();
         foreach(var (key,label,value) in new[]{
@@ -257,14 +257,14 @@ public sealed class PtoCertificatesWindow : Window
             ("expires","Окончание действия ДД.ММ.ГГГГ",c.Expires),
             ("materials","Материалы / примечания для поиска",c.Materials)})
         {
-            var edit=new TextBox{Text=value,Padding=LayoutSpacing.Get("LayoutCompactInputPadding"),
+            var edit=new TextBox{Text=value,TabIndex=fields.Count+1,Padding=LayoutSpacing.Get("LayoutCompactInputPadding"),
                 TextWrapping=TextWrapping.Wrap,MinHeight=32};
             PtoFormUi.AddRow(stack,label,edit,230);fields[key]=edit;
         }
         var noExpiry=new CheckBox{Content="Срок действия отсутствует (проверено вручную)",
-            IsChecked=c.NoExpiry,Margin=LayoutSpacing.Get("LayoutFormFieldCaptionGap")};
+            IsChecked=c.NoExpiry,TabIndex=fields.Count+1,Margin=LayoutSpacing.Get("LayoutFormFieldCaptionGap")};
         var checkedBox=new CheckBox{Content="Реквизиты документа проверены мной вручную",
-            IsChecked=c.Verified,Margin=LayoutSpacing.Get("LayoutCertificateVerificationGap")};
+            IsChecked=c.Verified,TabIndex=fields.Count+2,Margin=LayoutSpacing.Get("LayoutCertificateVerificationGap")};
         stack.Children.Add(noExpiry);stack.Children.Add(checkedBox);
         foreach(var edit in fields.Values)edit.TextChanged+=(_,_)=>checkedBox.IsChecked=false;
         noExpiry.Checked+=(_,_)=>checkedBox.IsChecked=false;
@@ -288,6 +288,9 @@ public sealed class PtoCertificatesWindow : Window
             catch(Exception ex){MessageBox.Show(dlg,ex.Message,"Проверка дат");}
         };
         dlg.Content=panel;
+        save.TabIndex=fields.Count+3;
+        cancel.TabIndex=fields.Count+4;
+        dlg.Loaded+=(_,_)=>types.Focus();
         return dlg.ShowDialog()==true;
     }
     private async Task Open()
