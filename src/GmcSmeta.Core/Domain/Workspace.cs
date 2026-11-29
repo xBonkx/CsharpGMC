@@ -53,10 +53,14 @@ public sealed record ObjectDocumentCard(DocRow Document, EstimateCardData Estima
     public string KindTitle => Document.KindTitle;
     public string Title => Document.Title;
     public string DisplayKind => Document.Kind == "main" ? "Приложение" : KindTitle;
-    public string DisplayTitle => ShortAgreementTitle ? AgreementPresentation.AnnexTitle(Document) :
-        Document.Kind == "main" ? AgreementPresentation.FullAnnexTitle(Document) : Title;
+    public string DisplayTitle => Document.Kind == "main"
+        ? (ShortAgreementTitle ? AgreementPresentation.AnnexTitle(Document) : AgreementPresentation.FullAnnexTitle(Document))
+        : Title;
     public bool ShortAgreementTitle { get; init; }
-    public string BaseCaption => string.IsNullOrWhiteSpace(BaseTitle) ? "" : BasePrefix + BaseTitle;
+    // BaseTitle retains the original parity value; only the UI caption uses the new projection.
+    public string? BaseDisplayTitle { get; init; }
+    public string BaseCaption => string.IsNullOrWhiteSpace(BaseDisplayTitle ?? BaseTitle)
+        ? "" : BasePrefix + (BaseDisplayTitle ?? BaseTitle);
     public string BasePrefix { get; init; } = "к документу: ";
     public string Meta => $"{Estimate.Systems} сист. · {Estimate.Positions} поз." +
         (Estimate.Company.Length > 0 ? " · " + Estimate.Company : "");
@@ -331,7 +335,8 @@ public static class Workspace
             var baseTitle = baseDoc is null ? "" : baseDoc.Title.Split(" — ", 2)[^1];
             cards.Add(new ObjectDocumentCard(doc, estimate, doc.Kind == "dop" ? baseTitle : "",
                 tags.GetValueOrDefault(estimate.Form, estimate.Form)) { Finance = finances[doc.Id],
-                    BasePrefix = baseDoc?.Kind == "main" ? "к приложению: " : "к документу: " });
+                    BasePrefix = baseDoc?.Kind == "main" ? "к приложению: " : "к документу: ",
+                    BaseDisplayTitle = doc.Kind == "dop" ? AgreementPresentation.LinkedDocumentTitle(baseDoc) : "" });
         }
         var heading = mode == NavigationMode.Kp ? null : AgreementPresentation.Heading(
             cards.Select(c => (c.Document, c.Estimate.Company)));
