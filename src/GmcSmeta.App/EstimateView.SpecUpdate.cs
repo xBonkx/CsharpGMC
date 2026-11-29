@@ -209,10 +209,10 @@ internal sealed class SpecUpdatePreviewWindow : Window
         bottom.Children.Add(_keepOrder);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Отмена", MinWidth = 100, Margin = LayoutSpacing.Get("LayoutWideDialogActionGap") };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 100, Margin = LayoutSpacing.Get("LayoutWideDialogActionGap") };
         cancel.Click += (_, _) => DialogResult = false;
         var apply = new Button { Content = "Применить выбранное", MinWidth = 175,
-            IsEnabled = _changes.Count > 0 };
+            IsDefault = false, IsEnabled = _changes.Count > 0 };
         apply.Click += (_, _) =>
         {
             if (SelectedKeys.Count == 0)
