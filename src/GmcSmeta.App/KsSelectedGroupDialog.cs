@@ -11,7 +11,7 @@ internal sealed class KsSelectedGroupDialog : Window
 
     internal KsSelectedGroupDialog(IReadOnlyList<Ks2RowVm> rows)
     {
-        Title = "Предварительная общая КС-3";
+        Title = "Объединить в КС-3";
         Width = 480;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -29,13 +29,14 @@ internal sealed class KsSelectedGroupDialog : Window
         });
         panel.Children.Add(new TextBlock
         {
-            Text = "Номер общей КС-3. Номера КС-2 не изменятся. Состав пока только для просмотра и чернового экспорта.",
+            Text = "Номер общей КС-3. Состав будет сохранён в SQL Server. Номера КС-2 не изменятся.",
             TextWrapping = TextWrapping.Wrap
         });
+        _number.Text = GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(rows[0].Info);
         _number.Margin = new Thickness(0, 6, 0, 12);
         panel.Children.Add(_number);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var ok = new Button { Content = "Сформировать", IsDefault = true, Padding = new Thickness(12, 4, 12, 4) };
+        var ok = new Button { Content = "Сохранить КС-3", IsDefault = true, Padding = new Thickness(12, 4, 12, 4) };
         ok.Click += (_, _) => { if (!string.IsNullOrWhiteSpace(GroupNumber)) DialogResult = true; };
         buttons.Children.Add(ok);
         buttons.Children.Add(new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 4, 12, 4) });

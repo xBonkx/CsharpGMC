@@ -132,6 +132,17 @@ public static partial class SqlServerActs
             return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.",rev);
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
+        var explicitGroups = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
+        if (explicitGroups.Contains(actId))
+        {
+            using var original = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id AND [date]=@date", conn, tx);
+            original.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
+            original.Parameters.Add("@date", SqlDbType.Date).Value = edit.Date;
+            if (SqlInteger.RequireInt64(original.ExecuteScalar()) != 1)
+                return SqlServerDatabase.SaveResult.Fail("Дата КС-2 входит в сохранённую КС-3. Измените сначала группу.", rev);
+        }
+        else if (explicitGroups.Reserves(KsWorkspaceProjection.GroupKey(edit.Number)))
+            return SqlServerDatabase.SaveResult.Fail("Номер занят сохранённой КС-3.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 

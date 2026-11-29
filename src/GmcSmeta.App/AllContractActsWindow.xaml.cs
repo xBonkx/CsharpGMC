@@ -80,7 +80,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _readLifetime.Dispose();
     }
 
-    private void Back_Click(object sender, RoutedEventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
+    private void Back_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_loading) BackRequested?.Invoke(this, EventArgs.Empty);
+    }
 
     private async Task RefreshActsAsync()
     {
@@ -239,7 +242,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (!_initialized || _closed) return;
         var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
         MergePreviewButton.IsEnabled = !_loading && _scope is not null && selected.Length >= 2 &&
-            selected.All(r => !r.Info.Signed);
+            selected.All(r => !r.Info.Signed) && _scope.LegalAgreementId is not null;
         MergePreviewButton.Content = selected.Length >= 2
             ? $"Объединить ({selected.Length}) · {Money.Format(selected.Sum(r => r.Info.Total))} ₽"
             : "Объединить выбранные КС-2…";
@@ -299,7 +302,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private void MergePreview_Click(object sender, RoutedEventArgs e)
+    private async void MergePreview_Click(object sender, RoutedEventArgs e)
     {
         if (_loading || _scope is not { } scope) return;
         var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
@@ -311,13 +314,28 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             !ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
         try
         {
-            // Validate before opening; the print reader repeats exact ID and revision checks.
-            _ = KsSelectedGroupPreview.Create(scope, ids, dialog.GroupNumber);
-            var report = new KsGroupReportWindow(_connectionString, _contractId, dialog.GroupNumber,
-                scope.Revision, ids) { Owner = owner };
-            report.ShowDialog();
+            _ = scope.ExplicitGroups.Merge(scope, ids, dialog.GroupNumber);
+            if (string.IsNullOrWhiteSpace(scope.Revision))
+                throw new InvalidOperationException("Обновите список КС.");
+            _loading = true;
+            UpdateSelectedButtons();
+            OverviewStatus.Text = "Сохраняю состав КС-3…";
+            var result = await Task.Run(() => SqlServerKsExplicitGroups.Save(
+                _connectionString, _contractId, ids, dialog.GroupNumber, scope.Revision));
+            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            _selectedActId = ids[0];
         }
-        catch (Exception ex) { OverviewStatus.Text = ex.Message; }
+        catch (Exception ex)
+        {
+            if (!_closed) MessageBox.Show(Window.GetWindow(this),
+                "Сохранение не подтверждено. Будет выполнена сверка без повтора.\n" + ex.Message,
+                "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _loading = false;
+            if (!_closed) await RefreshActsAsync();
+        }
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshActsAsync();

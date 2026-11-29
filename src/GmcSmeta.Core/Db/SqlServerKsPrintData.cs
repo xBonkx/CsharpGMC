@@ -90,7 +90,7 @@ public static partial class SqlServerKsPrintData
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var report = KsGroupReport.CalculateSingle(scope, actId);
-        var package = ReadPackage(conn, contractId, scope, report, token: token);
+        var package = ReadPackage(conn, contractId, scope, report, groupReport: report.Acts.Count > 1, token: token);
         if (before != SqlReadCancellation.Revision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return package;
@@ -111,21 +111,29 @@ public static partial class SqlServerKsPrintData
         if (local.Length == 0 || local.Length > 500)
             throw new InvalidOperationException("Неверное число актов для экспорта.");
         var prepared = new KsGroupReport.Prepared(scope);
-        var snapshot = ReadPackage(conn, contractId, scope,
-            prepared.Single(local[0].Id), local, token: token);
+        var explicitKeys = local.Where(a => a.ExplicitKs3Group is not null)
+            .Select(a => a.ExplicitKs3Group!).ToHashSet(StringComparer.Ordinal);
+        var exportActs = scope.Acts.Where(a => a.ContractId == contractId ||
+            (a.ExplicitKs3Group is { } key && explicitKeys.Contains(key))).ToArray();
+        var firstReport = prepared.Single(local[0].Id);
+        var snapshot = ReadPackage(conn, contractId, scope, firstReport, exportActs,
+            groupReport: firstReport.Acts.Count > 1, token: token);
         var document = scope.Documents.Single(d => d.Id == contractId);
         var objectName = snapshot.Requisites.ObjectName.Trim().ToLowerInvariant();
         var grouped = document.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase) &&
             objectName is ("р4" or "p4" or "r4");
+        var legacy = local.Where(a => a.ExplicitKs3Group is null).ToArray();
         var reports = (grouped
-            ? local.GroupBy(KsWorkspaceProjection.GroupKey)
+            ? legacy.GroupBy(KsWorkspaceProjection.GroupKey)
                 .Select(g => prepared.Group(g.Key, selectedDocumentOnly: true))
-            : local.Select(a => prepared.Single(a.Id))).ToArray();
+            : legacy.Select(a => prepared.Single(a.Id)))
+            .Concat(explicitKeys.Select(key => prepared.Group(key)))
+            .OrderBy(r => r.Date).ThenBy(r => r.Acts.Min(a => a.Id)).ToArray();
         // The first package's guard is not sufficient for later reports in a
         // batch: their previous groups and opening-balance usage can differ.
         if (snapshot.LegalAgreements.Count != 0)
             foreach (var report in reports)
-                KsLegalRequisites.RequirePrintAgreement(scope, report, snapshot.LegalAgreements, grouped);
+                KsLegalRequisites.RequirePrintAgreement(scope, report, snapshot.LegalAgreements, grouped || report.Acts.Count > 1);
         token.ThrowIfCancellationRequested();
         var packages = ScopeReports(snapshot, reports, token);
         if (before != SqlReadCancellation.Revision(conn, token))

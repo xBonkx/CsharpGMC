@@ -27,6 +27,8 @@ public static class SqlServerKsContractScope
         Ks3OpeningBalance? Opening = null)
     {
         public string? Revision { get; init; }
+        public long? LegalAgreementId { get; init; }
+        public KsExplicitGroups ExplicitGroups { get; init; } = KsExplicitGroups.Empty;
     }
 
     public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
@@ -82,12 +84,12 @@ public static class SqlServerKsContractScope
         throw new InvalidOperationException("Данные договора изменились во время чтения КС. Повторите обновление.");
     }
 
-    internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default)
+    internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         long objectId;
         using (var read = new SqlCommand(
-            "SELECT object_id FROM dbo.contracts WHERE id=@id", conn))
+            "SELECT object_id FROM dbo.contracts WHERE id=@id", conn, transaction))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = selectedDocumentId;
             var value = SqlReadCancellation.Scalar(read, token);
@@ -99,7 +101,7 @@ public static class SqlServerKsContractScope
         var documents = new List<Document>();
         using (var command = new SqlCommand(
             "SELECT id,object_id,kind,number,name,base_contract_id,form,vat_rate,ks_site_part,smr_mode " +
-            "FROM dbo.contracts WHERE object_id=@id AND kind IN (N'main',N'dop')", conn))
+            "FROM dbo.contracts WHERE object_id=@id AND kind IN (N'main',N'dop')", conn, transaction))
         {
             command.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
             using var cancellation = SqlReadCancellation.Register(command, token);
@@ -124,7 +126,7 @@ public static class SqlServerKsContractScope
         var sourceDoc = documents.Single(d => d.Id == selectedDocumentId);
         var labels = scopeDocs.ToDictionary(d => d.Id, d => d.Label);
         var acts = SqlServerActs.ActsOfDocuments(conn, scopeDocs.Select(d => d.Id).ToArray(),
-            rehearsalSchema, token);
+            rehearsalSchema, token, transaction);
         for (var i = 0; i < acts.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -141,7 +143,7 @@ public static class SqlServerKsContractScope
         // The importer stores a gross opening amount, keyed by object and base contract.
         // Read only: no SQL write or migration, and never include another object's marker.
         using (var marker = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WHERE [key]=@key", conn))
+            "SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, transaction))
         {
             marker.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
                 $"ks3_opening:{objectId}:{agreementNumber}";
@@ -149,22 +151,30 @@ public static class SqlServerKsContractScope
             if (!string.IsNullOrWhiteSpace(json))
                 opening = Ks3OpeningBalance.Parse(json);
         }
-        return new Scope(selectedDocumentId,
-            agreementNumber, scopeDocs, acts, opening);
+        var scope = new Scope(selectedDocumentId, agreementNumber, scopeDocs, acts, opening);
+        var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
+        if (legalId is not long id) return scope;
+        scope = scope with { LegalAgreementId = id };
+        var groups = SqlServerKsExplicitGroups.Read(conn, transaction, id, token);
+        if (groups.Groups is { Length: 0 } && groups.Version == 1) return scope;
+        var ownership = ReadLegalOwnership(conn, scope, token, transaction)
+            ?? throw new InvalidOperationException("Нет юридической привязки КС-3.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        return groups.Apply(scope);
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32
     // means there are no valid active mappings and must not bypass validation.
-    internal static IReadOnlyDictionary<long, long>? ReadLegalOwnership(SqlConnection conn, Scope scope, CancellationToken token = default)
+    internal static IReadOnlyDictionary<long, long>? ReadLegalOwnership(SqlConnection conn, Scope scope, CancellationToken token = default, SqlTransaction? transaction = null)
     {
-        if (!SqlServerAgreements.Enabled(conn, token: token)) return null;
+        if (!SqlServerAgreements.Enabled(conn, transaction, token)) return null;
         var selected = scope.Documents.Single(d => d.Id == scope.SelectedDocumentId);
         // Include all active main/DS mappings of the object, not just the
         // legacy number group. The completeness guard needs omitted IDs too.
         using var cmd = new SqlCommand(
             "SELECT c.id,a.id FROM dbo.contracts c JOIN dbo.agreements a " +
             "ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " +
-            "WHERE c.object_id=@object AND c.kind IN (N'main',N'dop')", conn);
+            "WHERE c.object_id=@object AND c.kind IN (N'main',N'dop')", conn, transaction);
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = selected.ObjectId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);

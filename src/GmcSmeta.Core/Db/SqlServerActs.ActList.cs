@@ -32,7 +32,7 @@ public static partial class SqlServerActs
     internal const int ActDocumentBatchSize = 32;
 
     internal static List<ActInfo> ActsOfDocuments(SqlConnection conn,
-        IReadOnlyList<long> contractIds, int? rehearsalSchema, CancellationToken token)
+        IReadOnlyList<long> contractIds, int? rehearsalSchema, CancellationToken token, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractIds.Count == 0) return new();
@@ -43,7 +43,7 @@ public static partial class SqlServerActs
         foreach (var batch in contractIds.Chunk(ActDocumentBatchSize))
         {
             token.ThrowIfCancellationRequested();
-            result.AddRange(ReadActsOfVersion(conn, batch, null, schema, token));
+            result.AddRange(ReadActsOfVersion(conn, batch, transaction, schema, token));
         }
         token.ThrowIfCancellationRequested();
         return result;

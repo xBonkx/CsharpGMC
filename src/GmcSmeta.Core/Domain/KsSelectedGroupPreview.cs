@@ -21,10 +21,10 @@ public static class KsSelectedGroupPreview
             throw new InvalidOperationException("Можно объединить только черновики одного договора.");
         if (acts.Select(a => a.Date.Date).Distinct().Count() != 1)
             throw new InvalidOperationException("Для предварительной КС-3 выберите акты одной даты.");
-        var keys = acts.Select(KsWorkspaceProjection.GroupKey).ToHashSet(StringComparer.Ordinal);
+        var keys = acts.Select(KsWorkspaceProjection.GroupKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (scope.Acts.Any(a => !selected.Contains(a.Id) &&
             (keys.Contains(KsWorkspaceProjection.GroupKey(a)) ||
-             KsWorkspaceProjection.GroupKey(a) == number)))
+             string.Equals(KsWorkspaceProjection.GroupKey(a), number, StringComparison.OrdinalIgnoreCase))))
             throw new InvalidOperationException("Выберите группы целиком и свободный номер КС-3.");
         return scope with { Acts = scope.Acts.Select(a => selected.Contains(a.Id)
             ? a with { PreviewKs3Group = number } : a).ToArray() };

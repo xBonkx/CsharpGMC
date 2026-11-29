@@ -1,0 +1,101 @@
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Persist membership in existing SQL meta storage, scoped by stable
+/// agreement ID. Data, audit and global revision commit together. No DDL.</summary>
+public static class SqlServerKsExplicitGroups
+{
+    private static string Key(long agreementId) => $"ks3_explicit:v1:{agreementId}";
+
+    internal static long? AgreementId(SqlConnection conn, SqlTransaction? tx, long contractId,
+        CancellationToken token = default)
+    {
+        if (!SqlServerAgreements.Enabled(conn, tx, token)) return null;
+        using var cmd = new SqlCommand("SELECT a.id FROM dbo.contracts c JOIN dbo.agreements a " +
+            "ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 WHERE c.id=@id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        var value = SqlReadCancellation.Scalar(cmd, token);
+        return value is null || value is DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    }
+
+    internal static KsExplicitGroups Read(SqlConnection conn, SqlTransaction? tx, long agreementId,
+        CancellationToken token = default)
+    {
+        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
+        var value = SqlReadCancellation.Scalar(cmd, token);
+        if (value is null || value is DBNull) return KsExplicitGroups.Empty;
+        var json = Convert.ToString(value, CultureInfo.InvariantCulture);
+        if (string.IsNullOrWhiteSpace(json))
+            throw new InvalidOperationException("Пустая запись состава КС-3.");
+        return JsonSerializer.Deserialize<KsExplicitGroups>(json)
+            ?? throw new InvalidOperationException("Не удалось прочитать состав КС-3.");
+    }
+
+    internal static KsExplicitGroups ForDocument(SqlConnection conn, SqlTransaction tx, long contractId) =>
+        AgreementId(conn, tx, contractId) is long id ? Read(conn, tx, id) : KsExplicitGroups.Empty;
+
+    public static SqlServerDatabase.SaveResult Save(string connectionString, long documentId,
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        // Detect compatibility before a local transaction starts.
+        if (!SqlServerAgreements.Enabled(conn))
+            return SqlServerDatabase.SaveResult.Fail("Для постоянной КС-3 нужна схема с юридическими договорами (32).", expectedRevision);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        var rev = SqlServerDatabase.LockRevision(conn, tx);
+        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+            return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
+        if (AgreementId(conn, tx, documentId) is not long agreementId)
+            return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
+        var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
+            ?? throw new InvalidOperationException("Нет юридической привязки.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        var ids = selectedIds.ToArray();
+        var proposed = scope.ExplicitGroups.Merge(scope, ids, number);
+        // Validate every member under the transaction, including locks and
+        // archived objects. The global revision serializes other C# writes.
+        var selected = scope.Acts.Where(a => ids.Contains(a.Id)).ToArray();
+        foreach (var act in selected)
+        {
+            using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+                "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
+                "WHERE a.id=@act AND c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
+                "AND a.signed=0 AND c.locked=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
+            guard.Parameters.Add("@act", SqlDbType.BigInt).Value = act.Id;
+            guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = act.ContractId;
+            guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
+            if (SqlInteger.RequireInt64(guard.ExecuteScalar()) != 1)
+                return SqlServerDatabase.SaveResult.Fail("Один из актов подписан, заблокирован или относится к другому договору.", rev);
+        }
+        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
+            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
+        {
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
+            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(proposed);
+            write.ExecuteNonQuery();
+        }
+        using (var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+            "VALUES (@ts,@user,N'act',@id,N'ks3_group',@details,@doc)", conn, tx))
+        {
+            log.Parameters.AddWithValue("@ts", DateTime.Now);
+            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+            log.Parameters.AddWithValue("@id", selected[0].Id);
+            log.Parameters.AddWithValue("@doc", documentId);
+            log.Parameters.AddWithValue("@details", $"КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
+            log.ExecuteNonQuery();
+        }
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit(); // on uncertain outcome the caller must read back, never retry
+        return new SqlServerDatabase.SaveResult(true, null, updated);
+    }
+}

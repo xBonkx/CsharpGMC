@@ -1,0 +1,82 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Domain;
+
+/// <summary>Versioned, explicit membership of a legal agreement. Original act numbers
+/// remain immutable by regrouping. No implicit membership from a matching number.</summary>
+public sealed record KsExplicitGroupMember(long ActId, long ContractId);
+public sealed record KsExplicitGroup(string Number, KsExplicitGroupMember[] Members);
+public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
+{
+    public static KsExplicitGroups Empty => new(1, Array.Empty<KsExplicitGroup>());
+
+    public SqlServerKsContractScope.Scope Apply(SqlServerKsContractScope.Scope source)
+    {
+        if (Version != 1 || Groups is null || Groups.Length > 500)
+            throw new InvalidOperationException("Неизвестный формат сохранённых групп КС-3.");
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var memberships = new Dictionary<long, (long ContractId, string Number)>();
+        foreach (var group in Groups)
+        {
+            if (group is null || string.IsNullOrWhiteSpace(group.Number) ||
+                group.Number.Length > 40 || KsWorkspaceProjection.GroupKey(group.Number) != group.Number ||
+                !keys.Add(group.Number) || group.Members is null ||
+                group.Members.Length is < 2 or > 500)
+                throw new InvalidOperationException("Повреждён состав сохранённой КС-3.");
+            foreach (var member in group.Members)
+                if (member is null || member.ActId <= 0 || member.ContractId <= 0 ||
+                    !memberships.TryAdd(member.ActId, (member.ContractId, group.Number)))
+                    throw new InvalidOperationException("КС-2 входит в несколько сохранённых групп.");
+        }
+        var matched = new HashSet<long>();
+        var next = source.Acts.Select(act =>
+        {
+            if (!memberships.TryGetValue(act.Id, out var membership))
+            {
+                if (keys.Contains(KsWorkspaceProjection.GroupKey(act)))
+                    throw new InvalidOperationException("Номер сохранённой КС-3 совпал с номером несвязанного акта. Проверьте состав.");
+                return act;
+            }
+            if (act.ContractId != membership.ContractId || !matched.Add(act.Id))
+                throw new InvalidOperationException("Состав сохранённой КС-3 изменился.");
+            return act with { ExplicitKs3Group = membership.Number };
+        }).ToArray();
+        if (matched.Count != memberships.Count)
+            throw new InvalidOperationException("В сохранённой КС-3 отсутствует акт. Проверьте договор и состав.");
+        return source with { Acts = next, ExplicitGroups = this };
+    }
+
+    public KsExplicitGroups Merge(SqlServerKsContractScope.Scope source,
+        IReadOnlyCollection<long> ids, string number)
+    {
+        _ = KsSelectedGroupPreview.Create(source, ids, number);
+        var selected = ids.ToHashSet();
+        var result = new KsExplicitGroups(1, Groups.Where(g => !g.Members.Any(m => selected.Contains(m.ActId)))
+            .Append(new KsExplicitGroup(number, source.Acts.Where(a => selected.Contains(a.Id))
+                .Select(a => new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray())).ToArray());
+        var unassigned = source with { Acts = source.Acts.Select(a => a with
+            { ExplicitKs3Group = null, PreviewKs3Group = null }).ToArray() };
+        var proposed = result.Apply(unassigned);
+        RequireSignedHistoryUnchanged(source, proposed);
+        return result;
+    }
+
+    private static void RequireSignedHistoryUnchanged(SqlServerKsContractScope.Scope before,
+        SqlServerKsContractScope.Scope after)
+    {
+        var old = new KsGroupReport.Prepared(before);
+        var next = new KsGroupReport.Prepared(after);
+        foreach (var group in KsWorkspaceProjection.Build(before.Acts).Where(g => g.Acts.Any(a => a.Signed)))
+        {
+            var a = old.Group(group.Key);
+            var b = next.Group(group.Key);
+            if (!a.Acts.Select(x => x.Id).SequenceEqual(b.Acts.Select(x => x.Id)) ||
+                a.YearNet != b.YearNet || a.SinceStartNet != b.SinceStartNet ||
+                !a.Previous.SequenceEqual(b.Previous))
+                throw new InvalidOperationException("Объединение изменит историю уже подписанной КС-3.");
+        }
+    }
+
+    public bool Contains(long actId) => Groups.Any(g => g.Members.Any(m => m.ActId == actId));
+    public bool Reserves(string number) => Groups.Any(g => string.Equals(g.Number, number, StringComparison.OrdinalIgnoreCase));
+}
