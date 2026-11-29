@@ -113,15 +113,6 @@ public static partial class SqlServerStages
             if (locked) throw new InvalidOperationException("Полное КП подписано — этапы создавать нельзя.");
             fullTitle = Documents.ContractTitleText("kp", number, date, fullName);
         }
-        var smrPercent = 0m;
-        using (var percent = new SqlCommand(
-            "SELECT smr_percent FROM dbo.contracts WHERE id=@id", conn, tx))
-        {
-            percent.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
-            smrPercent = Money.FromDouble(Convert.ToDouble(
-                percent.ExecuteScalar() ?? 0d, CultureInfo.InvariantCulture));
-        }
-
         int nextNo;
         using (var no = new SqlCommand(
             "SELECT COALESCE(MAX(stage_no),0) FROM dbo.contracts WHERE stage_of=@id", conn, tx))
