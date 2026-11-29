@@ -17,6 +17,7 @@ import time
 import uuid
 
 from performance_matrix import METRICS
+from python_baseline_guard import read_only_sql, require_external_output, require_reference_files
 
 DATABASE = re.compile(r"GmcSmetaPilot_Demo_Python_[0-9a-f]{12}")
 LABEL = re.compile(r"[A-Za-z0-9_.-]{1,80}")
@@ -45,23 +46,12 @@ def clean_sha(repo):
             stderr=subprocess.DEVNULL).strip()
     if Path(git("rev-parse", "--show-toplevel")).resolve() != repo.resolve():
         raise ValueError("Expected Python checkout root")
-    if git("status", "--porcelain"):
+    if git("status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Python checkout must be clean")
     sha = git("rev-parse", "HEAD")
     if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
         raise ValueError("Invalid Git identity")
     return sha
-
-
-def read_only_sql(statement):
-    # Conservative guard for trusted reference-generated SQL, not a general
-    # T-SQL parser or replacement for the local demo database identity guard.
-    if not re.match(r"\s*SELECT\b", statement, re.I) or ";" in statement:
-        return False
-    return not re.search(
-        r"\b(?:INTO|INSERT|UPDATE|DELETE|MERGE|EXEC(?:UTE)?|CREATE|ALTER|DROP|"
-        r"TRUNCATE|GRANT|DENY|REVOKE|BACKUP|RESTORE|DBCC|USE|SET)\b",
-        statement, re.I)
 
 
 def fingerprint(value):
@@ -202,9 +192,10 @@ def produce(args):
     validate(args)
     repo = args.python_checkout.resolve(strict=True)
     sha = clean_sha(repo)
-    if not (repo / "smeta" / "sql_server.py").is_file():
-        raise ValueError("Missing reference Python client")
-    root = args.out.resolve()
+    require_reference_files(repo)
+    if any(name == "smeta" or name.startswith("smeta.") for name in sys.modules):
+        raise ValueError("Run reference benchmark in a fresh Python process")
+    root = require_external_output(repo, args.out)
     run_id = "python-" + uuid.uuid4().hex
     (root / run_id).mkdir(parents=True, exist_ok=False)
     sys.dont_write_bytecode = True
