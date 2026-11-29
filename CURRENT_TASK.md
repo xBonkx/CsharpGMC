@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.04 PARTIAL: PR #43 code/test reconciled; both warm caches recheck permissions, procurement read-only flag applied before rebinding. Three source cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-20261129). Бронь снята.
+
 - 29.11.2026 — CTX-046.02 PARTIAL: [metal form focus fallback](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus), 3 shared form routes, 2 source cases authored (not run). Бронь снята.
 
 - 29.11.2026 — CTX-027.02 PARTIAL: SQL read fence and typed preview, 8 test scenarios authored (not run). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-preview-20261129). Бронь снята.

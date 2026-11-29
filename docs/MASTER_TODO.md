@@ -1,3 +1,5 @@
+29.11: CTX-008.04 PARTIAL — [permission cache integrated](CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-20261129); role/SQL/WPF acceptance and build pending.
+
 29.11: CTX-046.02 PARTIAL — [metal form focus fallback](CONTEXT_MENU_TODO_20261124.md#ctx-04602-metal-form-focus); full inventory and Windows acceptance pending.
 
 29.11: CTX-027.02 PARTIAL — [revision-fenced snapshot and preview](SUMMARY_COMMAND_GUARDS_20261129.md#editable-workbook-preview-20261129).
