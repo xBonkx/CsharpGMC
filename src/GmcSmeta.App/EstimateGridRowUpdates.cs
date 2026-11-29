@@ -86,8 +86,17 @@ internal static class EstimateGridRowUpdates
             if (remove.Count + replace.Count > MaxReplacements) return false;
         }
         if (j != next.Count) return false;
+        var primary = grid.SelectedItem as EditableEstimateRow;
+        var primaryIndex = primary is null ? -1 : existing.IndexOf(primary);
+        var current = grid.CurrentCell;
+        var selection = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        var targets = EstimateSelectionRestore.Find(next, selection, primary,
+            current.IsValid ? current.Item as EditableEstimateRow : null);
+        var neighbor = primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
+            ? NeighborAfterRemoval(existing, next, primaryIndex) : null;
         foreach (var (index, row) in replace) existing[index] = row;
         for (var i = remove.Count - 1; i >= 0; i--) existing.RemoveAt(remove[i]);
+        RestoreDeleteSelection(grid, targets, neighbor, current.Column);
         return true;
     }
 
@@ -95,7 +104,7 @@ internal static class EstimateGridRowUpdates
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
     internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
-        bool preserveViewport = false)
+        bool preserveViewport = false, bool selectNeighbor = false)
     {
         var scroll = preserveViewport ? FindScrollViewer(grid) : null;
         var vertical = scroll?.VerticalOffset ?? 0;
@@ -108,18 +117,42 @@ internal static class EstimateGridRowUpdates
             : primary is null ? Array.Empty<EditableEstimateRow>() : new[] { primary };
 
         var targets = EstimateSelectionRestore.Find(next, selection, primary, current);
+        var oldRows = selectNeighbor ? grid.ItemsSource as IReadOnlyList<EditableEstimateRow> : null;
+        var primaryIndex = selectNeighbor && primary is not null ? grid.Items.IndexOf(primary) : -1;
+        var neighbor = oldRows is not null && primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
+            ? NeighborAfterRemoval(oldRows, next, primaryIndex) : null;
         grid.ItemsSource = observable ? CreateSource(next) : next;
-        if (targets.Primary is not null) grid.SelectedItem = targets.Primary;
-        foreach (var row in targets.Selected)
-            if (!grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
-        if (targets.Current is not null && previousCell.Column is { } column &&
-            grid.Columns.Contains(column) && column.Visibility == System.Windows.Visibility.Visible)
-            grid.CurrentCell = new DataGridCellInfo(targets.Current, column);
+        RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column);
         if (scroll is not null)
         {
             scroll.ScrollToVerticalOffset(vertical);
             scroll.ScrollToHorizontalOffset(horizontal);
         }
+    }
+
+    // Prefer the next surviving row in the old visual order, then the
+    // previous one. Never jump to the beginning of a large section.
+    private static EditableEstimateRow? NeighborAfterRemoval(IReadOnlyList<EditableEstimateRow> previous,
+        IReadOnlyList<EditableEstimateRow> next, int index)
+    {
+        var remaining = next.ToHashSet(ReferenceEqualityComparer.Instance);
+        for (var i = index + 1; i < previous.Count; i++)
+            if (remaining.Contains(previous[i])) return previous[i];
+        for (var i = index - 1; i >= 0; i--)
+            if (remaining.Contains(previous[i])) return previous[i];
+        return next.Count == 0 ? null : next[Math.Min(index, next.Count - 1)];
+    }
+
+    private static void RestoreDeleteSelection(DataGrid grid, EstimateSelectionRestore.Result targets,
+        EditableEstimateRow? neighbor, DataGridColumn? column)
+    {
+        if ((targets.Primary ?? neighbor) is { } primary && !ReferenceEquals(grid.SelectedItem, primary))
+            grid.SelectedItem = primary;
+        foreach (var row in targets.Selected)
+            if (!grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
+        if ((targets.Current ?? neighbor) is { } current && column is not null &&
+            grid.Columns.Contains(column) && column.Visibility == Visibility.Visible)
+            grid.CurrentCell = new DataGridCellInfo(current, column);
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject root)

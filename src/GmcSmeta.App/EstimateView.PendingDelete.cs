@@ -1,3 +1,4 @@
+using System.Windows;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -8,26 +9,54 @@ public partial class EstimateView
     // The existing pending-write/readback fence owns the lifetime of the preview.
     private EstimateDocument? _deletePreview;
     private EstimateRowViewIndex? _deletePreviewIndex;
+    private bool _deleteMoneyPending;
 
     private void ShowDeletePreview(EstimateDocument snapshot, IReadOnlyCollection<long> positionIds)
     {
-        // Stage allocation and dependent money have their own authoritative projections.
-        // Leave those paths unchanged until parity has been verified.
-        if (_inlineStagesOn || _doc.IsStage || snapshot.MoneyFromStages ||
-            _visibleEstimateMode != "estimate" || HasNestedCacheActivity) return;
-        var preview = EstimateDeletePreview.TryCreate(snapshot, positionIds);
+        if (_visibleEstimateMode != "estimate" || HasNestedCacheActivity) return;
+        // Stage documents can have dependent server amounts. Hide the exact rows
+        // immediately, but do not guess those amounts or substitute zeroes.
+        var priced = _doc.IsStage ? null : EstimateDeletePreview.TryCreate(snapshot, positionIds);
+        var preview = priced ?? EstimateDeletePreview.TryHideRows(snapshot, positionIds);
         if (preview is null) return;
+        var moneyPending = priced is null;
         var original = RowViewIndex.BySortKey;
         var rows = preview.Rows.Select(row =>
         {
             var existing = original[row.SortKey];
-            if (existing.Source == row) return existing;
-            return new EditableEstimateRow(row) { IsCollapsed = existing.IsCollapsed };
+            var amountPending = moneyPending && row.IsSystem;
+            if (existing.Source == row && !amountPending) return existing;
+            return new EditableEstimateRow(row)
+                { IsCollapsed = existing.IsCollapsed, IsAmountPending = amountPending };
         }).ToList();
         _deletePreviewIndex = new EstimateRowViewIndex(rows);
         _deletePreview = preview;
+        _deleteMoneyPending = moneyPending;
         ApplyFilter();
-        PublishEstimateMoney(preview);
+        if (moneyPending)
+        {
+            // These are display controls only. All header writes remain fenced
+            // by the pending mutation and the confirmed document revision.
+            MaterialsText.Text = TotalText.Text = VatText.Text = "…";
+            SmrEdit.Text = TransportEdit.Text = PnrEdit.Text = "…";
+            TotalCaption.Text = "ИТОГО · СВЕРКА";
+            DiscountTotalText.Visibility = SourceCheckChip.Visibility = Visibility.Collapsed;
+            TotalsSummary.Text = "Позиции скрыты. Итоги уточняются в SQL Server…";
+        }
+        else
+        {
+            PublishEstimateMoney(preview);
+            TotalCaption.Text += " (предварительно)";
+            TotalsSummary.Text += " · Сверка с SQL Server…";
+        }
+        if (_inlineStagesOn)
+        {
+            // Retain the last confirmed allocation/filter for surviving rows,
+            // but visibly label dependent stage amounts and disable their cards.
+            InlineStagesCards.IsEnabled = false;
+            InlineStagesSummary.Text = "Распределение до удаления · ожидается сверка с SQL Server…";
+            RefreshInlineStagesSelectionButtons();
+        }
     }
 
     private void RestoreRejectedDelete(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection)
@@ -35,12 +64,16 @@ public partial class EstimateView
         if (_deletePreview is null) return;
         _deletePreview = null;
         _deletePreviewIndex = null;
+        _deleteMoneyPending = false;
         ApplyFilter(deleteReadback: true);
         PublishEstimateMoney(snapshot);
+        if (_inlineStagesOn && _inlineStagesData is { } data && data.Revision == _serverRevision)
+            DrawInlineStageCards();
         // Keep the original selection on a definite refusal, unless the page has been closed.
         if (_detached || !EstimateGrid.IsVisible) return;
+        EstimateGrid.SelectedItems.Clear();
         foreach (var row in selection.Take(32))
-            if (EstimateGrid.Items.Contains(row) && !EstimateGrid.SelectedItems.Contains(row))
+            if (EstimateGrid.Items.Contains(row))
                 EstimateGrid.SelectedItems.Add(row);
     }
 }

@@ -703,8 +703,9 @@ public partial class EstimateView
             _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
-                SetStatus(_saveError is null ? success + " ✓" : "Ошибка: " + _saveError,
-                    _saveError is not null);
+                SetStatus(_saveError is null
+                    ? (_deletePreview is not null ? success + " · сверка с SQL Server…" : success + " ✓")
+                    : "Ошибка: " + _saveError, _saveError is not null);
                 _reloadTimer.Stop();
                 _reloadTimer.Start();
             }

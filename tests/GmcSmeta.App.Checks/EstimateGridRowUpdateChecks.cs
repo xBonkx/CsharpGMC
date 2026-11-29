@@ -77,6 +77,23 @@ internal static class EstimateGridRowUpdateChecks
                 actions.Count != 1 || actions[0] != NotifyCollectionChangedAction.Replace ||
                 !grid.SelectedItems.Contains(authoritative[0]))
                 throw new Exception("Confirmed deletion readback lost stable position identity.");
+
+            actions.Clear();
+            grid.SelectedItems.Clear();
+            grid.SelectedItem = authoritative[0];
+            grid.CurrentCell = new DataGridCellInfo(authoritative[0], column);
+            var remaining = authoritative.Skip(1).ToArray();
+            if (!EstimateGridRowUpdates.TryRemove(grid, remaining) ||
+                !ReferenceEquals(grid.SelectedItem, remaining[0]) ||
+                !ReferenceEquals(grid.CurrentCell.Item, remaining[0]) ||
+                actions.Count != 1 || actions[0] != NotifyCollectionChangedAction.Remove)
+                throw new Exception("Optimistic deletion did not select the next surviving row.");
+
+            var heading = new EstimateRow(RowKind.System, 0, 0, 0, false, "1", "П1", "", 0m,
+                0m, 120m, null, false, "") { SystemId = 1 };
+            var pending = new EditableEstimateRow(heading) { IsAmountPending = true };
+            if (pending.DisplayAmountText != "…" || pending.TryReuseAuthoritative(heading))
+                throw new Exception("Pending financial label leaked into an authoritative row.");
         }
         Console.WriteLine("Estimate grid incremental readback checks OK (0–25000 rows).");
     }

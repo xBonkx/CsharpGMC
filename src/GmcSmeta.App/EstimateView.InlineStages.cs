@@ -57,7 +57,7 @@ public partial class EstimateView
 
     private void ToggleInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (_inlineStageCommandBusy) return;
+        if (_inlineStageCommandBusy || _deletePreview is not null) return;
         if (_inlineStagesOn) { DisableInlineStages(); return; }
         RequestInlineStages();
     }
@@ -72,7 +72,7 @@ public partial class EstimateView
 
     private void ApplyRequestedInlineStages()
     {
-        if (!_isKp || _estimate is null || _detached) return;
+        if (!_isKp || _estimate is null || _detached || _deletePreview is not null) return;
         var requested = _requestInlineStages;
         var remembered = (_uiSettings.StageModeKp ?? new List<int>()).Contains(_contractId);
         if (!requested && !remembered) return;
@@ -99,7 +99,7 @@ public partial class EstimateView
 
     private void CloseInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (!_inlineStageCommandBusy) DisableInlineStages();
+        if (!_inlineStageCommandBusy && _deletePreview is null) DisableInlineStages();
     }
 
     private void DisableInlineStages()
@@ -140,7 +140,7 @@ public partial class EstimateView
 
     private async Task<bool> RefreshInlineStagesAsync()
     {
-        if (!_inlineStagesOn || _estimate is null || _detached) return false;
+        if (!_inlineStagesOn || _estimate is null || _detached || _deletePreview is not null) return false;
         var version = ++_inlineStagesVersion;
         _inlineStagesReadCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();
@@ -366,6 +366,7 @@ public partial class EstimateView
         InlineStagesCards.Children.Clear();
         var data = _inlineStagesData;
         if (data is null) return;
+        InlineStagesCards.IsEnabled = _deletePreview is null;
         if (data.Stages.Count == 0)
         {
             InlineStagesCards.Children.Add(new TextBlock
@@ -402,7 +403,7 @@ public partial class EstimateView
 
     private void InlineStageHeader_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not DataGridColumnHeader header || _inlineStagesData is not { } data) return;
+        if (_deletePreview is not null || sender is not DataGridColumnHeader header || _inlineStagesData is not { } data) return;
         var index = _inlineStageColumns.IndexOf(header.Column);
         if (index < 0 || index > data.Stages.Count) return;
         var stage = index == data.Stages.Count ? data.Rest : data.Stages[index];

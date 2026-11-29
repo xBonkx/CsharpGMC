@@ -79,7 +79,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // structural fields, amounts and area metadata.
     internal bool TryReuseAuthoritative(EstimateRow row)
     {
-        if (IsVirtual || Source != row) return false;
+        if (IsVirtual || IsAmountPending || Source != row) return false;
         Name = row.Name;
         Unit = row.Unit;
         if ((_dirtyText & DirtyText.Qty) != 0)
@@ -300,7 +300,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         string.IsNullOrWhiteSpace(_price) || _parsedPrice.Get(_price) == 0m ? "—" : _price;
 
     // Python: money(p.amount) — «0,00» is shown, only комплектующие stay empty.
-    public string DisplayAmountText => IsSub ? "" : N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
+    internal bool IsAmountPending { get; init; }
+    public string DisplayAmountText => IsSub ? "" : IsAmountPending ? "…" :
+        N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&

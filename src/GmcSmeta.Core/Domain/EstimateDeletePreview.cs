@@ -15,9 +15,8 @@ public static class EstimateDeletePreview
         if (positions.Length != source.Totals.Positions || positions.Length != source.Positions ||
             systems.Length != source.Systems || positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
             systems.Select(r => r.SystemId).Distinct().Count() != systems.Length) return null;
-        var ids = positions.Select(r => (long)r.Id).ToHashSet();
-        var selected = selectedIds.ToHashSet();
-        if (!selected.IsSubsetOf(ids)) return null;
+        var hidden = TryHideRows(source, selectedIds);
+        if (hidden is null) return null;
         var systemIds = systems.Select(r => r.SystemId).ToHashSet();
         if (positions.Any(r => !systemIds.Contains(r.SystemId))) return null;
 
@@ -26,12 +25,29 @@ public static class EstimateDeletePreview
             // Validate that the exact source totals are reproducible before showing any estimate.
             var before = Calculate(source, source.Rows, roundRows);
             if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
-            var rows = source.Rows.Where(row => row.IsSystem ||
-                (!selected.Contains(row.Id) && !(row.ParentPositionId is int parent && selected.Contains(parent))))
-                .ToArray();
-            return Calculate(source, rows, roundRows);
+            return Calculate(source, hidden.Rows, roundRows);
         }
         catch (OverflowException) { return null; }
+    }
+
+    /// <summary>Exact structural preview when dependent money cannot yet be predicted.
+    /// Totals and system amounts remain the last confirmed values; callers MUST
+    /// label or hide those amounts until an authoritative readback.</summary>
+    public static EstimateDocument? TryHideRows(EstimateDocument source, IReadOnlyCollection<long> selectedIds)
+    {
+        if (selectedIds.Count == 0 || selectedIds.Count > 10_000 ||
+            selectedIds.Any(id => id is < 1 or > int.MaxValue)) return null;
+        var positions = source.Rows.Where(row => !row.IsSystem).ToArray();
+        var ids = positions.Select(row => (long)row.Id).ToHashSet();
+        var selected = selectedIds.ToHashSet();
+        if (ids.Count != positions.Length || !selected.IsSubsetOf(ids)) return null;
+        // Match SqlServerDatabase.DeletePositions: explicit IDs and their direct
+        // components, never other rows in the same section or matching names.
+        var rows = source.Rows.Where(row => row.IsSystem ||
+            (!selected.Contains(row.Id) && !(row.ParentPositionId is int parent && selected.Contains(parent))))
+            .ToArray();
+        var remaining = rows.Where(row => !row.IsSystem).ToArray();
+        return source with { Rows = rows, PositionsInOrder = remaining, Positions = remaining.Length };
     }
 
     private static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)

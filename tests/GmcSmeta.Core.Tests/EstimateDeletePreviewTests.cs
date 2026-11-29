@@ -60,6 +60,17 @@ public sealed class EstimateDeletePreviewTests
         Assert.Null(EstimateDeletePreview.TryCreate(doc, new long[] { 999 }));
         Assert.Null(EstimateDeletePreview.TryCreate(doc with { RoundRows = null }, new long[] { 1 }));
         Assert.Null(EstimateDeletePreview.TryCreate(doc with { MoneyFromStages = true }, new long[] { 1 }));
+        var stage = doc with { MoneyFromStages = true };
+        var pending = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryHideRows(stage, new long[] { 1, 2 }));
+        Assert.Equal(new[] { 3, 4 }, pending.PositionsInOrder.Select(r => r.Id));
+        Assert.Same(stage.Totals, pending.Totals); // UI must mark last-confirmed money as pending.
+        Assert.Equal(2, pending.Positions);
+        Assert.Equal(4, stage.Positions);
+        Assert.Null(EstimateDeletePreview.TryHideRows(stage, new long[] { 999 }));
+        Assert.Null(EstimateDeletePreview.TryHideRows(stage, Array.Empty<long>()));
+        Assert.Null(EstimateDeletePreview.TryHideRows(stage, new long[] { 0 }));
+        Assert.Equal(new[] { 1, 3, 4 }, EstimateDeletePreview.TryHideRows(stage, new long[] { 2 })!
+            .PositionsInOrder.Select(r => r.Id));
         var componentOnly = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 2 }));
         Assert.Equal(Canonical(new[] { a, b, outside }), componentOnly.Totals);
         Assert.Equal(new[] { 1, 3, 4 }, componentOnly.PositionsInOrder.Select(r => r.Id));

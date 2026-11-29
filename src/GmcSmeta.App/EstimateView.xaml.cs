@@ -221,6 +221,7 @@ public partial class EstimateView : UserControl
         var previousRows = _deletePreviewIndex?.Rows as List<EditableEstimateRow> ?? _rows;
         _deletePreview = null;
         _deletePreviewIndex = null;
+        _deleteMoneyPending = false;
         _estimate = est;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
         InvalidateCostSummary();
@@ -802,9 +803,11 @@ public partial class EstimateView : UserControl
             !existing.SequenceEqual(visible, ReferenceEqualityComparer.Instance))
         {
             using var timing = StartupTrace.Measure("estimate_ui_items_source");
-            if (_inlineStagesOn || (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
+            if ((_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
+                (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null);
+                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null,
+                    selectNeighbor: _deletePreview is not null);
         }
 
         RefreshTemporaryViewControls();

@@ -69,6 +69,7 @@ public partial class EstimateView
                     section.Title, "", 0, 0, section.Amount, null, false, ""))
                 {
                     IsTypeHeader = true,
+                    IsAmountPending = _deleteMoneyPending,
                     TypeKey = section.TypeKey,
                     IsCollapsed = _collapsedTypeKeys.Contains(section.TypeKey)
                 };
@@ -110,6 +111,7 @@ public partial class EstimateView
                     { WorkPrice = group.CommonWork })
                 {
                     GroupKey = group.Key,
+                    IsAmountPending = _deleteMoneyPending,
                     GroupMemberIds = group.Members.Select(p => (long)p.Id).ToArray(),
                     GroupHasNoPrice = group.MissingPrice,
                     IsCollapsed = !_expandedGroupKeys.Contains(group.Key),
@@ -141,7 +143,7 @@ public partial class EstimateView
         timing?.Dispose();
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
             EstimateGridRowUpdates.PublishFull(EstimateGrid, projected, observable: false,
-                preserveViewport: deleteReadback || _deletePreview is not null);
+                preserveViewport: deleteReadback || _deletePreview is not null, selectNeighbor: _deletePreview is not null);
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.
