@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-047.02 CODE READY (inventory): [full pinned Python inventory](docs/CTX_04702_PYTHON_INVENTORY_20261129.md), code/evidence `2ea46ffc`; 163/163 files, 1,415 classified lexical candidates. Command-level semantic mapping and runtime acceptance pending; parent remains PARTIAL. Бронь снята.
+
 - 29.11.2026 — ARCH-SIZE-07.01 CODE READY: [stage allocation command policy](docs/ARCHITECTURE_SIZE_TODO_20261126.md#stage-command-policy-0115); all eight partial responsibilities classified; five xUnit methods authored, not run; SQL/guard anchors preserved. Бронь снята.
 
 - 29.11.2026 — AGR-08.02 CODE READY: letters/order/PTO legal snapshot IDs, PTO transactional source revision, technical access/passport scope retained; six xUnit methods and SQL fixture authored, not run. [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0802-auxiliary-snapshots-20261129). Бронь снята.
