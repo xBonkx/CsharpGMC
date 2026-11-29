@@ -21,7 +21,7 @@ public static class DocxTemplateParity
     /// <summary>Inspect the OOXML parts used by the existing Word-template renderer.</summary>
     public static void VerifyPackage(string path, bool requireFilled = false)
     {
-        using var zip = ZipFile.OpenRead(path);
+        using var zip = ZipFile.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path));
         var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var part in zip.Entries)
         {
@@ -67,6 +67,8 @@ public static class DocxTemplateParity
         IReadOnlyDictionary<string, string> mapping)
     {
         ArgumentNullException.ThrowIfNull(mapping);
+        template = GmcSmeta.Core.Demo.DemoMode.ProfilePath(template);
+        folder = GmcSmeta.Core.Demo.DemoMode.ProfilePath(folder);
         if (!File.Exists(template))
             throw new FileNotFoundException("Word template not found.", template);
         if (string.IsNullOrWhiteSpace(folder))
@@ -79,20 +81,20 @@ public static class DocxTemplateParity
         if (string.IsNullOrWhiteSpace(safe))
             throw new ArgumentException("A valid output name is required.", nameof(stem));
         VerifyPackage(template);
-        Directory.CreateDirectory(folder);
-        var staging = Path.Combine(folder, ".gmc-docx-" + Guid.NewGuid().ToString("N") + ".tmp");
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
+        var staging = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder, ".gmc-docx-" + Guid.NewGuid().ToString("N") + ".tmp"));
         try
         {
             PeopleDocuments.FillDocx(template, staging, mapping);
             VerifyPackage(staging, requireFilled: true);
             for (var index = 1; index < 10000; index++)
             {
-                var candidate = Path.Combine(folder,
-                    safe + (index == 1 ? "" : $" ({index})") + ".docx");
+                var candidate = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,
+                    safe + (index == 1 ? "" : $" ({index})") + ".docx"));
                 if (File.Exists(candidate)) continue;
                 try
                 {
-                    File.Move(staging, candidate); // same-volume atomic, never overwrite
+                    File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging), GmcSmeta.Core.Demo.DemoMode.ProfilePath(candidate)); // same-volume atomic, never overwrite
                     return candidate;
                 }
                 catch (IOException) when (File.Exists(candidate))
@@ -104,7 +106,7 @@ public static class DocxTemplateParity
         }
         finally
         {
-            if (File.Exists(staging)) File.Delete(staging);
+            if (File.Exists(staging)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging));
         }
     }
 }
