@@ -457,7 +457,7 @@ public partial class EstimateView
             Add("СМР, транспорт и сумма по договору…", "List", "money");
             menu.Items.Add(new Separator());
             Add($"Весь остаток — в «{name}»", "Download", "put");
-            Add($"Очистить «{name}»", "X", "clear", danger: true);
+            Add($"Очистить «{name}»", "X", "clear");
             Add($"Удалить «{name}»…", "Trash", "delete", danger: true);
         }
         menu.IsOpen = true;

@@ -48,7 +48,8 @@ public partial class ActsEditorView
 
         void Add(string label, int direction, bool enabled = true)
         {
-            var item = ContextMenuIcons.Create(label, direction < 0 ? "ArrowUp" : direction > 0 ? "ArrowDown" : "ArrowForward", enabled);
+            // Python ks_view._row_menu leaves these three movement actions icon-free.
+            var item = new MenuItem { Header = label, IsEnabled = enabled };
             item.Click += async (_, _) => await MoveExtraFromMenuAsync(row, actId, revision, direction, menuCurrent);
             menu.Items.Add(item);
         }

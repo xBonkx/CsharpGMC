@@ -125,7 +125,7 @@ public partial class EstimateView
             PasteRows_Click(this, new RoutedEventArgs());
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
-        Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Insert", glyph: "Plus");
+        Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Insert", glyph: "RowPlus");
         if (realSelected)
         {
             Add("Переместить вверх", () => MoveUp_Click(this, new RoutedEventArgs()),
@@ -136,13 +136,13 @@ public partial class EstimateView
         if (realSelected && selected is { IsSystem: false })
             Add("Добавить комплектующее (без цены)",
                 () => AddComponent_Click(this, new RoutedEventArgs()),
-                canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Plus");
+                canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage");
         Add("Из справочника…", () => AddFromCatalog_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Ctrl+K", glyph: "Book");
         Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), canWrite && (ordinaryAnchor || emptyDocument),
-            "Ctrl+Shift+Insert", needsAnchor: false, glyph: "FolderPlus");
+            "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers");
         if (realSelected)
             Add("Добавить подраздел в систему", () => AddSubsection_Click(this, new RoutedEventArgs()),
-                canWrite && ordinaryAnchor, "Ctrl+Alt+Insert", glyph: "FolderPlus");
+                canWrite && ordinaryAnchor, "Ctrl+Alt+Insert", glyph: "Indent");
         menu.Items.Add(new Separator());
         if (realSelected)
             Add(nSel > 1 ? $"Копировать строки ({nSel})" : "Копировать", CopySelectedRows,

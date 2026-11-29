@@ -456,13 +456,13 @@ public partial class StagesDialog : Window
         }
         Add($"Открыть КП «{stageName}»", "File", (_, _) => OpenStage(stageId));
         Add("Название…", "Edit", (_, _) => RenameStage(stageId), editableStage);
-        Add("СМР, транспорт и сумма по договору…", "Edit", (_, _) => EditMoney(stageId), editableStage);
+        Add("СМР, транспорт и сумма по договору…", "List", (_, _) => EditMoney(stageId), editableStage);
         Add("СМР по системам…", "List", (_, _) => EditSystemsMoney(stageId), editableStage);
-        Add("Сумма по договору (для сверки)…", "Edit", (_, _) => SetTarget(stageId), editableStage);
+        Add("Сумма по договору (для сверки)…", "List", (_, _) => SetTarget(stageId), editableStage);
         Add("Связанные ДС и КС…", "File", (_, _) => ShowLinks());
         StageMenu.Items.Add(new Separator());
         Add($"Весь остаток — в «{stageName}»", "Download", (_, _) => PutRest(stageId), editableStage);
-        Add($"Очистить «{stageName}»", "X", (_, _) => ClearStage(stageId), editableStage, danger: true);
+        Add($"Очистить «{stageName}»", "X", (_, _) => ClearStage(stageId), editableStage);
         Add($"Удалить «{stageName}»…", "Trash", (_, _) => DeleteStage(stageId, stageName), editableStage, danger: true);
         TableColumnMenu.AppendDynamicMenu(StagesGrid, StageMenu);
     }
