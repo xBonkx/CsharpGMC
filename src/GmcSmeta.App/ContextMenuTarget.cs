@@ -17,6 +17,7 @@ internal static class ContextMenuTarget
         {
             var cell = grid.CurrentCell;
             return grid.IsEnabled && grid.IsKeyboardFocusWithin && cell.IsValid &&
+                cell.Column is { Visibility: Visibility.Visible } &&
                 ReferenceEquals(cell.Item, grid.CurrentItem) &&
                 grid.Items.Contains(cell.Item) && (grid.SelectionUnit == DataGridSelectionUnit.Cell
                     ? GridSelectionScope.ContainsCell(grid, cell) : grid.SelectedItems.Contains(cell.Item)) &&
@@ -26,7 +27,17 @@ internal static class ContextMenuTarget
              node is not null && node != grid;)
         {
             if (node is DataGridCell cell)
-                return new DataGridCellInfo(cell);
+            {
+                for (DependencyObject? owner = cell; owner is not null;)
+                {
+                    if (owner is DataGrid owningGrid)
+                        return ReferenceEquals(owningGrid, grid) && cell.Column is { Visibility: Visibility.Visible }
+                            ? new DataGridCellInfo(cell) : default;
+                    owner = owner is Visual || owner is Visual3D
+                        ? VisualTreeHelper.GetParent(owner) : LogicalTreeHelper.GetParent(owner);
+                }
+                return default;
+            }
             node = node is Visual || node is Visual3D
                 ? VisualTreeHelper.GetParent(node)
                 : LogicalTreeHelper.GetParent(node);
@@ -41,8 +52,10 @@ internal static class ContextMenuTarget
     {
         if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell) return null;
         if (e.CursorLeft < 0 && e.CursorTop < 0)
-            return grid.IsKeyboardFocusWithin && GridSelectionScope.ContainsCell(grid, grid.CurrentCell)
-                ? grid.CurrentCell.Item as T : null;
+        {
+            var current = TargetCell(grid, e);
+            return current.IsValid ? current.Item as T : null;
+        }
         var cell = TargetCell(grid, e);
         if (!cell.IsValid || cell.Item is not T item) return null;
         if (!GridSelectionScope.ContainsCell(grid, cell) && !GridSelectionScope.SelectSingleCell(grid, cell))
@@ -63,7 +76,8 @@ internal static class ContextMenuTarget
         {
             if (node is DataGridRow row)
             {
-                if (row.Item is not T item || !grid.Items.Contains(item)) return null;
+                if (ItemsControl.ItemsControlFromItemContainer(row) != grid ||
+                    row.Item is not T item || !grid.Items.Contains(item)) return null;
                 if (!grid.SelectedItems.Contains(item))
                 {
                     grid.UnselectAll();

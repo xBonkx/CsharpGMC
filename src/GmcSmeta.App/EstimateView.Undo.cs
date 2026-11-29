@@ -185,6 +185,24 @@ public partial class EstimateView
             return;
         }
 
+        // Row shortcuts must act on the current selected anchor, not a row
+        // that remained selected after a refresh or focus change. The empty
+        // document still allows its existing creation routes.
+        if (inTable && (IsOneShotEstimateShortcut(key, modifiers, inTable) &&
+                key != Key.F1 && key != Key.Z && key != Key.Y || ctrl && key == Key.C) &&
+            EstimateGrid.Items.Count > 0 &&
+            (!EstimateGrid.CurrentCell.IsValid ||
+             EstimateGrid.CurrentCell.Column is not { Visibility: Visibility.Visible } ||
+             !EstimateGrid.Columns.Contains(EstimateGrid.CurrentCell.Column) ||
+             !ReferenceEquals(EstimateGrid.CurrentCell.Item, EstimateGrid.CurrentItem) ||
+             !EstimateGrid.Items.Contains(EstimateGrid.CurrentItem) ||
+             !EstimateGrid.SelectedItems.Contains(EstimateGrid.CurrentItem)))
+        {
+            e.Handled = true;
+            SetStatus("Выберите актуальную ячейку или строку.", true);
+            return;
+        }
+
         // Python editor shortcuts: safe navigation and explicit delete
         // confirmation (CanUserDeleteRows remains disabled).
         if (ctrl && e.Key == Key.F)
@@ -194,7 +212,7 @@ public partial class EstimateView
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F1)
+        if (key == Key.F1 && modifiers == ModifierKeys.None)
         {
             Help_Click(sender, e);
             e.Handled = true;

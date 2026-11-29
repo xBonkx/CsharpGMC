@@ -24,8 +24,14 @@ public partial class EstimateView
     {
         if (EstimateGrid is null) return;
         var keyboard = e.CursorLeft < 0 && e.CursorTop < 0;
-        if (keyboard && (Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox))
+        if (keyboard && (Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox ||
+            GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject)))
             return; // the active editor owns its native menu
+        if (keyboard && GridEditInteraction.HasActiveCellEditor(EstimateGrid))
+        {
+            e.Handled = true; // focus transfer is not permission to open a row mutation menu
+            return;
+        }
         var targetCell = ContextMenuTarget.TargetCell(EstimateGrid, e);
         // A keyboard invocation must not fall back to a previously selected row.
         if (keyboard && (!EstimateGrid.IsKeyboardFocusWithin ||

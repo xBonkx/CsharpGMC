@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-041.01/.02/.03 PARTIAL: [актуальная ячейка и цель клавиатурных команд](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-anchor-0030); 2 source-теста добавлены, 1 assertion актуализирован; не запускались. Бронь снята.
+
 - 29.11.2026 — PERF-056.01 CODE READY: PR #34 merged, controlled A/B late SQL snapshots released after C, guarded Pilot-only test seam; [report](docs/PERF_05601_DELAYED_WPF_20261129.md). Бронь снята, сборка/Windows/SQL не запускались.
 
 - 29.11.2026 — PERF-053.03 PARTIAL: [замеры памяти процесса Python](docs/PERF_05303_PYTHON_BASELINE_20261129.md#process-memory-20261129); 3 offline-теста добавлены, не запускались. Бронь снята.

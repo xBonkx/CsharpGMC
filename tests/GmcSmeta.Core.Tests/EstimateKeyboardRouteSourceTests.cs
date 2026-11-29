@@ -38,7 +38,8 @@ public sealed class EstimateKeyboardRouteSourceTests
         var source = Source("ContextMenuTarget.cs");
         Assert.Contains("grid.IsEnabled && grid.IsKeyboardFocusWithin", source);
         Assert.Contains("ReferenceEquals(cell.Item, grid.CurrentItem)", source);
-        Assert.Contains("grid.Items.Contains(cell.Item) && grid.SelectedItems.Contains(cell.Item)", source);
+        Assert.Contains("grid.Items.Contains(cell.Item) && (grid.SelectionUnit == DataGridSelectionUnit.Cell", source);
+        Assert.Contains("GridSelectionScope.ContainsCell(grid, cell) : grid.SelectedItems.Contains(cell.Item)", source);
         Assert.Contains("grid.Columns.Contains(cell.Column) ? cell : default", source);
         Assert.Contains("grid.SelectedItems.Contains(current) ? current : null", source);
         Assert.DoesNotContain("grid.SelectedItem as T", source);
@@ -90,10 +91,35 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void CellMenuUsesSameKeyboardTargetAndRejectsNestedGrid()
+    {
+        var source = Source("ContextMenuTarget.cs");
+        Assert.Contains("var current = TargetCell(grid, e);", source);
+        Assert.Contains("return current.IsValid ? current.Item as T : null", source);
+        Assert.Contains("cell.Column is { Visibility: Visibility.Visible }", source);
+        Assert.Contains("ReferenceEquals(owningGrid, grid)", source);
+        Assert.Contains("ItemsControl.ItemsControlFromItemContainer(row) != grid", source);
+    }
+
+    [Fact]
+    public void EstimateShortcutsRejectHiddenOrStaleAnchorBeforeDispatch()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        var guard = source.IndexOf("!EstimateGrid.CurrentCell.IsValid", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < source.IndexOf("DeletePosition_Click(sender, e)", StringComparison.Ordinal));
+        Assert.Contains("EstimateGrid.Items.Count > 0", source);
+        Assert.Contains("EstimateGrid.CurrentCell.Column is not { Visibility: Visibility.Visible }", source);
+        Assert.Contains("!EstimateGrid.SelectedItems.Contains(EstimateGrid.CurrentItem)", source);
+        Assert.Contains("if (key == Key.F1 && modifiers == ModifierKeys.None)", source);
+    }
+
+    [Fact]
     public void KeyboardMenuRejectsStaleCellAndLeavesEditorMenuAlone()
     {
         var source = Source("EstimateView.TemporaryView.cs");
         Assert.Contains("Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox", source);
+        Assert.Contains("GridEditInteraction.IsEditorInput", source);
+        Assert.Contains("keyboard && GridEditInteraction.HasActiveCellEditor(EstimateGrid)", source);
         Assert.Contains("!EstimateGrid.IsKeyboardFocusWithin", source);
         Assert.Contains("!EstimateGrid.SelectedItems.Contains(targetCell.Item)", source);
         Assert.Contains("!ReferenceEquals(EstimateGrid.CurrentItem, targetCell.Item)", source);
