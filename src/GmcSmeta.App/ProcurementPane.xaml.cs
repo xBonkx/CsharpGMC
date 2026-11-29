@@ -617,7 +617,8 @@ public partial class ProcurementPane : UserControl
             ReplacementDetail.Text = row?.Replacement ?? "";
             ResponsibleDetail.Text = row?.Responsible ?? "";
             DirectDetail.IsChecked = row?.DirectToSite ?? false;
-            ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled = row is not null;
+            ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
+                _snapshotCanWrite && row is not null && CurrentBuyingRow(row);
         }
         if (MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();

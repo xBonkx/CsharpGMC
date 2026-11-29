@@ -260,7 +260,7 @@ public partial class ProcurementPane
         finally
         {
 
-            SaveDetailButton.IsEnabled = SelectedHistoryRow() is not null;
+            SaveDetailButton.IsEnabled = _snapshotCanWrite && SelectedHistoryRow() is { } selected && CurrentBuyingRow(selected);
         }
     }
 }

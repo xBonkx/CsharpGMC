@@ -460,3 +460,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 <a id="ctx-041-anchor-0030"></a>
 
 29.11 — CTX-041.01/.02/.03 PARTIAL: cell-grid keyboard menu uses common target validator, rejects hidden columns and nested-grid mouse hits; row target verifies ownership. Estimate keyboard row actions require visible current selected anchor on nonempty documents; empty-document creation retained. Native nested editors keep their menu; active template editor blocks row menu during focus transfer. F1 uses exact modifiers. Two source tests added and existing assertion updated for cell-selection migration; not run. Remaining full inventory and physical-key acceptance pending. No SQL or release changes. Reservation released.
+
+
+### CTX-008.04 route inventory — 2026-11-29
+
+- Procurement mutation calls (15): AddExtra, EditExtra, CreateDopFromExtras, DeleteExtras, IssueViaListBatch, AddMovements, EditMovement, DeleteMovement, SetProc (bulk, inline, details, supplier request, workshop, order/payment), ApplySheet. (4 structural + 4 movement + 6 SetProc + 1 import). Shared OperationLease captures revision, attachment, generation, selection and single-use write; structural/full and sparse readback routes use prior fixes. Remaining: confirm every route at actual WPF/Pilot, including user role and read-only behaviour; static inventory does not by itself establish complete parity.
+- Shipment calls (9): Create, DeleteList, SaveDetails, Fix, Unfix, RemoveRowsBatch, AddRowsBatch, SetQty checkbox, SetQty editor. Existing write helper checks selected shipment/revision and confirmation; new quantity edit captures row, shipment, revision, attachment, load generation and fixed-edit ID at BeginningEdit and rejects missing/stale capture at CellEditEnding. Compare against original recorded quantity; cancel clears snapshot.
+- Procurement detail controls now respect writable snapshot and current row at selection and after saving. Two source tests authored (ShipmentInlineEditScopeSourceTests), not run. No DB/schema/monetary changes. PARTIAL.
