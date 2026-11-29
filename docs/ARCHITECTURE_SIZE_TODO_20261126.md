@@ -46,6 +46,8 @@ Python: smeta/ui/kp_editor.py — 3961, ks_view.py — 2356, proc_view.py — 17
 ### ARCH-SIZE-01 (P1) — PARTIAL
 Полный инвентарь рукописных .cs/.xaml: количество, строки, топ-30, диапазоны, файлы >1000/1500/2000/4000, агрегирование по partial-типам (namespace + type), зависимости, длинные методы, смешение UI/расчётов/SQL. Отдельно src/tests, сохранить SHA, метод подсчёта, исключения и карту пересечений с действующими TODO. Приёмка: воспроизводимый отчёт с точными путями и планом рефакторинга.
 
+29.11.2026 — ARCH-SIZE-01.02 **CODE READY (аналитика)**: [полная карта логических типов и методов](ARCH_SIZE_LOGICAL_AUDIT_20261129.md) и [raw JSON](ARCH_SIZE_LOGICAL_AUDIT_20261129.json). Pinned 6d3a8d1f, 1127/1127 C# blobs, 1 header exclusion, 69 partial types, 37 multi-file, 164 large-method candidates; source reference/boundary recheck complete for 35 production groups and top-30 methods. ARCH-SIZE-01.01/родитель PARTIAL: физический C#/XAML отчёт штатным инструментом на полном clone не запускался (DNS). Приложение, БД и релиз не менялись; бронь снята.
+
 ### ARCH-SIZE-02 (P1) — CODE READY
 ActsEditorView.xaml.cs: инвентаризировать обработчики, состояние, расчёты и операции подписания/экспорта; выделять независимые компоненты, а не просто partial. Приёмка: тесты КС-2/КС-3, скидки, ручные суммы, НДС, частичные закрытия, подпись, выбор актов и экспорт; прежнее поведение и суммы.
 

@@ -1,3 +1,5 @@
+- 29.11.2026 — ARCH-SIZE-01.02 CODE READY (аналитика): [полный логический C# аудит](docs/ARCH_SIZE_LOGICAL_AUDIT_20261129.md); 1127/1127 pinned blobs, 69 типов/37 multi-file, 164 кандидата методов, top-30 сверены. Не новая реализация; родитель .01 остаётся PARTIAL, build/SQL не запускались. Бронь снята.
+
 - 29.11.2026 — ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY: [EstimateView resource dictionary](docs/ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); 35 resources moved verbatim, 998→654 lines, 2 regressions authored not run; parent acceptance pending. Бронь снята.
 
 - 29.11.2026 — CTX-008.02 CODE READY: [estimate/material/stage mutation completion](docs/SUMMARY_COMMAND_GUARDS_20261129.md#ctx-00802-estimate-mutation-completion-0140); shared dispatch and SQL transaction guards, exact IDs/revision; tests authored not run; Windows/Pilot acceptance open. Бронь снята.

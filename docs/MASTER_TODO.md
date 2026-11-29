@@ -1,3 +1,5 @@
+29.11: ARCH-SIZE-01.02 CODE READY (аналитика) — [полный логический C# аудит](ARCH_SIZE_LOGICAL_AUDIT_20261129.md), 1127/1127 blobs, 69 partial types, 164 method candidates; parent ARCH-SIZE-01 remains PARTIAL (.01 full physical report pending).
+
 29.11: ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY — [EstimateView resource dictionary](ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); local resource extraction and source assertions, actual build/WPF/Pilot acceptance pending.
 
 29.11: CTX-008.02 CODE READY — [estimate/material/stage mutation completion](SUMMARY_COMMAND_GUARDS_20261129.md#ctx-00802-estimate-mutation-completion-0140); source regressions authored, not run; CTX-008 parent remains PARTIAL (workspace route and practical acceptance).
