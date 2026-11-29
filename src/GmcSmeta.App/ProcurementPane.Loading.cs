@@ -77,6 +77,7 @@ public partial class ProcurementPane
             BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false }
             ? _revision : "";
         var cachedDay = _snapshotDay;
+        var cachedCanWrite = _snapshotCanWrite;
         _revision = "";
         _historyRevision = "";
         _buySnapshotMayReuse = false;
@@ -86,7 +87,7 @@ public partial class ProcurementPane
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
             var snapshot = await Task.Run(() =>
                 SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
-                    cachedRevision, cachedDay, token), token);
+                    cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite), token);
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
@@ -126,6 +127,7 @@ public partial class ProcurementPane
             _applyingBuySnapshot = true;
             try
             {
+                _snapshotCanWrite = accepted.CanWrite;
                 _allRows = items;
                 _buyRowIndex = null;
                 _allSystems = accepted.Systems.ToList();
@@ -133,7 +135,6 @@ public partial class ProcurementPane
                 UpdateCategoryCounts();
                 ApplyProcurementFilters();
                 _snapshotDay = accepted.Day;
-                _snapshotCanWrite = accepted.CanWrite;
                 BuyGrid.IsReadOnly = !_snapshotCanWrite;
                 _revision = accepted.Revision;
                 _buySnapshotMayReuse = true;

@@ -88,6 +88,8 @@
 
 # Текущая работа GMC-Смета — 28.11.2026
 
+- 29.11.2026 — CTX-008.04 PARTIAL: procurement and shipment warm snapshots recheck actual database writeability/contract or object scope, permission mismatch invalidates cache; procurement publishes permission before binding. Three source cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-20261129). Бронь снята.
+
 - 29.11.2026 — CTX-008.04 PARTIAL: PR37 integrated; 15 procurement and 9 shipment mutation call sites enumerated; quantity editor retains original row/shipment/revision; procurement details respect read-only state. Two source tests authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-route-inventory-20261129). Бронь снята.
 
 - 29.11.2026 — CTX-008.04 PARTIAL: PR30 source/test integrated; procurement inline editor retains exact row/column and original revision/generation; deferred commit guarded; automatic stage uses original snapshot. Three source cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-inline-edit-scope-20261129). Бронь снята.

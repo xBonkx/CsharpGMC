@@ -266,7 +266,8 @@ public static partial class SqlServerProcurement
     /// Callers must never pass a write receipt or unconfirmed UI state.
     /// </summary>
     public static BuySnapshot? ReadBuySnapshotIfChanged(string connectionString, int contractId,
-        string publishedRevision, DateTime? publishedDay, CancellationToken token = default)
+        string publishedRevision, DateTime? publishedDay, CancellationToken token = default,
+        bool? publishedCanWrite = null)
     {
         token.ThrowIfCancellationRequested();
         using var conn = token.CanBeCanceled
@@ -283,16 +284,33 @@ public static partial class SqlServerProcurement
                 throw new InvalidOperationException("Данные изменились при чтении закупок. Обновите таблицу.");
 
             var day = DateTime.Today;
+            const string writeScope = "SELECT CASE WHEN c.locked=0 AND ISNULL(c.stage_rest,0)=0 " +
+                "AND ISNULL(o.archived,0)=0 AND " +
+                "CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE' " +
+                "THEN 1 ELSE 0 END " +
+                "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
             if (attempt == 0 && CanReuseBuySnapshot(publishedRevision, revision, publishedDay, day) &&
                 day == DateTime.Today)
-                return null;
+            {
+                if (publishedCanWrite is null) return null; // Legacy read-only callers.
+                using var scope = new SqlCommand(writeScope, conn);
+                scope.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+                using var registration = SqlReadCancellation.Register(scope, token);
+                bool observedCanWrite;
+                using (var reader = SqlReadCancellation.ExecuteReader(scope, token))
+                {
+                    if (!reader.Read()) throw new InvalidOperationException("Документ закупок не найден.");
+                    observedCanWrite = SqlFlag.Read(reader, 0) &&
+                        SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource);
+                }
+                token.ThrowIfCancellationRequested();
+                if (publishedCanWrite == observedCanWrite &&
+                    CanReuseBuySnapshot(revision, Revision(), day, DateTime.Today)) return null;
+            }
 
             IReadOnlyList<BuyRow> rows;
             IReadOnlyList<SystemChoice> systems;
             bool editable;
-            const string writeScope = "SELECT CASE WHEN c.locked=0 AND ISNULL(c.stage_rest,0)=0 " +
-                "AND ISNULL(o.archived,0)=0 THEN 1 ELSE 0 END " +
-                "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
             using (var cmd = new SqlCommand(BuyRowsQuery() + ";\n" + SystemChoicesQuery + ";\n" + writeScope, conn))
             {
                 cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -314,10 +332,9 @@ public static partial class SqlServerProcurement
             // Retry read-only work once on the same connection. Never publish
             // a mixture of revisions or due-date flags from yesterday.
             if (!CanReuseBuySnapshot(revision, confirmed, day, DateTime.Today)) continue;
-            var builder = new SqlConnectionStringBuilder(connectionString);
             return new BuySnapshot(rows, systems, revision, day)
             {
-                CanWrite = editable && SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource)
+                CanWrite = editable && SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource)
             };
         }
         throw new InvalidOperationException("Данные изменились при чтении закупок. Обновите таблицу.");

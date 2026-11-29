@@ -60,11 +60,13 @@ public partial class ShipmentsPane
                 throw new InvalidOperationException("Отсутствует ревизия SQL Server.");
             // Null means the complete published view is still current, not
             // merely that the object-wide candidates can be reused.
-            if (attempt == 0 && !string.IsNullOrWhiteSpace(reusableRevision) &&
-                string.Equals(reusableRevision, revision, StringComparison.Ordinal))
+            // Database writeability can change without a meta.rev increment.
+            var canWrite = SqlServerShipments.CanWriteObject(conn, _objectId, token);
+            var cacheMatches = cached is not null && cached.Revision == revision && cached.CanWrite == canWrite;
+            if (attempt == 0 && cacheMatches && !string.IsNullOrWhiteSpace(reusableRevision) &&
+                string.Equals(reusableRevision, revision, StringComparison.Ordinal) && Revision() == revision)
                 return null;
-            var obj = cached is not null && cached.Revision == revision ? cached :
-                ReadObjectSnapshot(conn, revision, token);
+            var obj = cacheMatches ? cached! : ReadObjectSnapshot(conn, revision, canWrite, token);
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ??
                 obj.Shipments.LastOrDefault();
             var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
@@ -117,7 +119,7 @@ public partial class ShipmentsPane
     }
 
     private ObjectSnapshot ReadObjectSnapshot(Microsoft.Data.SqlClient.SqlConnection conn, string revision,
-        CancellationToken token)
+        bool canWrite, CancellationToken token)
     {
         var shipments = SqlServerShipments.ShipmentsOf(conn, _objectId, token: token);
         // Avoid scanning the entire object when no shipment exists yet.
@@ -126,7 +128,7 @@ public partial class ShipmentsPane
         var candidates = shipments.Count == 0 ? new List<SqlServerShipments.IssuableRow>() :
             SqlServerShipments.IssuableRows(conn, _objectId, token: token);
         token.ThrowIfCancellationRequested();
-        return new ObjectSnapshot(revision, SqlServerShipments.CanWriteObject(conn, _objectId, token), shipments, documents, candidates,
+        return new ObjectSnapshot(revision, canWrite, shipments, documents, candidates,
             documents.ToDictionary(d => d.Id, d => d.Title));
     }
 

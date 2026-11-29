@@ -490,3 +490,10 @@ CTX-022.01 PARTIAL: retained DataGridColumn instances keep their prior profile I
 
 - Read contract writable state (locked, archived, computed remainder) under the existing before/after revision fence, including empty act list. Fail closed during load/failure and preview; enable creation only for confirmed writable document, disable signed/props/fill/clear controls when locked. The existing SQL mutation guards remain authoritative; no new roles or schema introduced.
 - Freeze create, header charge and SMR toggle arguments on UI thread, pass expected contract to SaveDraft, and carry confirmed target through fill-issued, section closure and all-rest batch. Preserve read commands for locked/signed acts. Five source regression cases authored; not executed. Added one bounded scalar read per snapshot. No live SQL/WPF/build or production/release changes. PARTIAL pending complete mutation inventory and acceptance.
+
+
+### CTX-008.04 permission cache — 2026-11-29
+
+- Procurement full read checks SQL DATABASEPROPERTYEX Updateability and actual connection identity; UI warm-cache path supplies previously published CanWrite and now rechecks current contract/object/database writeability plus revision before returning a cache hit. Legacy read-only callers preserve old optional-parameter behaviour. Snapshot publishes access before rebinding rows.
+- Shipment cache verifies current object/database writeability even when meta.rev has not changed; reuses only equal revision and access, validates revision before null hit, and passes read access result into a refreshed object snapshot. A warm hit costs additional lightweight permission and revision reads, not a full row reload.
+- Three ProcurementShipmentPermissionCacheSourceTests authored; not run. Existing source anchors and original blobs checked. Prior 24-route inventory remains; actual SQL role permissions, WPF behavior, build/tests and live Pilot acceptance not verified. PARTIAL. No database or schema changes.
