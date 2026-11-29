@@ -75,10 +75,18 @@ public static class SqlServerAgreementFiles
         }
         if (!string.Equals(path,expectedPath,StringComparison.Ordinal))
             throw new InvalidOperationException("Подписанный PDF изменился. Откройте карточку заново.");
+        GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
         AgreementPdfIntegrity.Verify(path,hash);
         if (before != SqlServerDatabase.Revision(conn))
             throw new InvalidOperationException("Карточка изменилась во время проверки PDF.");
         return path;
+    }
+
+    internal static string DemoSignedFolder(string root,long agreementId)
+    {
+        if(agreementId<=0)throw new ArgumentOutOfRangeException(nameof(agreementId));
+        return GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,Path.Combine(root,"workspace","signed-agreements",
+            agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     public static void AddSignedPdf(string connection,long agreementId,string sourceFile,string expectedRevision)
@@ -100,19 +108,21 @@ public static class SqlServerAgreementFiles
             objectId=SqlInteger.RequireInt64(owner.ExecuteScalar()??throw new InvalidOperationException("Договор не найден."));
         }
         var properties=SqlServerWorkspace.ReadObject(conn,objectId);
-        if(string.IsNullOrWhiteSpace(properties.Folder) || !Path.IsPathFullyQualified(properties.Folder))
+        if(!GmcSmeta.Core.Demo.DemoMode.Active && (string.IsNullOrWhiteSpace(properties.Folder) || !Path.IsPathFullyQualified(properties.Folder)))
             throw new InvalidOperationException("Сначала укажите абсолютную папку документов объекта (локальную или UNC).");
-        var folder=Path.GetFullPath(Path.Combine(properties.Folder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        var destination=Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf");
+        var folder=GmcSmeta.Core.Demo.DemoMode.Active
+            ? DemoSignedFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,agreementId)
+            : Path.GetFullPath(Path.Combine(properties.Folder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
-        Directory.CreateDirectory(folder);
+        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
         var ownedFile=false;
         var commitAttempted=false;
         try
         {
             byte[] hash;
             using(var input=new FileStream(sourceFile,FileMode.Open,FileAccess.Read,FileShare.Read))
-            using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+            using(var output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
             {
                 ownedFile=true;
                 input.CopyTo(output);
@@ -158,7 +168,7 @@ public static class SqlServerAgreementFiles
                     ". Перед повтором откройте карточку заново и проверьте архив.",error);
             if(ownedFile)
             {
-                try { File.Delete(destination); }
+                try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination)); }
                 catch(Exception cleanup)
                 {
                     throw new IOException("Регистрация отменена, но не удалось убрать незарегистрированную копию: "+
