@@ -29,8 +29,8 @@ public static partial class SqlServerTrash
         return Store(conn, tx, "object", name, name, dump);
     }
 
-    internal static void ValidateObjectDeletion(SqlConnection conn, SqlTransaction tx, long objectId) =>
-        _ = BuildObjectDump(conn, tx, objectId);
+    internal static IReadOnlyList<string> ValidateObjectDeletion(SqlConnection conn, SqlTransaction tx, long objectId) =>
+        DescribeValidatedRows(BuildObjectDump(conn, tx, objectId));
 
     private static Dictionary<string, object?> BuildObjectDump(SqlConnection conn, SqlTransaction tx, long objectId)
     {
@@ -89,8 +89,18 @@ public static partial class SqlServerTrash
         return Store(conn, tx, "contract", title, objectName, dump);
     }
 
-    internal static void ValidateContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId, long objectId) =>
-        _ = BuildContractDump(conn, tx, contractId, allowStage: false, expectedObjectId: objectId);
+    internal static IReadOnlyList<string> ValidateContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId, long objectId) =>
+        DescribeValidatedRows(BuildContractDump(conn, tx, contractId, allowStage: false, expectedObjectId: objectId));
+
+    // Only validated, restorable data may be offered for deletion. These counts
+    // are taken from the very snapshot preflight checked, not a second query.
+    private static IReadOnlyList<string> DescribeValidatedRows(Dictionary<string, object?> dump)
+    {
+        int Count(string key) => dump.TryGetValue(key, out var value) &&
+            value is List<Dictionary<string, object?>> rows ? rows.Count : 0;
+        return WorkspaceDeletePresentation.SnapshotDetails(Count("agreements"),
+            Count("systems"), Count("positions"));
+    }
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
         long contractId, bool allowStage, long? expectedObjectId)

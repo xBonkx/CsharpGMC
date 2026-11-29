@@ -11,6 +11,17 @@ public static class WorkspaceDeletePresentation
         return details;
     }
 
+    public static IReadOnlyList<string> SnapshotDetails(int agreements, int systems, int positions)
+    {
+        var details = new List<string>();
+        if (agreements > 0) details.Add($"юридические договоры: {agreements}");
+        if (systems > 0) details.Add($"системы и разделы: {systems}");
+        if (positions > 0) details.Add($"позиции и комплектующие: {positions}");
+        return details;
+    }
+
+    public static string TargetLabel(string name, long id) => $"{name} (ID {id})";
+
     public static string? DocumentDetails(IReadOnlyList<string> titles) =>
         titles.Count > 0
             ? "документы: " + titles.Count + " (" + string.Join(", ", titles.Take(4))

@@ -16,7 +16,7 @@
                 <TextBlock x:Name="HeadingText" Text="Удалить объект?" TextWrapping="Wrap" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold" Foreground="#DC2626"/>
                 <TextBlock x:Name="NameText" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,10,0,0"/>
                 <TextBlock x:Name="DetailsText" TextWrapping="Wrap" Margin="0,10,0,0"/>
-                <TextBlock Text="Если удалили по ошибке, запись можно вернуть из корзины в течение 30 дней: меню «☰ → Корзина»."
+                <TextBlock Text="Копия сохранится в корзине. Восстановление: меню «☰ → Корзина»."
                            Style="{StaticResource UiSecondaryText}" Margin="{StaticResource LayoutFormFooterGap}"/>
                 <TextBlock Text="Ответьте на вопрос, затем нажмите «Удалить»:" Style="{StaticResource UiSecondaryText}" Margin="{StaticResource LayoutFormFooterGap}"/>
                 <TextBlock x:Name="QuestionText" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold" Foreground="#B91C1C" Margin="0,10,0,0"/>

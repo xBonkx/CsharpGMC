@@ -210,7 +210,20 @@ internal static class PilotBugFAcceptanceCases
             "Trash QA", false, null, p.Revision());
         PilotRunner.Check(trashSection.Saved && trashSection.SystemId.HasValue,
             "Trash fixture section failed");
-        SqlServerWorkspace.DeleteContract(p.PilotConnection, victim, p.Revision());
+        var previewRevision = p.Revision();
+        var (beforePreview, beforeRevision) = SqlServerTrash.ReadSnapshot(p.PilotConnection);
+        var preview = SqlServerWorkspace.PrepareContractDelete(p.PilotConnection, victim, p.ObjectId, previewRevision);
+        var (afterPreview, afterRevision) = SqlServerTrash.ReadSnapshot(p.PilotConnection);
+        PilotRunner.Check(preview.Details.Contains("системы и разделы: 1") &&
+            beforeRevision == previewRevision && afterRevision == previewRevision &&
+            beforePreview.Select(x => x.Id).SequenceEqual(afterPreview.Select(x => x.Id)),
+            "Deletion preview lost validated counts or changed trash/revision");
+        var wrongOwnerRefused = false;
+        try { _ = SqlServerWorkspace.PrepareContractDelete(p.PilotConnection, victim, -1, previewRevision); }
+        catch (InvalidOperationException) { wrongOwnerRefused = true; }
+        PilotRunner.Check(wrongOwnerRefused && p.Revision() == previewRevision,
+            "Deletion preview accepted wrong object or mutated revision");
+        SqlServerWorkspace.DeleteContract(p.PilotConnection, victim, previewRevision, p.ObjectId);
         var (entries, rev) = SqlServerTrash.ReadSnapshot(p.PilotConnection);
         var entry = entries.FirstOrDefault(e => e.Kind == "contract");
         PilotRunner.Check(entry is not null && entry.Id > 0 && !string.IsNullOrWhiteSpace(rev),

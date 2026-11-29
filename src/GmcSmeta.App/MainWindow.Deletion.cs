@@ -89,13 +89,14 @@ public partial class MainWindow
             if (!Current() || !DeletionDocumentsSettled(preview.DocumentIds)) return;
 
             var info = preview.Info;
+            var label = WorkspaceDeletePresentation.TargetLabel(info.Name, obj.Id);
             var bullets = string.Join("\n", info.Details.Select(d => "• " + d));
-            var question = $"Удалить карточку «{info.Name}» и все её документы?\n\n" +
+            var question = $"Удалить карточку «{label}» и все её документы?\n\n" +
                 (bullets.Length > 0 ? bullets : "Карточка пуста.") +
                 "\n\nКопия сохранится в корзине. Если работы завершены — лучше отправить карточку в архив.";
             if (MessageBox.Show(this, question, "Удаление карточки", MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            if (new ConfirmDeleteDialog(info.Name, info.Details, "карточка") { Owner = this }.ShowDialog() != true ||
+            if (new ConfirmDeleteDialog(label, info.Details, "карточка") { Owner = this }.ShowDialog() != true ||
                 !Current() || !DeletionDocumentsSettled(preview.DocumentIds)) return;
 
             attempted = true;
@@ -145,11 +146,15 @@ public partial class MainWindow
                 captured.Connection, doc.Id, doc.ObjectId, captured.Revision));
             if (!Current()) return;
 
-            var question = $"Удалить «{info.Title}» из объекта «{info.ObjectName}»?\n" +
+            var label = WorkspaceDeletePresentation.TargetLabel(info.Title, doc.Id);
+            var objectLabel = WorkspaceDeletePresentation.TargetLabel(info.ObjectName, doc.ObjectId);
+            var details = info.Details.Prepend($"карточка: {objectLabel}").ToArray();
+            var bullets = string.Join("\n", details.Select(d => "• " + d));
+            var question = $"Удалить «{label}»?\n\n{bullets}\n\n" +
                 "Все системы и позиции документа будут удалены. Копия сохранится в корзине.";
             if (MessageBox.Show(this, question, "Удаление", MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            if (new ConfirmDeleteDialog(info.Title, info.Details, "документ") { Owner = this }.ShowDialog() != true ||
+            if (new ConfirmDeleteDialog(label, details, "документ") { Owner = this }.ShowDialog() != true ||
                 !Current()) return;
 
             attempted = true;
