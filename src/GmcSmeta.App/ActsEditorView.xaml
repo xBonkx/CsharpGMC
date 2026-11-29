@@ -22,7 +22,8 @@
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
         <Style x:Key="KsNowCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
-            <Setter Property="Background" Value="{Binding NowCellBack}"/>
+            <!-- Keep the underlying zebra, section and in-act row colors visible. -->
+            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{Binding NowCellFore}"/>
             <Setter Property="FontWeight" Value="{Binding NowCellWeight}"/>
             <Setter Property="ToolTip" Value="{Binding NowToolTip, Converter={StaticResource NonBlankToolTip}}"/>
@@ -245,7 +246,7 @@
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Before" Header="Сдано ранее" Binding="{Binding Before}" Width="92" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Binding="{Binding Now}" Width="96"
-                                        CellStyle="{StaticResource KsNowCell}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
+                                        CellStyle="{StaticResource KsNowCell}" ElementStyle="{StaticResource CompactCostCenter}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Left" Header="Остаток" Binding="{Binding Left}" Width="80" IsReadOnly="True"
                                         CellStyle="{StaticResource KsLeftCell}"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
