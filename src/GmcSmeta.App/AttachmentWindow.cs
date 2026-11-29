@@ -289,6 +289,7 @@ public sealed class AttachmentWindow : Window
     {
         if (!Path.IsPathFullyQualified(row.Path))
             throw new InvalidOperationException("Относительный путь требует настройки общей папки: " + row.Path);
+        GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path);
         if (!File.Exists(row.Path))
             throw new FileNotFoundException("Файл отсутствует или серверная папка недоступна.", row.Path);
         if (signedOnly && (row.Role != "signed_contract" ||
@@ -299,7 +300,7 @@ public sealed class AttachmentWindow : Window
     // ShellExecute stays on the STA dispatcher, only after the current target is checked.
     private static void LaunchFile(AttachmentRow row)
     {
-        using var process = Process.Start(new ProcessStartInfo(row.Path) { UseShellExecute = true });
+        using var process = Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path)) { UseShellExecute = true });
     }
 
     private void AttachmentMenu_Opening(object sender, ContextMenuEventArgs e)
@@ -363,7 +364,7 @@ public sealed class AttachmentWindow : Window
         {
             await Task.Run(() =>
             {
-                if (signed) ValidatePdf(row.Path);
+                if (signed) ValidatePdf(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path));
                 SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
             });
         }
@@ -393,10 +394,10 @@ public sealed class AttachmentWindow : Window
                     !string.Equals(confirmed.Folder, objectFolder, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Карточка или вложения изменились. Обновите список.");
                 var folder = SqlServerAttachments.StorageFolder(_connectionString, _contractId, objectFolder);
-                if (!Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
+                if (!GmcSmeta.Core.Demo.DemoMode.Active && !Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
                 // Validate all PDFs before copying anything.
                 if (_signedOnly) foreach (var file in selected) ValidatePdf(file);
-                Directory.CreateDirectory(folder);
+                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 foreach (var src in selected)
                 {
@@ -405,12 +406,16 @@ public sealed class AttachmentWindow : Window
                     if (stem.Length > 70) stem = stem[..70];
                     var dst = Path.Combine(folder, stem + "_" + Guid.NewGuid().ToString("N")[..12] + Path.GetExtension(name));
                     var temp = dst + ".copying";
+                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
+                    GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                     try
                     {
                         File.Copy(src, temp, overwrite: false);
+                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
                         File.Move(temp, dst);
                     }
-                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                    finally { if (File.Exists(temp)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp)); }
                     if (_signedOnly) ValidatePdf(dst);
                     files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
                 }

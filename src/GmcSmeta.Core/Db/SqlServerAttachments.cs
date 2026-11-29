@@ -90,7 +90,13 @@ public static class SqlServerAttachments
     public static string StorageFolder(string connectionString, long contractId, string objectFolder)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        var db = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        var db = builder.InitialCatalog;
+        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        {
+            GmcSmeta.Core.Demo.DemoMode.ValidateConnection(builder, Environment.GetCommandLineArgs().Skip(1));
+            return DemoStorageFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, contractId);
+        }
         if (contractId <= 0 || string.IsNullOrWhiteSpace(objectFolder) ||
             !Path.IsPathFullyQualified(objectFolder) ||
             !objectFolder.StartsWith(@"\\", StringComparison.Ordinal) ||
@@ -99,6 +105,16 @@ public static class SqlServerAttachments
             db.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch == '_')))
             throw new InvalidOperationException("Укажите существующую общую UNC-папку объекта. Локальный архив не используется.");
         return Path.Combine(Path.GetFullPath(objectFolder), "Договоры", db, contractId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    // The DEMO profile is already unique to the database. Do not use the
+    // object UNC folder (even when it happens to exist on the office network).
+    public static string DemoStorageFolder(string profileRoot, long contractId)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        return GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(profileRoot,
+            Path.Combine(profileRoot, "workspace", "attachments",
+                contractId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     public static string Register(string connectionString, long contractId, IReadOnlyList<NewFile> files,
@@ -115,6 +131,7 @@ public static class SqlServerAttachments
         long? firstNew = null;
         foreach (var file in files)
         {
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(file.Path);
             if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(file.Path)), folder, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Папка объекта изменилась или файл находится вне тестового архива.");
             using var cmd = new SqlCommand(

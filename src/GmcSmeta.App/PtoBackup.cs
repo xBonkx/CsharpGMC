@@ -178,6 +178,8 @@ public static class PtoBackup
                    !PtoArchive.Sha(full).Equals(file.Sha,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Не совпал SHA-256 восстановленного файла: "+file.Path);
             }
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(stage);
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest);
             if(Directory.Exists(dest))Directory.Delete(dest);
             Directory.Move(stage,dest);published=true;
             try{SqlServerPtoBackup.Import(connection,snapshot);}
