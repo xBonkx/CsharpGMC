@@ -156,16 +156,7 @@ public static class KpPdfForms
                 y += 12;
             }
             if (logo is not null) y = Math.Max(y, 33 + 78);
-            var title = header.Kind switch
-            {
-                "main" => "Приложение № 1 к Договору подряда",
-                "dop" => "Приложение № 1 к Дополнительному соглашению",
-                _ => "Коммерческое предложение"
-            };
-            if (header.Kind != "kp" && header.Number.Length > 0)
-                title += " № " + header.Number;
-            if (header.Kind != "kp" && header.Date.Length > 0)
-                title += " от " + header.Date + " г.";
+            var title = SqlServerKpRequisites.PrintTitle(header.Kind, header.Number, header.Date, requisites);
             gfx.DrawString(title, Title, XBrushes.Black,
                 new XRect(left, y, widths.Sum(), 23), XStringFormats.TopCenter);
             y += 26;
@@ -182,9 +173,10 @@ public static class KpPdfForms
                 (header.Name.Length > 0 ? " — " + header.Name : ""), Bold, XBrushes.Black,
                 new XRect(left, y, widths.Sum(), 18), XStringFormats.TopCenter);
             y += 20;
-            if (document.Company.Length > 0)
+            var printCompany = requisites?.Legal is not null ? requisites.CompanyName : document.Company;
+            if (printCompany.Length > 0)
             {
-                gfx.DrawString(document.Company, Normal, XBrushes.Black,
+                gfx.DrawString(printCompany, Normal, XBrushes.Black,
                     new XRect(left, y, widths.Sum(), 15), XStringFormats.TopRight);
                 y += 18;
             }

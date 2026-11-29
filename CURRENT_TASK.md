@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-08.04 CODE READY: [legal export identity](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0804-legal-print-0120); KP Excel/PDF legal requisites and title unified, four tests authored not run; legacy/saved files unchanged. Бронь снята.
+
 - 29.11.2026 — CTX-009.03 CODE READY: [возвраты, корзина, архивные зависимости](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); тесты добавлены, не запускались. Бронь снята.
 
 - 29.11.2026 — PERF-042.02 CODE READY: grouped and dynamic host checks, specification preview/history explicit recycling, compiled WPF and source cases authored (not run). [Evidence](docs/PERFORMANCE_TODO_20261124.md#perf-04202-grouped-dynamic-0117). Бронь снята.

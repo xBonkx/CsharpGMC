@@ -420,17 +420,7 @@ public static class KpExcelForms
             }
             row = Math.Max(row + 2, 6);
         }
-        var title = header.Kind switch
-        {
-            "main" => "Приложение № 1 к Договору подряда",
-            "dop" => "Приложение № 1 к Дополнительному соглашению",
-            _ => "Коммерческое предложение"
-        };
-        if (header.Kind != "kp")
-        {
-            if (header.Number.Length > 0) title += " № " + header.Number;
-            if (header.Date.Length > 0) title += " от " + header.Date + " г.";
-        }
+        var title = SqlServerKpRequisites.PrintTitle(header.Kind, header.Number, header.Date, requisites);
         sheet.Range(row, 1, row, lastColumn).Merge();
         sheet.Cell(row, 1).Value = title;
         sheet.Cell(row, 1).Style.Font.Bold = true;

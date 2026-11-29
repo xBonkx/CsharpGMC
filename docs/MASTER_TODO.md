@@ -761,3 +761,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 29.11: PERF-053.03 CODE READY — [Python/C# comparable evidence](PERF_05303_PYTHON_BASELINE_20261129.md#python-cross-client-code-ready-20261129), PR #60 merged fa8444db; 10/10 offline tests PASS on exact main blobs; live Windows/Qt/SQL and actual independent parity remain acceptance; parent PERF-053 PARTIAL.
 
 29.11: ARCH-SIZE-07.01 CODE READY — [stage allocation command policy and responsibility map](ARCHITECTURE_SIZE_TODO_20261126.md#stage-command-policy-0115); parent remains PARTIAL; actual acceptance pending.
+
+29.11: AGR-08.04 CODE READY — [legal export identity and signatures](AGREEMENT_ANNEX_TODO_20261127.md#agr-0804-legal-print-0120); actual print/Pilot acceptance pending.
