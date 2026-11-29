@@ -16,6 +16,7 @@ import sys
 import performance_matrix as matrix
 from retention_evidence_counts import validate_counts
 from retention_heap_evidence import validate_heap_attribution
+from write_evidence_integrity import validate_report_integrity
 
 
 def require(condition, message):
@@ -108,6 +109,7 @@ def writes(source, mode):
     passed = {s["Scenario"] for s in report["scenarios"] if s["Status"] == "PASS"}
     version = integer(report.get("write_evidence_contract_version", 1))
     require(version in (1, 2), "unsupported write evidence contract")
+    validate_report_integrity(report, version)
     expected = {op for op, (case, _) in definitions.items() if case in passed}
     # Old reports ran the paste correctness case without timing samples.
     # Require the group for modern reports; never allow selecting an absent group.

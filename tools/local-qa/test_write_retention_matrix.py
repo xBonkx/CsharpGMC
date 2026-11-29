@@ -22,6 +22,14 @@ def write_report(run="write-a"):
                 scenarios=[dict(Scenario="public-save-cell-latencies", Status="PASS")], write_evidence=rows)
 
 
+def next_group(rows, operation, affected_rows):
+    offset = rows[-1]["ReadbackFinishedTimestamp"] + 1
+    keys = ("StartedTimestamp", "FinishedTimestamp",
+            "ReadbackStartedTimestamp", "ReadbackFinishedTimestamp")
+    return [dict(row, Operation=operation, Rows=affected_rows,
+                 **{key: row[key] + offset for key in keys}) for row in rows]
+
+
 def retention_report(run="retention-a"):
     rows = [dict(raw_timing_version=1, stopwatch_frequency=1000, sha=SHA, run_id=run,
                  scenario="workspace-retention", plannedCycles=60)]
@@ -74,10 +82,9 @@ class EvidenceTests(unittest.TestCase):
 
     def test_batch_modes_separate_from_single_writes_and_validate_scope(self):
         data = write_report()
-        batch = [dict(row, Operation="public_set_work_price_batch", Rows=120)
-                 for row in data["write_evidence"]]
+        batch = next_group(data["write_evidence"], "public_set_work_price_batch", 120)
         data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
-        data["write_evidence"] = batch + data["write_evidence"]
+        data["write_evidence"].extend(batch)
         for mode, ms in [("batch-write", 10), ("batch-readback", 20), ("write", 10)]:
             with self.subTest(mode=mode):
                 _, _, rows, correctness, _, _ = adapter.writes(json.dumps(data), mode)
@@ -96,10 +103,10 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "paste-write")
         data["write_evidence_contract_version"] = 2
+        data.update({"pass": 2, "skip": 0})
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "write")
-        paste = [dict(row, Operation="public_numeric_paste_2500", Rows=2500)
-                 for row in data["write_evidence"]]
+        paste = next_group(data["write_evidence"], "public_numeric_paste_2500", 2500)
         data["write_evidence"].extend(paste)
         for mode, ms in [("paste-write", 10), ("paste-readback", 20)]:
             with self.subTest(mode=mode):
@@ -121,8 +128,7 @@ class EvidenceTests(unittest.TestCase):
         data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "write")
-        batch = [dict(row, Operation="public_set_work_price_batch", Rows=120)
-                 for row in data["write_evidence"]]
+        batch = next_group(data["write_evidence"], "public_set_work_price_batch", 120)
         data["write_evidence"].extend(batch)
         self.assertEqual(adapter.writes(json.dumps(data), "write")[3], "PASS")
         for key, bad in [("Rows", 119), ("ReadbackVerified", False), ("Iteration", True)]:
@@ -132,6 +138,24 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     adapter.writes(json.dumps(data), "write")
                 batch[1][key] = original
+
+    def test_whole_report_rejects_conflicting_status_and_cross_group_clock(self):
+        data = write_report()
+        data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
+        data["write_evidence"].extend(next_group(data["write_evidence"], "public_set_work_price_batch", 120))
+        data.update({"write_evidence_contract_version": 2, "pass": 2, "skip": 0})
+        self.assertEqual(adapter.writes(json.dumps(data), "write")[3], "PASS")
+        data["scenarios"].append(dict(Scenario="public-save-cell-latencies", Status="SKIP"))
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
+        data["scenarios"].pop()
+        data["pass"] = 1
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
+        data["pass"] = 2
+        data["write_evidence"][31]["StartedTimestamp"] = 0
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
 
     def test_explicit_integer_evidence_not_boolean_or_implicit_rows(self):
         for key, value in [("raw_timing_version", True), ("fail", False)]:

@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.04 PARTIAL: [write report integrity](docs/PERFORMANCE_TODO_20261124.md#perf-05304-write-report-integrity-0152); 4/4 isolated helper tests PASS, adapter integration test authored not run. Бронь снята.
+
 - 29.11.2026 — DEMO-06.03 PARTIAL: [generic reader fixture migration](docs/DEMO_MODE_TODO_20261128.md#demo-0603-generic-reader-0141); exact SQL Pilot reader test registered, not run; remaining historical fixture replacements open. Бронь снята.
 
 - 29.11.2026 — CTX-047.01 CODE READY (inventory): [pinned C# UI inventory](docs/CTX_04701_CSHARP_INVENTORY_20261129.md); 332 scanned, 2530 lexical candidates, 841 explicit exclusions; 1173 paths accounted. Бронь снята.

@@ -863,3 +863,9 @@ Updated existing source contract, added one source method and extended existing 
 
 
 29.11.2026 — PERF-053.04 PARTIAL: [endpoint managed group attribution](PERF_05304_HEAP_ATTRIBUTION_20261129.md). Optional weak-handle ClrMD snapshot producer and validation; tests authored, not run; per-cycle evidence and remaining mutation inventory pending. Reservation released.
+
+<a id="perf-05304-write-report-integrity-0152"></a>
+
+### 29.11.2026 — PERF-053.04 PARTIAL: whole-report integrity and chronology
+
+PilotCases.RunAll executes cases sequentially, RecordWriteEvidence appends intervals, and Program reports exact PASS/FAIL/SKIP totals. Added a dedicated offline validator: unique nonempty scenario IDs, known outcomes, rejection of any FAIL even with a false aggregate, exact integer pass/fail/skip reconciliation (mandatory for v2; optional legacy v1 counts when neither is supplied), and global nonoverlapping write/readback intervals in original append order across operation groups. Existing per-group correctness, clocks, row counts, fixture and version checks preserved. Four isolated Python helper tests actually passed locally; new adapter integration regression and adjusted synthetic sequential group fixtures authored, not run. No runtime application, production data, SQL, GUI, heap producer, build or release changes. Remaining: other mutation producers and per-cycle retained-byte evidence; parent and child remain PARTIAL. Reservation released.
