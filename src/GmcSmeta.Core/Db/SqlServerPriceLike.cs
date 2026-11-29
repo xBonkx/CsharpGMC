@@ -29,7 +29,11 @@ public static class SqlServerPriceLike
             "SELECT p.id,p.name,p.unit,p.parent_id,p.out_of_kp," +
             "p.price,p.purchase_price,p.formulas " +
             $"FROM dbo.positions p{hint} JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@contract ORDER BY sy.[order],sy.id,p.[order],p.id",
+            // Both callers exclude child and outside rows. Keep legacy NULL as false;
+            // retain the independent in-memory plan guards and write-side exact count.
+            "WHERE sy.contract_id=@contract AND p.parent_id IS NULL " +
+            "AND (p.out_of_kp=0 OR p.out_of_kp IS NULL) " +
+            "ORDER BY sy.[order],sy.id,p.[order],p.id",
             conn, transaction);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var reader = cmd.ExecuteReader();

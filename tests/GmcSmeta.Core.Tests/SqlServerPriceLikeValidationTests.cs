@@ -45,4 +45,20 @@ public sealed class SqlServerPriceLikeValidationTests
         Assert.False(result.Saved);
         Assert.Equal(0, result.Changed);
     }
+
+    [Fact]
+    public void CandidateReadRestrictsRowsWithoutRelaxingTransactionGuards()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPriceLike.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPriceLike.cs"));
+        Assert.Contains("WHERE sy.contract_id=@contract AND p.parent_id IS NULL ", source);
+        Assert.Contains("AND (p.out_of_kp=0 OR p.out_of_kp IS NULL) ", source);
+        Assert.Contains("ORDER BY sy.[order],sy.id,p.[order],p.id", source);
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", source);
+        Assert.Contains("PriceLikeBatchPlan.Build(RowsOf(conn, contractId, tx), positionId, field)", source);
+        Assert.Contains("IF (SELECT COUNT(1) FROM @updated) <> @expected", source);
+    }
 }

@@ -711,3 +711,7 @@ PERF-044.01/.02 PARTIAL: DocumentColumnFit handles DataRowView directly without 
 <a id="perf-044-fit-owner-0046"></a>
 
 29.11 — PERF-044.01/.02 and CTX-022.01 PARTIAL: a reused DataGrid can retain event subscriptions from multiple width fitters; enforce exclusive ownership by current initialized profile key in all three fitters, including dispatcher callbacks. Former profile cannot run width measurement/apply after switch; manual sizing and existing formulas unchanged. Three source cases authored, not run. Actual WPF layout/profile and complete grid inventory pending. No SQL, design or release changes. Reservation released.
+
+### PERF-050.05 auxiliary query scope 0047
+
+29.11.2026 — PARTIAL, base 8a8c82c1. Reviewed SqlServerCompare (two distinct documents, one guarded connection and before/after revision; UI rejects equal IDs), SqlServerDirector (active object scope, bounded selected-contract metrics, grouped movements, KP excludes unused inbound projection), SqlServerPriceLike (candidate projection). Price-like now filters child and outside rows at SQL source, retaining legacy NULL outside handling, original order, both price fields, formula JSON and independent plan validation. Transaction isolation, revision lock, SQL UPDATE predicate, exact affected-count rollback, stage refresh and money unchanged. Source regression authored; static hunk checks only, no build/xUnit/SQL or timings. Full remaining auxiliary file inventory and live parity/lock-plan evidence pending. Parent PERF-050 PARTIAL; no new CODE READY; reservation released.
