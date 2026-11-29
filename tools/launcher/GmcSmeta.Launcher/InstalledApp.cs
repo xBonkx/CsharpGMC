@@ -91,6 +91,11 @@ internal sealed partial record InstalledApp
 
     internal void Publish(string apps, string stateFile, string previousStateFile, bool allowDemoSeed = false)
     {
+        // Validate both destinations before changing either pointer. A known
+        // invalid current/previous path must not destroy the rollback history.
+        if (Same(Path.GetFullPath(stateFile), Path.GetFullPath(previousStateFile)) ||
+            IsUnsafeStateFile(stateFile) || IsUnsafeStateFile(previousStateFile))
+            throw new InvalidOperationException("Некорректные пути указателей установки. Обновление отменено.");
         var old = Read(apps, stateFile, allowDemoSeed: allowDemoSeed);
         // Keep the previous pointer before switching. If either write fails,
         // the old current pointer remains usable. Never remove its files.

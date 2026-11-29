@@ -62,6 +62,9 @@ internal static class DemoLauncher
                         catch { /* diagnostics must not prevent the verified rollback */ }
                         journal.Write("Обновление не применено", ex.GetType().Name + ": " + ex.Message);
                         if (installed is null) throw;
+                        // The failed smoke or unpack attempt may have changed files.
+                        // Verify the fallback again before allowing it to execute.
+                        DemoReleasePolicy.RequireInstalledIntegrity(installed, verifyFiles: true);
                         journal.Write("Откат", "Запускаем предыдущую версию " + installed.Version);
                         ui.ShowUpdate("ГМЦ-Смета C# — ТЕСТ", "Обновление не применено: " + ex.Message +
                             "\nЖурнал: " + journal.FilePath);

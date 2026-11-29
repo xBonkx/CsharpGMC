@@ -1,3 +1,5 @@
+- 29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: [проверка обоих указателей и резервной сборки](docs/DEMO_MODE_TODO_20261128.md#launcher-pointer-preflight-20261129); 3 тестовых случая добавлены, не запускались. Бронь снята.
+
 - 29.11.2026 — ARCH-SIZE-07.02 / CTX-008.03 PARTIAL: KS progress/extras projection from PR #29; five mutation routes fail closed on invalid existing lines. Ten cases authored, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-act-line-integrity-1024). Бронь снята.
 
 - 29.11.2026 — CTX-008.02 / CTX-027.01 PARTIAL: поставщик во встроенной сводной через ПКМ, точный выбор/ревизия/подтверждение, 7 тестовых случаев (не запускались). [Evidence](docs/SUMMARY_COMMAND_GUARDS_20261129.md#embedded-supplier-20261129). Бронь снята.

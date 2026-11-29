@@ -68,3 +68,7 @@
 ## DEMO-06 SQL catalog fixture 20261129
 
 29.11.2026 — DEMO-06.01–03 PARTIAL: new `PilotCatalogReadCases` registered in `PilotCases.RunAll`, uses only the existing nonce-owned synthetic database, dedicated object/document/system and unique catalog keys. Public SQL catalog and history are checked against explicit independent fixture values: latest positive price and same-row purchase, zero-price history, unused item, null purchase, stable paging, metadata, stale revision refusal and unchanged read revision. No live SQL or .NET build was performed. The legacy `CatalogReadTests` and `CatalogRead.cs` are intentionally retained: old DTO also tests independent work price and nullable fields/contract ID; current UI SQL DTO uses zero-valued projection and position identity. These remaining differences need a verified replacement or a documented contract decision before removal. No application runtime, schema, production database or release change. Reservation released; 0 new CODE READY/DONE.
+
+## Launcher pointer preflight 20261129
+
+29.11.2026 — DEMO-08.01 / OFFICE-UPDATE-01.01 PARTIAL: pointer publication preflights both destinations before writing either and rejects identical normalized current/previous paths. Failed DEMO update revalidates fallback capability and package integrity before launch. Three pointer regression cases authored, not run; original release smoke, actual Windows restart, concurrent filesystem replacement and SQL acceptance still open. No DB/schema/release changes. Бронь снята.

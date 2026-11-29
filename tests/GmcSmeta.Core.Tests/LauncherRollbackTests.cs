@@ -98,6 +98,43 @@ public sealed class LauncherRollbackTests : IDisposable
         Assert.Null(InstalledApp.Read(Apps, Current));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PublicationPreflightLeavesValidPointerUntouched(bool invalidCurrent)
+    {
+        var old = Create("1.2.3");
+        var newer = Create("1.2.4");
+        if (invalidCurrent)
+        {
+            old.Publish(Apps, Previous, Path.Combine(_root, "unused.txt"));
+            Directory.CreateDirectory(Current);
+        }
+        else
+        {
+            old.Publish(Apps, Current, Previous);
+            Directory.CreateDirectory(Previous);
+        }
+        var validPointer = invalidCurrent ? Previous : Current;
+        var invalidPointer = invalidCurrent ? Current : Previous;
+        var bytes = File.ReadAllBytes(validPointer);
+        Assert.Throws<InvalidOperationException>(() => newer.Publish(Apps, Current, Previous));
+        Assert.Equal(bytes, File.ReadAllBytes(validPointer));
+        Assert.True(Directory.Exists(invalidPointer));
+    }
+
+    [Fact]
+    public void PublicationRejectsSameCurrentAndPreviousPath()
+    {
+        var old = Create("1.2.3");
+        var newer = Create("1.2.4");
+        old.Publish(Apps, Current, Previous);
+        var bytes = File.ReadAllBytes(Current);
+        Assert.Throws<InvalidOperationException>(() => newer.Publish(Apps, Current, Current));
+        Assert.Equal(bytes, File.ReadAllBytes(Current));
+        Assert.False(File.Exists(Previous));
+    }
+
     [Fact]
     public void WrongPackageVersionIsRejectedBeforePublishing()
     {
