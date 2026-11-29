@@ -70,7 +70,7 @@ public sealed class ActMenuSourceTests
         Assert.Contains("CaptureMoreCommand(sender, selectionRequired: true)", code);
         Assert.Contains("!ReferenceEquals(sheet, _sheet)", code);
         var export = Read("GmcSmeta.App/ActsEditorView.Export.cs");
-        Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision)", export);
+        Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id)", export);
         Assert.Contains("audit.Revision != target.Revision", Read("GmcSmeta.App/ActsEditorView.PreSign.cs"));
         Assert.Contains("before != expectedRevision", Read("GmcSmeta.Core/Db/SqlServerKsPrintData.cs"));
     }

@@ -35,7 +35,7 @@ public sealed class ActMutationLineScopeTests
     public void GuardRejectsMissingForeignChildAndDuplicatePositions()
     {
         var source = Source();
-        var start = source.IndexOf("private static bool ActLinesMatchContract(", StringComparison.Ordinal);
+        var start = source.IndexOf("internal static bool ActLinesMatchContract(", StringComparison.Ordinal);
         var end = source.IndexOf("private static bool PositionBelongsToContract(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];

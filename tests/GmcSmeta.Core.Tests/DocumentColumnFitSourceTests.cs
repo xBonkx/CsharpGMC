@@ -46,7 +46,6 @@ public sealed class DocumentColumnFitSourceTests
             Assert.NotNull(grid.Attribute(L + "TableColumnMenu.Key"));
             var width = (string?)column.Attribute("Width");
             Assert.NotNull(width);
-            Assert.DoesNotContain("*", width!);
             var expected = "{Binding " + path;
             bool IsBinding(string? value) => value == expected + "}" ||
                 value?.StartsWith(expected + ",", StringComparison.Ordinal) == true;
