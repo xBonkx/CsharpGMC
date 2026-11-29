@@ -149,12 +149,12 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 249 | 0 | 0 | 2 | 0 | 0 | 0 |
-| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 58 | 0 | 10 | 29 | 19 | 0 | 0 | 0 | 0 |
-| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 20 | 29 | 0 | 0 | 0 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 58 | 0 | 9 | 30 | 19 | 0 | 0 | 0 | 0 | 0 |
+| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 19 | 30 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 58 | 0 | 0 | 32 | 26 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 418 | 0 | 32 | 339 | 44 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 418 | 0 | 30 | 341 | 45 | 0 | 2 | 0 | 0 | 0 |
 
-Не считать CODE READY за DONE. 374 ID остаются до приёмки; 38 не достигли CODE READY. 44 DONE: 25 BUG-F01..F25 и 19 PERF perfacc-A (29.11.2026). Это исторические родительские реестры, не число отдельных ошибок.
+Не считать CODE READY за DONE. 373 ID остаются до приёмки; 32 не достигли CODE READY. 45 DONE: фактические статусы четырёх основных разделов на момент пересчёта (29.11.2026). Это исторические родительские реестры, не число отдельных ошибок.
 
 ## Статусы и обновление
 
