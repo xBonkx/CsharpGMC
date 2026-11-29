@@ -29,7 +29,7 @@ internal static class Program
         using var conn=new SqlConnection(scope.ConnectionString);conn.Open();
         using var schema=new SqlCommand(
             "CREATE TABLE dbo.meta([key] nvarchar(128) PRIMARY KEY,[value] nvarchar(128));"+
-            "INSERT dbo.meta([key],[value]) VALUES(N'schema_version',N'28');"+
+            "INSERT dbo.meta([key],[value]) VALUES(N'schema_version',N'28'),(N'rev',N'1');"+
             "CREATE TABLE dbo.objects(id bigint PRIMARY KEY,name nvarchar(255));"+
             "INSERT dbo.objects(id,name) VALUES(1,N'Объект 1'),(2,N'Объект 2');",conn);
         schema.ExecuteNonQuery();
@@ -119,6 +119,27 @@ internal static class Program
                 cancelled.Cancel();
                 Expect<OperationCanceledException>(()=>sql.Packages(1,101,cancelled.Token));
             }
+            // Synthetic snapshots exercise the same transactional revision
+            // fence as the real UI. The fixture has no legal tables (schema 28);
+            // the stored legal ID here is provenance, not a live mapping.
+            var fenced=Act(1,"FENCE-1");fenced.ContractId=101;fenced.AgreementId=9001;
+            sql.Save(fenced,"1");
+            var reassigned=sql.Get(fenced.Id);
+            reassigned.AgreementId=9002;
+            Expect<InvalidOperationException>(()=>sql.Save(reassigned));
+            Check(sql.Get(fenced.Id).AgreementId==9001 && sql.History(fenced.Id).Count==1,
+                "Legal snapshot was reassigned or history changed");
+            using(var db=new SqlConnection(connection))
+            {
+                db.Open();using var cmd=new SqlCommand(
+                    "UPDATE dbo.meta SET [value]=N'2' WHERE [key]=N'rev'",db);
+                cmd.ExecuteNonQuery();
+            }
+            var staleCreate=Act(1,"FENCE-2");
+            Expect<DBConcurrencyException>(()=>sql.Save(staleCreate,"1"));
+            Check(staleCreate.Revision==0 && !sql.Packages(1).Any(x=>x.Id==staleCreate.Id),
+                "Stale source revision must not create package");
+
             var catalog=new PtoCertificate
             {
                 Kind="Декларация",Product="Сертификат трубы",Manufacturer="Завод",

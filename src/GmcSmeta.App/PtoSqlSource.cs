@@ -54,7 +54,11 @@ public sealed class PtoSqlSource
     }
 
     public PtoPackage Snapshot(ObjectChoice obj,PtoContractContext? contract=null,
-        IReadOnlyDictionary<string,string>? defaults=null)
+        IReadOnlyDictionary<string,string>? defaults=null) =>
+        SnapshotWithRevision(obj,contract,defaults).Package;
+
+    public (PtoPackage Package,string SourceRevision) SnapshotWithRevision(ObjectChoice obj,
+        PtoContractContext? contract=null,IReadOnlyDictionary<string,string>? defaults=null)
     {
         if(contract is not null && contract.ObjectId!=obj.Id)
             throw new InvalidOperationException("Приложение относится к другому объекту.");
@@ -90,7 +94,7 @@ public sealed class PtoSqlSource
                     p.Positions.Add(new PtoWork {System=S(0),Name=S(1),Unit=S(2),Qty=S(3)});
             }
             if(!string.IsNullOrWhiteSpace(before)&&before==SqlServerDatabase.Revision(conn))
-                return p;
+                return (p,before);
         }
         throw new InvalidOperationException("Реквизиты или объёмы изменились во время создания ПТО. Повторите операцию.");
     }

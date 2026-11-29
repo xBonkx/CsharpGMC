@@ -77,7 +77,8 @@ Assert.Contains("_allowClose=true;",code);
         Assert.Contains("cmd.Parameters.Add(\"@id\",SqlDbType.BigInt).Value=document.Id;",source);
         Assert.Contains("before==SqlServerDatabase.Revision(conn)",source);
         var window=Source("PtoWindow.Packages.cs");
-        Assert.Contains("_source.Snapshot(obj,contract,archive.Sql.ObjectProfile(obj.Id))",window);
+        Assert.Contains("_source.SnapshotWithRevision(obj,contract,archive.Sql.ObjectProfile(obj.Id))",window);
+        Assert.Contains("archive.Sql.Save(package,sourceRevision);",window);
         Assert.DoesNotContain("var currentContract=contract is null?null:",window);
     }
 

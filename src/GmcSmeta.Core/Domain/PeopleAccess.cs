@@ -27,7 +27,19 @@ public sealed record AccessCar(long Id, string Model, string Plate);
 public sealed record AccessSnapshot(IReadOnlyList<AccessPerson> People, IReadOnlyList<AccessCar> Cars,
     string Intro, string Requisites, long? CompanyId, string Company, string Signer, Guid OperationId);
 public sealed record OrderSnapshot(long PersonId, string Person, IReadOnlyList<string> Files,
-    string Number, Guid OperationId);
+    string Number, Guid OperationId)
+{
+    // These are issue-time values, never derived from current legal records
+    // while browsing historic orders. Old JSON omits them.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? DocumentId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? AgreementId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? AgreementCompanyId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ContractReference { get; init; }
+}
 public sealed record AccessCompany(long Id, string Name, string Address, string InnKpp,
     string SignerPost, string SignerName);
 public sealed record AccessSite(long Id, string Name, string Address, string SiteFull,

@@ -113,6 +113,8 @@ public static class PtoRules
     public static void ValidateShape(PtoPackage p)
     {
         if(p.ObjectId<=0)throw new ArgumentException("Объект ПТО не выбран.");
+        if(p.AgreementId is <=0 || (p.AgreementId.HasValue && p.ContractId is not >0))
+            throw new ArgumentException("Некорректная юридическая привязка ПТО.");
         if(!Statuses.Contains(p.Status))throw new ArgumentException("Неизвестный статус ПТО.");
         if(p.Fields is null || p.Fields.Values.Any(v=>v is null || v.Length>16000))
             throw new ArgumentException("Неправильные или слишком длинные поля ПТО.");
@@ -204,6 +206,13 @@ public static class PtoRules
         return new Findings(errors,warnings);
     }
 
+    internal static void RequireSameSource(PtoPackage existing,PtoPackage proposed)
+    {
+        if(existing.Id!=proposed.Id || existing.ObjectId!=proposed.ObjectId ||
+            existing.ContractId!=proposed.ContractId || existing.AgreementId!=proposed.AgreementId)
+            throw new InvalidOperationException("Нельзя менять сохранённую привязку комплекта ПТО.");
+    }
+
     public static string CertificateTitle(PtoCertificate c)=>
         c.Kind+(c.Number.Length==0?"":" № "+c.Number)+(c.Issued.Length==0?"":" от "+c.Issued)
         +(c.Product.Length==0?"":" — "+c.Product);
@@ -214,6 +223,8 @@ public sealed class PtoPackage
     public Guid Id {get;set;}=Guid.NewGuid();
     public long ObjectId {get;set;}
     public long? ContractId {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public long? AgreementId {get;set;}
     public string ContractLabel {get;set;}="";
     public string ContractNumber {get;set;}="";
     public string ContractDate {get;set;}="";
