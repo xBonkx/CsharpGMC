@@ -742,3 +742,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 29.11: DEMO-05.01 PARTIAL — [PR #55](https://github.com/xBonkx/CsharpGMC/pull/55) merged and verified; signed-PDF/DOCX/Pilot backup guards. Shared workspace routes and acceptance open.
 
 29.11: CTX-041.01 PARTIAL — [focused row/cell guard](CONTEXT_MENU_TODO_20261124.md#ctx-041-focus-anchor-0104); navigation-tree scope and physical acceptance pending.
+
+29.11: ARCH-SIZE-07.02 CODE READY — [independent command policy and responsibility map](ARCHITECTURE_SIZE_TODO_20261126.md#acts-command-policy-0111); parent remains PARTIAL; actual acceptance pending.

@@ -617,8 +617,7 @@ public static partial class SqlServerActs
         string expectedRevision)
     {
         if (contractId <= 0 || actId <= 0 || charges is null ||
-            new decimal?[] { charges.Smr, charges.Transport, charges.Pnr }
-                .Any(v => v is decimal amount && (amount < 0m || amount > 1_000_000_000_000m)))
+            !ActCommandPolicy.ValidCharges(charges.Smr, charges.Transport, charges.Pnr))
             return SqlServerDatabase.SaveResult.Fail("Недопустимые реквизиты или суммы КС-2.", expectedRevision);
         return SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, contractId, charges);
     }
@@ -628,11 +627,8 @@ public static partial class SqlServerActs
         IReadOnlyList<(long PositionId, decimal Qty)> changes, string expectedRevision,
         long? expectedContractId, ActBatchCharges? charges)
     {
-        if (changes is null || (changes.Count == 0 && charges is null))
-            return SqlServerDatabase.SaveResult.Fail("Нет строк для изменения.", expectedRevision);
-        if (changes.Any(c => c.PositionId <= 0 || c.Qty < 0m) ||
-            changes.Select(c => c.PositionId).Distinct().Count() != changes.Count)
-            return SqlServerDatabase.SaveResult.Fail("Список объёмов содержит неверные или повторные позиции.", expectedRevision);
+        if (ActCommandPolicy.BatchInputError(changes, charges is not null) is { } inputError)
+            return SqlServerDatabase.SaveResult.Fail(inputError, expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -665,7 +661,7 @@ public static partial class SqlServerActs
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
-        if (charges is not null && ((smrMode == "pos") != (charges.Smr is null)))
+        if (charges is not null && !ActCommandPolicy.ChargesMatchMode(smrMode, charges.Smr))
             return SqlServerDatabase.SaveResult.Fail("Режим расчёта СМР изменился. Обновите КС.", rev);
 
         if(charges is not null&&SqlSchemaCompatibility.HasPreviewColumns(conn))
@@ -749,26 +745,8 @@ public static partial class SqlServerActs
                 sources.Add(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture));
         }
 
-        var edits = new Dictionary<long, (decimal Qty, string Formula)>
-        {
-            [positionId] = (qty, formula),
-        };
-        var calculated = ActQuantityFormulas.Calculate(lines, edits, sources);
-
+        var pending = ActCommandPolicy.PlanFormulaUpdates(lines, sources, positionId, qty, formula);
         var closedByOthers = ClosedByActs(conn, contractId, actId, tx);
-        var pending = new List<(long PositionId, decimal Qty, string Formula, bool FromEdit)>();
-        // формула правки сохраняется всегда (в т.ч. числовая «=12*1,15»), количество —
-        // пересчитанное по ссылкам, если строка в calculated (acts.apply_quantities)
-        pending.Add((positionId,
-            calculated.TryGetValue(positionId, out var ownQty) ? ownQty : qty,
-            formula, true));
-        foreach (var (pid, newQty) in calculated)
-        {
-            if (pid == positionId) continue;
-            var oldQty = lines.TryGetValue(pid, out var line) ? line.Qty : 0m;
-            if (Math.Abs(newQty - oldQty) <= 0.000000000001m) continue;
-            pending.Add((pid, newQty, formulas0(lines, pid), false));
-        }
 
         foreach (var (pid, newQty, rowFormula, fromEdit) in pending)
         {
@@ -858,9 +836,6 @@ public static partial class SqlServerActs
         }
         SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
     }
-
-    private static string formulas0(Dictionary<long, (string QtyFormula, decimal Qty)> lines, long pid) =>
-        lines.TryGetValue(pid, out var line) ? line.QtyFormula : "";
 
     private static long? lineId1(SqlConnection conn, SqlTransaction tx, long actId, long positionId)
     {

@@ -76,20 +76,9 @@ public static partial class SqlServerActs
     /// <summary>Validate before opening a SQL transaction; includes Python's date normalization.</summary>
     public static ActDraftEdit NormalizeDraft(ActDraftEdit edit)
     {
-        var number=(edit.Number ?? "").Trim();
-        if (number.Length is 0 or > 32)
-            throw new ArgumentException("Укажите номер КС-2 (не более 32 символов).");
-        if (edit.Date == default)
-            throw new ArgumentException("Укажите дату акта.");
-        var date=edit.Date.Date;
-        var to=edit.PeriodTo.Date > date ? date : edit.PeriodTo.Date;
-        var from=edit.PeriodFrom.Date > to ? to : edit.PeriodFrom.Date;
-        if (from == default || to == default)
-            throw new ArgumentException("Укажите начало и конец периода.");
-        foreach (var v in new[] { edit.Smr, edit.Transport, edit.Pnr })
-            if (v < 0m || v > 1000000000000m)
-                throw new ArgumentOutOfRangeException(nameof(edit),"СМР, транспорт и ПНР должны быть неотрицательными.");
-        return edit with { Number=number, Date=date, PeriodFrom=from, PeriodTo=to };
+        var header = ActCommandPolicy.NormalizeDraftHeader(edit.Number, edit.Date,
+            edit.PeriodFrom, edit.PeriodTo, edit.Smr, edit.Transport, edit.Pnr);
+        return edit with { Number=header.Number, Date=header.Date, PeriodFrom=header.From, PeriodTo=header.To };
     }
 
     /// <summary>
