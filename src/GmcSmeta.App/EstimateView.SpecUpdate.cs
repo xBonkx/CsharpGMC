@@ -242,6 +242,10 @@ internal sealed class SpecUpdatePreviewWindow : Window
             EnableRowVirtualization = true,
             EnableColumnVirtualization = true,
         };
+        // Preserve the preview appearance while explicitly requesting recycled row containers.
+        VirtualizingPanel.SetIsVirtualizing(grid, true);
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        ScrollViewer.SetCanContentScroll(grid, true);
         grid.Columns.Add(new DataGridCheckBoxColumn { Header = "✓",
             Binding = new Binding(nameof(CheckRow.Apply)) { Mode = BindingMode.TwoWay },
             Width = 40 });
