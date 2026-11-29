@@ -1,3 +1,5 @@
+29.11: PERF-053.03 PARTIAL — [Qt workspace startup producer](PERF_05303_PYTHON_BASELINE_20261129.md#qt-workspace-startup-20261129); independent parity and live Qt/SQL pending.
+
 29.11: CTX-008.04 PARTIAL — [permission cache reconciliation](CONTEXT_MENU_TODO_20261124.md#ctx-00804-permission-cache-0050); role/SQL/WPF acceptance and build pending.
 
 29.11: DEMO-06.01–03 PARTIAL — [legacy CRUD boundary](DEMO_MODE_TODO_20261128.md#demo-06-legacy-crud-boundary-20261129); shared domain types separated, linked legacy cluster/provider remain.
