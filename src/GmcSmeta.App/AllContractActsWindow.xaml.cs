@@ -171,6 +171,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var rows = viewModels.SelectMany(g => g.Acts).ToList();
         _visibleRows = rows.ToDictionary(r => r.Id);
         _visibleGroups = groups;
+        var selectedIds = ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet();
         var selected = _visibleRows.GetValueOrDefault(_selectedActId);
         _updatingSelection = true;
         try
@@ -178,7 +179,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             ActsTree.ItemsSource = viewModels;
             ActListGrid.ItemsSource = rows;
             ActListGrid.SelectedItem = selected;
-            SetSelectedAct(selected?.Info);
+            foreach (var row in rows.Where(row => selectedIds.Contains(row.Id)))
+                if (!ActListGrid.SelectedItems.Contains(row)) ActListGrid.SelectedItems.Add(row);
+            SetSelectedAct((ActListGrid.SelectedItem as Ks2RowVm)?.Info);
         }
         finally { _updatingSelection = false; }
         UpdateSelectedButtons();
@@ -237,6 +240,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
         MergePreviewButton.IsEnabled = !_loading && _scope is not null && selected.Length >= 2 &&
             selected.All(r => !r.Info.Signed);
+        MergePreviewButton.Content = selected.Length >= 2
+            ? $"Объединить ({selected.Length}) · {Money.Format(selected.Sum(r => r.Info.Total))} ₽"
+            : "Объединить выбранные КС-2…";
         OpenSelectedButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 && _selectedActId != 0 &&
             _visibleRows.ContainsKey(_selectedActId);
         OpenKs3Button.IsEnabled = OpenSelectedButton.IsEnabled && _scope is not null &&

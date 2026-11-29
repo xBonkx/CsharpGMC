@@ -170,6 +170,7 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Editor_CompactChanged(object? sender, bool compact)
     {
+        if (_allActs is not null) return;
         ModeBarPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden
             ? Visibility.Collapsed : Visibility.Visible;

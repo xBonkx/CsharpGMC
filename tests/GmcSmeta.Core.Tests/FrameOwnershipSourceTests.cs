@@ -50,7 +50,7 @@ public sealed class FrameOwnershipSourceTests
                 // colored amount cards. Their padding is not a duplicate page inset.
                 if (Path.GetFileName(file) == "AllContractActsWindow.xaml" &&
                     (string?)outer.Attribute("Grid.Column") == "1" &&
-                    (string?)outer.Attribute("Padding") == "16" &&
+                    (string?)outer.Attribute("Padding") == "8" &&
                     (string?)outer.Attribute("BorderThickness") == "1" &&
                     inner.Parent?.Name.LocalName == "UniformGrid" &&
                     (string?)inner.Attribute("Style") == "{StaticResource KsCard}")
