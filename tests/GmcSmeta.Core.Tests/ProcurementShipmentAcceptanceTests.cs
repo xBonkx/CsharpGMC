@@ -33,7 +33,10 @@ public sealed class ProcurementShipmentAcceptanceTests
             "before == SqlServerDatabase.Revision(conn)", "return snapshot");
         Assert.Contains("if (expectedRevision is not null) break;", source);
         InOrder(source, "c.object_id=@object", "SELECT COUNT_BIG(*) FROM dbo.shipment_lines",
-            "SqlInteger.RequireInt64(count.ExecuteScalar()) != lines.Count", "return new Snapshot");
+            "SqlInteger.ReadInt64(reader, 0) != lines.Count", "return new Snapshot");
+        Assert.Equal(1, source.Split("new SqlCommand(", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, source.Split("cmd.ExecuteReader()", StringSplitOptions.None).Length - 1);
+        Assert.Contains("reader.NextResult()", source);
         var ui = Read("GmcSmeta.App/ShipmentsPane.xaml.cs");
         var xlsx = Slice(ui, "private async void Export_Click(", "private async void ExportPdf_Click(");
         var pdf = ui[ui.IndexOf("private async void ExportPdf_Click(", StringComparison.Ordinal)..];

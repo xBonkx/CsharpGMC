@@ -138,8 +138,13 @@ internal static class PilotAgreementProcurementCases
             var changes = SqlServerShipments.ReadChangedRows(cs, obj, sheet, new[] { pa, pb, pe }, p.Revision());
             PilotRunner.Check(changes is not null && changes.Lines.SequenceEqual(lines),
                 "Sparse shipment read changed scope or financial data");
-            PilotRunner.Check(SqlServerShipmentPrintData.Read(conn, obj, sheet, p.Revision()).Lines.Count == 3,
-                "Shipment export omitted a legal annex");
+            var printRevision = p.Revision();
+            var print = SqlServerShipmentPrintData.Read(conn, obj, sheet, printRevision);
+            PilotRunner.Check(print.Lines.Count == 3 &&
+                print.Lines.Where(x => x.Name == "Same material").Select(x => x.Quantity)
+                    .OrderBy(x => x).SequenceEqual(new[] { 1m, 2m }) &&
+                print.Lines.Single(x => x.Name == "QA relocated material").Quantity == 1m &&
+                p.Revision() == printRevision, "Shipment export omitted or changed a legal annex");
 
             var draft = SqlServerShipments.Create(cs, obj, p.Revision());
             var draftRev = p.Revision();
@@ -159,6 +164,10 @@ internal static class PilotAgreementProcurementCases
             try { _ = SqlServerShipments.LinesOf(conn, draft); }
             catch (InvalidOperationException) { rejected = true; }
             PilotRunner.Check(rejected && p.Revision() == draftRev, "Foreign historical line was exposed or mutated");
+            rejected = false;
+            try { _ = SqlServerShipmentPrintData.Read(conn, obj, draft, draftRev); }
+            catch (InvalidOperationException) { rejected = true; }
+            PilotRunner.Check(rejected && p.Revision() == draftRev, "Print batch exposed a foreign historical line");
         }
         finally
         {
