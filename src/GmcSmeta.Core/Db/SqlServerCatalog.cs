@@ -193,7 +193,7 @@ public static class SqlServerCatalog
         bool locked;
         using (var info = new SqlCommand(
             "SELECT c.name,c.locked,o.archived FROM dbo.contracts c " +
-            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
+            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             info.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var r = info.ExecuteReader();

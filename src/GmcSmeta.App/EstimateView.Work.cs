@@ -181,8 +181,8 @@ public partial class EstimateView
     {
         if (_estimate?.Locked != false) return;
         if (_serverConflict) { SetStatus("Сначала обнови смету: данные на сервере изменились.", true); return; }
-        if (_estimate is null || _estimate.SmrMode is not ("sum" or "pos")) return;
-        var mode = _estimate.SmrMode == "pos" ? "sum" : "pos";
+        if (_estimate is not { } snapshot || snapshot.SmrMode is not ("sum" or "pos")) return;
+        var mode = snapshot.SmrMode == "pos" ? "sum" : "pos";
         var expected = _serverRevision;
         if (!CanAppendImport(expected)) { SetStatus("Заверши сохранение и обнови смету.", true); return; }
 
@@ -195,8 +195,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || _saveError is not null || expected != _serverRevision ||
-                _estimate?.Locked != false)
+            if (!CommandWriteCurrent(snapshot, expected))
                 throw new DBConcurrencyException("Смета изменилась до переключения режима СМР.");
             var saved = await Task.Run(() => SqlServerSmrMode.SetSmrMode(
                 _sqlConnectionString, _contractId, mode, expected));
@@ -239,7 +238,7 @@ public partial class EstimateView
     /// <summary>Цены работ из справочника — только там, где не заполнены (fill_work_from_catalog).</summary>
     private async void FillWork_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate?.Locked != false) return;
+        if (_estimate is not { Locked: false } snapshot) return;
         if (!CanAppendImport(_serverRevision)) { SetStatus("Заверши сохранение и обнови смету.", true); return; }
         var revision = _serverRevision;
         _reloadTimer.Stop();
@@ -251,7 +250,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || revision != _serverRevision || _estimate?.Locked != false)
+            if (!CommandWriteCurrent(snapshot, revision))
                 throw new InvalidOperationException("Смета изменилась до заполнения цен.");
             var result = await Task.Run(() => SqlServerCatalog.FillWorkFromCatalogWithRevision(
                 _sqlConnectionString, _contractId, onlyEmpty: true, revision));

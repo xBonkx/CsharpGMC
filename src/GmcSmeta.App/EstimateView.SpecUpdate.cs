@@ -96,9 +96,7 @@ public partial class EstimateView
             await _writeLock.WaitAsync();
             try
             {
-                _saveError = null;
-                if (_serverConflict || _detached || !ReferenceEquals(snapshot, _estimate) ||
-                    !string.Equals(revision, _serverRevision, StringComparison.Ordinal))
+                if (!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage)
                     throw new DBConcurrencyException("Другой пользователь изменил КП.");
                 var result = await Task.Run(() => SqlServerSpecUpdate.Apply(
                     _sqlConnectionString, _contractId, pick.FileName,

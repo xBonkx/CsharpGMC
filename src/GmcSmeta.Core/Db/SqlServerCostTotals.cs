@@ -156,9 +156,7 @@ public static class SqlServerCostTotals
             if (value > NumberText.MaxNumber)
                 return SqlServerDatabase.SaveResult.Fail("Слишком большой процент СМР.", expectedRevision);
         }
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!builder.InitialCatalog.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Запись разрешена только в GmcSmetaPilot_*.");
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
@@ -173,7 +171,8 @@ public static class SqlServerCostTotals
         using (var read = new SqlCommand(
             "SELECT locked, stage_of, smr_mode, form, pnr_cost, transport_cost, consumables_cost, " +
             "other_cost, reserve_cost, pnr_amount, transport_amount, smr_amount, smr_percent " +
-            "FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
+            "FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND ISNULL(stage_rest,0)=0 " +
+            "AND EXISTS (SELECT 1 FROM dbo.objects o WITH (HOLDLOCK) WHERE o.id=dbo.contracts.object_id AND ISNULL(o.archived,0)=0)", conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var r = read.ExecuteReader();

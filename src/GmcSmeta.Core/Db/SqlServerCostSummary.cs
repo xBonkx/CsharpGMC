@@ -265,10 +265,7 @@ public static partial class SqlServerCostSummary
 
     private static void RequirePilotWrite(string connectionString)
     {
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!builder.InitialCatalog.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
-                "Запись C# разрешена только в отдельную тестовую базу GmcSmetaPilot_*. Рабочая база не изменена.");
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
     }
 
     /// <summary>
@@ -299,7 +296,7 @@ public static partial class SqlServerCostSummary
 
         using (var guard = new SqlCommand(
             "SELECT TOP(1) 1 FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id AND c.locked=0 AND o.archived=0", conn, tx))
+            "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id AND c.locked=0 AND o.archived=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             guard.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             if (guard.ExecuteScalar() is null)
@@ -405,7 +402,8 @@ public static partial class SqlServerCostSummary
 
         bool locked; int? stageOf; string smrMode;
         using (var read = new SqlCommand(
-            "SELECT locked, stage_of, smr_mode FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
+            "SELECT c.locked, c.stage_of, c.smr_mode FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var r = read.ExecuteReader();

@@ -37,6 +37,8 @@ public partial class EstimateView
     // drag gesture itself stays KP-only to preserve existing navigation.
     private bool CanReorderEstimateRows =>
         _estimate is { Locked: false } && !_serverConflict && !_detached &&
+        ActiveEstimateWriter() && _visibleEstimateMode == "estimate" &&
+        _publishedEstimateRevision == _serverRevision && !HasUnsettledCacheWrites &&
         Volatile.Read(ref _pendingWrites) == 0 &&
         _temporarySort == EstimateViewProjection.DocumentOrder &&
         _temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type or "list") &&
@@ -171,7 +173,8 @@ public partial class EstimateView
         destination = null!;
         rowVisual = null;
         before = false;
-        if (!CanDragEstimate || data.ContractId != _contractId || data.Revision != _serverRevision ||
+        if (!CanDragEstimate || !ReferenceEquals(data, _activeDragPayload) ||
+            data.ContractId != _contractId || data.Revision != _serverRevision ||
             data.Ids.Length == 0 || EstimateGrid.InputHitTest(point) is not DependencyObject hit)
             return false;
         rowVisual = VisualAncestor<DataGridRow>(hit);
@@ -319,15 +322,17 @@ public partial class EstimateView
         _dragPointer = null;
         ClearDragMarker();
         e.Handled = true;
-        if (!valid) return;
+        if (!valid || _estimate is not { } snapshot ||
+            !CommandWriteCurrent(snapshot, source.Revision)) return;
         _reloadTimer.Stop();
+        AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus(destination.Description + " — сохранение…", false);
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || source.Revision != _serverRevision)
+            if (!CommandWriteCurrent(snapshot, source.Revision))
             {
                 SetStatus("Смета изменилась во время перетаскивания. Обнови её.", true);
                 return;
@@ -346,11 +351,13 @@ public partial class EstimateView
             });
             if (!response.Saved)
             {
-                SetStatus("Перенос не выполнен: " + response.Error, true);
+                _saveError = "Перенос не выполнен: " + response.Error;
+                SetStatus(_saveError, true);
                 if (response.Revision != _serverRevision) _serverConflict = true;
                 return;
             }
             _serverRevision = response.Revision;
+            _saveAwaitingReadback = true;
             if (source.Kind == DragKind.Rows)
                 _focusAfterReload = checked((int)source.Ids[0]);
             else
@@ -359,13 +366,17 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
-            SetStatus("Ошибка перетаскивания: " + ex.Message, true);
+            _serverConflict = true;
+            _saveAwaitingReadback = true;
+            _saveError = "Перенос не подтверждён: " + ex.Message;
+            SetStatus(_saveError, true);
             return;
         }
         finally
         {
             _writeLock.Release();
-            Interlocked.Decrement(ref _pendingWrites);
+            if (Interlocked.Decrement(ref _pendingWrites) == 0)
+                _reloadTimer.Start();
         }
         await ReloadDocumentAsync();
     }

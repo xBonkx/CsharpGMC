@@ -19,10 +19,18 @@ public partial class EstimateView
         new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog
             .StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase);
 
-    private bool BulkStageAllowed =>
-        !_detached && _inlineStagesOn && _inlineStagesData is { } snapshot && !_inlineStagesLoading && !_inlineStageCommandBusy &&
+    // The writer gate is entered after dispatch has reserved its own pending
+    // write. Recheck the same context without rejecting that reservation.
+    private bool InlineStageWriteContextCurrent(InlineStagesSnapshot snapshot) =>
+        ActiveEstimateWriter() && _visibleEstimateMode == "estimate" && _inlineStagesOn &&
+        !_inlineStagesLoading && ReferenceEquals(snapshot, _inlineStagesData) &&
         !string.IsNullOrWhiteSpace(snapshot.Revision) && snapshot.Revision == _serverRevision &&
-        !_serverConflict && !HasUnsettledCacheWrites && InlineStageParentEditable(snapshot);
+        !_serverConflict && !_cellSaveQueue.Blocked && !_saveAwaitingReadback &&
+        _saveError is null && InlineStageParentEditable(snapshot);
+
+    private bool BulkStageAllowed =>
+        _inlineStagesData is { } snapshot && !_inlineStageCommandBusy &&
+        !HasUnsettledCacheWrites && InlineStageWriteContextCurrent(snapshot);
 
     private InlineStagesSnapshot? _selectionButtonsSnapshot;
 
@@ -34,14 +42,28 @@ public partial class EstimateView
         var ids = new HashSet<long>();
         if (_inlineStagesData is not { } data || EstimateGrid is null)
             return ids;
-        foreach (var row in EstimateGrid.SelectedItems.OfType<EditableEstimateRow>())
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selection.Length != EstimateGrid.SelectedItems.Count) return ids;
+        // Avoid constructing a full-view set for a single selected row.
+        if (selection.Length <= 32)
+        {
+            if (selection.Any(row => !EstimateGrid.Items.Contains(row))) return ids;
+        }
+        else
+        {
+            var visible = EstimateGrid.Items.OfType<EditableEstimateRow>()
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            if (!selection.All(visible.Contains)) return ids;
+        }
+        foreach (var row in selection)
         {
             if (row.IsTypeHeader) continue; // type headings are not positions
 
             if (row.IsGroup)
             {
-                foreach (var id in row.GroupMemberIds)
-                    if (data.Rows.ContainsKey(checked((int)id))) ids.Add(id);
+                if (row.GroupMemberIds.Any(id => id is <= 0 or > int.MaxValue ||
+                    !data.Rows.ContainsKey((int)id))) return new HashSet<long>();
+                foreach (var id in row.GroupMemberIds) ids.Add(id);
             }
             else if (row.IsSystem)
             {
@@ -231,9 +253,9 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || rev != _serverRevision ||
-                !ReferenceEquals(data, _inlineStagesData))
-                throw new InvalidOperationException("Распределение изменилось до записи.");
+            if (!InlineStageWriteContextCurrent(data) || rev != _serverRevision ||
+                !SelectedStageSourceIds().SequenceEqual(selected))
+                throw new InvalidOperationException("Распределение или выделение изменилось до записи.");
             var result = await Task.Run(() => SqlServerStages.ChangeSelected(
                 _sqlConnectionString, _contractId, stageId, action,
                 selected, stageIds, expected, rev));

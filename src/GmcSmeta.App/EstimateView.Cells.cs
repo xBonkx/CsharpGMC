@@ -37,6 +37,10 @@ public partial class EstimateView
 
     private bool CanEditEstimateCell(EditableEstimateRow row, string? field)
     {
+        if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate" ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row)) ||
+            _cellSaveQueue.Blocked || _saveError is not null)
+            return false;
         if (!EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, _estimate?.Locked == true, _estimate?.SmrMode == "pos",
                 _estimate?.BasisAllowed == true, _serverConflict, Volatile.Read(ref _pendingWrites)))
@@ -172,8 +176,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || !ReferenceEquals(snapshot, _estimate) || revision != _serverRevision ||
-                !EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance))
+            if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selection))
                 throw new DBConcurrencyException("Смета или выделение изменились.");
             var saved = await Task.Run(() => SqlServerDatabase.SetWorkPrice(
                 _sqlConnectionString, _contractId, ids, value, revision));
@@ -291,7 +294,8 @@ public partial class EstimateView
                 await RunEstimateMutationAsync("Сортировка…", revision => revision != displayedRevision
                     ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повторите сортировку.", revision)
                     : SqlServerEditorOps.SortPositions(_sqlConnectionString, _contractId, systemId, how, displayedRevision),
-                    "Сортировка выполнена ✓");
+                    "Сортировка выполнена ✓", () =>
+                        ReferenceEquals(row, EstimateGrid.SelectedItem) && _rows.Contains(row) && !_doc.IsStage);
             };
             return item;
         }
@@ -329,7 +333,7 @@ public partial class EstimateView
                 ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повторите преобразование.", currentRevision)
                 : SqlServerEditorOps.PositionsToSections(
                     _sqlConnectionString, _contractId, systemId, selected, revision),
-            $"Разделов создано: {selected.Length} ✓");
+            $"Разделов создано: {selected.Length} ✓", () => CommandSelectionCurrent(rows));
     }
 
     // Resolve by the owning system ID, never by row order or the displayed name.
@@ -343,7 +347,7 @@ public partial class EstimateView
             : null;
     }
 
-    private bool CanStartPriceLike() => PriceLikeBatchPlan.CanStart(
+    private bool CanStartPriceLike() => ActiveEstimateWriter() && PriceLikeBatchPlan.CanStart(
         _estimate?.Locked, _serverConflict, HasUnsettledCacheWrites, _detached, _serverRevision);
 
     private async Task SavePriceLikeAsync(long sourceId, string field,
@@ -367,9 +371,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || _estimate?.Locked != false ||
-                revision != _serverRevision || !ReferenceEquals(snapshot, _estimate) ||
-                _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null ||
+            if (!CommandWriteCurrent(snapshot, revision) || _saveAwaitingReadback ||
                 connection != _sqlConnectionString || contractId != _contractId ||
                 !selectionCurrent() || HasActiveEstimateEdit())
             {

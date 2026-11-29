@@ -65,6 +65,7 @@ public partial class CostSummaryPane : UserControl
     private bool _restoringCostTab;
     private bool _operationActive;
     private volatile bool _writeAttempted;
+    private volatile bool _operationInvalidated;
     private string _operationRevision = "";
     private string? _loadError;
     private long _loadGeneration;
@@ -207,6 +208,7 @@ public partial class CostSummaryPane : UserControl
         }
         if (_operationActive)
         {
+            _operationInvalidated = true; // do not dispatch a confirmed-but-not-yet-started write from the old tab
             _materialSearchDebounce?.Stop();
             _needsReloadAfterAttach = true; // mandatory readback or operation disposal loads the selected tab
             return;
@@ -238,7 +240,7 @@ public partial class CostSummaryPane : UserControl
     private string ServerRevision()
     {
         if (!_attached || _operationAttachment != Interlocked.Read(ref _attachmentGeneration) ||
-            !_operationActive || string.IsNullOrEmpty(_operationRevision))
+            !_operationActive || _operationInvalidated || string.IsNullOrEmpty(_operationRevision))
             throw new InvalidOperationException("Сначала обновите себестоимость.");
         _writeAttempted = true;
         return _operationRevision;
@@ -247,6 +249,7 @@ public partial class CostSummaryPane : UserControl
     private CostOperation? BeginCostOperation()
     {
         if (_readOnly || !CanUseSnapshot) return null;
+        _operationInvalidated = false;
         _operationActive = true;
         _cachedCostSnapshot = null; // mutable preview rows must never survive a write attempt as a clean cache
         _operationRevision = _revision;

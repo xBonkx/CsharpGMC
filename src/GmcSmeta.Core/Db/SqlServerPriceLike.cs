@@ -113,7 +113,7 @@ public static class SqlServerPriceLike
         bool locked;
         using (var cmd = new SqlCommand(
             "SELECT c.object_id,c.name,c.locked,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id", conn, tx))
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var reader = cmd.ExecuteReader();

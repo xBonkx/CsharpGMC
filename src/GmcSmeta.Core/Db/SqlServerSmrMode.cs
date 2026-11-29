@@ -159,10 +159,7 @@ public static class SqlServerSmrMode
 
     private static void RequirePilot(string connectionString)
     {
-        var database = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
-        if (string.IsNullOrEmpty(database) ||
-            !database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Смена режима СМР разрешена только в GmcSmetaPilot_*.");
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
     }
 
     private static void VerifyActualDatabase(SqlConnection conn, string connectionString)
@@ -180,7 +177,8 @@ public static class SqlServerSmrMode
         bool locked, stageChild;
         decimal stored;
         using (var read = new SqlCommand(
-            "SELECT smr_mode,locked,stage_of,smr_amount FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id",
+            "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
+            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0",
             conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;

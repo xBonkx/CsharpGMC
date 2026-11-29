@@ -60,8 +60,7 @@ public partial class EstimateView
         var saved = false;
         try
         {
-            if (_serverConflict || _detached || !ReferenceEquals(snapshot, _estimate) ||
-                displayedRevision != _serverRevision || !ReferenceEquals(selected, EstimateGrid.SelectedItem) ||
+            if (!CommandWriteCurrent(snapshot, displayedRevision) || !ReferenceEquals(selected, EstimateGrid.SelectedItem) ||
                 !EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
                     .SequenceEqual(selection, ReferenceEqualityComparer.Instance) ||
                 !main.CanEditEstimateHeader(_contractId, _objectId) ||

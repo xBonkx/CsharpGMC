@@ -233,12 +233,15 @@ public static partial class SqlServerDatabase
 
     /// <summary>Save a single cell, including text and catalog bookkeeping, in one SQL transaction.</summary>
     public static SaveResult SaveCell(string connectionString, long positionId, string field,
-                                      string input, string expectedRevision)
+                                      string input, string expectedRevision, long? expectedContractId = null)
     {
+        if (positionId <= 0 || expectedContractId is <= 0)
+            return SaveResult.Fail("Некорректная позиция или договор.", expectedRevision);
         if (field is "area_manual" or "basis")
-            return SaveSpecialCell(connectionString, positionId, field, input, expectedRevision);
+            return SaveSpecialCell(connectionString, positionId, field, input, expectedRevision, expectedContractId);
         var problem = ValidateCellInput(field, input, out var numeric, out var trimmed, out var value);
         if (problem is not null) return SaveResult.Fail(problem, expectedRevision);
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
 
         using var operation = StartupTrace.BeginOperation();
         using var conn = Open(connectionString);
@@ -254,7 +257,7 @@ public static partial class SqlServerDatabase
         if (!string.Equals(currentRev, expectedRevision, StringComparison.Ordinal))
             return SaveResult.Fail("Данные на сервере изменились. Смета будет перечитана; повтори правку.", currentRev);
 
-        var saved = SaveCellCore(conn, tx, positionId, null, field, input, numeric, trimmed, value,
+        var saved = SaveCellCore(conn, tx, positionId, expectedContractId, field, input, numeric, trimmed, value,
             currentRev, out var changed);
         if (!saved.Saved) return saved;
         if (!changed)
@@ -314,7 +317,8 @@ public static partial class SqlServerDatabase
             "       c.name, sy.name, p.name, p.unit, p.note, p.work_price, c.smr_mode " +
             "FROM dbo.positions p WITH (UPDLOCK, HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id = p.system_id JOIN dbo.contracts c ON c.id = sy.contract_id " +
-            "WHERE p.id = @id", conn, tx);
+            "JOIN dbo.objects o ON o.id=c.object_id " +
+            "WHERE p.id = @id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx);
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
         decimal? oldNumber;
         string? oldFormulas;

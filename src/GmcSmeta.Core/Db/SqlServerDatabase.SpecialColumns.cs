@@ -14,9 +14,9 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerDatabase
 {
     public static SaveResult SaveSpecialCell(string connectionString, long positionId,
-        string field, string input, string expectedRevision)
+        string field, string input, string expectedRevision, long? expectedContractId = null)
     {
-        if (positionId <= 0 || field is not ("area_manual" or "basis"))
+        if (positionId <= 0 || expectedContractId is <= 0 || field is not ("area_manual" or "basis"))
             return SaveResult.Fail("Недопустимая позиция или специальное поле.", expectedRevision);
         input ??= "";
         var trimmed = input.Trim();
@@ -27,13 +27,13 @@ public static partial class SqlServerDatabase
             !AreaCellPresentation.TryParseManual(input, out manual))
             return SaveResult.Fail("Некорректная площадь м² на единицу.", expectedRevision);
 
-        string database;
-        try { database = new SqlConnectionStringBuilder(connectionString).InitialCatalog; }
+        SqlConnectionStringBuilder builder;
+        try { builder = new SqlConnectionStringBuilder(connectionString); }
         catch (ArgumentException)
         {
             return SaveResult.Fail("Некорректная строка подключения SQL Server.", expectedRevision);
         }
-        if (!database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
+        if (!SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource))
             return SaveResult.Fail(
                 "Новые колонки м² и «Обоснование» пока редактируются только в тестовой базе GmcSmetaPilot_*.",
                 expectedRevision);
@@ -55,7 +55,9 @@ public static partial class SqlServerDatabase
             "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "JOIN dbo.contracts c ON c.id=sy.contract_id " +
-            "LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE p.id=@id", conn, tx))
+            "JOIN dbo.objects o ON o.id=c.object_id " +
+            "LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE p.id=@id " +
+            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             using var r = cmd.ExecuteReader();
@@ -73,6 +75,8 @@ public static partial class SqlServerDatabase
                 Convert.ToDouble(r.GetValue(9), CultureInfo.InvariantCulture);
             extra = r.IsDBNull(10) ? "" : r.GetString(10);
         }
+        if (expectedContractId.HasValue && contractId != expectedContractId.Value)
+            return SaveResult.Fail("Позиция не принадлежит этому договору.", current);
         if (locked)
             return SaveResult.Fail("Подписанную смету редактировать нельзя.", current);
 

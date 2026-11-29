@@ -50,9 +50,7 @@ public static partial class SqlServerCostOperations
 
     private static SqlConnection OpenWrite(string connectionString)
     {
-        var database = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
-        if (!database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Изменения разрешены только в изолированной GmcSmetaPilot_*.");
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
         return SqlServerDatabase.Open(connectionString);
     }
 
@@ -157,8 +155,11 @@ public static partial class SqlServerCostOperations
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: !priceFromCost);
         var sources = Sources(conn, tx, contractId, positionIds);
-        var skipped = positionIds.Distinct().Count() - sources.Count;
+        if (positionIds.Any(id => id <= 0) || sources.Count != positionIds.Distinct().Count())
+            throw new DBConcurrencyException("Не все выбранные позиции принадлежат текущей смете.");
+        var skipped = 0;
         var changed = 0;
         foreach (var row in sources)
         {
@@ -224,6 +225,7 @@ public static partial class SqlServerCostOperations
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
         // Python builder.catalog_entries: latest position with a positive retail price,
         // not price_history. Do not choose an earlier non-empty purchase by mistake.
         var changes = new List<(long Id, decimal Cost, string Formulas)>();
@@ -275,6 +277,7 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         bool locked;
         decimal oldCustomer;
         using (var read = new SqlCommand(
@@ -334,9 +337,9 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         var sources = Sources(conn, tx, contractId, ids);
-        if (field == "cost_color" && (ids.Any(id => id <= 0) ||
-            sources.Count != ids.Distinct().Count()))
+        if (ids.Any(id => id <= 0) || sources.Count != ids.Distinct().Count())
             throw new DBConcurrencyException("Не все выбранные позиции принадлежат текущей смете.");
         var changed = 0;
         foreach (var row in sources)

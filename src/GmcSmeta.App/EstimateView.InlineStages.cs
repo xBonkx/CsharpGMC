@@ -473,7 +473,8 @@ public partial class EstimateView
             stageIndex >= 0 && stageIndex < data.Stages.Count &&
             !data.Stages[stageIndex].Rest && !data.Stages[stageIndex].Locked &&
             data.Stages[stageIndex].StageSum is null &&
-            !row.IsSystem && !row.IsSub && !row.IsVirtual && data.Rows.ContainsKey(row.Id);
+            !row.IsSystem && !row.IsSub && !row.IsVirtual && _rows.Contains(row) &&
+            data.Rows.ContainsKey(row.Id);
     }
 
     /// <summary>
@@ -542,8 +543,8 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || revision != _serverRevision ||
-                !ReferenceEquals(snapshot, _inlineStagesData))
+            if (!InlineStageWriteContextCurrent(snapshot) || !_rows.Contains(row) ||
+                _inlineStageColumns.IndexOf(column) != index)
                 throw new InvalidOperationException("Распределение изменилось до записи.");
             var result = await Task.Run(() => SqlServerStages.SetStageQty(
                 _sqlConnectionString, stage.Id, source.SrcId, qty,

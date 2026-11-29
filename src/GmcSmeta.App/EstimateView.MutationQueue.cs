@@ -6,15 +6,17 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// All structure-mutating estimate commands share the same queue as
-/// cell editing and price-like batches. Each command reads meta.rev only
-/// after acquiring the lock, and reloads the committed server state.
+/// cell editing and price-like batches. Each command preserves the
+/// displayed revision and target through the gate, then reloads committed state.
 /// </summary>
 public partial class EstimateView
 {
     private async Task RunEstimateMutationAsync(string working,
-        Func<string, SqlServerDatabase.SaveResult> writer, string success)
+        Func<string, SqlServerDatabase.SaveResult> writer, string success, Func<bool> targetCurrent)
     {
-        if (_estimate?.Locked != false)
+        var revision = _serverRevision;
+        if (_estimate is not { } snapshot || !CommandWriteCurrent(snapshot, revision) ||
+            !targetCurrent())
         {
             SetStatus("Подписанный или закрытый документ нельзя менять.", true);
             return;
@@ -34,12 +36,11 @@ public partial class EstimateView
         var saved = false;
         try
         {
-            if (_serverConflict)
+            if (!CommandWriteCurrent(snapshot, revision) || !targetCurrent())
             {
-                _saveError ??= "Смета изменилась во время ожидания записи.";
+                _saveError ??= "Смета или выбор изменились во время ожидания записи.";
                 return;
             }
-            var revision = _serverRevision;
             var result = await Task.Run(() => writer(revision));
             if (!result.Saved)
             {

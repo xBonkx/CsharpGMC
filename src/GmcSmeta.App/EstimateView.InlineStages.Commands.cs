@@ -63,7 +63,8 @@ public partial class EstimateView
                             throw new InvalidOperationException("Этапы изменились при чтении.");
                         return result;
                     });
-                    if (!CanRunInlineStageCommand(snapshot)) return;
+                    if (!CanRunInlineStageCommand(snapshot) || !money.CanEdit ||
+                        money.StageId != id || money.FullId != _contractId) return;
                     var md = new StageMoneyDialog(money) { Owner = owner };
                     if (md.ShowDialog() != true) return;
                     var (smr, transport, target) = (md.Smr, md.Transport, md.ContractTarget);
@@ -83,7 +84,8 @@ public partial class EstimateView
                         return (Money: systemMoney, Systems: systems);
                     });
                     if (!CanRunInlineStageCommand(snapshot)) return;
-                    if (!data.Money.CanEdit || !data.Money.SignedStageExists || data.Systems.Count == 0)
+                    if (!data.Money.CanEdit || data.Money.StageId != id || data.Money.FullId != _contractId ||
+                        !data.Money.SignedStageExists || data.Systems.Count == 0)
                     {
                         SetStatus("Для СМР по системам нужны свободный этап, распределённые позиции и подписанный этап КП.", true);
                         return;
@@ -143,8 +145,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || snapshot.Revision != _serverRevision ||
-                !ReferenceEquals(snapshot, _inlineStagesData))
+            if (!InlineStageWriteContextCurrent(snapshot))
                 throw new InvalidOperationException("Распределение изменилось до записи.");
             await Task.Run(write);
             // Treat structural changes as a fresh authoritative read, not as a

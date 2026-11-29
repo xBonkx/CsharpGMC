@@ -30,6 +30,7 @@ public static class SqlServerEditorOps
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови смету.", rev);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
 
         string smrMode = "sum", title = "";
         bool locked;
@@ -178,6 +179,10 @@ public static class SqlServerEditorOps
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови смету.", rev);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
+
+        if (!EstimateMutationScope.SystemBelongs(conn, tx, contractId, systemId))
+            return SqlServerDatabase.SaveResult.Fail("Раздел не принадлежит договору.", rev);
 
         var orderExpr = how == "name"
             ? "p.name COLLATE Cyrillic_General_CI_AS"
@@ -223,21 +228,26 @@ public static class SqlServerEditorOps
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови смету.", rev);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
+
+        if (!EstimateMutationScope.SystemBelongs(conn, tx, contractId, sourceSystemId) ||
+            positionIds.Count == 0 || positionIds.Any(id => id <= 0) || positionIds.Distinct().Count() != positionIds.Count)
+            return SqlServerDatabase.SaveResult.Fail("Некорректный выбор позиций.", rev);
 
         foreach (var positionId in positionIds)
         {
             string name;
             long? parentId;
             using (var read = new SqlCommand(
-                "SELECT name, parent_id FROM dbo.positions WHERE id=@id AND system_id=@sys", conn, tx))
+                "SELECT name, parent_id FROM dbo.positions WHERE id=@id AND system_id=@sys AND ISNULL(out_of_kp,0)=0", conn, tx))
             {
                 read.Parameters.AddWithValue("@id", positionId);
                 read.Parameters.AddWithValue("@sys", sourceSystemId);
                 using var r = read.ExecuteReader();
-                if (!r.Read()) continue;
+                if (!r.Read()) return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит разделу.", rev);
                 name = r.IsDBNull(0) ? "" : r.GetString(0);
                 parentId = r.IsDBNull(1) ? null : SqlInteger.ReadInt64(r, 1);
-                if (parentId is not null) continue;   // только верхние строки
+                if (parentId is not null) return SqlServerDatabase.SaveResult.Fail("Допустимы только верхние строки.", rev);
             }
             // Новая система после текущего раздела; позиция переезжает в неё верхом.
             using (var createSystem = new SqlCommand(
@@ -286,9 +296,6 @@ public static class SqlServerEditorOps
 
     private static void RequirePilot(string connectionString)
     {
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!builder.InitialCatalog.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
-                "Запись C# разрешена только в отдельную тестовую базу GmcSmetaPilot_*. Рабочая база не изменена.");
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
     }
 }

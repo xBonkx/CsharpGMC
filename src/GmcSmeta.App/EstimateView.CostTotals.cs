@@ -55,8 +55,8 @@ public partial class EstimateView
     private CostTotalsData? _costTotalsData;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
-    private bool TotalsSnapshotReady => !_detached && !_totalsLoading && !_totalsBusy &&
-        !_serverConflict && !HasUnsettledCacheWrites &&
+    private bool TotalsSnapshotReady => ActiveEstimateWriter() && _visibleEstimateMode == "totals" &&
+        !_totalsLoading && !_totalsBusy && !_serverConflict && !HasUnsettledCacheWrites &&
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision;
     private bool _totalsLoading;
     private bool _totalsBusy;
@@ -299,7 +299,8 @@ public partial class EstimateView
     {
         if (e.EditAction != DataGridEditAction.Commit) return;
         if (!TotalsSnapshotReady) { e.Cancel = true; return; }
-        if (e.Row.Item is not TotalsRow row) return;
+        if (e.Row.Item is not TotalsRow row || TotalsGrid?.Items.Contains(row) != true)
+        { e.Cancel = true; return; }
         var editor = MaterialsEditorTextBox(e.EditingElement);
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";

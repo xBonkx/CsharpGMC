@@ -46,7 +46,7 @@ public static class SqlServerExcelAppend
         long objectId;
         using (var document = new SqlCommand(
             @"SELECT c.object_id,c.locked,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
-              JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract", conn, tx))
+              JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
             document.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var reader = document.ExecuteReader();

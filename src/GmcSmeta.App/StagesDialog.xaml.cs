@@ -630,8 +630,9 @@ public partial class StagesDialog : Window
 
     private async void EditMoney(long stageId)
     {
-        if (!FullEditable || _closed || _building || _quantityWriteBusy || string.IsNullOrWhiteSpace(_revision)) return;
         var revision = _revision;
+        var selectedStage = _cachedStages.FirstOrDefault(item => item.Id == stageId);
+        if (selectedStage is null || !StageCommandCurrent(selectedStage, revision)) return;
         _quantityWriteBusy = true;
         try
         {
@@ -645,8 +646,11 @@ public partial class StagesDialog : Window
                     throw new InvalidOperationException("Данные этапа изменились при чтении.");
                 return data;
             });
+            if (!StageCommandCurrent(selectedStage, revision, ownsWrite: true) ||
+                !stage.CanEdit || stage.StageId != stageId || stage.FullId != _fullId) return;
             var dialog = new StageMoneyDialog(stage) { Owner = this };
-            if (dialog.ShowDialog() != true || _revision != revision) return;
+            if (dialog.ShowDialog() != true ||
+                !StageCommandCurrent(selectedStage, revision, ownsWrite: true)) return;
             var (smr, transport, target) = (dialog.Smr, dialog.Transport, dialog.ContractTarget);
             await Task.Run(() => SqlServerStages.SaveStageMoney(
                 _connectionString, _fullId, stageId, smr, transport, target, revision));
@@ -663,8 +667,9 @@ public partial class StagesDialog : Window
 
     private async void EditSystemsMoney(long stageId)
     {
-        if (!FullEditable || _closed || _building || _quantityWriteBusy || string.IsNullOrWhiteSpace(_revision)) return;
         var revision = _revision;
+        var selectedStage = _cachedStages.FirstOrDefault(item => item.Id == stageId);
+        if (selectedStage is null || !StageCommandCurrent(selectedStage, revision)) return;
         _quantityWriteBusy = true;
         try
         {
@@ -680,6 +685,8 @@ public partial class StagesDialog : Window
                 return (Stage: stage, Systems: systems);
             });
             var (stage, systems) = data;
+            if (!StageCommandCurrent(selectedStage, revision, ownsWrite: true) ||
+                stage.StageId != stageId || stage.FullId != _fullId) return;
             if (!stage.CanEdit || !stage.SignedStageExists)
             {
                 SetStatus("Для СМР по системам нужен свободный этап и хотя бы один подписанный этап КП.");
@@ -691,7 +698,8 @@ public partial class StagesDialog : Window
                 return;
             }
             var dialog = new StageSystemsMoneyDialog(stage.Name, systems) { Owner = this };
-            if (dialog.ShowDialog() != true || _revision != revision) return;
+            if (dialog.ShowDialog() != true ||
+                !StageCommandCurrent(selectedStage, revision, ownsWrite: true)) return;
             var amounts = dialog.Amounts;
             await Task.Run(() => SqlServerStages.SaveStageSystems(
                 _connectionString, _fullId, stageId, amounts, revision));
@@ -706,8 +714,9 @@ public partial class StagesDialog : Window
         finally { EndWrite(); }
     }
 
-    private bool StageCommandCurrent(SqlServerStages.StageInfo stage, string revision, bool allowTarget = false) =>
-        FullEditable && !_closed && !_building && !_quantityWriteBusy &&
+    private bool StageCommandCurrent(SqlServerStages.StageInfo stage, string revision,
+        bool allowTarget = false, bool ownsWrite = false) =>
+        FullEditable && !_closed && !_building && _quantityWriteBusy == ownsWrite &&
         !string.IsNullOrWhiteSpace(revision) && _revision == revision &&
         !stage.Rest && !stage.Locked && (allowTarget || stage.StageSum is null) &&
         _cachedStages.Any(item => ReferenceEquals(item, stage));

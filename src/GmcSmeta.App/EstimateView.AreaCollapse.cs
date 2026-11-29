@@ -53,7 +53,7 @@ public partial class EstimateView
 
     private async Task ExecuteAreaTransformAsync(bool whole, long? only, bool expand, string revision)
     {
-        if (!CanTransformArea || revision != _serverRevision) return;
+        if (!CanTransformArea || revision != _serverRevision || _estimate is not { } snapshot) return;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
@@ -63,8 +63,7 @@ public partial class EstimateView
         var saved = false;
         try
         {
-            if (_serverConflict || _detached || revision != _serverRevision ||
-                _estimate?.Locked != false)
+            if (!CommandWriteCurrent(snapshot, revision) || _doc.IsStage)
                 throw new InvalidOperationException("Смета изменилась после подтверждения.");
             var result = await Task.Run(() => expand
                 ? SqlServerDatabase.ExpandArea(_sqlConnectionString, _contractId, only, revision)

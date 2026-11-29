@@ -111,13 +111,18 @@ public partial class EstimateView
     private bool _materialsSearchDirty;
     private bool _materialsBusy;
     private string _materialsRevision = "";
+    private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
+        _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
+        !_saveAwaitingReadback && _saveError is null;
+
     private bool MaterialsSnapshotReady => !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
-        !_detached && !string.IsNullOrWhiteSpace(_materialsRevision) && _materialsRevision == _serverRevision && !_serverConflict &&
+        MaterialsWriteContextCurrent && !string.IsNullOrWhiteSpace(_materialsRevision) &&
+        _materialsRevision == _serverRevision && !_serverConflict &&
         System.Threading.Volatile.Read(ref _pendingWrites) == 0;
 
     private bool CanContinueMaterialsWrite(string revision) =>
         MaterialsEditPolicy.CanContinueWrite(revision, _materialsRevision, _serverRevision,
-            _detached || _materialsLoading || _materialsSearchDirty || _serverConflict,
+            !MaterialsWriteContextCurrent || _materialsLoading || _materialsSearchDirty || _serverConflict,
             System.Threading.Volatile.Read(ref _pendingWrites));
 
     private void RecordMaterialsWriteReceipt(string expected, string receipt)
@@ -737,7 +742,9 @@ public partial class EstimateView
         var ids = row.IsGroup && row.MemberIds.Length > 0
             ? row.MemberIds.ToList()
             : row.PositionId > 0 ? new List<long> { row.PositionId } : new List<long>();
-        if (ids.Count == 0) { e.Cancel = true; return; }
+        if (ids.Count == 0 || ids.Distinct().Count() != ids.Count ||
+            ids.Any(id => id <= 0 || !_materialsById.ContainsKey(id)) ||
+            MaterialsGrid?.Items.Contains(row) != true) { e.Cancel = true; return; }
 
         var validation = MaterialsEditPolicy.Validate(column, text);
         if (!validation.Handled) return;
@@ -757,7 +764,9 @@ public partial class EstimateView
         try
         {
             var revision = _materialsRevision;
-            if (string.IsNullOrWhiteSpace(revision))
+            if (!CanContinueMaterialsWrite(revision) ||
+                MaterialsGrid?.Items.Contains(row) != true ||
+                !MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked))
                 throw new InvalidOperationException("Снимок материалов не подтверждён.");
             var expectedRevision = revision;
             _materialsRevision = "";

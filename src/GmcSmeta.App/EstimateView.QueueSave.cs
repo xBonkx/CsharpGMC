@@ -45,7 +45,7 @@ public partial class EstimateView
                 "Смета устарела. Обнови документ прежде чем повторять правку.");
         SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
         var result = SqlServerDatabase.SaveCell(
-            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision);
+            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision, _contractId);
         if (!result.Saved)
         {
             _serverConflict = true; // publish before releasing any next reservation

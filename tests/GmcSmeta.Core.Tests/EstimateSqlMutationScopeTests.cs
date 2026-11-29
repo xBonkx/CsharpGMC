@@ -1,0 +1,58 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class EstimateSqlMutationScopeTests
+{
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("basis")]
+    [InlineData("area_manual")]
+    public void InvalidContractIdCannotReachSql(string field)
+    {
+        var result = SqlServerDatabase.SaveCell("invalid", 1, field, "1", "rev", 0);
+        Assert.False(result.Saved);
+        Assert.Equal("rev", result.Revision);
+    }
+
+    [Fact]
+    public void OrdinaryCellWriterRejectsNonPilotBeforeOpeningConnection()
+    {
+        Assert.Throws<InvalidOperationException>(() => SqlServerDatabase.SaveCell(
+            "Server=localhost;Database=GmcSmetaProd;Integrated Security=True", 1, "qty", "1", "rev", 2));
+    }
+
+    [Theory]
+    [InlineData("SqlServerDatabase.cs")]
+    [InlineData("SqlServerDatabase.SpecialColumns.cs")]
+    public void BothWritersKeepContractAndActiveObjectScope(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        Assert.Contains("expectedContractId.HasValue && contractId != expectedContractId.Value", code);
+        Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", code);
+    }
+
+    [Theory]
+    [InlineData("SqlServerEditorOps.cs")]
+    [InlineData("SqlServerCostOperations.cs")]
+    [InlineData("SqlServerCostOperations.Batch.cs")]
+    [InlineData("SqlServerSmrExpenses.cs")]
+    public void BatchMutationChecksActiveDocumentInTransaction(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var dir = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        Assert.Contains("EstimateMutationScope.RequireDocument(conn, tx, contractId", File.ReadAllText(Path.Combine(dir, file)));
+        var guard = File.ReadAllText(Path.Combine(dir, "EstimateMutationScope.cs"));
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", guard);
+        Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", guard);
+        Assert.Contains("!allowLocked && Convert.ToBoolean(locked)", guard);
+        Assert.Contains("id=@id AND contract_id=@contract", guard);
+    }
+}

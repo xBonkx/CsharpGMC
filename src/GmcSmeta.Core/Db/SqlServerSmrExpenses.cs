@@ -83,6 +83,7 @@ public static class SqlServerSmrExpenses
         using var conn = OpenPilot(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         Revision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         long id;
         using (var add = new SqlCommand(
             "INSERT dbo.smr_costs(contract_id,[date],kind,who,amount,note,created_at) " +
@@ -130,6 +131,7 @@ public static class SqlServerSmrExpenses
         using var conn = OpenPilot(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = Revision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         using (var update = new SqlCommand(
             "UPDATE dbo.smr_costs SET [" + field + "]=@value WHERE id=@id AND contract_id=@contract",
             conn, tx))
@@ -154,12 +156,15 @@ public static class SqlServerSmrExpenses
     public static SqlServerDatabase.SaveResult Delete(string connectionString, long contractId,
         IReadOnlyList<long> rowIds, string expectedRevision)
     {
-        var ids = rowIds.Where(x => x > 0).Distinct().ToArray();
+        if (rowIds.Any(id => id <= 0) || rowIds.Distinct().Count() != rowIds.Count)
+            return SqlServerDatabase.SaveResult.Fail("Некорректный выбор затрат СМР.", expectedRevision);
+        var ids = rowIds.ToArray();
         if (ids.Length == 0)
             return SqlServerDatabase.SaveResult.Fail("Не выбраны затраты СМР.", expectedRevision);
         using var conn = OpenPilot(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = Revision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         foreach (var chunk in ids.Chunk(400))
         {
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -193,6 +198,7 @@ public static class SqlServerSmrExpenses
         using var conn = OpenPilot(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = Revision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         var changed = 0;
         foreach (var chunk in ids.Chunk(400))
         {

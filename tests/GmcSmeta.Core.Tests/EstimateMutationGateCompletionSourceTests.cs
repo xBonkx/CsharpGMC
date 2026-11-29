@@ -1,0 +1,70 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class EstimateMutationGateCompletionSourceTests
+{
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+
+    [Fact]
+    public void StageActionsRecheckActiveDocumentAndSelectionAtTheWriteGate()
+    {
+        var batch = Source("EstimateView.InlineStages.Batch.cs");
+        Assert.Contains("ActiveEstimateWriter() && _visibleEstimateMode == \"estimate\"", batch);
+        Assert.Contains("!InlineStageWriteContextCurrent(data)", batch);
+        Assert.Contains("!SelectedStageSourceIds().SequenceEqual(selected)", batch);
+        Assert.Contains("!selection.All(visible.Contains)", batch);
+        Assert.Contains("!InlineStageWriteContextCurrent(snapshot)", Source("EstimateView.InlineStages.Commands.cs"));
+        Assert.Contains("!InlineStageWriteContextCurrent(snapshot) || !_rows.Contains(row)", Source("EstimateView.InlineStages.cs"));
+    }
+
+    [Fact]
+    public void StageMoneyDialogsCannotWriteAnOldStageAfterTheModal()
+    {
+        var code = Source("StagesDialog.xaml.cs");
+        Assert.Equal(4, code.Split("StageCommandCurrent(selectedStage, revision, ownsWrite: true)").Length - 1);
+        Assert.Equal(2, code.Split("stage.FullId != _fullId").Length - 1);
+        Assert.Contains("_quantityWriteBusy == ownsWrite", code);
+    }
+
+    [Fact]
+    public void CostTabsOnlyWriteTheirOwnCurrentPublishedRows()
+    {
+        var material = Source("EstimateView.Materials.cs");
+        Assert.Contains("MaterialsWriteContextCurrent => ActiveEstimateWriter()", material);
+        Assert.Contains("_visibleEstimateMode == \"materials\"", material);
+        Assert.Contains("!MaterialsWriteContextCurrent || _materialsLoading", material);
+        Assert.Contains("ids.Any(id => id <= 0 || !_materialsById.ContainsKey(id))", material);
+        var totals = Source("EstimateView.CostTotals.cs");
+        Assert.Contains("TotalsSnapshotReady => ActiveEstimateWriter() && _visibleEstimateMode == \"totals\"", totals);
+        Assert.Contains("TotalsGrid?.Items.Contains(row) != true", totals);
+    }
+
+    [Fact]
+    public void QueuedCellPassesExactContractToSqlGuard()
+    {
+        var queue = Source("EstimateView.QueueSave.cs");
+        Assert.Contains("edit.Input, _serverRevision, _contractId", queue);
+        var cells = Source("EstimateView.Cells.cs");
+        Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", cells);
+    }
+
+    [Fact]
+    public void StructuralGateKeepsOriginalRevisionAndNeverRetargetsSelection()
+    {
+        var queue = Source("EstimateView.MutationQueue.cs");
+        Assert.Equal(2, queue.Split("!CommandWriteCurrent(snapshot, revision) ||").Length - 1);
+        Assert.Contains("var revision = _serverRevision;", queue);
+        Assert.Contains("!targetCurrent()", queue);
+        var drag = Source("EstimateView.DragDrop.cs");
+        Assert.Contains("!CommandWriteCurrent(snapshot, source.Revision)", drag);
+        Assert.Contains("AttachSaveCloseGuard();", drag);
+        Assert.Contains("_saveError = \"Перенос не подтверждён: \"", drag);
+        Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
+    }
+}

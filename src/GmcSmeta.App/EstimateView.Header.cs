@@ -422,6 +422,14 @@ public partial class EstimateView
     private async Task<bool> SaveTotalsFieldAsync(string field, decimal? value, string caption,
         string? displayedRevision = null)
     {
+        var mode = _visibleEstimateMode;
+        var expectedRevision = displayedRevision ?? _serverRevision;
+        bool Current() => ActiveEstimateWriter() && _visibleEstimateMode == mode &&
+            !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null &&
+            !string.IsNullOrWhiteSpace(expectedRevision) && expectedRevision == _serverRevision &&
+            (mode == "totals" ? _totalsRevision == expectedRevision :
+                mode == "estimate" && _publishedEstimateRevision == expectedRevision);
+        if (!Current()) return false;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var pending = Interlocked.Increment(ref _pendingWrites);
@@ -430,10 +438,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached ||
-                Window.GetWindow(this) is not MainWindow main ||
-                !main.IsCurrentEstimatePage(_contractId, _objectId, this) ||
-                !main.CanEditEstimateHeader(_contractId, _objectId))
+            if (!Current())
             {
                 _saveError ??= "Смета изменилась или недоступна. Сначала обнови её.";
                 return false;
@@ -444,7 +449,6 @@ public partial class EstimateView
                 _serverConflict = true;
                 return false;
             }
-            var expectedRevision = displayedRevision ?? _serverRevision;
             var saved = await Task.Run(() => SqlServerCostTotals.SaveTotalsField(
                 _sqlConnectionString, _contractId, field, value, expectedRevision));
             if (!saved.Saved)

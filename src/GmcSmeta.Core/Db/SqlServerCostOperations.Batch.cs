@@ -104,6 +104,7 @@ public static partial class SqlServerCostOperations
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx, expectedRevision);
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         var changed = 0;
         var skipped = 0;
         foreach (var id in ids)

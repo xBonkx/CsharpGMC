@@ -1,3 +1,5 @@
+29.11: CTX-008.02 CODE READY — [estimate/material/stage mutation completion](SUMMARY_COMMAND_GUARDS_20261129.md#ctx-00802-estimate-mutation-completion-0140); source regressions authored, not run; CTX-008 parent remains PARTIAL (workspace route and practical acceptance).
+
 - 29.11: DEMO-06.03 PARTIAL — [generic reader fixture migration](DEMO_MODE_TODO_20261128.md#demo-0603-generic-reader-0141); one historical test replaced with exact SQL Pilot case; not run; other historical test fixtures remain.
 
 29.11: CTX-047.01 CODE READY — [pinned C# UI inventory](CTX_04701_CSHARP_INVENTORY_20261129.md), 332 WPF files scanned, 841 explicit scope exclusions, 1173/1173 paths accounted; semantic mapping remains separate.
