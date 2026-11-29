@@ -13,7 +13,7 @@ def write_report(run="write-a"):
     rows = []
     for i in range(31):
         start = i * 100
-        rows.append(dict(Operation="public_save_cell", Iteration=i, Status="WARMUP" if not i else "OK",
+        rows.append(dict(Operation="public_save_cell", Rows=1, Iteration=i, Status="WARMUP" if not i else "OK",
                          Phase="complete", ErrorType="", CommitAcknowledged=True, ReadbackVerified=True,
                          StartedTimestamp=start, FinishedTimestamp=start + 10, ElapsedMs=10,
                          ReadbackStartedTimestamp=start + 12, ReadbackFinishedTimestamp=start + 32))
@@ -87,6 +87,38 @@ class EvidenceTests(unittest.TestCase):
         batch[1]["Rows"] = 119
         with self.assertRaises(ValueError):
             adapter.writes(json.dumps(data), "batch-write")
+
+    def test_selected_mode_cannot_hide_bad_sibling_or_missing_passing_group(self):
+        data = write_report()
+        data["scenarios"].append(dict(Scenario="batch-120-work-prices-public-api", Status="PASS"))
+        with self.assertRaises(ValueError):
+            adapter.writes(json.dumps(data), "write")
+        batch = [dict(row, Operation="public_set_work_price_batch", Rows=120)
+                 for row in data["write_evidence"]]
+        data["write_evidence"].extend(batch)
+        self.assertEqual(adapter.writes(json.dumps(data), "write")[3], "PASS")
+        for key, bad in [("Rows", 119), ("ReadbackVerified", False), ("Iteration", True)]:
+            with self.subTest(key=key):
+                original = batch[1][key]
+                batch[1][key] = bad
+                with self.assertRaises(ValueError):
+                    adapter.writes(json.dumps(data), "write")
+                batch[1][key] = original
+
+    def test_explicit_integer_evidence_not_boolean_or_implicit_rows(self):
+        for key, value in [("raw_timing_version", True), ("fail", False)]:
+            data = write_report()
+            data[key] = value
+            with self.assertRaises(ValueError):
+                adapter.writes(json.dumps(data), "write")
+        data = write_report()
+        del data["write_evidence"][0]["Rows"]
+        with self.assertRaises(KeyError):
+            adapter.writes(json.dumps(data), "write")
+        rows = retention_report()
+        rows[2]["cycle"] = True
+        with self.assertRaises(ValueError):
+            adapter.retention(jsonl(rows))
 
     def test_batch_matrix_scope_and_readback_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:

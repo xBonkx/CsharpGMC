@@ -38,7 +38,7 @@ def same_time(reported, actual):
 
 
 def identity(header, sha_key):
-    require(header["raw_timing_version"] == 1 and integer(header["stopwatch_frequency"]) > 0,
+    require(integer(header["raw_timing_version"]) == 1 and integer(header["stopwatch_frequency"]) > 0,
             "unsupported timing format")
     require(isinstance(header[sha_key], str) and matrix.SHA.fullmatch(header[sha_key]) and
             isinstance(header["run_id"], str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", header["run_id"]),
@@ -60,18 +60,10 @@ WRITE_SCENARIOS = {
 }
 
 
-def writes(source, mode):
-    operation, case, affected_rows, readback_mode = WRITE_SCENARIOS[mode]
-    report = json.loads(source)
-    sha, run_id, frequency = identity(report, "git_sha")
-    require(report["fail"] == 0 and report["fixture_kind"] == "synthetic partial schema v28, not production migration",
-            "failed or non-owned fixture report")
+def validated_write_rows(report, operation, case, affected_rows, readback_mode, frequency):
     cases = [s for s in report["scenarios"] if s["Scenario"] == case]
     require(len(cases) == 1 and cases[0]["Status"] == "PASS", "write scenario not passed")
-    all_rows = report["write_evidence"]
-    known = {definition[0] for definition in WRITE_SCENARIOS.values()}
-    require(all(row["Operation"] in known for row in all_rows), "unknown write operation")
-    rows = [row for row in all_rows if row["Operation"] == operation]
+    rows = [row for row in report["write_evidence"] if row["Operation"] == operation]
     require(len(rows) == 31, "need 30 writes and warmup")
     result = []
     previous = 0
@@ -82,7 +74,7 @@ def writes(source, mode):
     }.get(operation, ("complete", "", True))
     for i, row in enumerate(rows):
         status = "WARMUP" if i == 0 else "OK"
-        require(row["Iteration"] == i and integer(row.get("Rows", 1)) == affected_rows and
+        require(integer(row["Iteration"]) == i and integer(row["Rows"]) == affected_rows and
                 row["Status"] == status and row["Phase"] == phase and row["ErrorType"] == error and
                 row["CommitAcknowledged"] is ack and row["ReadbackVerified"] is True,
                 "incomplete or unverified write")
@@ -94,6 +86,33 @@ def writes(source, mode):
         readback = interval(rs, rf, frequency)
         result.append(dict(iteration=i, status=status, elapsed_ms=readback if readback_mode else elapsed))
         previous = rf
+    return result
+
+
+def writes(source, mode):
+    operation, _, _, readback_mode = WRITE_SCENARIOS[mode]
+    report = json.loads(source)
+    sha, run_id, frequency = identity(report, "git_sha")
+    require(integer(report["fail"]) == 0 and
+            report["fixture_kind"] == "synthetic partial schema v28, not production migration",
+            "failed or non-owned fixture report")
+    definitions = {op: (case, rows) for op, case, rows, _ in WRITE_SCENARIOS.values()}
+    present = {row["Operation"] for row in report["write_evidence"]}
+    require(present <= definitions.keys(), "unknown write operation")
+    # Validate all emitted groups, not just the selected mode. A passing
+    # scenario cannot omit its raw evidence, and a malformed sibling group
+    # cannot be hidden by choosing a different mode.
+    passed = {s["Scenario"] for s in report["scenarios"] if s["Status"] == "PASS"}
+    require(present == {op for op, (case, _) in definitions.items() if case in passed},
+            "write scenario/evidence coverage mismatch")
+    require(operation in present, "selected write evidence missing")
+    result = None
+    for op in sorted(present):
+        case, affected_rows = definitions[op]
+        rows = validated_write_rows(report, op, case, affected_rows,
+                                    op == operation and readback_mode, frequency)
+        if op == operation:
+            result = rows
     return sha, run_id, result, "PASS", 1, ["elapsed_ms"]
 
 
@@ -102,9 +121,9 @@ def retention(source):
     require(len(records) >= 3, "missing retention records")
     head, tail = records[0], records[-1]
     sha, run_id, frequency = identity(head, "sha")
-    require(head["scenario"] == "workspace-retention" and head["plannedCycles"] == 60 and
+    require(head["scenario"] == "workspace-retention" and integer(head["plannedCycles"]) == 60 and
             tail["status"] == "MEASURED" and tail["revisionStable"] is True and
-            tail["completedCycles"] == 60 and tail["rapidSwitchesVerified"] == 12 and
+            integer(tail["completedCycles"]) == 60 and integer(tail["rapidSwitchesVerified"]) == 12 and
             integer(tail["distinctDocuments"]) >= 4 and integer(tail["evicted"]) > 0 and
             integer(tail["evictedStillAlive"]) <= tail["evicted"] <= integer(tail["observedViews"]),
             "incomplete retention run")
@@ -119,13 +138,14 @@ def retention(source):
     result = []
     previous = last_closed = None
     for (cycle, phase), row in zip(phases, records[1:-1]):
-        require(row["cycle"] == cycle and row["phase"] == phase and row["stopwatchFrequency"] == frequency,
+        require(integer(row["cycle"]) == cycle and row["phase"] == phase and
+                integer(row["stopwatchFrequency"]) == frequency,
                 "unexpected retention phase")
         start, end = row["startedTimestamp"], row["finishedTimestamp"]
         require(previous is None or start == previous, "noncontiguous retention clock")
         same_time(row["elapsedMs"], interval(start, end, frequency))
         memory = row["memory"]
-        require(memory["MonotonicTicks"] == end and memory["Frequency"] == frequency and
+        require(integer(memory["MonotonicTicks"]) == end and integer(memory["Frequency"]) == frequency and
                 row["settled"] is True and row["overBudget"] is False, "unsettled cache or clock mismatch")
         values = {key: integer(memory[field]) for key, field in
                   (("private_bytes", "PrivateBytes"), ("working_set_bytes", "WorkingSetBytes"),
@@ -183,7 +203,9 @@ def convert(mode, source_path, context_path, output):
                 "cancel-read": "blocked_revision_cancel", "cancel-readback": "blocked_revision_cancel_readback",
                 "retention": "workspace_retention"}[mode]
     require(context["client"] == "CSharp" and context["scenario"] == scenario and
-            context["contracts"] == contracts and (mode == "retention" or integer(context["rows"]) == WRITE_SCENARIOS[mode][2]),
+            integer(context["contracts"]) == contracts and
+            (integer(context["rows"]) >= 0 if mode == "retention" else
+             integer(context["rows"]) == WRITE_SCENARIOS[mode][2]),
             "context scope mismatch")
     meta = {k: context[k] for k in matrix.KEYS}
     meta.update(sha=sha, run_id=run_id + "-" + mode, runs=len(rows) - 1,
