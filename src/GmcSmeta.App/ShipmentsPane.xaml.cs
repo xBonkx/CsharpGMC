@@ -552,9 +552,10 @@ public partial class ShipmentsPane : UserControl
         if (!CanStartWrite || Current is not { Fixed: true } current) return;
         var revision = _revision;
         var attachment = _attachmentGeneration;
+        var generation = _loadGeneration;
         if (!Ask("Изменить выданную ведомость", "Изменения сразу отразятся в складских движениях. Продолжить?") ||
-            !CanStartWrite || attachment != _attachmentGeneration || _revision != revision ||
-            !Equals(Current, current)) return;
+            !CanStartWrite || attachment != _attachmentGeneration || generation != _loadGeneration ||
+            _revision != revision || !Equals(Current, current)) return;
         _editingFixedId = current.Id;
         _requestedRowFilter = 0;
         await ReloadAsync(reuseObject: true, requiredReadback: false);
@@ -790,7 +791,7 @@ public partial class ShipmentsPane : UserControl
     private sealed record OperationOutcome(string Message, bool Reload = true, bool Committed = false);
 
     private bool CurrentShipmentRow(ShipmentPreviewRow row) =>
-        RowVisible(row) && _rows.Contains(row);
+        RowVisible(row) && _rows.Contains(row) && LinesGrid.Items.Contains(row);
 
     private bool CurrentShipmentSelection(IReadOnlyList<ShipmentPreviewRow> selected)
     {
@@ -799,7 +800,8 @@ public partial class ShipmentsPane : UserControl
                 .SequenceEqual(selected, ReferenceEqualityComparer.Instance)) return false;
         if (selected.Count <= 32) return selected.All(CurrentShipmentRow);
         var rows = _rows.ToHashSet(ReferenceEqualityComparer.Instance);
-        return selected.All(row => rows.Contains(row) && RowVisible(row));
+        var visible = LinesGrid.Items.OfType<ShipmentPreviewRow>().ToHashSet(ReferenceEqualityComparer.Instance);
+        return selected.All(row => rows.Contains(row) && visible.Contains(row) && RowVisible(row));
     }
 
     private bool CurrentShipmentFilterEntries(bool onlyStock, IReadOnlyList<(long PositionId, decimal Qty)> expected) =>

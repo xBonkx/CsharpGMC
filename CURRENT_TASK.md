@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-008.04 CODE READY: final target audit, 24 routes; queued details/actual filtered row/fixed-edit generation guards, 4 source cases authored and 2 assertions reconciled (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-final-target-0100). Бронь снята.
+
 - 29.11.2026 — AGR-03.02 CODE READY: [annex title and DS base caption](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0302-annex-title-20261129), [PR #58](https://github.com/xBonkx/CsharpGMC/pull/58), code `3624410c`. Five test cases authored, not run; AGR-03 parent remains PARTIAL.
 
 - 29.11.2026 — OFFICE-UPDATE-01.01 CODE READY: [route and restart target guards](docs/SQL_MIGRATION_RELEASE_TODO.md#office-update-route-20261129); 8 regression cases authored, not run; .02 acceptance open. Бронь снята.

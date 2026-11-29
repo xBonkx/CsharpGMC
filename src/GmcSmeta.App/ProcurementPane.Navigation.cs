@@ -227,7 +227,11 @@ public partial class ProcurementPane
 
     private async void ProcurementSaveDetails_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedHistoryRow() is not ProcurementPreviewRow row || !CurrentBuyingRow(row)) return;
+        if (!CanStartOperation || SelectedHistoryRow() is not ProcurementPreviewRow row || !CurrentDetailTarget(row))
+        {
+            SetStatus("Выбор или данные изменились. Проверьте поля выбранной позиции.");
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
         var replacement = ReplacementDetail.Text.Trim();
@@ -242,6 +246,8 @@ public partial class ProcurementPane
         SaveDetailButton.IsEnabled = false;
         try
         {
+            if (!CurrentDetailTarget(row))
+                throw new InvalidOperationException("Поля относятся к другой позиции. Запись не начата.");
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.SetProc(
                 _connectionString, _contractId, new[] { row.PositionId }, null, null, null,
@@ -260,7 +266,7 @@ public partial class ProcurementPane
         finally
         {
 
-            SaveDetailButton.IsEnabled = _snapshotCanWrite && SelectedHistoryRow() is { } selected && CurrentBuyingRow(selected);
+            SaveDetailButton.IsEnabled = _snapshotCanWrite && SelectedHistoryRow() is { } selected && CurrentDetailTarget(selected);
         }
     }
 }

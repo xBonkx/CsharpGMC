@@ -575,11 +575,14 @@ public partial class ProcurementPane : UserControl
     }
 
     private bool _buySelectionQueued;
+    private ProcurementPreviewRow? _detailTarget;
 
     private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
     {
         if (_restoringBuySelection || _buySelectionQueued) return;
         _buySelectionQueued = true;
+        // The details still belong to the previous selection until the deferred publication.
+        if (SaveDetailButton is not null) SaveDetailButton.IsEnabled = false;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
         {
             if (_buySelectionQueued && IsLoaded) PublishBuySelection();
@@ -595,8 +598,9 @@ public partial class ProcurementPane : UserControl
         var count = selected.Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
-        if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = count > 0;
-        if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = count > 0;
+        var canChangeSelection = _snapshotCanWrite && CurrentBuyingSelection(selected);
+        if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
+        if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
         // Loading is lazy: merely selecting cells does not query the network
         // while the Python-style history panel is collapsed.
         CancelMovementHistory();
@@ -612,11 +616,13 @@ public partial class ProcurementPane : UserControl
             MovementDetailsText.Text = row is null
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
+        _detailTarget = null;
         if (ReplacementDetail is not null)
         {
             ReplacementDetail.Text = row?.Replacement ?? "";
             ResponsibleDetail.Text = row?.Responsible ?? "";
             DirectDetail.IsChecked = row?.DirectToSite ?? false;
+            _detailTarget = row;
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
                 _snapshotCanWrite && row is not null && CurrentBuyingRow(row);
         }

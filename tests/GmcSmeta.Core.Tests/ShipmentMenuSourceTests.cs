@@ -10,7 +10,8 @@ public sealed class ShipmentMenuSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ShipmentsPane.xaml.cs"));
-        Assert.Contains("DeleteShipmentButton.IsEnabled = true;", code);
+        Assert.Contains("DeleteShipmentButton.IsEnabled = _snapshotCanWrite;", code);
+        Assert.DoesNotContain("DeleteShipmentButton.IsEnabled = true;", code);
         Assert.DoesNotContain("DeleteShipmentButton.IsEnabled = !current.Fixed;", code);
         Assert.Contains("var canDelete = !current.Fixed && !HeaderDirty();", code);
         Assert.Contains("ToolTipService.SetShowOnDisabled(delete, true);", code);

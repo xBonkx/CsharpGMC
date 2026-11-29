@@ -38,6 +38,13 @@ public partial class ProcurementPane
         return selected.All(row => all.Contains(row) && visible.Contains(row));
     }
 
+    // Exact row whose values were actually published into the details editor.
+    // SelectionChanged is coalesced at Background priority; a new primary row
+    // must not receive the previous row's text before that callback runs.
+    private bool CurrentDetailTarget(ProcurementPreviewRow row) =>
+        !_buySelectionQueued && ReferenceEquals(_detailTarget, row) &&
+        ReferenceEquals(SelectedHistoryRow(), row) && CurrentBuyingRow(row);
+
     private bool CurrentHistoryTarget(ProcurementPreviewRow row, SqlServerProcurement.MovementHistoryRow movement,
         string revision) =>
         CurrentBuyingRow(row) && ReferenceEquals(SelectedHistoryRow(), row) &&
