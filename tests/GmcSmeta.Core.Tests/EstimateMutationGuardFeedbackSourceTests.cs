@@ -58,8 +58,25 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
                 delete);
             Assert.Contains("Заверши редактирование ячейки перед удалением.", delete);
         }
-        // запись удаления — с ревизией, зафиксированной до confirm-диалога
+        // Legacy fallback retains the fixed dialog revision. The normal route
+        // accepts a visible selection and chains only confirmed SQL revisions.
         Assert.Contains("SqlServerDatabase.DeletePositions(", position);
         Assert.Contains("positionIds, rev)", position);
+        Assert.Contains("EnqueuePositionDeleteAsync(snapshot, positionIds, selected)", position);
+        Assert.Contains("ReferenceEquals(displaySnapshot, _deletePreview ?? _estimate)", position);
+        var queue = Source("GmcSmeta.App", "EstimateView.DeleteQueue.cs");
+        Assert.Contains("PublishDeletePreview(snapshot, session.Queue.PreviewIds)", queue);
+        Assert.Contains("session.Revision != _serverRevision", queue);
+        Assert.Contains("session.Revision = _serverRevision = result.Revision", queue);
+        Assert.Contains("SqlServerDatabase.DeletePositions(", queue);
+        Assert.Contains("session.Queue.Stop(attempted)", queue);
+        Assert.Contains("await ReloadDocumentAsync();", queue);
+        Assert.True(queue.IndexOf("PublishDeletePreview(snapshot, session.Queue.PreviewIds)", StringComparison.Ordinal) <
+            queue.IndexOf("await DrainPositionDeletesAsync(session, selected)", StringComparison.Ordinal));
+        var drain = queue[queue.IndexOf("private async Task DrainPositionDeletesAsync", StringComparison.Ordinal)..];
+        Assert.True(drain.IndexOf("await _writeLock.WaitAsync()", StringComparison.Ordinal) <
+            drain.IndexOf("SqlServerDatabase.DeletePositions(", StringComparison.Ordinal));
+        Assert.True(drain.IndexOf("if (!result.Saved)", StringComparison.Ordinal) <
+            drain.IndexOf("session.Queue.ConfirmActive()", StringComparison.Ordinal));
     }
 }

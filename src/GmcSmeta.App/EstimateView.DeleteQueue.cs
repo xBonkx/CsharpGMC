@@ -22,7 +22,19 @@ public partial class EstimateView
         if (!ActiveEstimateDeleteWriter() || _visibleEstimateMode != "estimate" ||
             _estimate?.Locked != false || _serverConflict || _cellSaveQueue.Blocked ||
             _saveError is not null || !CommandSelectionCurrent(selected) ||
-            selected.Any(row => row.IsSystem || !EstimateGrid.Items.Contains(row))) return false;
+            selected.Any(row => row.IsSystem)) return false;
+        // Bound membership checks for large selections; do not perform a full
+        // linear WPF Items.Contains scan for each of 10,000 selected rows.
+        if (selected.Count <= 32)
+        {
+            if (selected.Any(row => !EstimateGrid.Items.Contains(row))) return false;
+        }
+        else
+        {
+            var visible = EstimateGrid.Items.OfType<EditableEstimateRow>()
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            if (!selected.All(visible.Contains)) return false;
+        }
         if (_positionDeleteSession is not { } session) return CanAppendImport(_publishedEstimateRevision);
         return !session.Queue.Stopped && ReferenceEquals(session.Source, _estimate) &&
             _deletePreview is not null && session.Revision == _serverRevision &&
@@ -33,7 +45,11 @@ public partial class EstimateView
     private async Task EnqueuePositionDeleteAsync(EstimateDocument snapshot, long[] ids,
         IReadOnlyList<EditableEstimateRow> selected)
     {
-        if (!CanQueuePositionDelete(selected)) return;
+        if (!CanQueuePositionDelete(selected))
+        {
+            ShowPositionDeleteError("Выделение или данные изменились. Повтори команду.");
+            return;
+        }
         var session = _positionDeleteSession;
         var first = session is null;
         session ??= new PositionDeleteSession(snapshot, _serverRevision);
@@ -83,6 +99,7 @@ public partial class EstimateView
     {
         var acquired = false;
         var attempted = false;
+        var sent = false;
         long[]? active = null;
         long[]? uncertain = null;
         string? failure = null;
@@ -94,14 +111,17 @@ public partial class EstimateView
             {
                 active = batch;
                 attempted = false;
+                sent = false;
                 if (!ReferenceEquals(_positionDeleteSession, session) ||
                     !ReferenceEquals(_estimate, session.Source) || !ActiveEstimateDeleteWriter() ||
+                    _visibleEstimateMode != "estimate" || HasNestedCacheActivity ||
                     _serverConflict || _saveError is not null || _cellSaveQueue.Blocked ||
                     _cellSaveQueue.PendingCount != 0 || Volatile.Read(ref _pendingWrites) != 1 ||
                     session.Revision != _serverRevision || string.IsNullOrWhiteSpace(session.Revision))
                     throw new InvalidOperationException("Документ изменился. Оставшиеся удаления не отправлены.");
                 var revision = session.Revision;
                 attempted = true;
+                sent = true;
                 var result = await Task.Run(() => SqlServerDatabase.DeletePositions(
                     _sqlConnectionString, _contractId, batch, revision));
                 attempted = false; // a receipt was received; a negative one is definitive
@@ -121,7 +141,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             if (attempted) uncertain = active;
-            var unsent = session.Queue.WaitingCount + (active is not null && !attempted ? 1 : 0);
+            var unsent = session.Queue.WaitingCount + (active is not null && !sent ? 1 : 0);
             var keep = session.Queue.Stop(attempted);
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -152,7 +172,9 @@ public partial class EstimateView
         await ReloadDocumentAsync();
         if (failure is null) return;
         if (uncertain is not null && ConfirmDeleteReadback(session.Source, uncertain) is { } observed)
-            failure += $" · Сверка: осталось {observed.Remaining} из {observed.Expected} строк неподтверждённой команды.";
+            failure += $" · Сверка с исходной сметой: осталось {observed.Remaining} из {observed.Expected} связанных строк.";
+        else if (uncertain is not null)
+            failure += " · Результат последней записи неизвестен; требуется сверка, не повторяй удаление.";
         // Even when all attempted IDs are gone, report that later requests were discarded.
         if (!_detached) ShowPositionDeleteError(failure);
     }

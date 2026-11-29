@@ -40,6 +40,19 @@ public sealed class EstimateDeleteQueueTests
     }
 
     [Fact]
+    public void StopBeforeSendingRestoresAllAndCannotRestart()
+    {
+        var queue = new EstimateDeleteQueue();
+        Assert.True(queue.TryEnqueue(new long[] { 1, 2 }));
+        Assert.True(queue.TryEnqueue(new long[] { 3 }));
+        Assert.NotNull(queue.TakeNext());
+        Assert.Empty(queue.Stop(false));
+        Assert.Empty(queue.Stop(true));
+        Assert.Null(queue.TakeNext());
+        Assert.Throws<InvalidOperationException>(queue.ConfirmActive);
+    }
+
+    [Fact]
     public void InvalidOrOversizedBatchNeverPartiallyEnqueues()
     {
         var queue = new EstimateDeleteQueue();
