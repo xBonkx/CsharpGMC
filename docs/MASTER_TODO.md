@@ -209,12 +209,12 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 249 | 0 | 0 | 2 | 0 | 0 | 0 |
-| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 58 | 0 | 9 | 30 | 19 | 0 | 0 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 63 | 4 | 9 | 30 | 19 | 0 | 1 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 58 | 0 | 0 | 22 | 36 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 418 | 0 | 29 | 332 | 55 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 423 | 4 | 29 | 332 | 55 | 0 | 3 | 0 | 0 | 0 |
 
-Не считать CODE READY за DONE. 363 ID остаются до приёмки; 31 не достигли CODE READY. 55 DONE: фактические статусы четырёх основных разделов на момент пересчёта (29.11.2026, приёмка BUG-F29…F58: 10 DONE, F37–F45 возвращены CODE READY). Это исторические родительские реестры, не число отдельных ошибок.
+Не считать CODE READY за DONE. 368 ID остаются до приёмки; 36 не достигли CODE READY. 55 DONE: фактические статусы четырёх основных разделов на момент пересчёта (29.11.2026, приёмка BUG-F29…F58: 10 DONE, F37–F45 возвращены CODE READY). Это исторические родительские реестры, не число отдельных ошибок.
 
 ## Статусы и обновление
 
@@ -545,6 +545,11 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [PERF-057](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/PERFORMANCE_TODO_20261124.md#L119) | P0 | Regression: dotnet build/test csharp/GmcSmeta.slnx, профильные App/Core/Procurement/Ks/Pilot checks и UI-приёмка Windows; полное совпадение количеств, сумм/НДС/маржи, стадий, групп, статусов, прав доступа, signed КС, Undo/Redo, сортировки, экспорта Excel/PDF. | CODE READY | 29.11.2026 perfacc-A: частичная приёмка; [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) | интерактивная UI-приёмка Windows и двух клиентов (автоматическая регрессия пройдена: build/test/офлайн/экспорт). |
 | [PERF-058](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/PERFORMANCE_TODO_20261124.md#L120) | P1 | После каждого блока повторить baseline, сравнить p50/p95/p99 и UI stalls, отсутствие ухудшения соседних операций, memory retention, SQL read/write performance. | PARTIAL | 28.11.2026: evidence v2 + offline validated comparison matrix, resource snapshots, outcome and regression guards; [methodology](REMOTE_SQL_BENCHMARK.md) | Full WPF/Python/cold/write/retention/correctness and real Pilot baseline/measurements remain |
 | [PERF-059](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/PERFORMANCE_TODO_20261124.md#L121) | P1 | Завести итоговую матрицу до/после с SHA, сценарием, размером, topology/cache, p50/p95/p99, SQL count, UI stalls, память, correctness, статусом DONE/PARTIAL/BLOCKED/OPEN и ссылкой на сырой результат. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L814) | Actual Windows/SQL Pilot/representative before-after evidence and manual acceptance pending; not run |
+| [PERF-060](PERFORMANCE_TODO_20261124.md#perf-060) | P0 | Оптимистичное удаление позиций | BLOCKED | 30.11.2026: запрос владельца; Активная бронь CTX-020.01 (EstimateView.Sections.cs); существующий SQL worker есть, мгновенного скрытия нет. | [PERF-060.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
+| [PERF-061](PERFORMANCE_TODO_20261124.md#perf-061) | P1 | Оптимистичное добавление позиций | UNVERIFIED | 30.11.2026: запрос владельца; После PERF-060; общий механизм. | [PERF-061.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
+| [PERF-062](PERFORMANCE_TODO_20261124.md#perf-062) | P1 | Оптимистичное редактирование | UNVERIFIED | 30.11.2026: запрос владельца; После PERF-060; не переписывать готовое. | [PERF-062.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
+| [PERF-063](PERFORMANCE_TODO_20261124.md#perf-063) | P1 | Оптимистичное перемещение позиций | UNVERIFIED | 30.11.2026: запрос владельца; После PERF-060. | [PERF-063.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
+| [PERF-064](PERFORMANCE_TODO_20261124.md#perf-064) | P1 | Оптимистичная массовая вставка | UNVERIFIED | 30.11.2026: запрос владельца; После PERF-060/061. | [PERF-064.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
 
 ## Контекстные меню
 

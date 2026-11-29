@@ -869,3 +869,33 @@ Updated existing source contract, added one source method and extended existing 
 ### 29.11.2026 — PERF-053.04 PARTIAL: whole-report integrity and chronology
 
 PilotCases.RunAll executes cases sequentially, RecordWriteEvidence appends intervals, and Program reports exact PASS/FAIL/SKIP totals. Added a dedicated offline validator: unique nonempty scenario IDs, known outcomes, rejection of any FAIL even with a false aggregate, exact integer pass/fail/skip reconciliation (mandatory for v2; optional legacy v1 counts when neither is supplied), and global nonoverlapping write/readback intervals in original append order across operation groups. Existing per-group correctness, clocks, row counts, fixture and version checks preserved. Four isolated Python helper tests actually passed locally; new adapter integration regression and adjusted synthetic sequential group fixtures authored, not run. No runtime application, production data, SQL, GUI, heap producer, build or release changes. Remaining: other mutation producers and per-cycle retained-byte evidence; parent and child remain PARTIAL. Reservation released.
+
+
+## Оптимистичные операции в таблицах — запрос владельца 30.11.2026
+
+Общие критерии приёмки: 300/2500/10000 строк, искусственная задержка SQL, отказ/конфликт двух клиентов, потеря ack COMMIT, закрытие/экспорт/Undo до receipt; фактические UI latency и равенство авторитетных финансов/ID, только GmcSmetaPilot_*. Цель — первый визуальный отклик до завершения SQL, без полной перезагрузки видимой таблицы при успешной сверке. Не считать локальную проекцию подтверждённой записью.
+
+### PERF-060
+
+- P0 — Оптимистичное удаление позиций. После подтверждения Del/ПКМ сразу скрыть точные ID и дочерние позиции, пересчитать видимые итоги общей финансовой моделью, сохранить скролл/выбор; SQL DeletePositions через существующий write gate/FIFO одной транзакцией. Сохранить проверки прав, связей, подписанных КС и expected revision; при отказе восстановить строки/итоги, при неопределённом COMMIT сверить SQL без слепого повтора. Авторитетный readback без скачка UI; закрытие/экспорт/Undo защищены. Сначала завершить и снять бронь CTX-020.01 и проверить обе очереди; не менять занятый scope.
+- Статус: **BLOCKED**. Активная бронь CTX-020.01 (EstimateView.Sections.cs); существующий SQL worker есть, мгновенного скрытия нет.
+
+### PERF-061
+
+- P1 — Оптимистичное добавление позиций. После подтверждения немедленно показать новую строку/пакет с временным ID; атомарная запись и сопоставление серверных ID, зависимые команды ждут receipt; восстановление при отказе, ревизия/Undo/итоги/readback. Проверить существующие insert paths, не дублировать.
+- Статус: **UNVERIFIED**. После PERF-060; общий механизм.
+
+### PERF-062
+
+- P1 — Оптимистичное редактирование. Проверить существующие setters/ContractCellSaveQueue и закрыть пробелы: мгновенные значения, формулы, зависимые итоги, порядок FIFO, отказы/конфликты, не терять более поздние правки; переиспользовать PERF-014/016.
+- Статус: **UNVERIFIED**. После PERF-060; не переписывать готовое.
+
+### PERF-063
+
+- P1 — Оптимистичное перемещение позиций. Немедленно показать новый порядок с сохранением ID, иерархии, выделения и прокрутки; persist атомарно через общий gate, rollback/readback при ошибке; не ломать сортировку, этапы, формулы и нумерацию.
+- Статус: **UNVERIFIED**. После PERF-060.
+
+### PERF-064
+
+- P1 — Оптимистичная массовая вставка. Показать валидированный пакет сразу, без поштучной перерисовки; временные ID и одна атомарная транзакция, общий механизм отказа/сверки; сохранить формулы, иерархию и итоги, не дублировать PERF-016/053.04.
+- Статус: **UNVERIFIED**. После PERF-060/061.
