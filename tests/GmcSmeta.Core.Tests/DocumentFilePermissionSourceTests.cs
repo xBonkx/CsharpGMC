@@ -24,7 +24,7 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("_archived = snapshot.Archived", app);
         Assert.Contains("confirmed.Archived || confirmed.Revision != revision", app);
         Assert.True(app.IndexOf("confirmed.Archived", StringComparison.Ordinal) <
-            app.IndexOf("Directory.CreateDirectory(folder)", StringComparison.Ordinal));
+            app.IndexOf("EnsureProfileDirectory(folder)", StringComparison.Ordinal));
     }
 
     [Fact]

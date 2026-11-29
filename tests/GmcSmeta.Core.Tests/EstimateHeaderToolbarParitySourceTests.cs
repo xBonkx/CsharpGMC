@@ -46,7 +46,7 @@ public sealed class EstimateHeaderToolbarParitySourceTests
         Assert.Contains("public bool? PurchaseVisible", Source("EstimateUiSettings.cs"));
         Assert.Contains("ChoosePurchaseVisibility", code);
         Assert.Contains("SaveEstimateUiSettings();", code);
-        Assert.Contains("if (!_purchaseChoiceChanged && File.Exists(FilePath))", Source("EstimateUiSettings.cs"));
+        Assert.Contains("if (!_purchaseChoiceChanged && HasSettingsFile())", Source("EstimateUiSettings.cs"));
         Assert.Contains("CanAppendImport(revision)", Source("EstimateView.Sections.cs"));
     }
 

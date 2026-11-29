@@ -106,14 +106,14 @@ internal static class SummaryRoundTripUi
             WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
             Width = 1040, Height = 580, MinWidth = 720, MinHeight = 360, ShowInTaskbar = false
         };
-        var layout = new Grid { Margin = new Thickness(12) };
+        var layout = new Grid { Margin = LayoutSpacing.Get("LayoutSummaryRoundTripMargin") };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var caption = new TextBlock { Text =
             $"Документ №{preview.Identity.ContractId}. Изменений: {preview.Changes.Count}; " +
             $"будет загружено: {preview.ApplicableCount}; остальные строки не изменятся.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutSummaryRoundTripCaptionGap") };
         layout.Children.Add(caption);
         var grid = new DataGrid { IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false,
             CanUserDeleteRows = false, EnableRowVirtualization = true, EnableColumnVirtualization = true,
@@ -121,6 +121,7 @@ internal static class SummaryRoundTripUi
                 $"{c.Edit.PositionId?.ToString() ?? "—"} · {c.Title}", Field(c.Edit.Field),
                 Value(c.Edit.Old), Value(c.Current), Value(c.Edit.New), Status(c.Status))).ToArray() };
         VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        TableColumnMenu.SetKey(grid, "summary_round_trip");
         void Column(string header, string property, double width, bool star = false) =>
             grid.Columns.Add(new DataGridTextColumn { Header = header, Binding = new Binding(property),
                 Width = new DataGridLength(width, star ? DataGridLengthUnitType.Star : DataGridLengthUnitType.Pixel) });
@@ -133,11 +134,11 @@ internal static class SummaryRoundTripUi
         Grid.SetRow(grid, 1);
         layout.Children.Add(grid);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 10, 0, 0) };
+            Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         var accept = new Button { Content = "Загрузить изменения", IsEnabled = preview.ApplicableCount > 0,
-            IsDefault = false, MinWidth = 160, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 8, 0) };
+            IsDefault = false, MinWidth = 160, Padding = LayoutSpacing.Get("LayoutSummaryRoundTripButtonPadding"), Margin = LayoutSpacing.Get("LayoutSummaryRoundTripButtonGap") };
         var cancel = new Button { Content = "Отмена", IsCancel = true, IsDefault = true,
-            MinWidth = 90, Padding = new Thickness(10, 5, 10, 5) };
+            MinWidth = 90, Padding = LayoutSpacing.Get("LayoutSummaryRoundTripButtonPadding") };
         accept.Click += (_, _) => window.DialogResult = true;
         buttons.Children.Add(accept);
         buttons.Children.Add(cancel);

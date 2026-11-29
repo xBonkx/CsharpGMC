@@ -32,7 +32,10 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("SqlServerDatabase.Revision(conn) != displayedRevision", code);
         Assert.Contains("main.CanReceiveSystemCopy(target, _contractId, _objectId)", code);
         Assert.Contains("await _writeLock.WaitAsync()", code);
-        Assert.Contains("displayedRevision != _serverRevision", code);
+        // Проверка актуальности перенесена в общие политики: CanChangeHeader и
+        // CommandWriteCurrent сверяют и _serverRevision, и _publishedEstimateRevision.
+        Assert.Contains("CanChangeHeader(snapshot, displayedRevision, false)", code);
+        Assert.Contains("CommandWriteCurrent(snapshot, displayedRevision)", code);
         Assert.Contains("_focusSystemAfterReload = checked((int)newId)", code);
         Assert.Contains("main.RefreshSystemCopyTarget(target.Id)", code);
     }

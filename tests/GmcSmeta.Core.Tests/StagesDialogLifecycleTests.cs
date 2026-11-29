@@ -28,7 +28,8 @@ public sealed class StagesDialogLifecycleTests
         Assert.DoesNotContain("new StagesDialog(", inline);
         var commands = Source("GmcSmeta.App/EstimateView.InlineStages.Commands.cs");
         Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", commands);
-        Assert.Contains("snapshot.Revision != _serverRevision", commands);
+        // Факт и rev сверяются внутри worker-записи на сервере.
+        Assert.Contains("SqlServerDatabase.Revision(conn) != revision", commands);
         Assert.Contains("await Task.Run(write)", commands);
         Assert.Contains("_inlineStagesData = null", commands);
     }
@@ -189,10 +190,12 @@ public sealed class StagesDialogLifecycleTests
     [Fact]
     public void StageFormulaArrayUsesSameStageOrderAsQuantities()
     {
-        var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
-        Assert.Contains("var stageFormulas = new string[stages.Count];", sql);
-        Assert.Contains("stageFormulas[i] = formulas[stages[i].Id].GetValueOrDefault(srcId, \"\");", sql);
-        Assert.Contains("StageFormulas = stageFormulas", sql);
+        // Сборка формул перенесена в чистую проекцию (ARCH-SIZE-07.01); порядок
+        // этапов сохраняется в _formulas, массив строится на каждый источник.
+        var proj = Source("GmcSmeta.Core/Db/StageDistributionProjection.cs");
+        Assert.Contains("_formulas = stages.Select(stage => formulas[stage.Id]).ToArray();", proj);
+        Assert.Contains("stageFormulas[i] = _formulas[i].GetValueOrDefault(sourceId, \"\");", proj);
+        Assert.Contains("StageFormulas = stageFormulas", proj);
     }
 
     [Fact]

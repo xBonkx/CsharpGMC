@@ -74,6 +74,6 @@ public sealed class LegalNavigationIdentityTests
         Assert.Contains("a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0", source);
         Assert.Contains("LegalMetadataEnabled(conn, token)", source);
         Assert.Contains("LegalIdentity = reader.FieldCount == 20", source);
-        Assert.Contains("base_contract_id, \"order\", company_id FROM contracts", source);
+        Assert.Contains("base_contract_id, \\\"order\\\", company_id FROM contracts", source);
     }
 }

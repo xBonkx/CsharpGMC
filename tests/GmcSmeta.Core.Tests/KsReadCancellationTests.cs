@@ -20,7 +20,7 @@ public sealed class KsReadCancellationTests
     }
 
     [Theory]
-    [InlineData("ActsEditorView.Loading.cs", "common.Revision == before")]
+    [InlineData("ActsEditorView.Loading.cs", "common.Revision, connectionString, contractId, before")]
     [InlineData("ActsEditorView.Loading.cs", "Totals.ReadOneWithRules(conn, contractId, token)")]
     [InlineData("ActsEditorView.Loading.cs", "RememberReadContext(loaded)")]
     [InlineData("ActsEditorView.xaml.cs", "selectedActId ??= 0")]

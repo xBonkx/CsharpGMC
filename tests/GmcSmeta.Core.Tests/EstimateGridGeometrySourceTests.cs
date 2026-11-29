@@ -208,7 +208,11 @@ public sealed class EstimateGridGeometrySourceTests
         var row = File.ReadAllText(Path.Combine(app, "EditableEstimateRow.cs"));
         Assert.Contains("Math.Max(IsSub ? 1 : 0, DisplayIndentLevel - 1)", row);
         Assert.Contains("OnPropertyChanged(nameof(NameIndentLevel));", row);
-        Assert.Contains("Math.Max(0, level) * 14", File.ReadAllText(Path.Combine(app, "LevelIndentConverter.cs")));
+        var indent = File.ReadAllText(Path.Combine(app, "LevelIndentConverter.cs"));
+        // Отрицательные уровни гасятся одним clamp до умножения; таблица Common
+        // и fallback используют один шаг 14 DIP.
+        Assert.Contains("Math.Max(0, value is int i ? i : 0)", indent);
+        Assert.Contains("level * 14", indent);
     }
 
     [Fact]

@@ -210,4 +210,8 @@
     <Thickness x:Key="LayoutEmptyWorkspaceInset">24</Thickness>
     <Thickness x:Key="LayoutReferenceFormCaptionGap">0,8,9,8</Thickness>
     <Thickness x:Key="LayoutReferenceFormFieldGap">0,4,0,4</Thickness>
+    <Thickness x:Key="LayoutSummaryRoundTripMargin">12</Thickness>
+    <Thickness x:Key="LayoutSummaryRoundTripCaptionGap">0,0,0,8</Thickness>
+    <Thickness x:Key="LayoutSummaryRoundTripButtonPadding">10,5,10,5</Thickness>
+    <Thickness x:Key="LayoutSummaryRoundTripButtonGap">0,0,8,0</Thickness>
 </ResourceDictionary>

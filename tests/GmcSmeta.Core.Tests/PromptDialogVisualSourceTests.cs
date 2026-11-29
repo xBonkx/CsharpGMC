@@ -23,7 +23,9 @@ public sealed class PromptDialogVisualSourceTests
         Assert.Contains("AutomationProperties.SetName(Box, label)", code);
         Assert.Contains("Box.Text.Trim()", code);
         Assert.Contains("Box.Focus(); Box.SelectAll();", code);
-        Assert.Contains("IsDefault = true", code);
+        // 20954bde: для опасных массовых операций кнопка ОК не является default —
+        // признак «кнопка ОК» сохраняется через allowDefault.
+        Assert.Contains("IsDefault = allowDefault", code);
         Assert.Contains("IsCancel = true", code);
         Assert.DoesNotContain("string.IsNullOrWhiteSpace", code);
     }

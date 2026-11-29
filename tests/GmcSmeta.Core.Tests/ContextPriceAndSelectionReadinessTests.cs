@@ -36,7 +36,9 @@ public sealed class ContextPriceAndSelectionReadinessTests
         Assert.Contains("if (!CanStartPriceLike()", command);
         Assert.Contains("var revision = _serverRevision;", command);
         Assert.Contains("AttachSaveCloseGuard();", command);
-        Assert.Contains("revision != _serverRevision || !ReferenceEquals(snapshot, _estimate)", command);
+        // Ревизия и снимок сверяются общей политикой CommandWriteCurrent
+        // (revision == _serverRevision && revision == _publishedEstimateRevision).
+        Assert.Contains("CommandWriteCurrent(snapshot, revision) || _saveAwaitingReadback", command);
         Assert.Contains("sourceId, field, revision, expectedPlan));", command);
         Assert.Contains("!selectionCurrent() || HasActiveEstimateEdit()", command);
         Assert.Contains("_saveAwaitingReadback = true;", command);
@@ -73,8 +75,10 @@ public sealed class ContextPriceAndSelectionReadinessTests
         Assert.Contains("ContextMenuTarget.SelectCellRow<MaterialsRow>", code);
         Assert.Contains("MaterialsGrid.Items.Contains(hit)", code);
         Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", code);
-        Assert.Contains("if (row.IsSystemHeader && !row.IsGroup)", code);
-        Assert.Contains("foreach (var id in row.MemberIds) Add(id);", code);
-        Assert.Contains("row.PositionId > 0 && !row.IsSub", code);
+        // Сбор идентификаторов вынесен в чистую политику MaterialsEditPolicy.
+        var policy = Source("GmcSmeta.Core", "Domain/MaterialsEditPolicy.cs");
+        Assert.Contains("if (row.IsSystemHeader && !row.IsGroup)", policy);
+        Assert.Contains("foreach (var id in row.MemberIds) Add(id);", policy);
+        Assert.Contains("row.PositionId > 0 && !row.IsSub", policy);
     }
 }

@@ -88,7 +88,7 @@ public sealed class NameWrapPreferenceSourceTests
         Assert.Contains("В несколько строк (строка становится выше)", code);
         Assert.Contains("return EstimateUiSettings.Load().WrapNames;", code);
         Assert.Contains("PropertyChanged?.Invoke", code);
-        Assert.Contains("File.Move(temporary, FilePath, overwrite: true);", code);
+        Assert.Contains("DemoMode.ProfilePath(path), overwrite: true);", code);
         Assert.DoesNotContain("SqlServer", code);
     }
 }

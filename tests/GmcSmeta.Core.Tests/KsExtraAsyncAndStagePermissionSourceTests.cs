@@ -58,7 +58,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("stage.Locked || stage.Rest || stage.StageSum is not null", batch);
         var dialog = Read("GmcSmeta.App/StagesDialog.xaml.cs");
         Assert.Contains("OpenStageRequested?.Invoke(checked((int)stageId))", dialog);
-        Assert.Contains("_restDocument?.Id != stageId", dialog);
+        Assert.Contains("!ReferenceEquals(rest, _restDocument)", dialog);
     }
 
     [Fact]

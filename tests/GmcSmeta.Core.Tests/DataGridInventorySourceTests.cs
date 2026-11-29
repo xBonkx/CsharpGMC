@@ -143,6 +143,7 @@ public sealed class DataGridInventorySourceTests
             "ProcurementShopOrderPreview.cs",
             "PtoCertificatesWindow.cs",
             "PtoVorWindow.cs",
+            "SummaryRoundTripUi.cs",
             "WorkspaceQueryWindows.cs",
         };
         var actual = Sources(app, "*.cs").SelectMany(file =>

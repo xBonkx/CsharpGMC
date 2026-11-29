@@ -99,9 +99,15 @@ public static class DemoMode
     {
         DemoWindowsPaths.Validate(root);
         DemoWindowsPaths.Validate(candidate);
+        // Path.GetFullPath silently expands 8.3 short aliases component-wise, so
+        // the canonical checks below never see them. Compare the raw form: any
+        // difference means the OS resolved a short name — reject it outright.
+        var raw = candidate.Replace('/', Path.DirectorySeparatorChar);
+        if (!string.Equals(Path.GetFullPath(raw), raw, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Альтернативное имя или перенаправление тестового пути запрещено: " + candidate);
         if (!IsWithin(root, candidate))
             throw new InvalidOperationException("Путь находится вне тестового профиля.");
-        var full = Path.GetFullPath(candidate);
+        var full = Path.GetFullPath(raw);
         DemoWindowsPaths.RequireExactRootPrefix(root, full);
         DemoWindowsPaths.RequireLocalDrive(full);
         for (string? part = full; part is not null; part = Path.GetDirectoryName(part))

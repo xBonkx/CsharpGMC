@@ -303,9 +303,9 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Theory]
-    [InlineData(true, true, false, false, 90, false)]
+    [InlineData(true, true, false, false, 90L, false)]
     [InlineData(false, true, true, true, null, true)]
-    [InlineData(false, false, false, true, 5, false)]
+    [InlineData(false, false, false, true, 5L, false)]
     public void RestoreForeignKey_PreservesIdentity(bool mapped, bool copied, bool nullable,
         bool exists, long? expected, bool deferred)
     {

@@ -95,7 +95,10 @@ public sealed class WorkspaceNavigationTests
         var page = Read("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("await LoadCard(_initialLegalId);", page);
         var read = Read("src/GmcSmeta.Core/Db/SqlServerWorkspace.AgreementCard.cs");
-        Assert.Contains("if (legalId is > 0 && selected is null)", read);
+        // Требование выбора юрлица и явная ветка «новая карточка» перенесены
+        // в requiresLegalSelection/SelectLegalCard.
+        Assert.Contains("legalId is null && cards.Count > 1", read);
+        Assert.Contains("if (legalId == 0) return null;", read);
         Assert.True(read.IndexOf("var legalCompanies =", StringComparison.Ordinal) <
             read.IndexOf("revision == SqlServerDatabase.Revision(conn)", StringComparison.Ordinal));
     }

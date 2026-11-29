@@ -91,7 +91,9 @@ public sealed class SqlScalarIntegerPolicyTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, name == "RowWriter.cs" ? "tests/GmcSmeta.Core.Tests/Legacy/RowWriter.cs" : $"src/GmcSmeta.Core/Db/{name}"));
         Assert.DoesNotMatch(@"Convert\.To(?:Int32|Int64)\(\w+\.ExecuteScalar", source);
         Assert.DoesNotMatch(@"\((?:int|long)\)\w+\.ExecuteScalar", source);
-        Assert.True(source.Contains("SqlInteger.RequireInt64(")
+        // Файл без ExecuteScalar-чтений политику соблюдает тривиально.
+        Assert.True(!source.Contains("ExecuteScalar")
+            || source.Contains("SqlInteger.RequireInt64(")
             || source.Contains("SqlInteger.RequireInt32(")
             || source.Contains("SqlFlag.Require("),
             $"{name} has no strict scalar helper");

@@ -1,3 +1,5 @@
+- 29.11.2026 — BASELINE-01 DONE (zcode-cee2): [зелёный полный базис xUnit](docs/BASELINE_PASS_20261129.md) — 4014→4038/4038 Release; 22 контракта — maintenance после интеграций колонок/гридов, 2 реальных дефекта починены: BUG-F56 fitToPage в ВОР-шаблоне (97e2ff7e, golden 36/36) и пропуск 8.3-алиасов в demo-гварде путей (.NET 10 GetFullPath разворачивает короткие имена до канонической проверки). Бронь снята; приёмка BUG-F29…F58 продолжается.
+
 - 29.11.2026 — ARCH-SIZE-01.02 CODE READY (аналитика): [полный логический C# аудит](docs/ARCH_SIZE_LOGICAL_AUDIT_20261129.md); 1127/1127 pinned blobs, 69 типов/37 multi-file, 164 кандидата методов, top-30 сверены. Не новая реализация; родитель .01 остаётся PARTIAL, build/SQL не запускались. Бронь снята.
 
 - 29.11.2026 — ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY: [EstimateView resource dictionary](docs/ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); 35 resources moved verbatim, 998→654 lines, 2 regressions authored not run; parent acceptance pending. Бронь снята.

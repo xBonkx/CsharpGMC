@@ -56,7 +56,9 @@ public sealed class DeferredGridScrollingSourceTests
     public void SharedDocumentTableKeepsPixelRecyclingAndLiveContentScrolling()
     {
         var root = Root();
-        var document = XDocument.Load(Path.Combine(root, "src", "GmcSmeta.App", "App.xaml"));
+        // Словари объединены через MergedDictionaries (ARCH-SIZE-06.01) —
+        // читаем так же, как их видит WPF.
+        var document = AppResourceSource.Load(Path.Combine(root, "src", "GmcSmeta.App", "App.xaml"));
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var style = Assert.Single(document.Descendants(p + "Style")

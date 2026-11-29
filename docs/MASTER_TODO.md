@@ -1,3 +1,5 @@
+29.11: BASELINE-01 DONE — [зелёный полный базис xUnit восстановлен](BASELINE_PASS_20261129.md): 4014→4038/4038 Release; 22 контракта — maintenance после интеграций, 2 реальных дефекта: BUG-F56 fitToPage (97e2ff7e) и пропуск 8.3-алиасов в demo-гварде.
+
 29.11: ARCH-SIZE-01.02 CODE READY (аналитика) — [полный логический C# аудит](ARCH_SIZE_LOGICAL_AUDIT_20261129.md), 1127/1127 blobs, 69 partial types, 164 method candidates; parent ARCH-SIZE-01 remains PARTIAL (.01 full physical report pending).
 
 29.11: ARCH-SIZE-03.04 / ARCH-SIZE-03 CODE READY — [EstimateView resource dictionary](ARCHITECTURE_SIZE_TODO_20261126.md#estimate-resource-dictionary-0142); local resource extraction and source assertions, actual build/WPF/Pilot acceptance pending.
