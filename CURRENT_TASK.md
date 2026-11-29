@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-053.04 PARTIAL: [2500-row atomic paste evidence](docs/PERF_05304_ATOMIC_PASTE_20261129.md); PR #71 merged d0ffa7b; 30+warmup producer, independent readback, compatible adapter and two regressions authored not run. Бронь снята.
+
 - 29.11.2026 — CTX-008.05 CODE READY: [auxiliary command inventory and exact catalog/PTO/letter guards](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00805-auxiliary-final-0130); four regression methods authored, not run. Бронь снята.
 
 - 29.11.2026 — AGR-03.01 CODE READY: [explicit legal navigation identity](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0301-explicit-navigation-0135); five tests authored not run; object totals and MainWindow mutation routes unchanged. Бронь снята.

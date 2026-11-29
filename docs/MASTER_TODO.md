@@ -1,3 +1,5 @@
+29.11: PERF-053.04 PARTIAL — [2500-row atomic paste evidence](PERF_05304_ATOMIC_PASTE_20261129.md), PR #71 merged; versioned adapter, object attribution and actual tests pending.
+
 29.11: PERF-044.02 CODE READY — [layout/binding hot-path completion](PERFORMANCE_TODO_20261124.md#perf-04402-layout-binding-0133); source/WPF regressions authored not run; parent runtime profiling remains PARTIAL.
 
 29.11: PERF-042.01 CODE READY — [full DataGrid inventory](PERF_04201_GRID_INVENTORY_20261129.md); Director policy, all 45 static + 18 dynamic usage sites, source tests authored not run; PERF-042 parent remains PARTIAL pending actual Windows counts/DPI.
