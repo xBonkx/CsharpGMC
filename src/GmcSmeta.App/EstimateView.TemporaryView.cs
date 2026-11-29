@@ -130,10 +130,13 @@ public partial class EstimateView
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Insert", glyph: "RowPlus");
         if (realSelected)
         {
+            var block = selection.Length > 1 && positionsOnly && IsDragPilot();
             Add("Переместить вверх", () => MoveUp_Click(this, new RoutedEventArgs()),
-                canWrite && CanReorderEstimateRows && selection.Length == 1, "Alt+↑");
+                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↑",
+                needsAnchor: !block);
             Add("Переместить вниз", () => MoveDown_Click(this, new RoutedEventArgs()),
-                canWrite && CanReorderEstimateRows && selection.Length == 1, "Alt+↓");
+                canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↓",
+                needsAnchor: !block);
         }
         if (realSelected && selected is { IsSystem: false })
             Add("Добавить комплектующее (без цены)",

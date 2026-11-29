@@ -528,10 +528,16 @@ public partial class EstimateView
             SetStatus("Перестановка доступна в исходном порядке, без фильтров и незавершённых записей.", true);
             return;
         }
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selection.Length > 1)
+        {
+            await MoveSelectedBlockAsync(selection, direction);
+            return;
+        }
         if (EstimateGrid.SelectedItem is not EditableEstimateRow row ||
             !IsRealCommandRow(row) || EstimateGrid.SelectedItems.Count != 1)
         {
-            SetStatus("Выбери одну позицию или раздел.", true);
+            SetStatus("Выбери позицию или раздел.", true);
             return;
         }
         var revision = _publishedEstimateRevision;

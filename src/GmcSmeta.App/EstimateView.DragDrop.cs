@@ -26,6 +26,7 @@ public partial class EstimateView
 
     private Point? _dragStart;
     private EditableEstimateRow? _dragStartRow;
+    private EditableEstimateRow[]? _dragStartSelection;
     private EstimateInsertionAdorner? _dragMarker;
     private AdornerLayer? _dragMarkerLayer;
     private DragPayload? _activeDragPayload;
@@ -79,6 +80,7 @@ public partial class EstimateView
     {
         _dragStart = null;
         _dragStartRow = null;
+        _dragStartSelection = null;
         if (!CanDragEstimate || e.ChangedButton != MouseButton.Left ||
             EstimateGrid.IsReadOnly || e.OriginalSource is not DependencyObject hit ||
             VisualAncestor<Button>(hit) is not null)
@@ -89,13 +91,22 @@ public partial class EstimateView
             cell?.Column?.Header?.ToString() != "№") return;
         _dragStart = e.GetPosition(EstimateGrid);
         _dragStartRow = item;
-        // Keep DataGrid's default selection: Shift/Ctrl multiselection still works.
+        // WPF can collapse Extended selection on a plain mouse-down on the
+        // selected number cell. Capture it before default selection handling,
+        // but only restore it once the pointer crosses the drag threshold.
+        if (Keyboard.Modifiers == ModifierKeys.None && EstimateGrid.SelectedItems.Contains(item))
+        {
+            var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            if (picked.Length > 1 && CommandSelectionCurrent(picked) && picked.All(r => !r.IsSystem))
+                _dragStartSelection = picked;
+        }
     }
 
     private void EstimateGrid_DragMouseUp(object sender, MouseButtonEventArgs e)
     {
         _dragStart = null;
         _dragStartRow = null;
+        _dragStartSelection = null;
     }
 
     private void EstimateGrid_DragMouseMove(object sender, MouseEventArgs e)
@@ -111,9 +122,18 @@ public partial class EstimateView
         _dragStart = null;
         _dragStartRow = null;
 
+        var captured = _dragStartSelection;
+        _dragStartSelection = null;
+        if (captured is not null && captured.Contains(selected) &&
+            IsRealCommandSelection(captured) && captured.All(r => EstimateGrid.Items.Contains(r)))
+        {
+            EstimateGrid.SelectedItems.Clear();
+            foreach (var member in captured) EstimateGrid.SelectedItems.Add(member);
+        }
         var selection = EstimateGrid.SelectedItems
             .OfType<EditableEstimateRow>().ToList();
         if (!selection.Contains(selected)) selection = new List<EditableEstimateRow> { selected };
+        if (!CommandSelectionCurrent(selection)) return;
         DragPayload? payload = null;
         if (selected.IsSystem)
         {
@@ -126,9 +146,12 @@ public partial class EstimateView
         }
         else if (selection.All(x => !x.IsSystem && !x.IsVirtual))
         {
-            // Display order, not DataGrid's SelectedItems enumeration order.
-            var ids = selection.OrderBy(x => x.SortKey)
-                .Select(x => (long)x.Id).Distinct().ToArray();
+            // Normalize selected components to their roots before sorting;
+            // this preserves the original block order even for mixed roots/subs.
+            var rootIds = selection.Select(x => x.Source.ParentPositionId ?? x.Id).ToHashSet();
+            var ids = _rows.Where(x => !x.IsSystem && !x.IsSub && rootIds.Contains(x.Id))
+                .Select(x => (long)x.Id).ToArray();
+            if (ids.Length != rootIds.Count || ids.Length > EstimateDragPlan.MaxPositions) return;
             if (ids.Length > 0) payload = new DragPayload(
                 _contractId, _serverRevision, DragKind.Rows, ids);
         }
@@ -236,6 +259,7 @@ public partial class EstimateView
         if (!on.IsSystem)
         {
             var root = on.Source.ParentPositionId ?? on.Id;
+            if (data.Ids.Contains(root)) return false;
             if (before)
             {
                 var roots = _rows.Where(x => !x.IsSystem && !x.IsSub &&
@@ -243,7 +267,12 @@ public partial class EstimateView
                     .Select(x => (long)x.Id).ToArray();
                 var at = Array.IndexOf(roots, (long)root);
                 if (at < 0) return false;
-                anchor = at == 0 ? null : roots[at - 1];
+                // A selected root cannot be an anchor. Walk back over the
+                // moving block when dropping immediately before a survivor.
+                var moving = data.Ids.ToHashSet();
+                var prior = at - 1;
+                while (prior >= 0 && moving.Contains(roots[prior])) prior--;
+                anchor = prior < 0 ? null : roots[prior];
             }
             else anchor = root;
         }
@@ -324,6 +353,16 @@ public partial class EstimateView
         e.Handled = true;
         if (!valid || _estimate is not { } snapshot ||
             !CommandWriteCurrent(snapshot, source.Revision)) return;
+        if (source.Kind == DragKind.Rows)
+        {
+            var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            if (!CommandSelectionCurrent(picked) || picked.Any(row => row.IsSystem) ||
+                !picked.Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).ToHashSet().SetEquals(source.Ids))
+                return;
+            await MovePositionBlockAsync(snapshot, source.Revision, source.Ids,
+                destination.SystemId, destination.AfterId, picked, destination.Description);
+            return;
+        }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);

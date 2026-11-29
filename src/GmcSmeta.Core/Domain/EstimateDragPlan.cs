@@ -119,6 +119,46 @@ public static class EstimateDragPlan
         return new PositionsResult(newOrder, moveRoots, changed);
     }
 
+    public sealed record StepDestination(long SystemId, IReadOnlyList<long> Roots, long? AfterId);
+
+    /// <summary>Move the selected roots as one block over the previous/next
+    /// unselected root, within a single system. Noncontiguous selection is
+    /// gathered in document order; selected components resolve to their root.
+    /// No implicit move across a system boundary.</summary>
+    public static StepDestination? PlanStep(IReadOnlyList<Position> documentOrder,
+        IReadOnlyList<long> selected, int direction)
+    {
+        if (direction is not (-1 or 1) || selected.Count < 2 ||
+            selected.Count > MaxPositions || documentOrder.Count > MaxPositions ||
+            selected.Distinct().Count() != selected.Count) return null;
+        var byId = documentOrder.ToDictionary(p => p.Id);
+        if (selected.Any(id => !byId.ContainsKey(id))) return null;
+        var rootIds = selected.Select(id => byId[id].ParentId ?? id).ToHashSet();
+        if (rootIds.Any(id => !byId.TryGetValue(id, out var root) ||
+            root.ParentId is not null || root.SystemId <= 0)) return null;
+        if (selected.Any(id => byId[id].SystemId != byId[byId[id].ParentId ?? id].SystemId)) return null;
+        var roots = documentOrder.Where(p => rootIds.Contains(p.Id)).ToArray();
+        if (roots.Length != rootIds.Count || roots.Select(p => p.SystemId).Distinct().Count() != 1)
+            return null;
+        var system = roots[0].SystemId;
+        var order = documentOrder.Where(p => p.ParentId is null && p.SystemId == system).ToArray();
+        var first = Array.FindIndex(order, p => rootIds.Contains(p.Id));
+        var last = Array.FindLastIndex(order, p => rootIds.Contains(p.Id));
+        if (first < 0 || last < 0) return null;
+        long? anchor;
+        if (direction < 0)
+        {
+            if (first == 0) return null;
+            anchor = first < 2 ? null : order[first - 2].Id;
+        }
+        else
+        {
+            if (last == order.Length - 1) return null;
+            anchor = order[last + 1].Id;
+        }
+        return new StepDestination(system, roots.Select(p => p.Id).ToArray(), anchor);
+    }
+
     public static bool ChangesPositionSystems(IReadOnlyCollection<Position> source, PositionsResult plan)
     {
         var systems = source.ToDictionary(p => p.Id, p => p.SystemId);
