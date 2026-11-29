@@ -1,3 +1,5 @@
+- 29.11.2026 — PERF-044.01/.02 PARTIAL: [общий измеритель ширины и кэш полей таблиц](docs/PERFORMANCE_TODO_20261124.md#perf-044-shared-measure-0054); тесты добавлены, не запускались. Бронь снята. PR #54 merged.
+
 - 29.11.2026 — DEMO-06.01–03 PARTIAL: [test-only historical provider](docs/DEMO_MODE_TODO_20261128.md#demo-06-provider-boundary-20261129); runtime Core direct SQLite reference removed and historical CRUD moved into tests; full scan/build pending. Бронь снята.
 
 - 29.11.2026 — CTX-008.03 CODE READY: PR #49 source/test integration, 15 ordinary KS routes; 17 source cases authored earlier, not run. [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00803-route-inventory-0048). Бронь снята.
