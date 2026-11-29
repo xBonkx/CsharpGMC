@@ -1,0 +1,64 @@
+# ACCEPTANCE CTX — приёмка семейства контекстных меню (CTX-001…035), 29.11.2026
+
+Бронь: zcode-acc-ctx-20261129 (коммит брони `90c915c4`), ветка work/zcode-acc-ctx-20261129, 29 ID из [ACCEPTANCE_TODO](ACCEPTANCE_TODO.md) — всё семейство «Контекстные меню» целиком. C#-код приёмки: `90c915c4` (код идентичен `62df60ec`; бронь меняла только docs). Python-эталон: xBonkx/gmcsmeta `4879a30` (sparse-клон smeta/).
+
+## Итог
+
+**29/29 остаются CODE READY, 0 DONE, 0 PARTIAL, 0 BLOCKED, дефектов не найдено.** Реализация каждого ID сверена с исходным критерием в коде и подтверждена исполненными проверками; непокрытым остатком у всех является физический интерактив (ПКМ/клавиатура/DPI/двухклиентские проходки по матрице состояний), который не исполнен в этом проходе. По правилу очереди при неполной приёмке без дефекта родитель остаётся CODE READY — ниже per-ID доказательства и точный остаток.
+
+## Что фактически исполнено (все на Release, SHA 90c915c4)
+
+1. **Полный базис**: `dotnet test GmcSmeta.slnx -c Release` — **4039/4039**, exit 0 (~13 с).
+2. **Профильные контракт-тесты CTX** (фильтр ContextTarget/ContextNavigation/DocumentMenuMutation/MainAndAddMenuParity/EstimateHeaderMutation/MaterialsPalette/StageAndPaletteMenu/PeopleEntrySelection/KsExtraAsync/SystemCopy/EstimateClipboard/PriceLike/IndentHierarchy/EstimateNestedVisibility/CardImportTarget): **123/123**. Ранее в MASTER эти тесты значились «authored, not run» — теперь реально исполнены.
+3. **App.Checks SQL+GUI на живой demo-БД** `GmcSmetaPilot_Test_Agreement_Demo_e390aff745b0` (`--demo`, read-only, exit 0): WPF-окна 1366/1920 px на 2504 строках, editor WPF smoke, «Settings menu and font scale OK», Materials 25 000 позиций — filter parity + nested disclosure + reference checks OK; гварды отказов (справочники, ПТО, паспорта, металл, Excel fingerprint, корзина/undo) не меняют базу.
+4. **E2E Pilot** (собственная одноразовая БД): **pass=48 fail=0 skip=6** — undo/replace/trash/procurement acceptance, финансовые scope и деньги двух договоров, SQL reader parity, cleanup; из skip: монетарные экспорты и supplier requests («owned by other agents»), два реальных ПК, физический relaunch, полная v28-схема.
+5. **KsGoldenChecks**: **pass=36 fail=0** (КС-2 разделы/остатки, DNS-формулы с полукопейками round_rows, Р4 позиционные работы, fail-closed внешнего шаблона).
+6. **Сверка пунктов меню с Python-эталоном** `4879a30`: proc_view.py:1616–1632 (закупки), ship_view.py:242–243 («Удалить ведомость…»), people_dialog.py:545–555 (люди), object_view.py:254–262 (карточка объекта), ks_view.py:505–534 (КС), common.view_button (группировка/сортировка), main_window.py (дерево и главное меню).
+
+## Общий инженерный итог (P0-группа)
+
+- `src/GmcSmeta.App/ContextMenuTarget.cs` — единый хелпер: мышь → точная ячейка/строка под курсором через `InputHitTest` без stale-fallback; пустая область/заголовок/скроллбар → null; клавиатура → только фокусированная строка/ячейка с проверкой владения и видимости колонки; клик вне выделения пере-выбирает строку (паритет ks_view.py:1579).
+- Замена `SelectedItem` на hit-test подтверждена во всех указанных критериями точках: StagesDialog (CTX-001), MainWindow дерево (CTX-002), ActsEditorView (CTX-003), ProcurementPane + Materials (CTX-004), TemporaryView (CTX-005), PeopleWindow (CTX-035).
+
+## Per-ID доказательства и остаток
+
+| ID | Сверено в коде (90c915c4) | Исполнено | Остаток приёмки |
+|---|---|---|---|
+| CTX-001 | `StagesDialog.xaml.cs:470` ColumnUnderMouse — настоящий InputHitTest до DataGridCell/DataGridColumnHeader; keyboard → CurrentColumn только при клавиатуре; BuildStageRowsMenu — захваченные ids/rev + CanExecute на актуальность | 123-тесты; App.Checks | mouse/keyboard/empty/locked по этапам |
+| CTX-002 | `MainWindow.xaml.cs:1182` InputHitTest → HeaderBorder(TreeViewItem); захват цели в NavigationTree_ContextMenuOpening:997; «Объект изменился…» guards | 123-тесты; App.Checks | mouse/F2/keyboard, archive/year/empty, two-client import/create/delete |
+| CTX-003 | `ActsEditorView.xaml.cs:971` SelectCellRow\<KsRowVm\>; guards `_signed`/`_contractLocked`, menuContractId, SequenceEqual(menuRows) | 123-тесты | mouse/empty/locked, SQL Pilot |
+| CTX-004 | `ProcurementPane.xaml.cs:1031` SelectCellRow\<ProcurementPreviewRow\>; `EstimateView.Materials.cs:1046` TargetCell+SelectCellRow\<MaterialsRow\> | 123-тесты | mixed/virtual/empty/history, SQL Pilot |
+| CTX-005 | `EstimateView.TemporaryView.cs:35–56`: клавиатура без фокуса/цели → e.Handled; hit null при непустой таблице → меню не открывается (пустая область не сохраняет старый выбор); SelectionCurrent захват | 123-тесты | virtual/mixed/filtered/pending/large, SQL Pilot stale/ownership/archive/rest/locked |
+| CTX-006 | `PriceLikeBatchPlan.CanStart`: `locked == false` (баг «пропуск заблокированной сметы» устранён) + conflict/unsettled/detached/rev; SavePriceLikeAsync — захваченный план/rev, единая очередь, CommandWriteCurrent, транзакция SqlServerPriceLike | PriceLike/domain тесты; E2E write-integrity | живой SQL Pilot bulk: queue/locked/stale/rollback |
+| CTX-007 | `MainWindow.xaml.cs:1118–1134`: 8 экспортов с явными pdf/vatLine/internalPrices/positional («КП / смета — PDF» теперь pdf: true); 8 InlineData-тестов | 123-тесты | 8 фактических XLSX/PDF с паритетом денег не исполнены (E2E явно скипает монетарные экспорты) |
+| CTX-010 | ItemMenu дерева: Новое КП/Переименовать F2/Свойства/Допуск/Приказы/Вернуть-Завершить/Изменить год/Удалить; captured-target guards | 123-тесты | mouse/F2/keyboard, two-client import/create/delete |
+| CTX-011 | DocumentCard_ContextMenuOpening:751 — этапы, экспорты, закупки/выдача/КС, вложения, письма, PDF, ссылка; C# длиннее и группирует иначе (документированное отличие критерия) | 123-тесты | 8+1 экспортов, .gmcs, stale/rollback двухклиентские |
+| CTX-012 | `MainWindow.xaml.cs:542+` — «Загрузить КП / смету из Excel…» (SqlWritesEnabled && !Archived), Завершить/Изменить год/Удалить — совпадает с object_view.py:254–262 | CardImportTargetSourceTests; App.Checks | active/archive, PDF selection/open, import/cancel, passport интерактив |
+| CTX-013 | MainWindow.Navigation.cs + XAML главного/добавить меню; MainAndAddMenuParitySourceTests | App.Checks: «Settings menu and font scale OK» на живом SQL | Ctrl+P/F1/F5 физически, PTO on/off, server backup info |
+| CTX-015 | `TemporaryView.cs:176–182` «Сделать комплектующим строки выше»/«Сделать обычной строкой» → IndentSelectedAsync; IndentHierarchyPlan | IndentHierarchy тесты | Ctrl+]/Ctrl+[ физически, SQL Pilot round-trip/финансовый паритет |
+| CTX-016 | `TemporaryView.cs:184–198` «Цену X ₽ — всем таким же строкам (N)» — preview только при canWrite+CanStartPriceLike+ordinary+same anchors, PositivePrice, MaxChanges; клиент/закупочные варианты | PriceLike тесты | SQL Pilot stale/rollback, 2500+ живьём |
+| CTX-017 | `TemporaryView.cs:203` «Копировать систему…» доступна любой строке с разрешимой владеющей системой (CopySourceSystem), «Переименовать систему» — только IsSystem | SystemCopySource/Transaction тесты | mouse/keyboard, SQL Pilot copy |
+| CTX-018 | `EstimateView.Clipboard.cs` — общий буфер _ROWS_CLIP (паритет kp_clipboard), маркеры и снимки | EstimateClipboardPolicyTests | identical/external/internal/busy clipboard физически, SQL Pilot |
+| CTX-019 | `TemporaryView.cs:129–139` «Добавить строку» (Insert), «Из справочника…» (Ctrl+K), «Добавить систему»/«Добавить подраздел в систему» | SystemCopy тесты | picker/cancel, SQL Pilot same/cross document copy |
+| CTX-020 | `EstimateView.DocumentActions.cs` — «Сохранить ссылку на расчёт в папку…» присутствует; «Действия» построено как меню | 123-тесты | native menu keyboard/DPI, cache navigation, link/export интерактив |
+| CTX-021 | `TemporaryView.cs:232–266` — Группировка и Сортировка раздельные меню (common.view_button), «Вернуть как в КП» (ResetView), «Развернуть всё» (ExpandAllRows), пояснение одноразовой сортировки (:350,417–420) | EstimateNestedVisibility тесты | view-only collapse/expand, same/type/flat, DPI физически |
+| CTX-023 | `EstimateView.Header.cs:34–81` меню номера этапа: IsChecked по снимку, SaveKpPhaseAsync(snapshot, revision, phaseKey) — захват rev | EstimateHeaderMutationSourceTests | phase select/clear физически, SQL Pilot stale/concurrent |
+| CTX-024 | `Materials.cs:1084` «Очистить {label}» с glyph Backspace для CLEARABLE-полей, подтверждение на N позиций (:1154) | MaterialsPaletteSourceTests | five fields, multi/group/locked/cancel, SQL Pilot |
+| CTX-025 | `Materials.cs:1185` swatch 16×16 CornerRadius(0) — паритет Python 16×16 (было 14×14/3) | MaterialsPalette + StageAndPaletteMenu тесты | palette hover/DPI, SQL Pilot apply/clear/rollback |
+| CTX-026 | `Materials.cs:1030–1109` группа: группировка/сортировка/цвет/reset/чекбоксы; view-only без записи | App.Checks: Materials 25 000 filter parity + nested disclosure OK | повторный выбор после правки, состояние кнопок, 2500+ физически |
+| CTX-028 | `ProcurementPane.xaml.cs:1065–1076` — полный список proc_view.py:1616–1632 (Поставщик для выделенных…, Заявка поставщику…, Заказ / оплата… F4, Отдать в цех…, Не заказываем, По факту / монтажники) + движения | E2E procurement acceptance PASS; 123-тесты | WPF меню/клавиатура/DPI, two clients |
+| CTX-029 | `ProcurementPane.Navigation.cs:204–207` MenuAction с Guard и F4 | E2E; 123-тесты | те же интерактивные проходки |
+| CTX-030 | `ShipmentsPane.xaml.cs:477` «Удалить ведомость…» Trash/danger/canDelete (ship_view.py:242–243) | E2E shipment scope/money PASS | черновик/фиксация/отмена/реквизиты/массовое удаление интерактивно |
+| CTX-031 | `ActsEditorView.xaml.cs:971` ПКМ + подпись/lock guards, shared clone | KsExtraAsyncAndStagePermissionSourceTests | copy in signed act, async save/cancel физически |
+| CTX-032 | `ActsEditorView.xaml:103–152` — Свойства акта…, Проверить КС-2 перед подписанием…, ВОР, Сохранить все акты, Общая КС-3, Добавить позицию вне сметы, Удалить акт, Корректировка итога, СМР и транспорт по разделам | Golden 36/36 (КС-2/Р4/DNS) | все акты/ДС/Р4/НДС живые проходки, обе команды меню |
+| CTX-033 | StagesDialog BuildStageRowsMenu — выделенные строки с захваченными ids/rev и проверкой актуальности выборки | StageAndPaletteMenuSnapshotSourceTests | selected rows across systems физически, SQL Pilot rollback |
+| CTX-035 | `PeopleWindow.xaml.cs:417–444` — «Не работает у нас (скрыть из новых списков)», «Снова работает» (только при показе скрытых), «Удалить из базы…» danger; captured rev | PeopleEntrySelectionTests; App.Checks people/cars PASS | both modes, mixed/filtered selection, SQL Pilot history/rollback |
+
+## Остаток семейства (единый для всех ID)
+
+Физический интерактив: реальные ПКМ-проходки по матрице состояний (пусто/заблокировано/подписано/архив/смешанное и виртуализированное выделение, 2500+ строк), физические клавиши (F2/F4/Ctrl+P/Ctrl+K/Ctrl+]/Ctrl+[/Insert/Del), DPI-снимки меню и двухклиентские SQL Pilot сценарии по командам меню. Эти пункты — компетенция EXECUTION A-детей (CTX-049.02/.03, CTX-041.04, CTX-022.03, CTX-009.05 и профильные A-строки); приёмочный агент не создаёт новый тестовый инвентарь самовольно. Отдельно: 8 KP-экспортов CTX-007 и «server backup info» CTX-013 требуют живых прогонов.
+
+## Ограничения прохода
+
+- Файловые правки в проходе ограничены docs (бронь — read-only исходники); наблюдаемых дефектов кода нет, поэтому никакие правки не требовались.
+- App.Checks выполнял read-only проверку demo-БД; E2E использовал собственную одноразовую базу и удалил её (owned-database-cleanup PASS).

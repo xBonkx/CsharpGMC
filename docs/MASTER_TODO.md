@@ -1,3 +1,5 @@
+29.11: приёмка CTX-001…035 (29 ID, zcode-acc-ctx-20261129) — [отчёт](ACCEPTANCE_CTX_20261129.md): код всех ID сверён с критерием, 123 профильных контракт-теста исполнены, App.Checks demo exit 0, E2E 48/48, Golden 36/36; дефектов не найдено, все остаются CODE READY; остаток — физический интерактив (ПКМ/клавиатура/DPI, two-client), 8 KP-экспортов CTX-007.
+
 29.11: BASELINE-01 DONE — [зелёный полный базис xUnit восстановлен](BASELINE_PASS_20261129.md): 4014→4038/4038 Release; 22 контракта — maintenance после интеграций, 2 реальных дефекта: BUG-F56 fitToPage (97e2ff7e) и пропуск 8.3-алиасов в demo-гварде.
 
 29.11: ARCH-SIZE-01.02 CODE READY (аналитика) — [полный логический C# аудит](ARCH_SIZE_LOGICAL_AUDIT_20261129.md), 1127/1127 blobs, 69 partial types, 164 method candidates; parent ARCH-SIZE-01 remains PARTIAL (.01 full physical report pending).
