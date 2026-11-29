@@ -1,3 +1,5 @@
+29.11: CTX-009.01 CODE READY — [exact deletion preview](CONTEXT_MENU_TODO_20261124.md#ctx-00901-delete-preview-0138); PR #72 merged; tests authored not run; parent remains PARTIAL.
+
 29.11: PERF-053.04 PARTIAL — [2500-row atomic paste evidence](PERF_05304_ATOMIC_PASTE_20261129.md), PR #71 merged; versioned adapter, object attribution and actual tests pending.
 
 29.11: PERF-044.02 CODE READY — [layout/binding hot-path completion](PERFORMANCE_TODO_20261124.md#perf-04402-layout-binding-0133); source/WPF regressions authored not run; parent runtime profiling remains PARTIAL.
