@@ -99,6 +99,16 @@ internal static class PilotConcurrencyReadCases
 
     internal static void CancelBlockedRevision(PilotRunner p)
     {
+        const int runs = 30;
+        var samples = new List<double>();
+        for (var i = 0; i <= runs; i++)
+            CancelBlockedRevisionOnce(p, i, samples);
+        p.MetricSamples("blocked_revision_cancel", 1, samples,
+            "30 verified cancellation requests through provider while SQL lock remains held; warmup, observation and recovery excluded");
+    }
+
+    private static void CancelBlockedRevisionOnce(PilotRunner p, int iteration, List<double> samples)
+    {
         using var blocker = p.Conn();
         p.RequireOwned(blocker);
         var original = SqlServerDatabase.Revision(blocker);
@@ -115,15 +125,16 @@ internal static class PilotConcurrencyReadCases
             "SELECT [value] FROM dbo.meta WITH (XLOCK,HOLDLOCK) WHERE [key]=N'rev'", blocker, tx))
             PilotRunner.Check(Convert.ToString(locked.ExecuteScalar()) == original, "Could not hold revision row");
         using var cancel = new CancellationTokenSource();
-        var watch = Stopwatch.StartNew();
         var pending = SqlServerDatabase.RevisionAsync(cancellable, cancel.Token);
         bool cancelled = false;
+        long? requested = null, completed = null;
         try
         {
             PilotRunner.Check(!pending.Wait(TimeSpan.FromMilliseconds(250)),
                 "Revision read was not blocked by held lock");
             // Independently observe the blocked session without reading SQL text or parameters.
             // SQL Server permissions may prevent DMV visibility; report separately, never invent a wait.
+            if (iteration == 0)
             using (var observer = p.Conn())
             using (var request = new SqlCommand("SELECT wait_type,wait_time,blocking_session_id FROM sys.dm_exec_requests WHERE session_id=@id", observer))
             {
@@ -139,6 +150,7 @@ internal static class PilotConcurrencyReadCases
                 }
                 catch (SqlException) { p.Skip("blocked-revision-dmv-visibility", "DMV unavailable; no wait measurement claimed"); }
             }
+            requested = Stopwatch.GetTimestamp();
             cancel.Cancel();
             // The command must finish while the blocking transaction still holds its lock.
             try
@@ -155,9 +167,8 @@ internal static class PilotConcurrencyReadCases
                 // Timeout (-2) and other provider failures are NOT cancellation proof.
                 cancelled = true;
             }
+            completed = Stopwatch.GetTimestamp();
             PilotRunner.Check(cancelled, "Blocked revision read returned data instead of cancellation");
-            p.MetricOne("blocked_revision_cancel", 1, watch.Elapsed.TotalMilliseconds,
-                "Includes 250ms observation and provider cancellation; real SQL lock, not TCP fault");
         }
         finally
         {
@@ -168,9 +179,17 @@ internal static class PilotConcurrencyReadCases
             catch (OperationCanceledException) { }
             catch (SqlException) { }
         }
-        using var fresh = p.Conn();
-        PilotRunner.Check(SqlServerDatabase.Revision(fresh) == original,
+        var readbackStarted = Stopwatch.GetTimestamp();
+        using var fresh = SqlServerDatabase.Open(connectionString);
+        p.RequireOwned(fresh);
+        var verified = SqlServerDatabase.Revision(fresh) == original;
+        var readbackFinished = Stopwatch.GetTimestamp();
+        PilotRunner.Check(verified,
             "Read cancellation changed revision or prevented fresh connection");
+        p.RecordWriteEvidence("blocked_revision_cancel", iteration, iteration == 0 ? "WARMUP" : "OK",
+            "cancelled_read", requested!.Value, completed!.Value, readbackStarted, readbackFinished,
+            false, verified, "");
+        if (iteration > 0) samples.Add((completed.Value - requested.Value) * 1000d / Stopwatch.Frequency);
     }
 
     internal static void PreCancelledReads(PilotRunner p)

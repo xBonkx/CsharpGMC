@@ -85,7 +85,13 @@ internal static class WorkspaceRetentionChecks
                     throw new InvalidOperationException("Pilot revision changed during delayed result check.");
                 previous = StartupTrace.CaptureMemory();
             }
+            // Equal full-GC endpoints isolate a process-wide live managed
+            // heap delta from ordinary transient allocations. No per-cycle GC.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
             Sample(0, "baseline");
+            var baselineManagedBytes = previous.ManagedLiveBytes;
             for (var i = 1; i <= Cycles; i++)
             {
                 // In every fifth cycle supersede an open immediately, before
@@ -121,19 +127,24 @@ internal static class WorkspaceRetentionChecks
             var evicted = CountEvicted(window, seen);
             if (evicted == 0)
                 throw new InvalidOperationException("No cache eviction exercised; fixture/result invalid.");
-            // Only here, after the measured workload, force a collection to
+            // After the measured workload, repeat the baseline collection to
             // distinguish retained roots from objects awaiting natural GC.
             // Never do this in the production navigation path.
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
             Sample(Cycles, "post_gc_probe");
+            var postGcManagedBytes = previous.ManagedLiveBytes;
             var stable = ReadRevision() == originalRevision;
             output.WriteLine(JsonSerializer.Serialize(new
             {
                 run_id = runId, completedCycles = Cycles, distinctDocuments = ids.Length,
                 observedViews = seen.Count, evicted, evictedStillAlive = CountEvictedAlive(window, seen),
                 revisionStable = stable, rapidSwitchesVerified = Cycles / 5,
+                baselineManagedBytes, postGcManagedBytes,
+                managedHeapDeltaBytes = postGcManagedBytes - baselineManagedBytes,
+                managedHeapDeltaScope = "process-wide-full-gc-endpoints",
+                controlledOrdering,
                 status = stable ? "MEASURED" : "INCOMPLETE",
                 note = "Retention counts are evidence, not a leak-free verdict."
             }));
