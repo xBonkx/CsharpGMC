@@ -1,3 +1,5 @@
+- 29.11.2026 — CTX-041.03 CODE READY: [structural keyboard scope](docs/CONTEXT_MENU_TODO_20261124.md#ctx-04103-structural-keyboard-20261129), exact scope guard for all insertion/indent chords; 4 source tests authored, not run; WPF/SQL acceptance pending. Бронь снята.
+
 - 29.11.2026 — CTX-041.01 PARTIAL: [focused row/cell guard](docs/CONTEXT_MENU_TODO_20261124.md#ctx-041-focus-anchor-0104); shared target hardened, WPF/source fixture authored, not run; tree route reserved by workspace agent. Бронь снята.
 
 - 29.11.2026 — CTX-008.04 CODE READY: final target audit, 24 routes; queued details/actual filtered row/fixed-edit generation guards, 4 source cases authored and 2 assertions reconciled (not run). [Evidence](docs/CONTEXT_MENU_TODO_20261124.md#ctx-00804-final-target-0100). Бронь снята.

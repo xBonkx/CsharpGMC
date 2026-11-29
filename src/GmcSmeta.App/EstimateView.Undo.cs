@@ -256,8 +256,9 @@ public partial class EstimateView
         }
         if (inTable && ctrl && (e.Key == Key.Oem6 || e.Key == Key.Oem4))
         {
-            _ = IndentSelectedAsync(e.Key == Key.Oem6);
             e.Handled = true;
+            if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))
+                _ = IndentSelectedAsync(key == Key.Oem6);
             return;
         }
 
@@ -279,6 +280,13 @@ public partial class EstimateView
         // "Действия". Existing click handlers enforce locked and SQL checks.
         if (inTable && key == Key.Insert)
         {
+            if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift || ctrlShift ||
+                modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+            {
+                e.Handled = true;
+                var positionInsert = modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift;
+                if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift)) return;
+            }
             if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e); e.Handled = true; return; }
             if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e); e.Handled = true; return; }
             if (ctrlShift) { AddSection_Click(sender, e); e.Handled = true; return; }
@@ -302,6 +310,45 @@ public partial class EstimateView
             Redo_Click(sender, e);
             e.Handled = true;
         }
+    }
+
+    // Keyboard structural commands cannot use toolbar fallbacks to an unrelated
+    // selected/first system. A genuinely empty document can create its first root.
+    private bool CanRunStructuralKeyboardCommand(bool positionInsert, bool allowEmptyRoot)
+    {
+        if (!ActiveEstimateWriter() || _estimate?.Locked != false || _refreshing ||
+            _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
+            string.IsNullOrWhiteSpace(_publishedEstimateRevision)) return false;
+        if (!positionInsert && (HasUnsettledCacheWrites || !CanAppendImport(_serverRevision))) return false;
+
+        // Verify the nearest grid, including when the document has no current cell.
+        for (var node = Keyboard.FocusedElement as DependencyObject; node is not null;)
+        {
+            if (node is DataGrid owner)
+            {
+                if (!ReferenceEquals(owner, EstimateGrid)) return false;
+                break;
+            }
+            node = node is Visual || node is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+            if (node is null) return false;
+        }
+        if (!EstimateGrid.IsEnabled || !EstimateGrid.IsKeyboardFocusWithin) return false;
+        if (EstimateGrid.Items.Count == 0)
+            return allowEmptyRoot && _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0;
+
+        var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
+        if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
+            EstimateGrid.SelectedItems.Count != 1 ||
+            !ReferenceEquals(EstimateGrid.SelectedItem, anchor))
+        {
+            SetStatus("Выбери одну актуальную строку для структурной команды.", true);
+            return false;
+        }
+        if (IsRealCommandRow(anchor)) return true;
+        // Only the existing optimistic position insert path may target a local draft.
+        return positionInsert && anchor.IsPendingInsert && !anchor.IsVirtual &&
+            anchor.Source.SystemId > 0 && FindPendingInsert(anchor.Id) is not null;
     }
 
     private static bool IsOneShotEstimateShortcut(Key key, ModifierKeys modifiers, bool inTable)

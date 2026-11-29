@@ -450,7 +450,7 @@ public partial class EstimateView
 
     private async Task IndentSelectedAsync(bool makeSub)
     {
-        if (!CanPlaceEstimateRows ||
+        if (!ActiveEstimateWriter() || !CanPlaceEstimateRows ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
             !CanPlaceEstimateRows)
@@ -478,7 +478,7 @@ public partial class EstimateView
         await _writeLock.WaitAsync();
         try
         {
-            if (_serverConflict || _detached || _estimate?.Locked != false ||
+            if (!ActiveEstimateWriter() || _serverConflict || _detached || _estimate?.Locked != false ||
                 _serverRevision != revision || _contractId != contractId ||
                 _sqlConnectionString != connectionString || _cellSaveQueue.Blocked ||
                 _saveAwaitingReadback || _saveError is not null ||
