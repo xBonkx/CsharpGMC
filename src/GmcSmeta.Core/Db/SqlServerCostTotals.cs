@@ -43,6 +43,8 @@ public static class SqlServerCostTotals
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) throw new ArgumentException("Документ не найден.");
+        if (!CostSummaryOrigin.Matches(summary, conn, contractId))
+            throw new InvalidOperationException("Сводная относится к другому документу или подключению. Обновите данные.");
         var documentTotals = GmcSmeta.Core.Domain.Totals.ReadSqlBatch(
             conn, new ContractReadScope(new[] { contractId }), out var rules, token: token).SingleOrDefault();
         return BuildTotals(conn, contractId, summary, documentTotals, rules, token);

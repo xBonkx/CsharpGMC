@@ -1,3 +1,5 @@
+29.11: AGR-07.01 CODE READY — [financial document scope](AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120); scoped cost cache and independent financial/stage regression authored, not run; parent AGR-07 remains PARTIAL.
+
 29.11: PERF-053.04 PARTIAL — [raw retention counter validation integrated](PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122); exact PR57 source/test blobs, no new runtime tests.
 
 29.11: CTX-009.03 CODE READY — [return/trash dependency closure](CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116); parent CTX-009 remains PARTIAL, actual Pilot/WPF acceptance pending.

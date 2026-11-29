@@ -1,3 +1,5 @@
+- 29.11.2026 — AGR-07.01 CODE READY: exact financial snapshot origin and independent same-number legal IDs / signed stage-rest regression; three xUnit methods + owned Pilot case authored, not run. [Evidence](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-0701-financial-origin-0120). Бронь снята.
+
 - 29.11.2026 — PERF-050.05 CODE READY: [auxiliary inventory and PR53 integration](docs/PERFORMANCE_TODO_20261124.md#perf-05005-final-0119); 24 auxiliary files classified, two regressions authored earlier, not run. Бронь снята.
 
 - 29.11.2026 — PERF-053.04 PARTIAL: [PR57 exact source integration](docs/PERFORMANCE_TODO_20261124.md#perf-05304-raw-retention-integration-0122), previous 6/6 helper tests; full adapter/live and remaining retention scope open. Бронь снята.

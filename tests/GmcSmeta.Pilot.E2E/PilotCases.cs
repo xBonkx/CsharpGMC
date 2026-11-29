@@ -86,6 +86,8 @@ internal static class PilotCases
         // Last owned synthetic case temporarily enables the legal-ID projection on the v28 fixture.
         p.RunCase("agreement-procurement-shipment-document-scope-and-money",
             () => PilotAgreementProcurementCases.Run(p));
+        p.RunCase("agreement-estimate-cost-and-stage-financial-scope",
+            () => PilotAgreementEstimateCases.Run(p));
 
         p.Skip("full-production-v28-schema-and-migrations",
             "Only a synthetic v28 subset is available in this repository; " +
