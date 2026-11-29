@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>Читающие операции справочника (перенос builder.catalog_entries / price_history).</summary>
-public static partial class Catalog
+internal static class LegacyCatalogRead
 {
     public sealed record Entry(long Id, string Name, string Unit, decimal? Price,
         decimal? PurchasePrice, int Uses, decimal? WorkPrice);

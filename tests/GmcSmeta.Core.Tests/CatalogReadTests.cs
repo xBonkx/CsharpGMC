@@ -18,6 +18,14 @@ public sealed class CatalogReadTests : IDisposable
     public void Dispose() => _conn.Dispose();
 
     [Fact]
+    public void RuntimeCatalogDoesNotExposeHistoricalReadApi()
+    {
+        Assert.Null(typeof(Catalog).GetMethod("Entries"));
+        Assert.Null(typeof(Catalog).GetMethod("PriceHistory"));
+        Assert.NotEqual(typeof(Catalog).Assembly, typeof(LegacyCatalogRead).Assembly);
+    }
+
+    [Fact]
     public void Entries_UsesLatestPositiveCustomerAndWorkPricesIndependently()
     {
         var obj = Documents.CreateObject(_conn, "Школа");
@@ -35,7 +43,7 @@ public sealed class CatalogReadTests : IDisposable
         { ["catalog_item_id"] = item, ["purchase_price"] = 5m, ["work_price"] = 0m });
         var empty = Catalog.ItemId(_conn, "Без цен", "м")!.Value;
 
-        var entries = Catalog.Entries(_conn);
+        var entries = LegacyCatalogRead.Entries(_conn);
         Assert.Equal(2, entries.Count);
         var valve = Assert.Single(entries.Where(e => e.Id == item));
         Assert.Equal(90m, valve.Price); // последняя положительная, не максимальная
@@ -63,7 +71,7 @@ public sealed class CatalogReadTests : IDisposable
         RowWriter.Update(_conn, "positions", p2, new Dictionary<string, object?>
         { ["catalog_item_id"] = item });
 
-        var rows = Catalog.PriceHistory(_conn, item);
+        var rows = LegacyCatalogRead.PriceHistory(_conn, item);
         Assert.Equal(2, rows.Count);
         Assert.Equal(0m, rows[0].Price);
         Assert.Equal(3m, rows[0].Qty);

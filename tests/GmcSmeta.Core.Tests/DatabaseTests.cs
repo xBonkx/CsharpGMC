@@ -10,13 +10,14 @@ public class DatabaseTests
     public void RuntimeAssemblyDoesNotExposeLegacyFileOpeners()
     {
         var runtime = typeof(SqlServerDatabase).Assembly;
-        foreach (var name in new[] { "Database", "Migrations", "Seeding", "OldProgramException", "InitLock" })
+        foreach (var name in new[] { "Database", "Migrations", "Seeding", "OldProgramException", "InitLock", "Schema" })
             Assert.Null(runtime.GetType("GmcSmeta.Core.Db." + name));
         Assert.Null(typeof(Database).GetMethod("Open"));
         Assert.Null(typeof(Database).GetMethod("OpenBase"));
         Assert.Same(typeof(Database).Assembly, typeof(LegacyFileDatabaseFixture).Assembly);
         Assert.Same(typeof(Database).Assembly, typeof(Seeding).Assembly);
         Assert.Same(typeof(Database).Assembly, typeof(Migrations).Assembly);
+        Assert.Same(typeof(Database).Assembly, typeof(Schema).Assembly);
         Assert.NotEqual(runtime, typeof(Database).Assembly);
     }
 

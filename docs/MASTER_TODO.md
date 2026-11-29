@@ -652,7 +652,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 ## Тестовый режим — текущий остаток
 
 - DEMO-05.02 CODE READY: seed совместим с установщиком двух TEST-ярлыков. DEMO-01.01/05.01/08.01 PARTIAL: guard обоих Open, изоляция профиля/наследуемых путей, проверка metadata до smoke, fallback; прямой EXE, полный инвентарь и исходный сбой v1.11.0 открыты. [Профильный TODO](DEMO_MODE_TODO_20261128.md).
-- DEMO-06.01–03 PARTIAL: file opener and three historical schema helpers now test-only. Remaining legacy CRUD/dependency and build pending. [Профильный TODO](DEMO_MODE_TODO_20261128.md#demo-06-schema-helper-isolation-20261129).
+- DEMO-06.01–03 PARTIAL: file opener, schema initialization, catalog reader and DDL now test-only. Remaining legacy CRUD/dependency and build pending. [Профильный TODO](DEMO_MODE_TODO_20261128.md#demo-06-catalog-ddl-isolation-20261129).
 
 ## Активный перенос и миграция (отдельно от исторических 400 ID)
 

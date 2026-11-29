@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Db;
 /// Сгенерировано из schema_reference.sql (SQLAlchemy create_all); руками не править —
 /// меняется только вместе с Python-версией, иначе база перестанет быть общей.
 /// </summary>
-public static class Schema
+internal static class Schema
 {
     public const int Version = 28;
 
