@@ -701,3 +701,6 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 
 29.11: DEMO-05.01 PARTIAL — [local DEMO attachments and archive mutation guards](DEMO_MODE_TODO_20261128.md); remaining path inventory/acceptance open.
+
+
+29.11: DEMO-05.01 PARTIAL — [Windows path alias and hardlink guards](DEMO_MODE_TODO_20261128.md); residual inventory/Windows acceptance open.
