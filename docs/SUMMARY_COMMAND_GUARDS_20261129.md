@@ -6,3 +6,8 @@
 ## Supplier scope 20261129
 
 29.11.2026 — CTX-008.02 / CTX-027.01 PARTIAL: single supplier edit and batch supplier use the common document guard under the revision-locked Serializable transaction (archive and computed rest rejected; internal supplier on signed estimates still allowed, as in Python). Single supplier lookup now trims and uses typed parameters; empty name does not resolve a supplier; duplicate procurement rows reject; batch rejects invalid IDs and mismatched source set. Standalone summary checks the same current row/tab at edit opening and commit. Two offline test methods/cases added; not run. Embedded summary supplier column, complete mutation inventory and editable Excel round-trip remain open. No monetary rules, schema, live DB or release changes.
+
+
+## Embedded supplier 20261129
+
+29.11.2026 — CTX-008.02 / CTX-027.01 PARTIAL: embedded estimate summary now has a supplier command in the existing row context menu, including groups and merged positions. Valid selection projected to exact distinct positive IDs; any total/extra/invalid member rejects whole selection. Existing displayed column count/layout unchanged (SUM-VIS B08); separate optional supplier column parity remains. Modal prompt starts with common supplier, mixed suppliers indicated; clearing needs explicit No-default confirmation. Document/revision/selection checked before and after dialog, shared write queue and existing Serializable supplier batch used; signed estimates allow internal supplier as Python. Seven offline cases authored, not run; full estimate/material/stage mutation inventory and editable Excel round-trip remain. No schema, monetary rules, live DB or release changes.

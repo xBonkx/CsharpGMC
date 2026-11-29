@@ -863,7 +863,9 @@ public partial class EstimateView
     /// <summary>Имя колонки «Сводной» — из SortMemberPath (шапка — визуальный объект).</summary>
     private static string SummaryColumnKey(DataGridColumn column) => column.SortMemberPath ?? "";
 
-    private bool SummaryWriteReady => SummarySnapshotReady && ActiveEstimateWriter() &&
+    private bool _summarySupplierDialogOpen;
+
+    private bool SummaryWriteReady => SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter() &&
         !_cellSaveQueue.Blocked && _saveError is null;
 
     private bool SummaryCellAllowed(SummaryRow row, string column)
@@ -1058,13 +1060,15 @@ public partial class EstimateView
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (!SummaryWriteReady ||
-            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" })
+            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { Kind: "pos" or "system" } ||
+            !SummaryWriteReady)
         {
             e.Handled = true;
             return;
         }
         var ids = SummarySelectedIds();
-        if (ids.Count == 0)
+        var supplierIds = SummarySupplierIds();
+        if (ids.Count == 0 && supplierIds.Length == 0)
         {
             e.Handled = true;
             return;
@@ -1083,9 +1087,71 @@ public partial class EstimateView
                 _ = SummaryMarkupAsync(ids, allRows: false);
             else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
         };
-        menu.Items.Add(item);
+        if (ids.Count > 0) menu.Items.Add(item);
+        if (supplierIds.Length > 0)
+        {
+            var supplier = new MenuItem { Header = $"Поставщик для выбранных ({supplierIds.Length})…" };
+            supplier.Click += async (_, _) => await SummarySupplierAsync(contractId, revision, supplierIds);
+            menu.Items.Add(supplier);
+        }
         e.Handled = true;
         menu.IsOpen = true;
+    }
+
+    private long[] SummarySupplierIds() =>
+        SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)
+            .Select(item => item is SummaryRow row
+                ? (row.Kind, (IReadOnlyList<long>)row.MemberIds)
+                : ("", (IReadOnlyList<long>)Array.Empty<long>())));
+
+    private bool SummarySupplierScopeCurrent(int contractId, string revision, long[] ids) =>
+        SummaryWriteReady && _contractId == contractId && _summaryRevision == revision &&
+        ids.Length > 0 && new HashSet<long>(ids).SetEquals(SummarySupplierIds());
+
+    private async Task SummarySupplierAsync(int contractId, string revision, long[] ids)
+    {
+        if (!SummarySupplierScopeCurrent(contractId, revision, ids))
+        {
+            SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+            return;
+        }
+        var selected = ids.ToHashSet();
+        var suppliers = SummaryRecs.Where(row => selected.Contains(row.Id)).Select(row => row.Supplier)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var initial = suppliers.Length == 1 ? suppliers[0] : "";
+        var dialog = new PromptDialog("Поставщик",
+            $"Поставщик для {ids.Length} позиций (пусто — убрать поставщика):" +
+            (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
+        { Owner = Window.GetWindow(this) };
+        string value;
+        _summarySupplierDialogOpen = true;
+        try
+        {
+            if (dialog.ShowDialog() != true) return;
+            value = dialog.Value.Trim();
+            if (value.Length > 255)
+            {
+                SetStatus("Слишком длинное имя поставщика.", true);
+                return;
+            }
+            if (value.Length == 0 && MessageBox.Show(Window.GetWindow(this),
+                $"Убрать поставщика у {ids.Length} позиций?", "Очистка поставщика",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+        }
+        finally { _summarySupplierDialogOpen = false; }
+
+        if (!SummarySupplierScopeCurrent(contractId, revision, ids))
+        {
+            SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+            return;
+        }
+        await RunSummaryWriteAsync(revision, async expected =>
+        {
+            var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
+                _sqlConnectionString, contractId, ids, value, expected));
+            return (result.Revision, $"Поставщик изменён у {result.Changed} поз.");
+        });
     }
 
     private List<long> SummarySelectedIds()

@@ -18,6 +18,18 @@ public static class SummaryCommandPolicy
         return positionIds.Distinct().ToArray();
     }
 
+    public static long[] SupplierTargetIds(IEnumerable<(string Kind, IReadOnlyList<long> Ids)> rows)
+    {
+        var ids = new HashSet<long>();
+        foreach (var row in rows)
+        {
+            if (row.Kind is not ("pos" or "system") || row.Ids.Count == 0 || row.Ids.Any(id => id <= 0))
+                return Array.Empty<long>();
+            foreach (var id in row.Ids) ids.Add(id);
+        }
+        return ids.OrderBy(id => id).ToArray();
+    }
+
     public static bool CanEdit(string kind, string column, bool transport, bool work,
         int memberCount, long positionId, bool locked)
     {

@@ -59,6 +59,22 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SupplierCommandRechecksScopeAfterModalAndUsesSharedWriteQueue()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)", source);
+        Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySupplierIds())", source);
+        var start = source.IndexOf("private async Task SummarySupplierAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var dialog = source.IndexOf("dialog.ShowDialog()", start, StringComparison.Ordinal);
+        var scope = source.IndexOf("if (!SummarySupplierScopeCurrent(contractId, revision, ids))", dialog, StringComparison.Ordinal);
+        var write = source.IndexOf("await RunSummaryWriteAsync(revision", scope, StringComparison.Ordinal);
+        Assert.True(start < dialog && dialog < scope && scope < write);
+        Assert.Contains("MessageBoxResult.No", source[dialog..scope]);
+        Assert.Contains("SqlServerCostOperations.SetSupplierBatch(", source[write..]);
+    }
+
+    [Fact]
     public void SummaryReportCapturesRowsBeforeSaveAndRejectsStaleSnapshot()
     {
         var source = SummarySource("EstimateView.SummaryExcel.cs");

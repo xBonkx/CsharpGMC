@@ -25,6 +25,34 @@ public sealed class SummaryCommandPolicyTests
         Assert.Equal(expected, SummaryCommandPolicy.CanEdit(kind, column, transport, work, count, id, locked));
 
     [Fact]
+    public void SupplierTargetIncludesGroupAndPositionOnlyOnce()
+    {
+        (string Kind, IReadOnlyList<long> Ids)[] rows =
+            [("system", new long[] { 4, 9 }), ("pos", new long[] { 4 }), ("pos", new long[] { 6 })];
+        Assert.Equal(new long[] { 4, 6, 9 }, SummaryCommandPolicy.SupplierTargetIds(rows));
+    }
+
+    [Theory]
+    [InlineData("total", 5)]
+    [InlineData("extra", 5)]
+    [InlineData("pos", 0)]
+    [InlineData("system", -1)]
+    public void SupplierTargetRejectsEntireMixedInvalidSelection(string kind, long id)
+    {
+        (string Kind, IReadOnlyList<long> Ids)[] rows =
+            [("pos", new long[] { 4 }), (kind, new long[] { id })];
+        Assert.Empty(SummaryCommandPolicy.SupplierTargetIds(rows));
+    }
+
+    [Fact]
+    public void SupplierTargetRejectsEmptyGroup()
+    {
+        (string Kind, IReadOnlyList<long> Ids)[] rows =
+            [("pos", new long[] { 4 }), ("system", Array.Empty<long>())];
+        Assert.Empty(SummaryCommandPolicy.SupplierTargetIds(rows));
+    }
+
+    [Fact]
     public void SupplierSelectionDeduplicatesWithoutSilentlyDroppingInvalidIds()
     {
         Assert.Equal(new long[] { 4, 9 }, SummaryCommandPolicy.SupplierSelection(new long[] { 4, 9, 4 }));
