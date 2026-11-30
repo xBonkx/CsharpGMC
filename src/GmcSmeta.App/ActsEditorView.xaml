@@ -102,7 +102,8 @@
             </Grid.RowDefinitions>
 
             <!-- Identity and document actions; the embedded host owns tree navigation. -->
-            <Grid Grid.Row="0" x:Name="ActHeaderBar" SizeChanged="ActHeaderBar_SizeChanged">
+            <Border Grid.Row="0" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,6">
+            <Grid x:Name="ActHeaderBar" SizeChanged="ActHeaderBar_SizeChanged">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <WrapPanel x:Name="ActIdentityPanel" VerticalAlignment="Center">
@@ -120,8 +121,8 @@
                                TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 </StackPanel>
-                <Button x:Name="PropsButton" Content="Свойства…" ContentTemplate="{StaticResource IconOnlyEdit}" Style="{StaticResource PythonToolbarButton}"
-                        Width="34" Padding="4,0" Margin="0,0,4,2" AutomationProperties.Name="Свойства акта" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
+                <Button x:Name="PropsButton" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" Style="{StaticResource PythonToolbarButton}"
+                        Padding="10,0" Margin="0,0,4,2" AutomationProperties.Name="Свойства акта" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
                 </WrapPanel>
                 <WrapPanel x:Name="ActActionsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <CheckBox x:Name="SignedCheck" Content="Подписан" Margin="4,0,6,0"
@@ -156,6 +157,14 @@
                 </Button>
                 </WrapPanel>
             </Grid>
+
+            </Border>
+
+            <Border Grid.Row="1" x:Name="WriteAccessHint" Visibility="Collapsed"
+                    Background="#FFF7E6" BorderBrush="#F0D69D" BorderThickness="1"
+                    CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
+                <TextBlock x:Name="WriteAccessText" TextWrapping="Wrap" Foreground="#805B20"/>
+            </Border>
 
             <!-- Volume commands and independent position filters. -->
             <Grid Grid.Row="2" x:Name="ActFilterBar" Margin="0,3,0,0" SizeChanged="ActFilterBar_SizeChanged">
@@ -303,11 +312,11 @@
             </Grid>
 
             <!-- плитки итогов акта (SizePolicy.Ignored в Python: сжимаются, не уводят окно) -->
-            <Border Grid.Row="5" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="5" Margin="0,3,0,3"
+            <Border Grid.Row="5" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="8" Margin="0,6,0,3"
                     Visibility="{Binding Visibility, ElementName=TilesPanel}">
             <local:EqualGapTilePanel Gap="0" x:Name="TilesPanel" Columns="4"
                          SizeChanged="TilesPanel_SizeChanged">
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы в акте"
                                    TextWrapping="Wrap" ToolTip="Материалы в акте"/>
@@ -316,7 +325,7 @@
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0" x:Name="SmrTile">
+                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="SmrTile">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР в акте, ₽" TextWrapping="Wrap"/>
                         <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
@@ -331,7 +340,7 @@
                                   ToolTip="В КС-2 строка «СМР:» под каждой системой (как в актах по Анне)"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0" x:Name="TrTile"
+                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="TrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Транспорт в акте, ₽" TextWrapping="Wrap"/>
@@ -344,7 +353,7 @@
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0" x:Name="PnrTile"
+                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="PnrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Пусконаладка в акте, ₽" TextWrapping="Wrap"/>
@@ -357,7 +366,7 @@
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="TotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="ИТОГО по акту с НДС"
@@ -374,18 +383,7 @@
                                       ToolTip="Показать дополнительные сведения об остатках СМР, транспорта и ПНР"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
-                    <StackPanel>
-                        <TextBlock x:Name="DoneCaption" Style="{StaticResource PythonTileLabel}"
-                                   Text="Сдано по договору (подписано)" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <TextBlock x:Name="DoneValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="0%"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <ProgressBar x:Name="SignedProgress" Minimum="0" Maximum="100" Height="4" Margin="0,4,0,0"
-                                     Foreground="#2563EB" Background="#E4E8EF" IsHitTestVisible="False" AutomationProperties.Name="Подписано по договору, процент"/>
-                    </StackPanel>
-                </Border>
+
             </local:EqualGapTilePanel>
             </Border>
         </Grid>

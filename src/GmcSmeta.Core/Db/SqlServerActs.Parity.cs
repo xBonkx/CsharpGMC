@@ -37,12 +37,12 @@ public static partial class SqlServerActs
         var schema31 = SqlSchemaCompatibility.HasPreviewColumns(conn);
         using var cmd = new SqlCommand(
             "SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to," +
-            "a.signed,c.locked,ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0)," +
+            "a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0)," +
             "ISNULL(a.pnr_amount,0),ISNULL(a.smr_by_system,0),ISNULL(c.smr_mode,N'')," +
             "ISNULL(a.ds_no,N''),ISNULL(a.ds_date,N''),ISNULL(a.ds_extra,N'')" +
             (schema31 ? ",a.section_amounts_json,a.discount_percent,a.discount_override,a.manual_total_cents,c.form,o.name,t.rules " : " ") +
-            "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id "+
-            (schema31 ? "JOIN dbo.objects o ON o.id=c.object_id LEFT JOIN dbo.tags t ON t.[key]=c.form " : "")+
+            "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id JOIN dbo.objects o ON o.id=c.object_id "+
+            (schema31 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "")+
             "WHERE a.id=@id",conn);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -83,7 +83,7 @@ public static partial class SqlServerActs
 
     /// <summary>
     /// Save draft headers and charges in one revision-checked unit.
-    /// Signed acts and signed/locked contracts are never modified.
+    /// Signed acts, archived objects and computed remainder documents are never modified. Estimate signature does not lock KS.
     /// In 'pos' mode SMR derives from row work prices, and manual overrides are rejected.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveDraft(string connectionString,
@@ -106,7 +106,7 @@ public static partial class SqlServerActs
         bool oldBySystem=false,manualSections=false;
         var schema31=SqlSchemaCompatibility.HasPreviewColumns(conn);
         using (var read=new SqlCommand(
-            "SELECT a.contract_id,a.signed,c.locked,ISNULL(c.smr_mode,N''),ISNULL(a.smr_amount,0) " +
+            "SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(c.smr_mode,N''),ISNULL(a.smr_amount,0) " +
             (schema31?",a.transport_amount,a.smr_by_system,a.section_amounts_json ":"")+
             "FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
@@ -131,7 +131,7 @@ public static partial class SqlServerActs
         if (expectedContractId.HasValue && expectedContractId.Value != contractId)
             return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.",rev);
         if (signed || locked)
-            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
+            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.",rev);
         var explicitGroups = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
         if (explicitGroups.Contains(actId))
         {

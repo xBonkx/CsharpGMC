@@ -74,7 +74,7 @@ public static partial class SqlServerActs
         DiscountPolicy.ActDiscount old;
         DiscountPolicy.ActDiscount proposed;
         using (var read = new SqlCommand("""
-            SELECT a.contract_id,a.signed,c.locked,c.discount_percent,c.form,o.name,
+            SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,c.discount_percent,c.form,o.name,
                 t.rules,a.discount_override,a.manual_total_cents,a.discount_percent
             FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.contracts c ON c.id=a.contract_id
@@ -88,7 +88,7 @@ public static partial class SqlServerActs
             if (!r.Read()) return SqlServerDatabase.SaveResult.Fail("Акт не найден.", rev);
             contractId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
             if (Convert.ToBoolean(r.GetValue(1)) || Convert.ToBoolean(r.GetValue(2)))
-                return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор нельзя изменять.", rev);
+                return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ нельзя изменять.", rev);
             var form = r.IsDBNull(4) ? "" : r.GetString(4);
             var name = r.IsDBNull(5) ? "" : r.GetString(5);
             var rules = r.IsDBNull(6) ? "" : r.GetString(6);

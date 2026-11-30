@@ -20,7 +20,7 @@ public static partial class SqlServerActs
     {
         using var cmd=new SqlCommand(
             "SELECT al.id,a.contract_id,p.system_id,ISNULL(p.[order],0),p.name,p.unit," +
-            "al.qty,al.price,a.signed,c.locked " +
+            "al.qty,al.price,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END " +
             "FROM dbo.act_lines al WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.acts a ON a.id=al.act_id " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
@@ -129,7 +129,7 @@ public static partial class SqlServerActs
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
         if (row.Signed || row.Locked)
-            throw new InvalidOperationException("Подписанный акт или заблокированный договор изменять нельзя.");
+            throw new InvalidOperationException("Подписанный акт или недоступный документ изменять нельзя.");
         if (expectedContractId is long expected && expected != row.ContractId)
             throw new InvalidOperationException("Акт относится к другому договору.");
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))
@@ -281,7 +281,7 @@ public static partial class SqlServerActs
         var row=LoadExtra(conn,tx,actId,positionId);
         if(row is null) return SqlServerDatabase.SaveResult.Fail("Дополнительная строка отсутствует.",rev);
         if(row.Signed || row.Locked)
-            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.",rev);
+            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.",rev);
         if (expectedContractId is long expected && expected != row.ContractId)
             return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, row.ContractId))

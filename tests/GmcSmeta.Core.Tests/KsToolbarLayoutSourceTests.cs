@@ -22,7 +22,7 @@ public sealed class KsToolbarLayoutSourceTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var doc = XDocument.Parse(markup);
         var actions = Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TreeActionsPanel"));
-        Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "Refresh_Click"));
+        Assert.Empty(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "Refresh_Click"));
         Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "MergePreview_Click"));
         Assert.Contains("Ошибка чтения актов:", Source("AllContractActsWindow.xaml.cs"));
     }
@@ -79,9 +79,10 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Equal("Border", panel.Parent!.Name.LocalName);
         Assert.Equal("0", (string?)panel.Attribute("Gap"));
         Assert.Equal("{Binding Visibility, ElementName=TilesPanel}", (string?)panel.Parent.Attribute("Visibility"));
-        foreach (var name in new[] { "SmrInput", "TrInput", "PnrInput", "SmrBySystemCheck", "TotalTaxLine", "SignedProgress" })
+        foreach (var name in new[] { "SmrInput", "TrInput", "PnrInput", "SmrBySystemCheck", "TotalTaxLine" })
             Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
-        Assert.Contains("SignedProgress.Value = (double)Math.Clamp(pct, 0m, 100m);", Source("ActsEditorView.xaml.cs"));
+        Assert.DoesNotContain("SignedProgress", Source("ActsEditorView.xaml"));
+        Assert.DoesNotContain("DoneCaption", Source("ActsEditorView.xaml"));
         Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "FooterDetailsToggle"));
         foreach (var name in new[] { "SmrHint", "TrHint", "PnrHint" })
         {

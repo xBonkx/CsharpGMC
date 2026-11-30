@@ -376,6 +376,8 @@ public partial class ActsEditorView : UserControl
     {
             _contractLocked = !loaded.ContractCanWrite || (loaded.Details?.ContractLocked ?? false) ||
                 SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
+            WriteAccessHint.Visibility = _contractLocked ? Visibility.Visible : Visibility.Collapsed;
+            WriteAccessText.Text = "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
             var current = Current;
             SyncActSelector();
             if (current is null)
@@ -686,10 +688,6 @@ public partial class ActsEditorView : UserControl
         var total = totals.Total;
         var pct = total == 0m ? 0m : decimal.Round(signed / total * 100m, 0, MidpointRounding.ToEven);
         var left = total - signed - pending;
-        DoneValue.Text = $"{pct:0}%  ·  остаток {Money.Format(left)}";
-        SignedProgress.Value = (double)Math.Clamp(pct, 0m, 100m);
-        DoneCaption.Text = "Сдано по договору (подписано)" +
-            (pending != 0m ? $"  ·  на сдаче {Money.Format(pending)}" : "");
         TotLine.Inlines.Clear();
         TotLine.Inlines.Add(
             $"Материалы в акте {Money.Format(current.Materials)}   ·   СМР {Money.Format(current.Smr)}   ·   ");

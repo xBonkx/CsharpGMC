@@ -33,7 +33,7 @@ public static partial class SqlServerActs
         static bool B(SqlDataReader r,int i)=>!r.IsDBNull(i)&&Convert.ToBoolean(r.GetValue(i),CultureInfo.InvariantCulture);
         using(var cmd=new SqlCommand("""
             SELECT a.contract_id,a.signed,
-                CASE WHEN c.locked=1 OR ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,
+                CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,
                 c.smr_mode,c.form,o.name,t.rules,
                 a.smr_amount,a.transport_amount,a.smr_by_system,a.section_amounts_json,
                 c.smr_amount,c.transport_amount,c.smr_percent

@@ -51,7 +51,7 @@ public static class SqlServerKsInitialCosts
             using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
                 "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
                 "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
-                "WHERE c.id=@doc AND ag.id=@agreement AND ag.archived=0 AND c.locked=0 " +
+                "WHERE c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
                 "AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
             guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = document.Id;
             guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;

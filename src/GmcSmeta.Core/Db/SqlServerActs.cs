@@ -204,11 +204,13 @@ public static partial class SqlServerActs
 
     /// <summary>Новый акт (acts.create_act): номер следующий, период от прошлого акта или
     /// works_start объекта; ДС-реквизиты наследуются; журнал act/create.</summary>
-    public static long Create(string connectionString, long contractId, string expectedRevision)
+    public static long Create(string connectionString, long contractId, string expectedRevision,
+        KsCreationPeriod? period = null)
     {
+        period?.Validate();
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
-        return CreateCore(conn, contractId, expectedRevision, SqlSchemaCompatibility.HasPreviewColumns(conn));
+        return CreateCore(conn, contractId, expectedRevision, SqlSchemaCompatibility.HasPreviewColumns(conn), period);
     }
 
     public static long CreateSchema31Test(string connectionString, long contractId, string expectedRevision)
@@ -217,7 +219,8 @@ public static partial class SqlServerActs
         return CreateCore(conn, contractId, expectedRevision, true);
     }
 
-    private static long CreateCore(SqlConnection conn, long contractId, string expectedRevision, bool schema31)
+    private static long CreateCore(SqlConnection conn, long contractId, string expectedRevision, bool schema31,
+        KsCreationPeriod? period = null)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
@@ -229,7 +232,7 @@ public static partial class SqlServerActs
         string worksStart = "";
         bool locked;
         using (var read = new SqlCommand(
-            "SELECT c.locked, c.kind, c.form, o.name, o.works_start " +
+            "SELECT CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END, c.kind, c.form, o.name, o.works_start " +
             "FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
         {
@@ -243,7 +246,7 @@ public static partial class SqlServerActs
             objectName = r.IsDBNull(3) ? "" : r.GetString(3);
             worksStart = r.IsDBNull(4) ? "" : r.GetString(4);
         }
-        if (locked) throw new InvalidOperationException("Смета подписана — новый акт нельзя создать.");
+        if (locked) throw new InvalidOperationException("Документ недоступен — новый акт нельзя создать.");
 
         var acts = ActsOf(conn, contractId, tx);
         var nextNumber = KsActNumbering.NextNumber(acts, acts, false);
@@ -305,14 +308,15 @@ public static partial class SqlServerActs
             "smr_amount,transport_amount,rows_exact,gross_adjustment_cents,note,smr_by_system,created_at" +
             (schema31 ? ",discount_percent,discount_override,manual_total_cents,section_amounts_json" : "") + ") " +
             "OUTPUT INSERTED.id " +
-            "SELECT id,@number,@date,@from," + (schema31 ? "@date" : "@from") +
-            ",0,N'',NULL,N''," +
+            "SELECT id,@number,@date,@from,@to" +
+            ",0,N'',N'',N''," +
             "0,0,0,0,N'',0,SYSDATETIME()" + (schema31 ? ",discount_percent,CONVERT(bit,0),-1,N''" : "") +
             " FROM dbo.contracts WHERE id=@cid", conn, tx))
         {
             insert.Parameters.AddWithValue("@number", nextNumber);
-            insert.Parameters.AddWithValue("@date", today);
-            insert.Parameters.AddWithValue("@from", start ?? today);
+            insert.Parameters.AddWithValue("@date", period?.Date.Date ?? today);
+            insert.Parameters.AddWithValue("@from", period?.From.Date ?? start ?? today);
+            insert.Parameters.AddWithValue("@to", period?.To.Date ?? (schema31 ? today : start ?? today));
             insert.Parameters.AddWithValue("@cid", contractId);
             actId = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
@@ -360,7 +364,7 @@ public static partial class SqlServerActs
         long contractId;
         string number;
         using (var read = new SqlCommand(
-            "SELECT a.signed,c.locked,a.contract_id,ISNULL(a.number,N'') " +
+            "SELECT a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,a.contract_id,ISNULL(a.number,N'') " +
             "FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -376,7 +380,7 @@ public static partial class SqlServerActs
         if (expectedContractId is long expected && expected != contractId)
             return SqlServerDatabase.SaveResult.Fail("Акт не принадлежит выбранному договору.", rev);
         if (signed || locked)
-            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор удалять нельзя.", rev);
+            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ удалять нельзя.", rev);
         if (SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId).Contains(actId))
             return SqlServerDatabase.SaveResult.Fail("Акт входит в сохранённую КС-3. Удаление запрещено до разъединения.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
@@ -430,7 +434,7 @@ public static partial class SqlServerActs
         bool signed, contractLocked;
         long contractId;
         using (var read = new SqlCommand(
-            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT a.signed, a.contract_id, CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -443,7 +447,7 @@ public static partial class SqlServerActs
             contractLocked = Convert.ToBoolean(r.GetValue(2), CultureInfo.InvariantCulture);
         }
         if (signed || contractLocked)
-            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
+            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.", rev);
 
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
@@ -580,7 +584,7 @@ public static partial class SqlServerActs
         bool signed, contractLocked;
         long contractId;
         using (var read = new SqlCommand(
-            "SELECT a.signed, a.contract_id, c.locked FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT a.signed, a.contract_id, CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -595,7 +599,7 @@ public static partial class SqlServerActs
         if (expectedContractId.HasValue && expectedContractId.Value != contractId)
             return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
         if (signed || contractLocked)
-            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
+            return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.", rev);
 
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
@@ -653,7 +657,7 @@ public static partial class SqlServerActs
         long contractId;
         string smrMode;
         using (var command = new SqlCommand(
-            "SELECT a.contract_id,a.signed,c.locked,ISNULL(c.smr_mode,N'') FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(c.smr_mode,N'') FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -667,7 +671,7 @@ public static partial class SqlServerActs
                 return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
             if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture) ||
                 Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture))
-                return SqlServerDatabase.SaveResult.Fail("Подписанный акт или заблокированный договор изменять нельзя.", rev);
+                return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.", rev);
         }
 
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
@@ -987,7 +991,7 @@ public static partial class SqlServerActs
         bool oldSigned, locked;
         string number;
         using (var read = new SqlCommand(
-            "SELECT a.contract_id,a.signed,c.locked,ISNULL(a.number,N'') " +
+            "SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(a.number,N'') " +
             "FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -1071,7 +1075,7 @@ public static partial class SqlServerActs
         string actNumber = "", objectName = "";
         bool signed, contractLocked;
         using (var read = new SqlCommand(
-            "SELECT a.contract_id, a.number, a.signed, o.name, c.locked " +
+            "SELECT a.contract_id, a.number, a.signed, o.name, CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END " +
             "FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -1086,7 +1090,7 @@ public static partial class SqlServerActs
             contractLocked = SqlFlag.Read(r, 4);
         }
         if (signed || contractLocked)
-            throw new InvalidOperationException("Подписанный акт или заблокированный договор изменять нельзя.");
+            throw new InvalidOperationException("Подписанный акт или недоступный документ изменять нельзя.");
         if (expectedContractId is long expected && expected != contractId)
             throw new InvalidOperationException("Акт относится к другому договору.");
         if (!ActLinesMatchContract(conn, tx, actId, contractId))

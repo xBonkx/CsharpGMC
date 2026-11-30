@@ -45,22 +45,22 @@
                 Visibility="{Binding Visibility, ElementName=AmountsPanel}">
             <local:EqualGapTilePanel x:Name="AmountsPanel" Columns="4" Gap="0"
                                  SizeChanged="AmountsPanel_SizeChanged">
-            <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
                 <StackPanel><TextBlock Text="За период без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="PeriodText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
                 <StackPanel><TextBlock x:Name="YearAmountLabel" Text="С начала года без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="YearText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
                 <StackPanel><TextBlock x:Name="StartAmountLabel" Text="С начала работ без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="StartText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
+            <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="10,7" MinHeight="0">
                 <StackPanel><TextBlock Text="За период с НДС, ₽" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="GrossText" Style="{StaticResource PythonTileValue}" Foreground="#1D4ED8"
                                FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"

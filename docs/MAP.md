@@ -1,3 +1,5 @@
+30.11.2026: `KsCreateActDialog.cs` — дата/период до создания КС; `Domain/KsCreationPeriod.cs` — проверка периода; `SqlServerActs.Create` принимает его в существующий INSERT. [Проверки и права КС](KS_UI_LOCK_FIX_20261130.md).
+
 30.11.2026: `KsStandardFormLayout.cs` + `ks_standard_template.xlsx` — оформление обычного Excel-бланка поверх существующих финансовых формул; `KsR4FormLayout.cs` — сохранение печати/высот отдельной формы `r4`; `KsPrintedRequisites.cs` — шапка, роли и короткие имена подписантов. [Проверки и границы](KS_EXCEL_FORM_PARITY_20261130.md).
 
 # Карта самостоятельных договоров и миграции (27.11.2026)

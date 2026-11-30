@@ -87,7 +87,7 @@ public partial class ActsEditorView
         if (!SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource)) return false;
         using var cmd = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.contracts c " +
             "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id " +
-            "AND ISNULL(c.locked,0)=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 " +
+            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 " +
             "AND CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE'", conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var result = token.CanBeCanceled ? cmd.ExecuteScalarAsync(token).GetAwaiter().GetResult() : cmd.ExecuteScalar();

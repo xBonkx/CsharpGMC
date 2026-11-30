@@ -36,7 +36,7 @@ public sealed class ActMutationArchiveScopeSourceTests
     public void SectionPreviewRetainsHistoryButMarksProtectedDocumentsLocked()
     {
         var source = Source("GmcSmeta.Core/Db/SqlServerActs.Schema31Sections.cs");
-        Assert.Contains("CASE WHEN c.locked=1 OR ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END", source);
+        Assert.Contains("CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END", source);
         Assert.Contains("if(snapshot.Signed||snapshot.Locked)", source);
     }
 

@@ -335,6 +335,7 @@ internal static class Program
         CheckShipmentTabReuse();
         CheckSignedActTabReuse();
         LazyContractActsChecks.Run();
+        KsVisualPolishChecks.Run();
         LazyEstimateTotalsChecks.Run();
         EstimateFooterLayoutChecks.Run();
         LazyEstimateMaterialsChecks.Run();

@@ -33,7 +33,6 @@ public sealed class GridRowCoverageTests
             ("ActsEditorView.xaml", "ActHeaderBar", 1, "Auto"),
             ("KsGroupReportWindow.xaml", "GroupHeaderBar", 1, "Auto"),
             ("ContractActsWorkspace.xaml", "ModeBarPanel", 1, "Auto"),
-            ("ActsEditorView.xaml", "EditorRoot", 1, "Auto")
         };
         var unexplained = new List<string>();
         foreach (var file in files)

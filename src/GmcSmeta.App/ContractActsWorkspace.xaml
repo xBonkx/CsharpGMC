@@ -63,7 +63,7 @@
                           ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 <Button x:Name="NewActButton" IsEnabled="False" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}"
                         Style="{StaticResource PythonToolbarPrimary}" Click="NewAct_Click" Margin="0,0,4,0"
-                        ToolTip="Создать КС-2 в выбранном приложении или ДС. Номер и период поставятся сами."/>
+                        ToolTip="Создать КС-2 в выбранном приложении или ДС. Перед созданием можно проверить дату и период."/>
             </WrapPanel>
             <WrapPanel x:Name="SummaryBarPanel" Orientation="Horizontal"
                         VerticalAlignment="Center" Visibility="Collapsed">

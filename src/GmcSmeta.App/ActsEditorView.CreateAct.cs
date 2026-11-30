@@ -44,9 +44,14 @@ public partial class ActsEditorView
         if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) || !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
             !CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString || _contractId != contractId ||
             _revision != revision || _actLoadGeneration != generation) return;
+        var period = KsCreateActDialog.Show(this, _title,
+            _acts.LastOrDefault()?.PeriodTo ?? DateTime.Today);
+        if (period is null) return;
+        if (!CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString ||
+            _contractId != contractId || _revision != revision || _actLoadGeneration != generation) return;
         try
         {
-            var createdId = await RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision));
+            var createdId = await RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision, period));
             if (_connectionString != connectionString || _contractId != contractId) return;
             _actId = createdId;
             _exactOverviewActId = createdId;

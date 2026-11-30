@@ -22,7 +22,7 @@ public sealed class KsMutationAccessSourceTests
         var after = source.IndexOf("var after = Revision()", StringComparison.Ordinal);
         Assert.True(before >= 0 && access > before && resolve > access && after > resolve);
         Assert.Contains("IsStable(before, after)", source);
-        Assert.Contains("ISNULL(c.locked,0)=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", source);
+        Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", source);
         Assert.Contains("sharedExtras, contractCanWrite", source);
     }
 
@@ -62,7 +62,7 @@ public sealed class KsMutationAccessSourceTests
     {
         var source = Source("ActsEditorView.xaml.cs");
         var create = Source("ActsEditorView.CreateAct.cs");
-        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision)", create);
+        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision, period)", create);
         Assert.DoesNotContain("SqlServerActs.Create(", source);
         Assert.DoesNotContain("SqlServerActs.Create(\n                _connectionString, _contractId, ServerRevision())", create);
         Assert.Contains("string doneMessage, ActCommandTarget target)", source);

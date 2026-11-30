@@ -94,7 +94,7 @@ public static class SqlServerKsExplicitGroups
                 "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
                 "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
                 "WHERE a.id=@act AND c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
-                "AND a.signed=0 AND c.locked=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
+                "AND a.signed=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
             guard.Parameters.Add("@act", SqlDbType.BigInt).Value = act.Id;
             guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = act.ContractId;
             guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
