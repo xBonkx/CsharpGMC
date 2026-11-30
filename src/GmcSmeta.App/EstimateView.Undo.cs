@@ -352,8 +352,7 @@ public partial class EstimateView
         }
         if (IsRealCommandRow(anchor)) return true;
         // Only the existing optimistic position insert path may target a local draft.
-        return positionInsert && anchor.IsPendingInsert && !anchor.IsVirtual &&
-            anchor.Source.SystemId > 0 && FindPendingInsert(anchor.Id) is not null;
+        return positionInsert && CanUsePendingInsertAnchor(anchor);
     }
 
     private static bool IsEditingClipboardShortcut(Key key, ModifierKeys modifiers) =>

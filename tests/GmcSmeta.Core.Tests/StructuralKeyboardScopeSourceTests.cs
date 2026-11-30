@@ -41,8 +41,12 @@ public sealed class StructuralKeyboardScopeSourceTests
     {
         var source = Source("EstimateView.Undo.cs");
         Assert.Contains("var positionInsert = modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift;", source);
-        Assert.Contains("return positionInsert && anchor.IsPendingInsert && !anchor.IsVirtual", source);
-        Assert.Contains("FindPendingInsert(anchor.Id) is not null", source);
+        Assert.Contains("return positionInsert && CanUsePendingInsertAnchor(anchor)", source);
+        var pending = Source("EstimateView.PendingInsert.cs");
+        Assert.Contains("FindPendingInsert(row.Id) is { Failed: false } pending", pending);
+        Assert.Contains("row.IsPendingInsert && row.Id < 0", pending);
+        Assert.Contains("ReferenceEquals(row, ownedRow)", pending);
+        Assert.DoesNotContain("anchor.IsPendingInsert && !anchor.IsVirtual", source);
         Assert.Contains("!positionInsert && (HasUnsettledCacheWrites || !CanAppendImport(_serverRevision))", source);
     }
 

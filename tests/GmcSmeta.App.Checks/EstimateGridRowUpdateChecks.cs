@@ -229,6 +229,18 @@ internal static class EstimateGridRowUpdateChecks
             { IsPendingInsert = true };
         if (!pending.IsVirtual || pending.Id >= 0)
             throw new Exception("A pending position was not isolated from persisted IDs.");
+        // Virtual draft identity is valid ONLY for another insertion, and
+        // only if the current editor owns that exact object, not just its ID.
+        var staleDraft = new EditableEstimateRow(pending.Source) { IsPendingInsert = true };
+        var orphanDraft = new EditableEstimateRow(pending.Source with { SystemId = 0 })
+            { IsPendingInsert = true };
+        if (!EstimateView.IsPendingInsertAnchor(pending, pending) ||
+            EstimateView.IsPendingInsertAnchor(pending, staleDraft) ||
+            EstimateView.IsPendingInsertAnchor(staleDraft, pending) ||
+            EstimateView.IsPendingInsertAnchor(pending, null) ||
+            EstimateView.IsPendingInsertAnchor(root, root) ||
+            EstimateView.IsPendingInsertAnchor(orphanDraft, orphanDraft))
+            throw new Exception("Pending insertion anchor accepted a foreign or invalid row, or rejected its own draft.");
 
         // A 2500-row section with ten successive local inserts must not
         // cross the next section or lose the anchor on a pending row.

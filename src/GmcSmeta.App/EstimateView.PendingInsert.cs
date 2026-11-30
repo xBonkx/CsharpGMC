@@ -34,6 +34,17 @@ public partial class EstimateView
     private PendingEstimateInsert? FindPendingInsert(int id) =>
         _pendingEstimateInserts.FirstOrDefault(p => p.Row.Id == id);
 
+    // Pending rows are deliberately virtual, but only the exact, live local
+    // draft owned by this editor may anchor another position insertion.
+    private bool CanUsePendingInsertAnchor(EditableEstimateRow row) =>
+        FindPendingInsert(row.Id) is { Failed: false } pending &&
+        IsPendingInsertAnchor(row, pending.Row);
+
+    internal static bool IsPendingInsertAnchor(EditableEstimateRow row, EditableEstimateRow? ownedRow) =>
+        row.IsPendingInsert && row.Id < 0 && !row.IsSystem && !row.IsGroup &&
+        !row.IsTypeHeader && !row.IsAreaSummary && row.Source.SystemId > 0 &&
+        ReferenceEquals(row, ownedRow);
+
     private static long ResolvePendingAnchor(PendingEstimateInsert pending) =>
         pending is { Failed: false, ServerId: int id } ? id :
             throw new InvalidOperationException("Предыдущая позиция не подтверждена сервером.");

@@ -241,7 +241,11 @@ public partial class EstimateView
 
         var systemId = selected.Source.SystemId;
         var anchorDraft = selected.IsPendingInsert ? FindPendingInsert(selected.Id) : null;
-        if (selected.IsPendingInsert && anchorDraft is null) return;
+        if (selected.IsPendingInsert && (anchorDraft is null || !CanUsePendingInsertAnchor(selected)))
+        {
+            SetStatus("Новая позиция больше не доступна для вставки.", true);
+            return;
+        }
         long? afterId = selected.IsSystem ? null : selected.Id;
         long? parentId = component
             ? selected.Source.ParentPositionId ?? selected.Id
@@ -311,7 +315,10 @@ public partial class EstimateView
             // A lost COMMIT acknowledgement must not cause another insertion.
             _serverConflict = true;
             _saveAwaitingReadback = true;
-            _saveError = "Добавление не подтверждено: " + ex.Message;
+            // A later queued insert may stop because of an earlier failure.
+            // Retain the original diagnostic instead of replacing it with a
+            // generic stale-document message from that subsequent insert.
+            _saveError ??= "Добавление не подтверждено: " + ex.Message;
             if (preview is not null) preview.Failed = true;
         }
         finally
