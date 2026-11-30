@@ -260,14 +260,14 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>КС-2 — окно актов документа (ks_view).</summary>
+    /// <summary>КС-2/КС-3 — существующая встроенная вкладка документа.</summary>
     private void OpenActs(DocRow doc)
     {
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
             if (!CanOpenContractWorkspace(doc)) return;
-            new ActsWindow(_sqlConnectionString, doc.Id, doc.Title) { Owner = this }.Show();
+            OpenEstimate(doc.Id, showActs: true);
         }
         catch (Exception ex)
         {

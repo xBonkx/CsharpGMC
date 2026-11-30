@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private long _estimateOpenGeneration;
     private System.Threading.CancellationTokenSource? _estimateCacheValidation;
     private int? _pendingEstimateFocus;
+    private bool _pendingEstimateActs;
     private NavigationMode? _shownMode;
     private readonly WpfSettingsStore _navigationSettings = new();
     private readonly EstimateUiSettings _uiSettings = EstimateUiSettings.Load();
@@ -425,6 +426,7 @@ public partial class MainWindow : Window
     private void ResetPageSelection()
     {
         EndPageRename();
+        _pendingEstimateActs = false;
         _openDocumentId = null;
         _selectedObject = null;
         _objectCardItems = Array.Empty<object>();
@@ -1241,7 +1243,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OpenEstimate(int contractId, int? focusPosition = null, bool showStages = false)
+    private async void OpenEstimate(int contractId, int? focusPosition = null, bool showStages = false,
+        bool showActs = false)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
         ActivateDocumentsWorkspace();
@@ -1249,6 +1252,12 @@ public partial class MainWindow : Window
         {
             if (showStages && PageHost.Content is EstimateView stagePage)
                 stagePage.RequestInlineStages();
+            if (showActs && PageHost.Content is EstimateView actsPage)
+            {
+                // A cached page is disabled until the revision fence completes.
+                if (actsPage.IsEnabled) actsPage.RequestContractActs();
+                else _pendingEstimateActs = true;
+            }
             if (focusPosition is int position && PageHost.Content is EstimateView current)
             {
                 if (current.IsEnabled) current.FocusPositionFromSearch(position);
@@ -1259,6 +1268,7 @@ public partial class MainWindow : Window
         var doc = _docs.FirstOrDefault(d => d.Id == contractId);
         if (doc is null) return;
         _pendingEstimateFocus = focusPosition;
+        _pendingEstimateActs = showActs;
         long request = -1;
         EstimateView? cached = null;
         System.Threading.CancellationTokenSource? validation = null;
@@ -1365,6 +1375,7 @@ public partial class MainWindow : Window
                 // Fail closed: stale rows cannot be edited or exported.
                 // Leave the old cache/queue intact and offer explicit retry.
                 var retryFocus = _pendingEstimateFocus;
+                var retryActs = _pendingEstimateActs;
                 _openDocumentId = null;
                 var panel = new StackPanel
                 {
@@ -1386,7 +1397,7 @@ public partial class MainWindow : Window
                     Margin = LayoutSpacing.Get("LayoutPreviewSectionGap"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                 };
-                retry.Click += (_, _) => OpenEstimate(contractId, retryFocus, showStages);
+                retry.Click += (_, _) => OpenEstimate(contractId, retryFocus, showStages, retryActs);
                 panel.Children.Add(retry);
                 ShowPage(panel);
                 SetEstimateStatus("Смета не проверена · редактирование недоступно", true);
@@ -1433,6 +1444,11 @@ public partial class MainWindow : Window
         {
             _pendingEstimateFocus = null;
             page.FocusPositionFromSearch(position);
+        }
+        if (_pendingEstimateActs)
+        {
+            _pendingEstimateActs = false;
+            page.RequestContractActs();
         }
     }
 

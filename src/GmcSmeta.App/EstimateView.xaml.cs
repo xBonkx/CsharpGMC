@@ -314,6 +314,12 @@ public partial class EstimateView : UserControl
             _ = RefreshInlineStagesAsync();
         else
             ApplyRequestedInlineStages();
+        // A context-menu request can select the tab before the first estimate
+        // snapshot exists. The checked tab is the intent; a later user tab
+        // selection supersedes it rather than being overridden by the load.
+        if (_isContract && !_detached && ContractActsTab.IsChecked == true &&
+            _activeContractWorkspace != "acts")
+            SetContractWorkspace("acts");
     }
 
 
@@ -433,6 +439,15 @@ public partial class EstimateView : UserControl
 
     private void ContractActs_Checked(object sender, RoutedEventArgs e) =>
         SetContractWorkspace("acts");
+
+    internal void RequestContractActs()
+    {
+        if (!_isContract || _detached || !IsEnabled) return;
+        if (ContractActsTab.IsChecked != true)
+            ContractActsTab.IsChecked = true;
+        else if (_estimate is not null && _activeContractWorkspace != "acts")
+            SetContractWorkspace("acts");
+    }
 
     /// <summary>
     /// Keep the actual editors in place instead of opening another Window.

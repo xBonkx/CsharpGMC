@@ -1,0 +1,57 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsWorkspaceEntrySourceTests
+{
+    private static string Source(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+    }
+
+    [Fact]
+    public void DocumentMenuReusesExistingEstimateRouteAndAccessGuard()
+    {
+        var sql = Source("MainWindow.SqlServer.cs");
+        var start = sql.IndexOf("private void OpenActs(DocRow doc)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = sql.IndexOf("private void OpenCompare", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var method = sql[start..end];
+        var guard = method.IndexOf("if (!CanOpenContractWorkspace(doc)) return;", StringComparison.Ordinal);
+        var open = method.IndexOf("OpenEstimate(doc.Id, showActs: true);", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && open > guard);
+        Assert.DoesNotContain("new ActsWindow", method);
+        Assert.Contains("RunDocumentWrite(() => OpenActs(doc))", Source("MainWindow.xaml.cs"));
+    }
+
+    [Fact]
+    public void CacheValidationDefersTabIntentAndRetryKeepsIt()
+    {
+        var code = Source("MainWindow.xaml.cs");
+        Assert.Contains("if (actsPage.IsEnabled) actsPage.RequestContractActs();", code);
+        Assert.Contains("else _pendingEstimateActs = true;", code);
+        Assert.Contains("_pendingEstimateActs = showActs;", code);
+        Assert.Contains("var retryActs = _pendingEstimateActs;", code);
+        Assert.Contains("OpenEstimate(contractId, retryFocus, showStages, retryActs)", code);
+        var enabled = code.IndexOf("cached.IsEnabled = true;", StringComparison.Ordinal);
+        var complete = code.IndexOf("CompleteEstimateOpen(doc, cached);", StringComparison.Ordinal);
+        Assert.True(enabled >= 0 && complete > enabled);
+        var callback = code[code.IndexOf("private void CompleteEstimateOpen", StringComparison.Ordinal)..];
+        Assert.Contains("_pendingEstimateActs = false;", callback);
+        Assert.Contains("page.RequestContractActs();", callback);
+    }
+
+    [Fact]
+    public void ColdOpenWaitsForAuthoritativeSnapshotAndUsesExistingLazyHost()
+    {
+        var view = Source("EstimateView.xaml.cs");
+        Assert.Contains("if (!_isContract || _detached || !IsEnabled) return;", view);
+        Assert.Contains("ContractActsTab.IsChecked = true;", view);
+        Assert.Contains("if (_isContract && !_detached && ContractActsTab.IsChecked == true &&", view);
+        Assert.Contains("EnsureContractActsWorkspace(ContractActsPanel).Bind(_sqlConnectionString, _contractId, _estimate.Title);", view);
+        Assert.Contains("if (!_isContract || _estimate is null || ContractActsPanel is null ||", view);
+    }
+}

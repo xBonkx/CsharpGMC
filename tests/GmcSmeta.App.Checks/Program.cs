@@ -162,8 +162,8 @@ internal static class Program
                     .OfType<GmcSmeta.Core.Domain.DocRow>()
                     .FirstOrDefault(d => !d.IsStage) ?? throw new Exception("No SQL Server document to inspect.");
             typeof(MainWindow).GetMethod("OpenEstimate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
-                null, new[] { typeof(int), typeof(int?), typeof(bool) }, null)!
-                .Invoke(window, new object[] { firstDocument.Id, null, false });
+                null, new[] { typeof(int), typeof(int?), typeof(bool), typeof(bool) }, null)!
+                .Invoke(window, new object[] { firstDocument.Id, null, false, false });
             PumpUntil(() => host.Content is EstimateView, "estimate opening");
             if (host.Content is not EstimateView page)
                 throw new Exception("Document did not open in the SQL Server editor.");
