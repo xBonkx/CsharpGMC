@@ -12,6 +12,12 @@ internal static class PilotCases
     public static void RunAll(PilotRunner p)
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
+        if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "bugf34-35")
+        {
+            p.RunCase("bugf34-system-rounding-python-reference", () => PilotSmrAcceptance.Rounding(p));
+            p.RunCase("bugf35-batches-null-zero-rollback-undo", () => PilotSmrAcceptance.Batches(p));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "bugf27-28")
         {
             p.RunCase("bugf27-ds-links-and-signed-acts", () => PilotDocumentSafetyAcceptance.Links(p));
