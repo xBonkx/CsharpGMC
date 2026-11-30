@@ -178,12 +178,6 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         SetExportButtons(!_closed && !_exportInProgress && _package is not null);
     }
 
-    private void ExportInfo_Click(object sender, RoutedEventArgs e)
-    {
-        if (ExportInfoButton.ToolTip is string warning)
-            MessageBox.Show(Window.GetWindow(this), warning, "Формы КС", MessageBoxButton.OK, MessageBoxImage.Information);
-    }
-
     private void OpenAct_Click(object sender, RoutedEventArgs e)
     {
         if (!_closed && !_exportInProgress && IsSavedGroup && SelectedReportAct() is { } act)

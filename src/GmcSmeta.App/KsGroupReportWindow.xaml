@@ -23,7 +23,7 @@
             </StackPanel>
             <Button x:Name="ExportButton" Content="Экспорт" ContentTemplate="{StaticResource IconLabelDownload}"
                     Click="ExportMenu_Click" IsEnabled="False" Style="{StaticResource PythonToolbarPrimary}" Margin="0,0,4,2"
-                    ToolTip="Комплект КС-2 и КС-3 в Excel/PDF, ВОР выбранного акта">
+                    ToolTip="Комплект КС-2 и КС-3 в Excel/PDF, ВОР выбранного акта. Excel использует бланки ДНС/Р4 и ВОР из Python; PDF создаётся в типовом печатном оформлении. «Днепровский» требует внешний оригинал. Перед подписанием сверьте суммы и вид формы.">
                 <Button.ContextMenu>
                     <ContextMenu Opened="ExportMenu_Opened">
                         <MenuItem x:Name="ExcelButton" Header="Комплект КС-2 и КС-3 в Excel…" Click="Excel_Click" IsEnabled="False"/>
@@ -36,9 +36,6 @@
             <Button x:Name="GroupActionsButton" Content="Состав…" ContentTemplate="{StaticResource IconLabelLayers}"
                     Style="{StaticResource PythonToolbarButton}" Click="GroupActions_Click" IsEnabled="False" Margin="0,0,4,2"
                     ToolTip="Изменить номер, дату, состав и начальные стоимости КС-3"/>
-            <Button x:Name="ExportInfoButton" Content="О формах" Style="{StaticResource PythonToolbarButton}"
-                    Margin="0,0,4,2" Click="ExportInfo_Click"
-                    ToolTip="Excel использует бланки ДНС/Р4 и ВОР из Python; PDF создаётся в типовом печатном оформлении. «Днепровский» требует внешний оригинал. Перед подписанием сверьте суммы и вид формы."/>
         </WrapPanel>
         <local:EqualGapTilePanel Grid.Row="1" x:Name="AmountsPanel" Columns="4" Gap="{StaticResource LayoutTotalsTileGap}"
                                  Margin="0,0,0,4" SizeChanged="AmountsPanel_SizeChanged">

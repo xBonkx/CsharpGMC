@@ -27,8 +27,9 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Equal("Single", (string?)Named("ActGrid").Attribute("SelectionMode"));
         Assert.Equal("FullRow", (string?)Named("ActGrid").Attribute("SelectionUnit"));
         foreach (var name in new[] { "PeriodText", "YearText", "StartText", "GrossText", "VatText",
-            "YearAmountLabel", "StartAmountLabel", "GroupActionsButton", "OpenActButton", "ExportInfoButton" })
+            "YearAmountLabel", "StartAmountLabel", "GroupActionsButton", "OpenActButton" })
             Assert.NotNull(Named(name));
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "К списку КС");
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "О формах" || (string?)e.Attribute(x + "Name") == "ExportInfoButton");
     }
 }
