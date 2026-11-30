@@ -693,9 +693,9 @@ public partial class ActsEditorView : UserControl
             $"До скидки {Money.Format(beforeDiscount)} ₽; " +
             (adjustment > 0m ? "скидка " : "доплата ") + Money.Format(Math.Abs(adjustment)) + " ₽" +
             (current.ManualTotalCents >= 0 ? " · ручной итог" : "");
-        TotalCaption.Text = _vatTop
-            ? $"ИТОГО по акту с НДС  ·  без НДС {Money.Format(current.Ks3Net)} + НДС {FormatRate(_vatRate)}% {Money.Format(current.Vat)}"
-            : $"ИТОГО по акту с НДС  ·  в т.ч. НДС {FormatRate(_vatRate)}%: {Money.Format(current.Vat)}";
+        TotalTaxLine.Text = _vatTop
+            ? $"Без НДС {Money.Format(current.Ks3Net)} + НДС {FormatRate(_vatRate)}% {Money.Format(current.Vat)}"
+            : $"В т.ч. НДС {FormatRate(_vatRate)}%: {Money.Format(current.Vat)}";
 
         // прогресс по договору (acts.contract_progress): «Сдано по КС» = только подписанные
         var signed = _acts.Where(a => a.Signed).Sum(a => a.Total);
@@ -704,6 +704,7 @@ public partial class ActsEditorView : UserControl
         var pct = total == 0m ? 0m : decimal.Round(signed / total * 100m, 0, MidpointRounding.ToEven);
         var left = total - signed - pending;
         DoneValue.Text = $"{pct:0}%  ·  остаток {Money.Format(left)}";
+        SignedProgress.Value = (double)Math.Clamp(pct, 0m, 100m);
         DoneCaption.Text = "Сдано по договору (подписано)" +
             (pending != 0m ? $"  ·  на сдаче {Money.Format(pending)}" : "");
         TotLine.Inlines.Clear();

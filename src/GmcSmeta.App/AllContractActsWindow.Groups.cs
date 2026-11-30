@@ -36,6 +36,14 @@ public partial class AllContractActsWindow
         _dragStart = e.GetPosition(ActsTree);
         _ignoreMouseSelection = IsMarkInput(e.OriginalSource);
         _clickNode = _ignoreMouseSelection ? null : TreeItemAt(e.OriginalSource);
+        if (_clickNode?.DataContext is Ks2RowVm markRow && TryMarkFromMouse(markRow, e))
+        {
+            _ignoreMouseSelection = true;
+            _clickNode = null;
+            _dragActId = 0;
+            return;
+        }
+        if (_clickNode?.DataContext is Ks2RowVm anchorRow) _markAnchorId = anchorRow.Id;
         _dragActId = CanUseTree && _scope?.LegalAgreementId is not null &&
             _clickNode?.DataContext is Ks2RowVm row && !row.Info.Signed ? row.Id : 0;
     }
@@ -184,6 +192,7 @@ public partial class AllContractActsWindow
         }
         if (add.Items.Count == 0) add.IsEnabled = false;
         menu.Items.Add(add);
+        AppendMarkedMergeCommand(menu, StillCurrent);
         AddMarkedTransferCommands(menu, group, StillCurrent);
         var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
         foreach (var act in group.Acts)

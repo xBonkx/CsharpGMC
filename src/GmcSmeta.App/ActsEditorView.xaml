@@ -10,9 +10,10 @@
     <UserControl.Resources>
         <!-- KS totals are working fields, not dashboard cards. Keep this local to the act editor. -->
         <Style x:Key="KsFooterTile" TargetType="Border" BasedOn="{StaticResource PythonTile}">
-            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="CornerRadius" Value="0"/>
             <Setter Property="Effect" Value="{x:Null}"/>
             <Setter Property="BorderBrush" Value="#E4E8EF"/>
+            <Setter Property="BorderThickness" Value="0,0,1,0"/>
             <Setter Property="MinHeight" Value="0"/>
         </Style>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
@@ -301,7 +302,9 @@
             </Grid>
 
             <!-- плитки итогов акта (SizePolicy.Ignored в Python: сжимаются, не уводят окно) -->
-            <local:EqualGapTilePanel Gap="{StaticResource LayoutTotalsTileGap}" Grid.Row="5" x:Name="TilesPanel" Columns="4" Margin="0,3,0,3"
+            <Border Grid.Row="5" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="5" Margin="0,3,0,3"
+                    Visibility="{Binding Visibility, ElementName=TilesPanel}">
+            <local:EqualGapTilePanel Gap="0" x:Name="TilesPanel" Columns="4"
                          SizeChanged="TilesPanel_SizeChanged">
                 <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
                     <StackPanel>
@@ -359,9 +362,12 @@
                         <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Foreground="#1D4ED8"
                                    Text="0,00" Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                        <TextBlock x:Name="TotalTaxLine" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="DoneCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Сдано по договору (подписано)" TextWrapping="Wrap"
@@ -369,9 +375,12 @@
                         <TextBlock x:Name="DoneValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="0%"
                                    Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                        <ProgressBar x:Name="SignedProgress" Minimum="0" Maximum="100" Height="4" Margin="0,4,0,0"
+                                     Foreground="#2563EB" Background="#E4E8EF" IsHitTestVisible="False" AutomationProperties.Name="Подписано по договору, процент"/>
                     </StackPanel>
                 </Border>
             </local:EqualGapTilePanel>
+            </Border>
         </Grid>
 
         <!-- Cold opening has a real first frame; on act switches this becomes

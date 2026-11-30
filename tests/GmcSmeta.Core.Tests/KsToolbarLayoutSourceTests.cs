@@ -52,4 +52,35 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("KsToolbarLayout.Arrange(ActIdentityPanel, ActActionsPanel", Source("ActsEditorView.xaml.cs"));
         Assert.Contains("KsToolbarLayout.Arrange(ActPositionFilters, ActViewOptions", Source("ActsEditorView.xaml.cs"));
     }
+
+    [Fact]
+    public void TreeUsesOneMarkSetAndContextMergeRatherThanAdditionalMutation()
+    {
+        var markup = Source("AllContractActsWindow.xaml");
+        Assert.Contains("PreviewKeyDown=\"TreeMark_KeyDown\"", markup);
+        Assert.Contains("TargetName=\"HeaderBorder\" Property=\"Background\" Value=\"#DBEAFE\"", markup);
+        Assert.Contains("Binding Status", markup);
+        var code = Source("AllContractActsWindow.MultiSelection.cs");
+        Assert.Contains("marked &= row.CanMark;", code);
+        Assert.Contains("if (rows[i].CanMark) SetMarked(rows[i], true);", code);
+        Assert.Contains("SetEquals(ids)", code);
+        Assert.Contains("MergePreview_Click(item, new RoutedEventArgs());", code);
+        Assert.DoesNotContain("SqlServer", code);
+        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", Source("AllContractActsWindow.ActCommands.cs"));
+        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", Source("AllContractActsWindow.Groups.cs"));
+    }
+
+    [Fact]
+    public void ActFooterKeepsOriginalEditorsAndSeparatesTaxAndProgress()
+    {
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var doc = XDocument.Parse(Source("ActsEditorView.xaml"));
+        var panel = Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TilesPanel"));
+        Assert.Equal("Border", panel.Parent!.Name.LocalName);
+        Assert.Equal("0", (string?)panel.Attribute("Gap"));
+        Assert.Equal("{Binding Visibility, ElementName=TilesPanel}", (string?)panel.Parent.Attribute("Visibility"));
+        foreach (var name in new[] { "SmrInput", "TrInput", "PnrInput", "SmrBySystemCheck", "TotalTaxLine", "SignedProgress" })
+            Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
+        Assert.Contains("SignedProgress.Value = (double)Math.Clamp(pct, 0m, 100m);", Source("ActsEditorView.xaml.cs"));
+    }
 }

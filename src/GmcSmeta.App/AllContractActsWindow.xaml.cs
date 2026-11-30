@@ -9,7 +9,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
-public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
+public sealed record Ks2RowVm(SqlServerActs.ActInfo Info) : System.ComponentModel.INotifyPropertyChanged
 {
     public long Id => Info.Id;
     public string Title => "КС-2 № " + Info.Number;
@@ -21,9 +21,20 @@ public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
     public int Count => Info.Lines;
     public string Amount => Money.Format(Info.Total);
     public string Status => Info.Signed ? "Подписан" : "Черновик";
-    public string Details => $"{Date} · {Amount} ₽";
+    public string Details => $"{Date} · {Amount} ₽ · {Status}";
     public bool CanMark => !Info.Signed;
-    public bool Marked { get; set; }
+    private bool _marked;
+    public bool Marked
+    {
+        get => _marked;
+        set
+        {
+            if (_marked == value) return;
+            _marked = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Marked)));
+        }
+    }
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public System.Windows.Media.Brush Fore => Info.Signed
         ? CellRenderBrushes.Signed : CellRenderBrushes.Text;
 }
@@ -363,6 +374,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         MergePreviewButton.Content = selected.Length >= 2
             ? $"Объединить ({selected.Length})"
             : "Объединить КС-2…";
+        MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
         TreePanel.IsEnabled = !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }

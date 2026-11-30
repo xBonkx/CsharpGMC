@@ -61,6 +61,7 @@ public partial class AllContractActsWindow
         }
         move.IsEnabled = move.Items.Count > 0;
         menu.Items.Add(move);
+        AppendMarkedMergeCommand(menu, StillCurrent);
         menu.Items.Add(new Separator());
         Add("Удалить акт…", "Trash", !act.Signed, () => Request(ActAction.Delete), danger: true);
         menu.IsOpen = true;

@@ -17,9 +17,8 @@ public partial class AllContractActsWindow
             sender is not CheckBox { DataContext: Ks2RowVm row } check ||
             !_visibleRows.TryGetValue(row.Id, out var current) || !ReferenceEquals(row, current))
             return;
-        row.Marked = check.IsChecked == true && row.CanMark;
-        if (row.Marked) _markedIds.Add(row.Id);
-        else _markedIds.Remove(row.Id);
+        _markAnchorId = row.Id;
+        SetMarked(row, check.IsChecked == true);
         UpdateSelectedButtons();
     }
 

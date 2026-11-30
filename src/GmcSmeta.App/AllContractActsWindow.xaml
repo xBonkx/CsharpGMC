@@ -10,7 +10,7 @@
             <Setter Property="Foreground" Value="{Binding Fore}"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
-                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                    <Setter Property="Foreground" Value="#1E40AF"/>
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -34,30 +34,111 @@
             </DockPanel>
         </HierarchicalDataTemplate>
         <DataTemplate DataType="{x:Type local:Ks2RowVm}">
-            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
-                <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
-                          Focusable="False" VerticalAlignment="Center" Margin="0,0,4,0"
-                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения или пакетного переноса из одной группы"/>
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="{Binding TreeLabel}" Style="{StaticResource KsTreeText}" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Text="{Binding Details}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock" BasedOn="{StaticResource KsTreeText}">
+            <Grid MinHeight="27" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Status}">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="#94A3B8"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Info.Signed}" Value="True"><Setter Property="Fill" Value="#15803D"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Marked}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding CanMark}" Value="True"/>
+                                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Hidden"/>
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Ellipse.Style>
+                </Ellipse>
+                <CheckBox IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
+                          Focusable="False" VerticalAlignment="Center" HorizontalAlignment="Center"
+                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 (Ctrl+щелчок, Shift+щелчок — диапазон)">
+                    <CheckBox.Style>
+                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                            <Setter Property="Visibility" Value="Hidden"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Marked}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                <DataTrigger Binding="{Binding CanMark}" Value="False"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </CheckBox.Style>
+                </CheckBox>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <DockPanel LastChildFill="True">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Style="{StaticResource KsTreeText}" Margin="4,0,0,0" TextAlignment="Right"/>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource KsTreeText}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <DockPanel LastChildFill="True">
+                        <DockPanel.Style>
+                            <Style TargetType="DockPanel">
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding CompactRows, RelativeSource={RelativeSource AncestorType={x:Type local:AllContractActsWindow}}}" Value="True">
                                         <Setter Property="Visibility" Value="Collapsed"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
+                        </DockPanel.Style>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Date}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" Margin="4,0,0,0"/>
+                        <TextBlock Text="{Binding Source}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
                 </StackPanel>
-            </DockPanel>
+            </Grid>
         </DataTemplate>
+        <Style x:Key="KsTreeExpander" TargetType="ToggleButton">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="Transparent" Width="16" Height="20">
+                            <Viewbox Width="12" Height="12">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="Arrow" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronRight}" Stroke="#64748B"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="Data" Value="{StaticResource GlyphChevronDown}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="TreeViewItem">
             <Setter Property="IsExpanded" Value="True"/>
-            <Setter Property="Padding" Value="1,0"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Border x:Name="HeaderBorder" Background="Transparent" CornerRadius="4" Padding="1,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="Expander" Style="{StaticResource KsTreeExpander}" Focusable="False" ClickMode="Press"
+                                                  VerticalAlignment="Center" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                    <ContentPresenter x:Name="PART_Header" Grid.Column="1" ContentSource="Header" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                            <Border x:Name="KeyboardFrame" CornerRadius="4" BorderBrush="#2563EB" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False"/>
+                            <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" HorizontalAlignment="Stretch"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter TargetName="Expander" Property="Visibility" Value="Hidden"/>
+                                <Setter TargetName="PART_Header" Property="Margin" Value="8,0,0,0"/>
+                            </Trigger>
+                            <Trigger Property="IsExpanded" Value="False"><Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed"/></Trigger>
+                            <Trigger SourceName="HeaderBorder" Property="IsMouseOver" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#F1F4F9"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#DBEAFE"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="KeyboardFrame" Property="Visibility" Value="Visible"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
     <Grid Margin="0">
@@ -65,22 +146,33 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,5">
-            <WrapPanel x:Name="TreeActionsPanel">
-                <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
-                        ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,0,4,2"
-                        ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
-                <Button Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click" Margin="0,0,0,2"/>
-            </WrapPanel>
-            <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,2,0,0"
-                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+        <StackPanel Grid.Row="0" Margin="0,0,0,3" x:Name="TreeActionsPanel">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="Обновить" Width="30" MinWidth="0" Padding="4,0"
+                        Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click" AutomationProperties.Name="Обновить акты" ToolTip="Обновить акты">
+                    <Button.ContentTemplate>
+                        <DataTemplate>
+                            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" IsHitTestVisible="False">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphRefresh}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </Canvas>
+                            </Viewbox>
+                        </DataTemplate>
+                    </Button.ContentTemplate>
+                </Button>
+                <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="2,0,4,0"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+            </DockPanel>
+            <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False" Visibility="Collapsed"
+                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,2,0,0"
+                    ToolTip="Ctrl+щелчок — отметить акт, Shift+щелчок — диапазон. Для переноса используйте ПКМ."/>
         </StackPanel>
         <Border Grid.Row="1" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="8" Padding="4">
             <TreeView x:Name="ActsTree" BorderThickness="0" Background="Transparent"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                       HorizontalContentAlignment="Stretch"
-                      SelectedItemChanged="ActsTree_SelectedItemChanged"
+                      SelectedItemChanged="ActsTree_SelectedItemChanged" PreviewKeyDown="TreeMark_KeyDown"
                       PreviewMouseLeftButtonDown="TreeDragStart"
                       PreviewMouseLeftButtonUp="TreeClickUp"
                       PreviewMouseMove="TreeDragMove" AllowDrop="True"
