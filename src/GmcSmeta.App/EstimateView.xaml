@@ -34,7 +34,7 @@
         <local:ResponsiveToolbarPanel x:Name="DocumentHeaderLayout" Grid.Row="0"
                                        Background="Transparent" Margin="{StaticResource LayoutPageHeaderPadding}"
                                        MinimumLeftWidth="420">
-                <StackPanel VerticalAlignment="Top">
+                <StackPanel x:Name="DocumentIdentityPanel" VerticalAlignment="Top">
                     <local:DocumentCrumbPanel x:Name="DocumentCrumbRow" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" ClipToBounds="True">
                         <TextBlock x:Name="SubtitleText" local:DocumentCrumbPanel.CanShrink="True" Margin="0,0,10,0" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
@@ -154,7 +154,7 @@
                                   GroupName="ContractNavigation" Tag="acts"
                                   Checked="ContractActs_Checked"
                                   Style="{StaticResource DocumentMainTab}"
-                                  ToolTip="Встроенные акты, КС-3 и сводная по выполнению"
+                                  ToolTip="{Binding ToolTip, ElementName=TitleText}"
                                   Content="КС-2 / КС-3" ContentTemplate="{StaticResource IconLabelFile}"/>
                 </StackPanel>
                 </Grid>

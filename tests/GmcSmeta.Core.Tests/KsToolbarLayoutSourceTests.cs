@@ -14,6 +14,20 @@ public sealed class KsToolbarLayoutSourceTests
     }
 
     [Fact]
+    public void TreeOmitsRedundantAgreementCaptionButKeepsCommandsAndErrors()
+    {
+        var markup = Source("AllContractActsWindow.xaml");
+        Assert.DoesNotContain("ScopeTitle", markup);
+        Assert.DoesNotContain("ScopeTitle", Source("AllContractActsWindow.xaml.cs"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var doc = XDocument.Parse(markup);
+        var actions = Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TreeActionsPanel"));
+        Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "Refresh_Click"));
+        Assert.Single(actions.Descendants().Where(e => (string?)e.Attribute("Click") == "MergePreview_Click"));
+        Assert.Contains("Ошибка чтения актов:", Source("AllContractActsWindow.xaml.cs"));
+    }
+
+    [Fact]
     public void NavigationCreationDocumentActionsAndTableViewHaveSeparateGroups()
     {
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";

@@ -63,22 +63,19 @@
     <Grid Margin="0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="0,0,0,4">
-            <Button DockPanel.Dock="Right" Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click"/>
-            <TextBlock x:Name="ScopeTitle" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center"
-                       TextTrimming="CharacterEllipsis" Margin="0,0,4,0"/>
-        </DockPanel>
-        <StackPanel Grid.Row="1" Margin="0,0,0,5">
-            <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
-                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0"
-                    ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
-            <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,4,0,0"
+        <StackPanel Grid.Row="0" Margin="0,0,0,5">
+            <WrapPanel x:Name="TreeActionsPanel">
+                <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
+                        ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,0,4,2"
+                        ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
+                <Button Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click" Margin="0,0,0,2"/>
+            </WrapPanel>
+            <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,2,0,0"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </StackPanel>
-        <Border Grid.Row="2" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
+        <Border Grid.Row="1" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="8" Padding="4">
             <TreeView x:Name="ActsTree" BorderThickness="0" Background="Transparent"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"

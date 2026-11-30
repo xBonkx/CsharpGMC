@@ -35,6 +35,20 @@ public sealed class EstimateHeaderToolbarParitySourceTests
     }
 
     [Fact]
+    public void KsTabHidesDuplicateIdentityWithoutChangingOtherDocumentHeaders()
+    {
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var doc = XDocument.Parse(Source("EstimateView.xaml"));
+        var identity = Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "DocumentIdentityPanel"));
+        foreach (var name in new[] { "DocumentCrumbRow", "TitleText", "EditTitleButton" })
+            Assert.Single(identity.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
+        var code = Source("EstimateView.xaml.cs");
+        Assert.Contains("DocumentIdentityPanel.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;", code);
+        Assert.Contains("DocumentHeaderLayout.MinimumLeftWidth = acts ? 0 : 420;", code);
+        Assert.Contains("EditTitleButton.IsEnabled = !est.Locked;", code);
+    }
+
+    [Fact]
     public void CatalogAndPurchaseUseTheSameReadbackPolicyAsToolbar()
     {
         var code = Source("EstimateView.xaml.cs");

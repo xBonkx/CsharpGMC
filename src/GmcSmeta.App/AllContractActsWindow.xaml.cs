@@ -196,7 +196,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
-            var (scope, groups, views, signed, draft) = await Task.Run(() =>
+            var (scope, groups, views) = await Task.Run(() =>
             {
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
@@ -205,20 +205,14 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
                         return (cachedScope, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)null,
-                            (Dictionary<long, Ks2RowVm>?)null, 0m, 0m);
+                            (Dictionary<long, Ks2RowVm>?)null);
                 }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
                 var rows = snapshot.Acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a));
-                decimal signedAmount = 0m, draftAmount = 0m;
-                foreach (var act in snapshot.Acts)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (act.Signed) signedAmount += act.Total;
-                    else draftAmount += act.Total;
-                }
+                token.ThrowIfCancellationRequested();
                 return (snapshot, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)grouped,
-                    (Dictionary<long, Ks2RowVm>?)rows, signedAmount, draftAmount);
+                    (Dictionary<long, Ks2RowVm>?)rows);
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             if (ReferenceEquals(scope, cachedScope) && groups is null)
@@ -236,10 +230,6 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _groups = groups!;
             _rowViews = views!;
             _visibleGroups = null;
-            ScopeTitle.Text = "Договор № " + scope.AgreementNumber +
-                " · документов: " + scope.Documents.Count;
-            ScopeTitle.ToolTip = $"{acts.Count} КС-2 · подписано {Money.Format(signed)} ₽ · " +
-                $"черновики {Money.Format(draft)} ₽ · всего {Money.Format(signed + draft)} ₽";
             PublishTreeRows();
             OverviewStatus.Text = acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
@@ -264,10 +254,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _visibleGroups = null;
                 _selectedActId = 0;
                 _selectedGroupKey = "";
-                ScopeTitle.Text = "";
                 _groupSelected = false;
                 _markedIds.Clear();
-                ScopeTitle.ToolTip = null;
                 PublishTreeRows();
                 OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
                 completed = false;

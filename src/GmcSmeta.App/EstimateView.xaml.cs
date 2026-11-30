@@ -469,6 +469,9 @@ public partial class EstimateView : UserControl
         CancelInactiveCostReads(_visibleEstimateMode);
         var estimate = page == "estimate";
         var acts = page == "acts";
+        // KS has its own document identity and navigation; no duplicate estimate header.
+        DocumentIdentityPanel.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;
+        DocumentHeaderLayout.MinimumLeftWidth = acts ? 0 : 420;
         EstimateTablePanel.Visibility = estimate ? Visibility.Visible : Visibility.Collapsed;
         ContractActsPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         // CostSummaryPane (contract) replaced by the same panels as KP (Materials/Summary/Totals).
