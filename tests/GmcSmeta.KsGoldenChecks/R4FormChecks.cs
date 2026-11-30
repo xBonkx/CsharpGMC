@@ -10,6 +10,11 @@ internal static partial class Program
         var package = original with { Contractors = original.Contractors.ToDictionary(p => p.Key,
             p => p.Value with { LegalName = p.Value.CompanyName + ", полный юридический адрес" }),
             Lines = original.Lines.Select((line,index)=>index==0 ? line with { Name="Монтаж оборудования" } : line).ToArray() };
+        // Deliberately populated supplement data must not leak into R4.
+        var withSupplements = package.Report.Acts.Select(act => act with
+            { DsNo = "№ 2", DsDate = "2026-10-05", DsExtra = "R4 supplement sentinel" }).ToArray();
+        package = package with { Scope = package.Scope with { Acts = withSupplements },
+            Report = package.Report with { Acts = withSupplements } };
         using var book = KsCustomerForms.Create(package);
         using var stream = typeof(KsCustomerForms).Assembly.GetManifestResourceStream("GmcSmeta.App.Templates.ks_r4_template.xlsx")!;
         using var template = new XLWorkbook(stream);
@@ -31,6 +36,13 @@ internal static partial class Program
         Assert(!summary.Cell("B39").GetString().Contains("юридический адрес"), "R4 KS3 signature must fit original line");
         Assert(act.Cell("A15").IsEmpty() && summary.Cell("A15").IsEmpty(),
             "Do not insert generic fields into the approved R4 blank row");
+        foreach (var sheet in book.Worksheets)
+        {
+            Assert(sheet.Cell("J15").IsEmpty(), "R4 must not emit supplements outside the print area");
+            Assert(!sheet.CellsUsed(XLCellsUsedOptions.Contents).Any(cell =>
+                cell.GetString().Contains("R4 supplement sentinel") ||
+                cell.GetString().Contains("№2 от 05.10.2026")), "R4 omits supplement metadata");
+        }
         Assert(!act.DefinedNames.Contains("Область_печати") && !summary.DefinedNames.Contains("Область_печати"),
             "Localized built-in names must not be emitted as custom names");
         MoneyEquals(package.Report.PeriodGross, (decimal)summary.Cell("G29").GetDouble(), "R4 form gross unchanged");

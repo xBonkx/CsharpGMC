@@ -34,9 +34,8 @@ internal static class KsPrintedRequisites
         ws.Cell("B7").Style.Alignment.WrapText = true;
         ws.Cell("F12").Value = legal.Number.TrimStart('№', ' ');
         Parts(ws, legal.Date, "F13", "G13", "H13");
-        // The approved R4 form has a blank row 15. Keep DS metadata outside
-        // its printed rectangle instead of inserting a new field into the form.
-        ws.Cell("J15").Value = string.Join("; ", KsLegalRequisites.ForActSupplements(p, act).Select(ds => ds.Label));
+        // R4 deliberately omits supplement metadata, including outside print area.
+        ws.Cell("J15").Clear(XLClearOptions.Contents);
         ws.Range("A15:H15").Merge();
         if (!string.IsNullOrWhiteSpace(r.SecondRole)) ws.Cell("C100").Value = r.SecondRole;
         ws.Cell("C102").Value = Join(r.SecondPosition, r.SecondOrganization);
@@ -61,7 +60,7 @@ internal static class KsPrintedRequisites
         ws.Cell("A9").Value = "Стройка- " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
         ws.Cell("G12").Value = legal.Number.TrimStart('№', ' ');
         Parts(ws, legal.Date, "G13", "H13", "I13");
-        ws.Cell("J15").Value = string.Join("; ", KsLegalRequisites.ForSummarySupplements(p).Select(ds => ds.Label));
+        ws.Cell("J15").Clear(XLClearOptions.Contents);
         ws.Range("A15:I15").Merge();
         R4Text(ws.Cell("B35"), Join(r.CustomerPosition, r.CustomerOrganization) + " ________________________  " + r.CustomerName);
         R4Text(ws.Cell("B39"), Join(legal.Contractor.SignerPosition, legal.Contractor.CompanyName) + " ___________________________  " + legal.Contractor.SignerName);

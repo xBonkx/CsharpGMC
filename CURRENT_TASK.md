@@ -1,3 +1,5 @@
+30.11.2026 — Р4: исключён вывод ДС в КС-2/КС-3; [отчёт](docs/KS_EXCEL_FORM_PARITY_20261130.md). ОКУД/ОКПО — [отдельный TODO](docs/KS_WORKSPACE_UX_TODO_20261130.md), без изменения схемы/БД. Golden не запускался.
+
 30.11.2026 — KS-V2-03/04/09 PARTIAL: [UX проход 5](docs/KS_WORKSPACE_UX_TODO_20261130.md), пакетный перенос и подробности итогов, меню. Windows build/xUnit/WPF/Pilot не запускались, БД и релиз не изменены.
 
 30.11.2026 — KS-V2-04/09 PARTIAL: [UX проход 4](docs/KS_WORKSPACE_UX_TODO_20261130.md), унификация КС-3/сводной, настройки и экспорт. Windows build/xUnit/WPF/Pilot не запускались, БД и релиз не изменены.
