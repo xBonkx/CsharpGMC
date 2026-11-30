@@ -85,12 +85,18 @@ public sealed class KsWindowVisualTests
         var editor = Source("ActsEditorView.xaml");
         var all = Source("AllContractActsWindow.xaml");
         Assert.Contains("TextChanged=\"Search_Changed\"", editor);
-        Assert.Contains("TextChanged=\"ActsSearch_Changed\"", all);
+        Assert.DoesNotContain("ActsSearch", all);
+        Assert.DoesNotContain("ActsStatusFilter", all);
         Assert.Contains("Click=\"ClearPositionSearch_Click\"", editor);
-        Assert.Contains("Click=\"ClearActsSearch_Click\"", all);
+        Assert.DoesNotContain("ClearActsSearch_Click", all);
         var handlers = Source("KsSearchUi.cs");
         Assert.Contains("SearchBox.Clear();", handlers);
-        Assert.Contains("ActsSearch.Clear();", handlers);
+        Assert.DoesNotContain("ActsSearch", handlers);
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("var groups = _groups;", tree);
+        Assert.Contains("Details => $\"{Date} · {Amount} ₽\";", tree);
+        Assert.Contains("CellRenderBrushes.Signed : CellRenderBrushes.Text", tree);
+        Assert.Contains("public bool CanMark => !Info.Signed;", tree);
     }
 
     [Fact]

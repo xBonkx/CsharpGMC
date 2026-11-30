@@ -11,11 +11,3 @@ public partial class ActsEditorView
     }
 }
 
-public partial class AllContractActsWindow
-{
-    private void ClearActsSearch_Click(object sender, RoutedEventArgs e)
-    {
-        ActsSearch.Clear();
-        ActsSearch.Focus();
-    }
-}

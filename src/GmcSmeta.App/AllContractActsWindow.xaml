@@ -72,49 +72,8 @@
                        TextTrimming="CharacterEllipsis" Margin="0,0,4,0"/>
         </DockPanel>
         <StackPanel Grid.Row="1" Margin="0,0,0,5">
-            <Grid MinHeight="{StaticResource LayoutFieldMinHeight}">
-                <TextBox x:Name="ActsSearch" Style="{StaticResource PythonSearch}" Padding="32,5,32,5"
-                         VerticalContentAlignment="Center" TextChanged="ActsSearch_Changed"
-                         AutomationProperties.Name="Найти акт или приложение" ToolTip="Найти акт или приложение…"/>
-                <Viewbox Width="18" Height="18" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
-                <TextBlock Text="Найти акт или приложение…" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,32,0"
-                           VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding Text, ElementName=ActsSearch}" Value="">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <Button Content="Очистить" ContentTemplate="{StaticResource IconOnlyX}" ToolTip="Очистить поиск"
-                                AutomationProperties.Name="Очистить поиск" Width="26" Height="26" MinWidth="0" MinHeight="0"
-                                Padding="0" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                Click="ClearActsSearch_Click">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
-                                    <Setter Property="Background" Value="Transparent"/>
-                                    <Setter Property="BorderThickness" Value="0"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Text, ElementName=ActsSearch}" Value="">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
-            </Grid>
-            <ComboBox x:Name="ActsStatusFilter" Margin="0,4,0,0"
-                      SelectionChanged="ActsStatusFilter_Changed" SelectedIndex="0">
-                <ComboBoxItem Content="Все статусы" Tag="all"/>
-                <ComboBoxItem Content="Черновики" Tag="draft"/>
-                <ComboBoxItem Content="Подписанные" Tag="signed"/>
-            </ComboBox>
             <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
-                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,4,0,0"
+                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0"
                     ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
             <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,4,0,0"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>

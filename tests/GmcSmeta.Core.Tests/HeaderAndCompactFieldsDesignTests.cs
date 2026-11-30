@@ -81,11 +81,8 @@ public sealed class HeaderAndCompactFieldsDesignTests
         Assert.Null(Named(Load(file), name).Attribute("Height"));
 
     [Fact]
-    public void ActSearchHostCanGrowAndOrderMultilineFieldCanScroll()
+    public void OrderMultilineFieldCanScroll()
     {
-        var search = Named(Load("AllContractActsWindow.xaml"), "ActsSearch");
-        Assert.Null(search.Parent!.Attribute("Height"));
-        Assert.Equal("{StaticResource LayoutFieldMinHeight}", (string?)search.Parent.Attribute("MinHeight"));
         var site = Named(Load("OrdersWindow.xaml"), "SiteBox");
         Assert.Equal("Auto", (string?)site.Attribute("VerticalScrollBarVisibility"));
         Assert.Equal("True", (string?)site.Attribute("AcceptsReturn"));

@@ -21,7 +21,7 @@ public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
     public int Count => Info.Lines;
     public string Amount => Money.Format(Info.Total);
     public string Status => Info.Signed ? "Подписан" : "Черновик";
-    public string Details => $"{Date} · {Amount} ₽ · {Status}";
+    public string Details => $"{Date} · {Amount} ₽";
     public bool CanMark => !Info.Signed;
     public bool Marked { get; set; }
     public System.Windows.Media.Brush Fore => Info.Signed
@@ -59,7 +59,6 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private IReadOnlyList<SqlServerActs.ActInfo> _acts = Array.Empty<SqlServerActs.ActInfo>();
     private IReadOnlyList<KsWorkspaceProjection.Ks3Group> _groups =
         Array.Empty<KsWorkspaceProjection.Ks3Group>();
-    private KsOverviewSearchIndex _searchIndex = new(Array.Empty<KsWorkspaceProjection.Ks3Group>());
     private Dictionary<long, Ks2RowVm> _rowViews = new();
     private Dictionary<long, Ks2RowVm> _visibleRows = new();
     private IReadOnlyList<KsWorkspaceProjection.Ks3Group>? _visibleGroups;
@@ -197,7 +196,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
-            var (scope, groups, search, views, signed, draft) = await Task.Run(() =>
+            var (scope, groups, views, signed, draft) = await Task.Run(() =>
             {
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
@@ -206,11 +205,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
                         return (cachedScope, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)null,
-                            (KsOverviewSearchIndex?)null, (Dictionary<long, Ks2RowVm>?)null, 0m, 0m);
+                            (Dictionary<long, Ks2RowVm>?)null, 0m, 0m);
                 }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
-                var index = new KsOverviewSearchIndex(grouped);
                 var rows = snapshot.Acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a));
                 decimal signedAmount = 0m, draftAmount = 0m;
                 foreach (var act in snapshot.Acts)
@@ -220,7 +218,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     else draftAmount += act.Total;
                 }
                 return (snapshot, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)grouped,
-                    (KsOverviewSearchIndex?)index, (Dictionary<long, Ks2RowVm>?)rows, signedAmount, draftAmount);
+                    (Dictionary<long, Ks2RowVm>?)rows, signedAmount, draftAmount);
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             if (ReferenceEquals(scope, cachedScope) && groups is null)
@@ -236,14 +234,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             var acts = scope.Acts;
             _acts = acts;
             _groups = groups!;
-            _searchIndex = search!;
             _rowViews = views!;
             _visibleGroups = null;
             ScopeTitle.Text = "Договор № " + scope.AgreementNumber +
                 " · документов: " + scope.Documents.Count;
             ScopeTitle.ToolTip = $"{acts.Count} КС-2 · подписано {Money.Format(signed)} ₽ · " +
                 $"черновики {Money.Format(draft)} ₽ · всего {Money.Format(signed + draft)} ₽";
-            ApplyActsFilter();
+            PublishTreeRows();
             OverviewStatus.Text = acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
                 : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
@@ -263,7 +260,6 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _scope = null;
                 _acts = Array.Empty<SqlServerActs.ActInfo>();
                 _groups = Array.Empty<KsWorkspaceProjection.Ks3Group>();
-                _searchIndex = new KsOverviewSearchIndex(_groups);
                 _rowViews.Clear();
                 _visibleGroups = null;
                 _selectedActId = 0;
@@ -272,7 +268,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _groupSelected = false;
                 _markedIds.Clear();
                 ScopeTitle.ToolTip = null;
-                ApplyActsFilter();
+                PublishTreeRows();
                 OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
                 completed = false;
             }
@@ -294,15 +290,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private void ApplyActsFilter()
+    private void PublishTreeRows()
     {
-        // SelectedIndex=0 in XAML fires SelectionChanged during InitializeComponent,
-        // before ActsTree has been created.
         if (!_initialized || _closed || _updatingSelection) return;
-        bool? signed = ActsStatusFilter.SelectedIndex switch { 1 => false, 2 => true, _ => null };
-        var groups = _searchIndex.Filter(ActsSearch.Text, signed);
-        // A different search string may still yield precisely the same rows.
-        // Keep the existing tree, scroll and selection in that case.
+        // The tree always displays the full legal-agreement snapshot.
+        var groups = _groups;
         if (_visibleGroups is not null && SameVisibleGroups(_visibleGroups, groups)) return;
         var viewModels = groups.Select(g => new Ks3GroupVm(g,
             g.Acts.Select(a => _rowViews[a.Id]).ToList())).ToList();
@@ -329,9 +321,6 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 (a[i].Key != b[i].Key || !a[i].Acts.SequenceEqual(b[i].Acts))) return false;
         return true;
     }
-
-    private void ActsSearch_Changed(object sender, TextChangedEventArgs e) => ApplyActsFilter();
-    private void ActsStatusFilter_Changed(object sender, SelectionChangedEventArgs e) => ApplyActsFilter();
 
     private void SetSelectedAct(SqlServerActs.ActInfo? act)
     {
