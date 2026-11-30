@@ -8,25 +8,6 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
-        <local:WrapAwareNameConverter x:Key="KsWrapAwareName"/>
-        <Style x:Key="KsNameDisplay" TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="TextTrimming" Value="None"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
-                    <Setter Property="TextWrapping" Value="NoWrap"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <!-- KS totals are working fields, not dashboard cards. Keep this local to the act editor. -->
-        <Style x:Key="KsFooterTile" TargetType="Border" BasedOn="{StaticResource PythonTile}">
-            <Setter Property="CornerRadius" Value="0"/>
-            <Setter Property="Effect" Value="{x:Null}"/>
-            <Setter Property="BorderBrush" Value="#E4E8EF"/>
-            <Setter Property="BorderThickness" Value="0,0,1,0"/>
-            <Setter Property="MinHeight" Value="0"/>
-        </Style>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
         <Style x:Key="KsTileInput" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>

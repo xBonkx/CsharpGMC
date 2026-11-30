@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:GmcSmeta.App"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
     <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="GridAndTabStyles.xaml"/>
@@ -152,6 +153,17 @@
             <Setter Property="Margin" Value="0"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+        <local:WrapAwareNameConverter x:Key="KsWrapAwareName"/>
+        <Style x:Key="KsNameDisplay" TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="TextTrimming" Value="None"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
+                    <Setter Property="TextWrapping" Value="NoWrap"/>
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="CompactCostMoney" TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
             <Setter Property="TextAlignment" Value="Right"/>

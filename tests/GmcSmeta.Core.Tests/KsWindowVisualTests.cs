@@ -29,7 +29,7 @@ public sealed class KsWindowVisualTests
         }
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("ModeOptionsPanel.Visibility = Visibility.Visible;", workspace);
-        Assert.Contains("SettingsButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;", workspace);
+        Assert.Contains("SettingsButton.Visibility = Visibility.Visible;", workspace);
         Assert.Contains("CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;", workspace);
         var tree = Source("AllContractActsWindow.xaml");
         Assert.DoesNotContain("ToolTip=\"{Binding Caption}\"", tree);
@@ -48,7 +48,7 @@ public sealed class KsWindowVisualTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var grid = XDocument.Parse(Source(file)).Descendants()
             .Single(e => e.Name.LocalName == "DataGrid" && (string?)e.Attribute(x + "Name") == name);
-        if (file == "ActsEditorView.xaml")
+        if (file is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml")
             Assert.Equal("True", (string?)grid.Attribute(XName.Get("AdaptiveGridRowHeight.Enabled", "clr-namespace:GmcSmeta.App")));
         else Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
         Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));

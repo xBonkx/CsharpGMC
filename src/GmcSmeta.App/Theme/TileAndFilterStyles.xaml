@@ -30,6 +30,14 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- KS totals are working fields, not dashboard cards. Shared by KS-2, KS-3 and summary. -->
+        <Style x:Key="KsFooterTile" TargetType="Border" BasedOn="{StaticResource PythonTile}">
+            <Setter Property="CornerRadius" Value="0"/>
+            <Setter Property="Effect" Value="{x:Null}"/>
+            <Setter Property="BorderBrush" Value="#E4E8EF"/>
+            <Setter Property="BorderThickness" Value="0,0,1,0"/>
+            <Setter Property="MinHeight" Value="0"/>
+        </Style>
         <Style x:Key="PythonTileLabel" TargetType="TextBlock" BasedOn="{StaticResource UiCaption}">
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="TextWrapping" Value="Wrap"/>

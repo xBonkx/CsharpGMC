@@ -23,6 +23,14 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.Contains(Named("ExtraGrid"), Named("ExtraBox").Descendants());
         Assert.Equal("EqualGapTilePanel", Named("SummaryTilesPanel").Name.LocalName);
         Assert.Equal("EqualGapTilePanel", Named("ExtrasTilesPanel").Name.LocalName);
+        foreach (var panel in new[] { Named("SummaryTilesPanel"), Named("ExtrasTilesPanel") })
+        {
+            Assert.Equal("Border", panel.Parent!.Name.LocalName);
+            Assert.Equal("0", (string?)panel.Attribute("Gap"));
+        }
+        Assert.Equal("#1D4ED8", (string?)Named("SumTotalValue").Attribute("Foreground"));
+        Assert.Equal("SummaryWrap_Click", (string?)Named("SummaryWrapToggle").Attribute("Click"));
+        Assert.Equal("SummaryExport_Click", (string?)Named("SummaryExportButton").Attribute("Click"));
         var code = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.xaml.cs"));
         var presentation = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.SummaryPresentation.cs"));
         Assert.Contains("var contractId = _contractId;", code);

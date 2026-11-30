@@ -210,6 +210,9 @@ public static class TableColumnMenu
         private LegacyCostColumnFit? _legacyCostFit;
         private DocumentColumnFit? _documentFit;
 
+        private static bool IsKsNameFlexKey(string value) =>
+            value is "ks-editor" or "contract-acts-summary" or "contract-acts-summary-compact" or "contract-acts-extra";
+
         private static bool IsLegacyCostKey(string value) =>
             value is "cost-materials" or "smr-work" or "smr-expenses" or "cost-summary" or "cost-totals";
 
@@ -558,7 +561,7 @@ public static class TableColumnMenu
             };
             menu.Items.Add(widths);
             // Restore only the flexible KS name column, retaining other preferences.
-            if (key == "ks-editor" && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded) is { } flex)
+            if (IsKsNameFlexKey(key) && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded) is { } flex)
             {
                 var fill = new MenuItem { Header = "Наименование — по свободной ширине" };
                 fill.Click += (_, _) =>
@@ -670,7 +673,7 @@ public static class TableColumnMenu
                 if (!before.TryGetValue(column, out var width) || width.Equals(column.Width) ||
                     column.Visibility != Visibility.Visible) continue;
                 // Do not store a fixed width when only the star display width changed.
-                if (key == "ks-editor" && entry.Width.IsStar && width.IsStar &&
+                if (IsKsNameFlexKey(key) && entry.Width.IsStar && width.IsStar &&
                     column.Width.IsStar && width.Value == column.Width.Value) continue;
                 var actual = column.ActualWidth;
                 if (!double.IsFinite(actual) || actual is < 36 or > 2000) continue;

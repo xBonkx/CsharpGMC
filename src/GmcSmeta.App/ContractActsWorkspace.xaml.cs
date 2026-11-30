@@ -48,14 +48,12 @@ public sealed class KsExtraVm
 
 public sealed class KsActValueConverter : IValueConverter
 {
-    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
-
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
         if (value is not IReadOnlyDictionary<long, decimal> source ||
             parameter is not long actId || !source.TryGetValue(actId, out var quantity) ||
             quantity == 0m) return "";
-        return quantity.ToString("0.###", Ru);
+        return KsQuantityDisplay.Display(quantity);
     }
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
@@ -207,7 +205,7 @@ public partial class ContractActsWorkspace : UserControl
         var compact = acts && EditorGroupHost.Content is null && EmbeddedEditor.CompactToggle.IsChecked == true;
         // Compact mode hides the hint and secondary metadata, not navigation.
         ModeOptionsPanel.Visibility = Visibility.Visible;
-        SettingsButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        SettingsButton.Visibility = Visibility.Visible;
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden
@@ -563,9 +561,7 @@ public partial class ContractActsWorkspace : UserControl
         SummaryGrid.Columns.Add(column);
     }
 
-    private static string QtyText(decimal v) => v == decimal.Truncate(v)
-        ? v.ToString("0", CultureInfo.CurrentCulture)
-        : v.ToString("0.###", CultureInfo.CurrentCulture);
+    private static string QtyText(decimal v) => KsQuantityDisplay.Display(v);
 
     private List<KsSummaryVm> BuildSummaryRows(bool onlyRest)
     {

@@ -5,6 +5,9 @@ namespace GmcSmeta.App;
 
 public partial class ContractActsWorkspace
 {
+    private void SummaryWrap_Click(object sender, RoutedEventArgs e) =>
+        NameWrapPreference.Current.SetEnabled(SummaryWrapToggle.IsChecked == true);
+
     private void SummaryByAct_Changed(object sender, RoutedEventArgs e)
     {
         if (_summary is not null) ApplySummaryColumnProfile();

@@ -23,6 +23,11 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Contains(Named("PreviousGrid"), history.Descendants());
         Assert.DoesNotContain(Named("ActGrid"), history.Descendants());
         Assert.Equal("EqualGapTilePanel", Named("AmountsPanel").Name.LocalName);
+        Assert.Equal("Border", Named("AmountsPanel").Parent!.Name.LocalName);
+        Assert.Equal("0", (string?)Named("AmountsPanel").Attribute("Gap"));
+        Assert.Equal("#1D4ED8", (string?)Named("GrossText").Attribute("Foreground"));
+        Assert.Contains(Named("ExportButton"), Named("GroupActionsPanel").Descendants());
+        Assert.Contains(Named("GroupActionsButton"), Named("GroupActionsPanel").Descendants());
         Assert.Equal("Auto", (string?)Named("HistoryRow").Attribute("Height"));
         Assert.Equal("Single", (string?)Named("ActGrid").Attribute("SelectionMode"));
         Assert.Equal("FullRow", (string?)Named("ActGrid").Attribute("SelectionUnit"));

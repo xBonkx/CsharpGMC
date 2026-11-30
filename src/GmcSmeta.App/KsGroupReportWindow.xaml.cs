@@ -197,6 +197,11 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         grid.RowDefinitions[0].Height = new GridLength(2, GridUnitType.Star);
     }
 
+    private void GroupHeaderBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) KsToolbarLayout.Arrange(GroupIdentityPanel, GroupActionsPanel, e.NewSize.Width, 520);
+    }
+
     private void AmountsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged || e.NewSize.Width <= 0) return;
