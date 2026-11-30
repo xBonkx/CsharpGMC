@@ -61,7 +61,13 @@ public partial class AllContractActsWindow
         var id = _dragActId;
         _dragActId = 0;
         _clickNode = null;
-        try { DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, id), DragDropEffects.Move); }
+        var payload = CaptureTreeDrag(id);
+        if (payload is null)
+        {
+            QueueTreeSelection();
+            return;
+        }
+        try { DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
         finally { QueueTreeSelection(); }
     }
 
@@ -97,8 +103,9 @@ public partial class AllContractActsWindow
 
     private void TreeDragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DragFormat) && e.Data.GetData(DragFormat) is long id &&
-            TargetKey(e.OriginalSource) is string key && CanTransfer(id, key)
+        e.Effects = e.Data.GetDataPresent(DragFormat, false) &&
+            e.Data.GetData(DragFormat, false) is TreeTransferPayload payload &&
+            TargetKey(e.OriginalSource) is string key && CanDropTreePayload(payload, key)
             ? DragDropEffects.Move : DragDropEffects.None;
         e.Handled = true;
     }
@@ -106,9 +113,14 @@ public partial class AllContractActsWindow
     private async void TreeDrop(object sender, DragEventArgs e)
     {
         e.Handled = true;
-        if (!e.Data.GetDataPresent(DragFormat) || e.Data.GetData(DragFormat) is not long id ||
-            TargetKey(e.OriginalSource) is not string key || !CanTransfer(id, key)) return;
-        await TransferAsync(id, key);
+        e.Effects = DragDropEffects.None;
+        if (!e.Data.GetDataPresent(DragFormat, false) || e.Data.GetData(DragFormat, false) is not TreeTransferPayload payload ||
+            TargetKey(e.OriginalSource) is not string key || !CanDropTreePayload(payload, key)) return;
+        e.Effects = DragDropEffects.Move;
+        if (payload.Ids.Length == 1)
+            await TransferAsync(payload.Ids[0], key);
+        else
+            await ConfirmMarkedTransferAsync(payload.From, key, payload.Ids, () => CanDropTreePayload(payload, key));
     }
 
     private async Task TransferAsync(long id, string to)
@@ -239,17 +251,7 @@ public partial class AllContractActsWindow
         var from = origins[0];
         bool CanMove(string to) => stillCurrent() && MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids) &&
             ids.All(id => CanTransfer(id, to));
-        async Task Move(string to)
-        {
-            if (!CanMove(to)) return;
-            if (MessageBox.Show(Window.GetWindow(this),
-                    $"Перенести {ids.Length} отмеченных КС-2 из КС-3 № {from} в КС-3 № {to}? Номера КС-2 сохранятся.",
-                    "Пакетный перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
-                    MessageBoxResult.No) != MessageBoxResult.Yes || !CanMove(to)) return;
-            // Reassign already accepts multiple IDs from the same origin and
-            // validates the complete destination atomically. Never loop writes.
-            await ReassignAsync(from, to, ids, false);
-        }
+        Task Move(string to) => ConfirmMarkedTransferAsync(from, to, ids, () => CanMove(to));
 
         if (from != group.Key)
         {

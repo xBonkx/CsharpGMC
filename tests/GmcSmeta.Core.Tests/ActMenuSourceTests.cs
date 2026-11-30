@@ -59,8 +59,8 @@ public sealed class ActMenuSourceTests
         }
         AssertMenu("CloseVolumesButton", "FillRest_Click", "CloseSections_Click", "FillIssued_Click",
             "FillAllRest_Click", "ClearSelected_Click");
-        AssertMenu("SaveButton", "ExportAct_Click", "ExportVor_Click", "ExportAll_Click", "ExportGroup_Click");
-        AssertMenu("MoreButton", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
+        AssertMenu("SaveButton", "ExportAct_Click", "ExportVor_Click", "ExportAll_Click");
+        AssertMenu("MoreButton", "ExportGroup_Click", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
             "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);

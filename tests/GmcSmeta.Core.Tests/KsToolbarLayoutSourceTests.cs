@@ -82,5 +82,28 @@ public sealed class KsToolbarLayoutSourceTests
         foreach (var name in new[] { "SmrInput", "TrInput", "PnrInput", "SmrBySystemCheck", "TotalTaxLine", "SignedProgress" })
             Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
         Assert.Contains("SignedProgress.Value = (double)Math.Clamp(pct, 0m, 100m);", Source("ActsEditorView.xaml.cs"));
+        Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "FooterDetailsToggle"));
+        foreach (var name in new[] { "SmrHint", "TrHint", "PnrHint" })
+        {
+            var hint = Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
+            Assert.Contains("ElementName=FooterDetailsToggle", (string?)hint.Attribute("Visibility") ?? "");
+        }
+    }
+
+    [Fact]
+    public void BatchDragAndContextMenuShareGuardedAtomicTransfer()
+    {
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        var drag = Source("AllContractActsWindow.BatchDrag.cs");
+        Assert.Contains("ReferenceEquals(payload.Owner, this)", drag);
+        Assert.Contains("ReferenceEquals(payload.Scope, _scope)", drag);
+        Assert.Contains("SetEquals(payload.Ids)", drag);
+        Assert.Contains("rows.Any(r => !r.CanMark || KsWorkspaceProjection.GroupKey(r.Info) != from)", drag);
+        Assert.Contains("payload.Ids.All(id =>", drag);
+        Assert.Contains("await ReassignAsync(from, to, ids, false);", drag);
+        Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes || !canMove()", drag);
+        Assert.Contains("ConfirmMarkedTransferAsync(payload.From, key, payload.Ids", groups);
+        Assert.Contains("Task Move(string to) => ConfirmMarkedTransferAsync(from, to, ids", groups);
+        Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign", drag);
     }
 }

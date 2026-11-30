@@ -8,6 +8,7 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="KsFooterDetailsVisibility"/>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
         <Style x:Key="KsTileInput" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -133,7 +134,6 @@
                             <MenuItem x:Name="ExportActMenuItem" Header="КС-2 и КС-3 (Excel или PDF)…" Click="ExportAct_Click"/>
                             <MenuItem x:Name="VorMenuItem" Header="Ведомость объёмов работ (ВОР) по этому акту…" Click="ExportVor_Click"/>
                             <MenuItem x:Name="ExportAllMenuItem" Header="Все акты этого приложения в один Excel…" Click="ExportAll_Click"/>
-                            <MenuItem x:Name="ExportGroupMenuItem" Header="Общая КС-3 (открыть карточку)…" Click="ExportGroup_Click"/>
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
@@ -141,6 +141,8 @@
                         ToolTip="Проверка, корректировки, доппозиции и удаление" AutomationProperties.Name="Ещё" Margin="0,0,4,0" Click="HeaderMore_Click">
                     <Button.ContextMenu>
                         <ContextMenu Opened="ActMoreMenu_Opened">
+                            <MenuItem x:Name="ExportGroupMenuItem" Header="Открыть общую КС-3…" Click="ExportGroup_Click"/>
+                            <Separator/>
                             <MenuItem x:Name="PreSignMenuItem" Header="Проверить КС-2 перед подписанием…" Click="PreSignCheck_Click"
                                       ToolTip="Объёмы сверх КП, цены, строки вне сметы и выдача материалов"/>
                             <Separator/>
@@ -324,6 +326,7 @@
                                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="SmrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="SmrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
+                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,2,0,0"
@@ -339,6 +342,7 @@
                                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="TrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="TrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
+                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
@@ -351,6 +355,7 @@
                                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="PnrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="PnrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
+                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
@@ -367,6 +372,9 @@
                         <TextBlock x:Name="TotalTaxLine" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                        <ToggleButton x:Name="FooterDetailsToggle" Content="Подробнее" Style="{StaticResource KsToolToggle}"
+                                      HorizontalAlignment="Left" MinHeight="24" Padding="4,0" Margin="0,2,0,0"
+                                      ToolTip="Показать дополнительные сведения об остатках СМР, транспорта и ПНР"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
