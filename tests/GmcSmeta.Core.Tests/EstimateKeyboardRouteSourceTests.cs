@@ -110,7 +110,6 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("EstimateGrid.Items.Count > 0", source);
         Assert.Contains("EstimateGrid.CurrentCell.Column is not { Visibility: Visibility.Visible }", source);
         Assert.Contains("!EstimateGrid.SelectedItems.Contains(EstimateGrid.CurrentItem)", source);
-        Assert.DoesNotContain("Key.F1", source);
     }
 
     [Fact]

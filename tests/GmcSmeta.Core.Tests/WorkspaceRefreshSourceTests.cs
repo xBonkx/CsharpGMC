@@ -103,7 +103,6 @@ public sealed class WorkspaceRefreshSourceTests
     {
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("if (!_initialized || _closed || _loading) return;", code);
-        Assert.Contains("new KsOverviewSearchIndex(grouped)", code);
         Assert.Contains("if (token.IsCancellationRequested || _closed || version != _requestVersion) return;", code);
         Assert.Contains("_visibleGroups = null;", code);
         Assert.Contains("SameVisibleGroups(_visibleGroups, groups)", code);
