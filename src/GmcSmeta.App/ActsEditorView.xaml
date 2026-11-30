@@ -215,9 +215,6 @@
                 <ToggleButton x:Name="TilesToggle" Content="Итоги" Style="{StaticResource KsToolToggle}"
                                   IsChecked="True" Margin="0,0,4,2" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
                                   ToolTip="Показать / свернуть плашки итогов внизу"/>
-                <ToggleButton x:Name="CompactToggle" Content="Компактно" Style="{StaticResource KsToolToggle}"
-                              Margin="0,0,0,2" Checked="Compact_Changed" Unchecked="Compact_Changed"
-                              ToolTip="Свернуть шапку и плашки итогов, оставив краткую строку сумм"/>
                 </WrapPanel>
             </Grid>
 

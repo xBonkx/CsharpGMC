@@ -38,18 +38,20 @@ public sealed class KsCompactLayoutSourceTests
     }
 
     [Fact]
-    public void CompactActModeHidesTilesAndKeepsManualPreferenceOnReload()
+    public void SingleTotalsToggleHidesTilesAndKeepsPreferenceOnReload()
     {
         var code = Source("ActsEditorView.xaml.cs");
-        var start = code.IndexOf("private void Compact_Changed(", StringComparison.Ordinal);
+        var start = code.IndexOf("private void Tiles_Changed(", StringComparison.Ordinal);
         var end = code.IndexOf("private void ActCaption_Click(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var presentation = code[start..end];
-        var compactHandler = presentation[..presentation.IndexOf("private void Tiles_Changed(", StringComparison.Ordinal)];
-        Assert.Contains("ApplyTilesVisibility();", compactHandler);
-        Assert.DoesNotContain("_tilesVisible =", compactHandler);
-        Assert.Contains("var showTiles = _tilesVisible && !compact;", presentation);
-        Assert.Contains("TilesToggle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;", presentation);
+        Assert.Contains("_tilesVisible = TilesToggle.IsChecked == true;", presentation);
+        Assert.Contains("ApplyTilesVisibility();", presentation);
+        Assert.Contains("var showTiles = _tilesVisible;", presentation);
+        Assert.DoesNotContain("CompactToggle", code);
+        Assert.DoesNotContain("CompactToggle", Source("ActsEditorView.xaml"));
+        Assert.DoesNotContain("CompactToggle", Source("ContractActsWorkspace.xaml.cs"));
+        Assert.Contains("ActSub.Visibility = bits.Count > 0 ?", code);
         Assert.Contains("TilesPanel.Visibility = showTiles ? Visibility.Visible : Visibility.Collapsed;", presentation);
         Assert.Contains("TotLine.Visibility = !showTiles && TotLine.Text.Length > 0", presentation);
         var totals = code.IndexOf("TotLine.Inlines.Clear();", StringComparison.Ordinal);

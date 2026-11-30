@@ -100,7 +100,6 @@ public partial class ContractActsWorkspace : UserControl
         HintBar.Visibility = _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
-        EmbeddedEditor.CompactChanged += Editor_CompactChanged;
         Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); };
         Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); };
         IsVisibleChanged += (_, _) =>
@@ -196,19 +195,15 @@ public partial class ContractActsWorkspace : UserControl
         if (e.WidthChanged) KsToolbarLayout.Arrange(ModeOptionsPanel, WorkspaceActionsPanel, e.NewSize.Width, 780);
     }
 
-    private void Editor_CompactChanged(object? sender, bool compact) => ApplyModeBarLayout();
-
     private void ApplyModeBarLayout()
     {
         if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || CreateActPanel is null || EditorGroupHost is null) return;
         var acts = ActsPage.Visibility == Visibility.Visible;
-        var compact = acts && EditorGroupHost.Content is null && EmbeddedEditor.CompactToggle.IsChecked == true;
-        // Compact mode hides the hint and secondary metadata, not navigation.
         ModeOptionsPanel.Visibility = Visibility.Visible;
         SettingsButton.Visibility = Visibility.Visible;
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
-        HintBar.Visibility = compact || _uiSettings.KsHintHidden
+        HintBar.Visibility = _uiSettings.KsHintHidden
             ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -219,14 +214,12 @@ public partial class ContractActsWorkspace : UserControl
         _uiSettings.Save();
     }
 
-    /// <summary>Меню «Показать подсказки снова»: вернуть подсказку КС, если вкладка не компактная.</summary>
+    /// <summary>Меню «Показать подсказки снова»: вернуть подсказку КС.</summary>
     internal void ShowHintsAgain()
     {
         _uiSettings.KsHintHidden = false;
         _uiSettings.Save();
-        // Компактный режим прячет подсказку независимо от настройки (Editor_CompactChanged).
-        if (EmbeddedEditor.CompactToggle.IsChecked != true)
-            HintBar.Visibility = Visibility.Visible;
+        HintBar.Visibility = Visibility.Visible;
     }
 
 

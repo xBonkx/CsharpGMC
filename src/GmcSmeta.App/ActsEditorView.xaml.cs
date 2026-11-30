@@ -67,8 +67,6 @@ public partial class ActsEditorView : UserControl
     public event EventHandler? ActsChanged;
     /// <summary>«Акты» — свернуть список актов слева (владелец показывает/прячет панель).</summary>
     public event EventHandler<bool>? ListToggleChanged;
-    /// <summary>«Компактно» — спрятать шапку вкладки.</summary>
-    public event EventHandler<bool>? CompactChanged;
     public event EventHandler<string>? StatusRequested;
     internal event EventHandler<KsGroupReportWindow>? GroupReportRequested;
 
@@ -410,7 +408,7 @@ public partial class ActsEditorView : UserControl
             if (_dsPerAct && !string.IsNullOrEmpty(current.DsNo))
                 bits.Add($"ДС № {current.DsNo}" + (string.IsNullOrEmpty(current.DsDate) ? "" : $" от {current.DsDate}"));
             ActSub.Text = string.Join("   ·   ", bits);
-            ActSub.Visibility = bits.Count > 0 && CompactToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+            ActSub.Visibility = bits.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ActCaption.ToolTip = ActCaption.Text + (bits.Count > 0 ? "\n" + ActSub.Text : "") + "\nДвойной щелчок — свойства акта";
 
             // подписанный акт (или заблокированный договор) запрещает правки
@@ -609,16 +607,6 @@ public partial class ActsEditorView : UserControl
         if (e.WidthChanged) KsToolbarLayout.Arrange(ActPositionFilters, ActViewOptions, e.NewSize.Width, 830);
     }
 
-    private void Compact_Changed(object sender, RoutedEventArgs e)
-    {
-        var compact = CompactToggle.IsChecked == true;
-        CompactToggle.Content = compact ? "Развернуть" : "Компактно";
-        if (ActSub is not null)
-            ActSub.Visibility = !compact && ActSub.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ApplyTilesVisibility();
-        CompactChanged?.Invoke(this, compact);
-    }
-
     private void Tiles_Changed(object sender, RoutedEventArgs e)
     {
         _tilesVisible = TilesToggle.IsChecked == true;
@@ -629,11 +617,8 @@ public partial class ActsEditorView : UserControl
     {
         // IsChecked="True" в XAML поднимает Checked ещё до создания TotLine
         if (TilesPanel is null || TotLine is null) return;
-        // Compact mode overrides the manual totals preference without changing it.
-        var compact = CompactToggle?.IsChecked == true;
-        var showTiles = _tilesVisible && !compact;
-        if (TilesToggle is not null)
-            TilesToggle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        // One independent totals toggle; keep act identity and navigation visible.
+        var showTiles = _tilesVisible;
         TilesPanel.Visibility = showTiles ? Visibility.Visible : Visibility.Collapsed;
         TotLine.Visibility = !showTiles && TotLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
