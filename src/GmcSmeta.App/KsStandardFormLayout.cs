@@ -80,10 +80,8 @@ public static class KsStandardFormLayout
     {
         ws.PageSetup.PrintAreas.Clear();
         ws.PageSetup.PrintAreas.Add(1, 1, end, columns);
-        // Russian Excel 16 may import invariant Print_Area / Print_Titles as
-        // ordinary English names (also reproduced with an Excel-saved file).
-        // Keep the standard OOXML built-ins and a localized compatibility name.
-        ws.DefinedNames.Add("Область_печати", ws.Range(1, 1, end, columns));
+        // PageSetup writes the OOXML built-in _xlnm.Print_Area. Adding its
+        // localized Excel name as a custom name causes a name-conflict dialog.
         ws.PageSetup.PageOrientation = source.PageSetup.PageOrientation;
         ws.PageSetup.PaperSize = XLPaperSize.A4Paper;
         // One page across, unlimited pages down. The legacy KS2 stores both
@@ -180,7 +178,6 @@ public static class KsStandardFormLayout
         }
         Print(ws, source, sign, 8);
         ws.PageSetup.SetRowsToRepeatAtTop(29, 31);
-        ws.DefinedNames.Add("Заголовки_для_печати", "'" + ws.Name.Replace("'", "''") + "'!$29:$31");
     }
 
     private static void Summary(IXLWorksheet ws, IXLWorksheet source)

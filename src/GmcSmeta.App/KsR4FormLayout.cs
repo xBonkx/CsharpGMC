@@ -9,7 +9,7 @@ internal static class KsR4FormLayout
     {
         ws.PageSetup.PrintAreas.Clear();
         ws.PageSetup.PrintAreas.Add("A1:" + column + end);
-        ws.DefinedNames.Add("Область_печати", ws.Range("A1:" + column + end));
+        // PageSetup serializes the built-in print area without a localized alias.
         // No landscape/FitToPages override: KS2 is landscape, KS3 is portrait.
         ws.ShowGridLines = false;
     }

@@ -717,6 +717,19 @@ internal static partial class Program
         book.SaveAs(data);
         Assert(data.Length > 2000, "XLSX package unexpectedly small");
         data.Position = 0;
+        using (var zip = new ZipArchive(data, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            using var xml = zip.GetEntry("xl/workbook.xml")!.Open();
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            var names = XDocument.Load(xml).Descendants(ns + "definedName").ToArray();
+            Assert(!names.Any(n => (string?)n.Attribute("name") is "Область_печати" or "Заголовки_для_печати"),
+                "Localized built-in aliases cause Excel name-conflict dialogs");
+            for (var i = 0; i < book.Worksheets.Count; i++)
+                Assert(names.Count(n => (string?)n.Attribute("name") == "_xlnm.Print_Area" &&
+                    (string?)n.Attribute("localSheetId") == i.ToString(CultureInfo.InvariantCulture)) == 1,
+                    "Exactly one OOXML built-in print area is required for sheet " + i);
+        }
+        data.Position = 0;
         using var reopened = new XLWorkbook(data);
         Assert(reopened.Worksheets.Count == book.Worksheets.Count,
             "XLSX roundtrip lost worksheets");

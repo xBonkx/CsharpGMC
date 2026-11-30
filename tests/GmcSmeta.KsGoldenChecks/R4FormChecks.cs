@@ -31,8 +31,8 @@ internal static partial class Program
         Assert(!summary.Cell("B39").GetString().Contains("юридический адрес"), "R4 KS3 signature must fit original line");
         Assert(act.Cell("A15").IsEmpty() && summary.Cell("A15").IsEmpty(),
             "Do not insert generic fields into the approved R4 blank row");
-        Assert(act.DefinedNames.Contains("Область_печати") && summary.DefinedNames.Contains("Область_печати"),
-            "Russian Excel print-area compatibility");
+        Assert(!act.DefinedNames.Contains("Область_печати") && !summary.DefinedNames.Contains("Область_печати"),
+            "Localized built-in names must not be emitted as custom names");
         MoneyEquals(package.Report.PeriodGross, (decimal)summary.Cell("G29").GetDouble(), "R4 form gross unchanged");
         MoneyEquals(package.Report.PeriodVat, (decimal)summary.Cell("G28").GetDouble(), "R4 form VAT unchanged");
         var work=act.Column(6).CellsUsed().Single(c=>c.GetString()=="Итого СМР:");
