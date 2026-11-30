@@ -1,0 +1,63 @@
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class ContractActsWorkspace
+{
+    private bool _creatingAct;
+
+    private void ActSource_Changed(object sender, SelectionChangedEventArgs e) => UpdateTreeCommandState();
+
+    private void RefreshCreationSources(AllContractActsWindow overview)
+    {
+        var documents = overview.SourceDocuments;
+        var selectedId = (ActSourceCombo.SelectedItem as SqlServerKsContractScope.Document)?.Id ?? _contractId;
+        ActSourceCombo.ItemsSource = documents;
+        ActSourceCombo.SelectedValue = documents.Any(d => d.Id == selectedId) ? selectedId : (long)_contractId;
+        if (ActSourceCombo.SelectedIndex < 0 && documents.Count > 0)
+            ActSourceCombo.SelectedIndex = 0;
+        UpdateTreeCommandState();
+    }
+
+    private async void NewAct_Click(object sender, RoutedEventArgs e)
+    {
+        if (_creatingAct || !_bound || !IsVisible || !ActsPage.IsVisible ||
+            _allActs is not { } overview || ActSourceCombo.SelectedItem is not SqlServerKsContractScope.Document source ||
+            overview.CaptureCreationTarget(source.Id) is not { } target ||
+            !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
+
+        var connectionString = _connectionString;
+        var hostDocumentId = _contractId;
+        bool StillCurrent() => ReferenceEquals(_allActs, overview) && _contractId == hostDocumentId &&
+            _connectionString == connectionString && IsLoaded && IsVisible && ActsPage.IsVisible &&
+            overview.IsCurrentCreationTarget(target);
+        if (!StillCurrent()) return;
+
+        _creatingAct = true;
+        ClearPendingGroup();
+        CloseEditorGroupReport(refresh: false);
+        UpdateTreeCommandState();
+        try
+        {
+            await EmbeddedEditor.CreateWorkspaceActAsync(connectionString, checked((int)target.Document.Id),
+                target.Document.Label, target.Scope.Revision!, StillCurrent);
+        }
+        finally
+        {
+            _creatingAct = false;
+            if (ReferenceEquals(_allActs, overview) && _contractId == hostDocumentId &&
+                _connectionString == connectionString)
+            {
+                // The editor publishes the exact created ID after its mandatory readback.
+                RefreshTreeFromEditor();
+            }
+            else
+            {
+                UpdateTreeCommandState();
+                _allActs?.RequestRefresh();
+            }
+        }
+    }
+}

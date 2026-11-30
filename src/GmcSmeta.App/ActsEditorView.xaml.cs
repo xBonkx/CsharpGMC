@@ -98,14 +98,14 @@ public partial class ActsEditorView : UserControl
 
     /// <summary>Bind the same editor to a document, whether hosted inline or in a legacy window.</summary>
     public void Bind(string connectionString, int contractId, string title, long? selectedActId = null)
-        => BindDocument(connectionString, contractId, title, selectedActId, exactAct: false);
+        => _ = BindDocument(connectionString, contractId, title, selectedActId, exactAct: false);
 
     internal bool TryBindOverviewAct(string connectionString, int contractId, string title, long actId)
     {
         if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
         if (!TryCommitWorkspaceNavigation()) return false;
-        BindDocument(connectionString, contractId, title, actId, exactAct: true);
+        _ = BindDocument(connectionString, contractId, title, actId, exactAct: true);
         return true;
     }
 
@@ -118,10 +118,10 @@ public partial class ActsEditorView : UserControl
         return CanNavigateWorkspace;
     }
 
-    private void BindDocument(string connectionString, int contractId, string title,
+    private Task BindDocument(string connectionString, int contractId, string title,
         long? selectedActId, bool exactAct)
     {
-        if (ActWritePending || _actLoadRequired) return;
+        if (ActWritePending || _actLoadRequired) return Task.CompletedTask;
         _exactOverviewActId = exactAct ? selectedActId : null;
         if (_contractId != contractId || _connectionString != connectionString)
         {
@@ -142,7 +142,7 @@ public partial class ActsEditorView : UserControl
         _title = title;
         _contractLocked = true;
         _revision = "";
-        _ = ReloadAsync(selectedActId, reuseList: false, requiredReadback: false);
+        return ReloadAsync(selectedActId, reuseList: false, requiredReadback: false);
     }
 
     public void SelectAct(long actId)
@@ -188,8 +188,6 @@ public partial class ActsEditorView : UserControl
         try { return await Task.Run(action); }
         finally { _pendingActWrites--; }
     }
-
-    public void CreateAct() => NewAct_Click(this, new RoutedEventArgs());
 
     public void RefreshFromServer()
     {
@@ -1335,38 +1333,6 @@ public partial class ActsEditorView : UserControl
     }
 
     // -------------------------------------------------------------- подписан / удаление / новый
-
-    private async void NewAct_Click(object sender, RoutedEventArgs e)
-    {
-        if (!CanCreateAct)
-        {
-            SetStatus("Создание КС-2 недоступно: завершите загрузку или проверьте доступ к договору.", true);
-            return;
-        }
-        var connectionString = _connectionString;
-        var contractId = _contractId;
-        var revision = _revision;
-        var generation = _actLoadGeneration;
-        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) || !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
-            !CanCreateAct || _connectionString != connectionString || _contractId != contractId ||
-            _revision != revision || _actLoadGeneration != generation) return;
-        try
-        {
-            var createdId = await RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision));
-            if (_connectionString != connectionString || _contractId != contractId) return;
-            _actId = createdId;
-            _revision = string.Empty;
-            SetStatus("Новый акт создан — отметьте, что сдаёте");
-            Reload();
-        }
-        catch (Exception ex)
-        {
-            if (_connectionString != connectionString || _contractId != contractId) return;
-            _revision = "";
-            SetStatus("Создание КС не подтверждено: " + ex.Message + ". Обновите список перед повтором.", true);
-            Reload();
-        }
-    }
 
     private async void DeleteAct_Click(object sender, RoutedEventArgs e)
     {

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -50,6 +51,24 @@ public partial class AllContractActsWindow
         SetSelectedGroup(key);
         QueueTreeSelection();
     }
+
+    internal IReadOnlyList<SqlServerKsContractScope.Document> SourceDocuments =>
+        _scope?.Documents ?? Array.Empty<SqlServerKsContractScope.Document>();
+
+    internal sealed record CreationTarget(SqlServerKsContractScope.Scope Scope,
+        SqlServerKsContractScope.Document Document);
+
+    internal CreationTarget? CaptureCreationTarget(long documentId)
+    {
+        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
+            scope.Documents.SingleOrDefault(d => d.Id == documentId) is not { } document ||
+            document.Id <= 0 || document.Id > int.MaxValue) return null;
+        return new CreationTarget(scope, document);
+    }
+
+    internal bool IsCurrentCreationTarget(CreationTarget target) =>
+        !_closed && !_loading && !_mutating && ReferenceEquals(_scope, target.Scope) &&
+        target.Scope.Documents.Contains(target.Document) && !string.IsNullOrWhiteSpace(target.Scope.Revision);
 
     internal sealed record GroupSelection(string Key, long SourceDocumentId, long? MemberActId,
         long? LegalAgreementId, long[] ActIds);

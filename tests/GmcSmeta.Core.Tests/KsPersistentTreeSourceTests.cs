@@ -23,7 +23,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.DoesNotContain(markup.Descendants(), e => (string?)e.Attribute("Click") == "ContractActs_Click");
         Assert.DoesNotContain(acts.Descendants(), e => e.Name.LocalName == "ListBox");
         var code = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("RightHost.IsEnabled = _allActs?.IsMutating != true;", code);
+        Assert.Contains("RightHost.IsEnabled = !_creatingAct && _allActs?.IsMutating != true;", code);
         Assert.Contains("overview.CanNavigate = () =>", code);
         Assert.Contains("EmbeddedEditor.ActsSnapshotRevision", code);
         Assert.Contains("overview.SyncEditorSelection(EmbeddedEditor.SelectedActId)", code);
@@ -49,6 +49,32 @@ public sealed class KsPersistentTreeSourceTests
         var settings = Source("EstimateUiSettings.cs");
         Assert.Contains("public double KsTreeWidth { get; set; } = 300;", settings);
         Assert.Contains("Math.Clamp(settings.KsTreeWidth, 180, 600)", settings);
+    }
+
+    [Fact]
+    public void NewActUsesSelectedLegalDocumentAndExactReadback()
+    {
+        var markup = System.Xml.Linq.XDocument.Parse(Source("ContractActsWorkspace.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var combo = Assert.Single(markup.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "ActSourceCombo"));
+        Assert.Equal("ComboBox", combo.Name.LocalName);
+        Assert.Equal("Id", (string?)combo.Attribute("SelectedValuePath"));
+        var workspace = Source("ContractActsWorkspace.CreateAct.cs");
+        var selection = Source("AllContractActsWindow.Selection.cs");
+        var editor = Source("ActsEditorView.CreateAct.cs");
+        Assert.Contains("overview.CaptureCreationTarget(source.Id)", workspace);
+        Assert.Contains("overview.IsCurrentCreationTarget(target)", workspace);
+        Assert.Contains("target.Scope.Revision!", workspace);
+        Assert.Contains("ReferenceEquals(_scope, target.Scope)", selection);
+        Assert.Contains("scope.Documents.SingleOrDefault(d => d.Id == documentId)", selection);
+        Assert.Contains("!stillCurrent() || !IsLoaded || !IsVisible", editor);
+        Assert.Contains("_revision != expectedRevision", editor);
+        Assert.Contains("await BindDocument(connectionString, contractId, title", editor);
+        Assert.Contains("RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision))", editor);
+        Assert.Contains("_exactOverviewActId = createdId;", editor);
+        Assert.Contains("await ReloadAsync(createdId, reuseList: false, requiredReadback: true)", editor);
+        Assert.DoesNotContain("SqlServerActs.Create(", workspace);
+        Assert.DoesNotContain("SqlServerActs.Create(", Source("ActsEditorView.xaml.cs"));
     }
 
     [Fact]

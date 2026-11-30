@@ -88,10 +88,11 @@
             <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,3,0" LastChildFill="True">
                 <Button x:Name="NewActButton" IsEnabled="False" DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
                         Click="NewAct_Click" Height="32" Margin="0,0,0,6"
-                        ToolTip="Создать КС-2 в указанном ниже приложении / ДС. Номер и период поставятся сами."/>
-                <TextBlock x:Name="ActSourceText" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis"
-                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                           Margin="2,0,2,6" Foreground="{StaticResource UiMutedTextBrush}"/>
+                        ToolTip="Создать КС-2 в выбранном ниже приложении или ДС. Номер и период поставятся сами."/>
+                <ComboBox x:Name="ActSourceCombo" DockPanel.Dock="Top" DisplayMemberPath="Label" SelectedValuePath="Id"
+                          SelectionChanged="ActSource_Changed" IsEnabled="False" Margin="0,0,0,6"
+                          AutomationProperties.Name="Приложение или ДС для новой КС-2"
+                          ToolTip="Выберите приложение или допсоглашение для создания КС-2"/>
                 <ContentControl x:Name="AllActsHost"/>
             </DockPanel>
             <GridSplitter Grid.Column="1" x:Name="TreeSplitter" Width="6"

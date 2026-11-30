@@ -85,7 +85,7 @@ public partial class ContractActsWorkspace : UserControl
     private bool _bound;
     private bool _applyingTreeLayout;
     private AllContractActsWindow? _allActs;
-    internal bool HasCacheActivity => EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
+    internal bool HasCacheActivity => _creatingAct || EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
     private IReadOnlyList<SqlServerActs.ExtraRow> _extras = Array.Empty<SqlServerActs.ExtraRow>();
     private ContractTotals? _totals;
@@ -128,6 +128,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
+            if (_creatingAct) return;
             if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
                 EmbeddedEditor.RefreshOnTabReturn();
             EnsureAllActs();
@@ -147,7 +148,7 @@ public partial class ContractActsWorkspace : UserControl
         _contractId = contractId;
         _title = title;
         NewActButton.IsEnabled = false;
-        ActSourceText.Text = title;
+        ActSourceCombo.ItemsSource = null;
         ProgressMode.ToolTip = "Сводная исходного приложения / ДС: " + title;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
@@ -230,6 +231,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound) return;
         UpdateTreeCommandState();
+        if (_creatingAct) return; // the existing editor must finish write/readback before refreshing the tree
         if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
             _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
         _allActs?.UpdateSelectedButtons();
@@ -239,16 +241,13 @@ public partial class ContractActsWorkspace : UserControl
 
     private void UpdateTreeCommandState()
     {
-        NewActButton.IsEnabled = EmbeddedEditor.CanCreateAct && _allActs?.IsBusy != true;
-        RightHost.IsEnabled = _allActs?.IsMutating != true;
-    }
-
-    private void NewAct_Click(object sender, RoutedEventArgs e)
-    {
-        if (_allActs?.IsBusy == true || !EmbeddedEditor.CanCreateAct) return;
-        ClearPendingGroup();
-        CloseEditorGroupReport(refresh: false);
-        EmbeddedEditor.CreateAct();
+        if (NewActButton is null || ActSourceCombo is null || RightHost is null) return;
+        var ready = _bound && !_creatingAct && _allActs is { IsBusy: false } &&
+            EmbeddedEditor.CanNavigateWorkspace;
+        ActSourceCombo.IsEnabled = ready && ActSourceCombo.Items.Count > 0;
+        NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem is SqlServerKsContractScope.Document source &&
+            _allActs?.CaptureCreationTarget(source.Id) is not null;
+        RightHost.IsEnabled = !_creatingAct && _allActs?.IsMutating != true;
     }
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
@@ -264,9 +263,9 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
-        overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible && ActsPage.IsVisible;
+        overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
-            ActsPage.IsVisible && EmbeddedEditor.CanNavigateWorkspace;
+            ActsPage.IsVisible && !_creatingAct && EmbeddedEditor.CanNavigateWorkspace;
         overview.CanMutate = EmbeddedEditor.TryCommitWorkspaceNavigation;
         overview.ActRequested += (_, act) =>
         {
@@ -283,7 +282,7 @@ public partial class ContractActsWorkspace : UserControl
             }
             ClearPendingGroup();
             CloseEditorGroupReport(refresh: false);
-            ActSourceText.Text = act.SourceName;
+            ActSourceCombo.SelectedValue = act.ContractId;
             NewActButton.IsEnabled = false;
         };
         overview.ReportRequested += (_, group) => ShowEditorGroupReport(group);
@@ -295,7 +294,9 @@ public partial class ContractActsWorkspace : UserControl
         };
         overview.OverviewReadCompleted += (_, success) =>
         {
-            if (!ReferenceEquals(_allActs, overview) || _pendingGroupSelection is null) return;
+            if (!ReferenceEquals(_allActs, overview)) return;
+            RefreshCreationSources(overview);
+            if (_pendingGroupSelection is null) return;
             if (!success) { AbandonPendingGroup(); return; }
             _pendingGroupSnapshotReady = true;
             TryRestorePendingGroup();

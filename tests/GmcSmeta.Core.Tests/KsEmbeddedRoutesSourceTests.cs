@@ -24,7 +24,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(_allActs, overview)", host);
         Assert.Contains("EmbeddedEditor.HasCacheActivity", host);
         Assert.Contains("var contractId = _contractId;", host); // summary retains original source
-        Assert.Contains("ActSourceText.Text = act.SourceName;", host);
+        Assert.Contains("ActSourceCombo.SelectedValue = act.ContractId;", host);
         var editor = Source("ActsEditorView.xaml.cs");
         Assert.Contains("_actLoadRequired || HasCacheActivity", editor);
         Assert.Contains("BindDocument(connectionString, contractId, title, actId, exactAct: true)", editor);
