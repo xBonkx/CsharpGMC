@@ -85,7 +85,7 @@ public partial class ContractActsWorkspace : UserControl
     private bool _bound;
     private bool _applyingTreeLayout;
     private AllContractActsWindow? _allActs;
-    internal bool HasCacheActivity => _creatingAct || EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
+    internal bool HasCacheActivity => _creatingAct || _treeCommandPending || EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
     private IReadOnlyList<SqlServerActs.ExtraRow> _extras = Array.Empty<SqlServerActs.ExtraRow>();
     private ContractTotals? _totals;
@@ -128,7 +128,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
-            if (_creatingAct) return;
+            if (_creatingAct || _treeCommandPending) return;
             if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
                 EmbeddedEditor.RefreshOnTabReturn();
             EnsureAllActs();
@@ -203,6 +203,7 @@ public partial class ContractActsWorkspace : UserControl
         var compact = acts && EditorGroupHost.Content is null && EmbeddedEditor.CompactToggle.IsChecked == true;
         ModeOptionsPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
+        CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden
             ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -231,7 +232,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound) return;
         UpdateTreeCommandState();
-        if (_creatingAct) return; // the existing editor must finish write/readback before refreshing the tree
+        if (_creatingAct || _treeCommandPending) return; // preserve the captured scope until editor load/write begins
         if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
             _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
         _allActs?.UpdateSelectedButtons();
@@ -242,17 +243,18 @@ public partial class ContractActsWorkspace : UserControl
     private void UpdateTreeCommandState()
     {
         if (NewActButton is null || ActSourceCombo is null || RightHost is null) return;
-        var ready = _bound && !_creatingAct && _allActs is { IsBusy: false } &&
+        var ready = _bound && !_creatingAct && !_treeCommandPending && _allActs is { IsBusy: false } &&
             EmbeddedEditor.CanNavigateWorkspace;
         ActSourceCombo.IsEnabled = ready && ActSourceCombo.Items.Count > 0;
         NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem is SqlServerKsContractScope.Document source &&
             EmbeddedEditor.CanOfferCreateActFor(source.Id) && _allActs?.CaptureCreationTarget(source.Id) is not null;
-        RightHost.IsEnabled = !_creatingAct && _allActs?.IsMutating != true;
+        RightHost.IsEnabled = !_creatingAct && !_treeCommandPending && _allActs?.IsMutating != true;
+        if (SettingsButton is not null) SettingsButton.IsEnabled = _bound && !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true;
     }
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
     {
-        if (!_bound) return;
+        if (!_bound || _creatingAct || _treeCommandPending || _allActs?.IsBusy == true) return;
         var dlg = new KsRequisitesWindow(_connectionString, _contractId);
         var owner = Window.GetWindow(this);
         if (owner is not null) dlg.Owner = owner;
@@ -263,9 +265,9 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
-        overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && IsLoaded && IsVisible && ActsPage.IsVisible;
+        overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && !_treeCommandPending && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
-            ActsPage.IsVisible && !_creatingAct && EmbeddedEditor.CanNavigateWorkspace;
+            ActsPage.IsVisible && !_creatingAct && !_treeCommandPending && EmbeddedEditor.CanNavigateWorkspace;
         overview.CanMutate = EmbeddedEditor.TryCommitWorkspaceNavigation;
         overview.ActRequested += (_, act) =>
         {
@@ -285,6 +287,7 @@ public partial class ContractActsWorkspace : UserControl
             ActSourceCombo.SelectedValue = act.ContractId;
             NewActButton.IsEnabled = false;
         };
+        overview.ActCommandRequested += (_, command) => _ = ExecuteTreeActCommandAsync(overview, command);
         overview.ReportRequested += (_, group) => ShowEditorGroupReport(group);
         overview.ReportRefreshStarting += (_, _) =>
         {
@@ -365,6 +368,7 @@ public partial class ContractActsWorkspace : UserControl
         SummaryPage.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         SummaryBarPanel.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         ApplyModeBarLayout();
+        UpdateTreeCommandState();
         if (progress && _bound && IsLoaded) _ = RefreshSummaryAsync();
         else if (!progress)
         {

@@ -23,7 +23,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.DoesNotContain(markup.Descendants(), e => (string?)e.Attribute("Click") == "ContractActs_Click");
         Assert.DoesNotContain(acts.Descendants(), e => e.Name.LocalName == "ListBox");
         var code = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("RightHost.IsEnabled = !_creatingAct && _allActs?.IsMutating != true;", code);
+        Assert.Contains("RightHost.IsEnabled = !_creatingAct && !_treeCommandPending && _allActs?.IsMutating != true;", code);
         Assert.Contains("overview.CanNavigate = () =>", code);
         Assert.Contains("EmbeddedEditor.ActsSnapshotRevision", code);
         Assert.Contains("overview.SyncEditorSelection(EmbeddedEditor.SelectedActId)", code);
@@ -59,6 +59,9 @@ public sealed class KsPersistentTreeSourceTests
         var combo = Assert.Single(markup.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "ActSourceCombo"));
         Assert.Equal("ComboBox", combo.Name.LocalName);
         Assert.Equal("Id", (string?)combo.Attribute("SelectedValuePath"));
+        var createPanel = Assert.Single(markup.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "CreateActPanel"));
+        Assert.Contains(combo, createPanel.Descendants());
+        Assert.Contains(createPanel.Descendants(), e => (string?)e.Attribute(x + "Name") == "NewActButton");
         var workspace = Source("ContractActsWorkspace.CreateAct.cs");
         var selection = Source("AllContractActsWindow.Selection.cs");
         var editor = Source("ActsEditorView.CreateAct.cs");

@@ -58,6 +58,25 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
+    public void ActTreeCommandsLoadExactActThenReuseEditorHandlers()
+    {
+        var menu = Source("AllContractActsWindow.ActCommands.cs");
+        var host = Source("ContractActsWorkspace.Commands.cs");
+        var editor = Source("ActsEditorView.TreeCommands.cs");
+        Assert.Contains("ReferenceEquals(_scope, command.Scope)", menu);
+        Assert.Contains("a.Id == command.Act.Id && a.ContractId == command.Act.ContractId && !a.Signed", menu);
+        Assert.Contains("ActCommandRequested?.Invoke(this, command)", menu);
+        Assert.Contains("await load;", host);
+        Assert.Contains("if (!StillCurrent()) return;", host);
+        Assert.Contains("command.Scope.Revision!", host);
+        Assert.Contains("target.ActId != actId || target.Revision != expectedRevision", editor);
+        Assert.Contains("_contractLocked || _signed || !IsCurrentActCommand(target)", editor);
+        Assert.Contains("Props_Click(this, new RoutedEventArgs())", editor);
+        Assert.Contains("DeleteAct_Click(this, new RoutedEventArgs())", editor);
+        Assert.DoesNotContain("SqlServerActs.Delete(", menu + host + editor);
+    }
+
+    [Fact]
     public void GroupCardAndTreeUseSameCurrentScopedCommands()
     {
         var selection = Source("AllContractActsWindow.Selection.cs");

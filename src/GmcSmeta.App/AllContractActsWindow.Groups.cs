@@ -139,8 +139,14 @@ public partial class AllContractActsWindow
 
     private void TreeContextMenu(object sender, MouseButtonEventArgs e)
     {
-        if (!CanUseTree || TreeItemAt(e.OriginalSource) is not { } item ||
-            item.DataContext is not Ks3GroupVm vm) return;
+        if (!CanUseTree || TreeItemAt(e.OriginalSource) is not { } item) return;
+        if (item.DataContext is Ks2RowVm row)
+        {
+            e.Handled = true;
+            ShowActActionsMenu(row, item);
+            return;
+        }
+        if (item.DataContext is not Ks3GroupVm vm) return;
         var group = _groups.SingleOrDefault(g => g.Key == vm.Info.Key);
         if (group is null) return;
         e.Handled = true;

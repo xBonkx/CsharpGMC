@@ -23,7 +23,7 @@ public partial class ContractActsWorkspace
 
     private async void NewAct_Click(object sender, RoutedEventArgs e)
     {
-        if (_creatingAct || !_bound || !IsVisible || !ActsPage.IsVisible ||
+        if (_creatingAct || _treeCommandPending || !_bound || !IsVisible || !ActsPage.IsVisible ||
             _allActs is not { } overview || ActSourceCombo.SelectedItem is not SqlServerKsContractScope.Document source ||
             overview.CaptureCreationTarget(source.Id) is not { } target ||
             !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;

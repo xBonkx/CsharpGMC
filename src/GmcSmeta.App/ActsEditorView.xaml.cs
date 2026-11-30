@@ -100,12 +100,16 @@ public partial class ActsEditorView : UserControl
     public void Bind(string connectionString, int contractId, string title, long? selectedActId = null)
         => _ = BindDocument(connectionString, contractId, title, selectedActId, exactAct: false);
 
-    internal bool TryBindOverviewAct(string connectionString, int contractId, string title, long actId)
+    internal bool TryBindOverviewAct(string connectionString, int contractId, string title, long actId) =>
+        TryStartOverviewActLoad(connectionString, contractId, title, actId, out _);
+
+    internal bool TryStartOverviewActLoad(string connectionString, int contractId, string title, long actId, out Task load)
     {
+        load = Task.CompletedTask;
         if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
         if (!TryCommitWorkspaceNavigation()) return false;
-        _ = BindDocument(connectionString, contractId, title, actId, exactAct: true);
+        load = BindDocument(connectionString, contractId, title, actId, exactAct: true);
         return true;
     }
 

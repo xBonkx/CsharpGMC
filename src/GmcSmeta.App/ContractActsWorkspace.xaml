@@ -52,9 +52,24 @@
                              Checked="ActsMode_Checked"/>
                 <RadioButton x:Name="ProgressMode" GroupName="KsWorkspaceMode" Content="Сводная по выполнению"
                              Style="{StaticResource ObjectSubTab}" Checked="ProgressMode_Checked"/>
-                <Button Content="Реквизиты для КС…" ContentTemplate="{StaticResource IconLabelBuilding}" Style="{StaticResource PythonToolbarButton}"
-                        Margin="12,0,0,0" Click="Requisites_Click"
-                        ToolTip="Заказчик, объект, подписанты — один раз на объект"/>
+                <Button x:Name="SettingsButton" Content="Настройки КС" ContentTemplate="{StaticResource IconLabelBuilding}"
+                        Style="{StaticResource PythonToolbarButton}" Margin="6,0,4,0" Click="Settings_Click">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Реквизиты для КС…" Click="Requisites_Click"/>
+                            <MenuItem x:Name="InitialCostsMenuItem" Header="Скорректировать начальные стоимости…" Click="InitialCosts_Click"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+            </WrapPanel>
+            <WrapPanel x:Name="CreateActPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                <ComboBox x:Name="ActSourceCombo" Width="220" DisplayMemberPath="Label" SelectedValuePath="Id"
+                          SelectionChanged="ActSource_Changed" IsEnabled="False" Margin="4,0,4,0"
+                          AutomationProperties.Name="Приложение или ДС для новой КС-2"
+                          ToolTip="Выберите приложение или допсоглашение для создания КС-2"/>
+                <Button x:Name="NewActButton" IsEnabled="False" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}"
+                        Style="{StaticResource PythonToolbarPrimary}" Click="NewAct_Click" Margin="0,0,4,0"
+                        ToolTip="Создать КС-2 в выбранном приложении или ДС. Номер и период поставятся сами."/>
             </WrapPanel>
             <WrapPanel x:Name="SummaryBarPanel" Orientation="Horizontal"
                         VerticalAlignment="Center" Visibility="Collapsed">
@@ -86,13 +101,6 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,3,0" LastChildFill="True">
-                <Button x:Name="NewActButton" IsEnabled="False" DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
-                        Click="NewAct_Click" Height="32" Margin="0,0,0,6"
-                        ToolTip="Создать КС-2 в выбранном ниже приложении или ДС. Номер и период поставятся сами."/>
-                <ComboBox x:Name="ActSourceCombo" DockPanel.Dock="Top" DisplayMemberPath="Label" SelectedValuePath="Id"
-                          SelectionChanged="ActSource_Changed" IsEnabled="False" Margin="0,0,0,6"
-                          AutomationProperties.Name="Приложение или ДС для новой КС-2"
-                          ToolTip="Выберите приложение или допсоглашение для создания КС-2"/>
                 <ContentControl x:Name="AllActsHost"/>
             </DockPanel>
             <GridSplitter Grid.Column="1" x:Name="TreeSplitter" Width="6"

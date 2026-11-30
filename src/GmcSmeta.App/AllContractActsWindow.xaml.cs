@@ -70,6 +70,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private readonly CancellationTokenSource _readLifetime = new();
     private CancellationTokenSource? _readCancellation;
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
+    internal event EventHandler<TreeActCommand>? ActCommandRequested;
     internal event EventHandler<KsGroupReportWindow>? ReportRequested;
     internal event EventHandler? ReportInvalidated;
     internal event EventHandler? ReportRefreshStarting;
