@@ -118,7 +118,7 @@ public partial class AllContractActsWindow
             var result = await Task.Run(() => SqlServerKsInitialCosts.Save(
                 _connectionString, _contractId, firstKey, startValue, yearValue, revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
-            SetSelectedGroup(firstKey);
+            RememberGroupMutationResult(scope, firstKey, first.Acts.Select(a => a.Id).ToArray());
         }
         catch (Exception ex)
         {
@@ -129,8 +129,5 @@ public partial class AllContractActsWindow
         {
             if (_mutating) await FinishGroupMutationAsync();
         }
-        if (!_closed && !_loading && _scope?.InitialCosts is { } saved && saved.StartNet == startValue - decimal.Round(baseline.SinceStartNet, 2)
-            && saved.YearNet == yearValue - decimal.Round(baseline.YearNet, 2))
-            OpenGroupKs3(firstKey);
     }
 }

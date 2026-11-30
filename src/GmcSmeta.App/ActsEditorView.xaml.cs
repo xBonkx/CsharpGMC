@@ -174,6 +174,9 @@ public partial class ActsEditorView : UserControl
 
     private void SyncActSelector()
     {
+        // The embedded workspace already owns selection. Do not populate a
+        // hidden compatibility selector on every act readback.
+        if (ActCombo.Visibility != Visibility.Visible) return;
         var previous = _building;
         _building = true;
         try
@@ -298,8 +301,11 @@ public partial class ActsEditorView : UserControl
     }
 
     /// <summary>Показывать поле выбора акта (в отдельном окне без списка слева).</summary>
-    public void ShowActSelector(bool show) =>
+    public void ShowActSelector(bool show)
+    {
         ActCombo.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) SyncActSelector();
+    }
 
     /// <summary>Кнопка «Акты» нужна только когда список актов вообще есть.</summary>
     public void ShowListToggle(bool show) =>

@@ -112,6 +112,28 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
+    public void GroupMutationOpensConfirmedDestinationFromFreshReadback()
+    {
+        var route = Source("AllContractActsWindow.MutationNavigation.cs");
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        var host = Source("ContractActsWorkspace.xaml.cs");
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        var initial = Source("AllContractActsWindow.InitialCosts.cs");
+        Assert.Contains("ReferenceEquals(scope, result.Before)", route);
+        Assert.Contains("scope.LegalAgreementId != result.Before.LegalAgreementId", route);
+        Assert.Contains("scope.SelectedDocumentId != result.Before.SelectedDocumentId", route);
+        Assert.Contains("!result.ActIds.All(id => group.Acts.Any(a => a.Id == id))", route);
+        Assert.Contains("a.Id == result.ActIds[0] && a.ContractId == document", route);
+        Assert.Contains("RememberGroupMutationResult(scope, groupNumber, ids)", tree);
+        Assert.Contains("RememberGroupMutationResult(scope, to, ids)", groups);
+        Assert.Contains("RememberActMutationResult(scope, group.Acts[0])", tree);
+        Assert.Contains("RememberGroupMutationResult(scope, firstKey, first.Acts.Select(a => a.Id).ToArray())", initial);
+        Assert.DoesNotContain("OpenGroupKs3(firstKey)", initial);
+        Assert.Contains("if (overview.TryOpenMutationResult()) return;", host);
+        Assert.Contains("overview.DiscardMutationResult();", host);
+    }
+
+    [Fact]
     public void SavedGroupRestoresOnlyAfterFreshScopedReadWithoutReplayingExport()
     {
         var host = Source("ContractActsWorkspace.GroupReport.cs");

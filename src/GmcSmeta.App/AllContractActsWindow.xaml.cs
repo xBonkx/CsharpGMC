@@ -150,6 +150,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private bool TryBeginGroupMutation()
     {
         if (!CanUseTree || CanMutate?.Invoke() != true || !CanUseTree) return false;
+        _mutationResult = null;
         CloseGroupReport();
         _mutating = _loading = true;
         UpdateSelectedButtons();
@@ -453,7 +454,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _connectionString, _contractId, ids, groupNumber, scope.Revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _markedIds.Clear();
-            SetSelectedGroup(groupNumber);
+            RememberGroupMutationResult(scope, groupNumber, ids);
         }
         catch (Exception ex)
         {
@@ -481,6 +482,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Dissolve(
                 _connectionString, _contractId, ids, group.Key, revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
+            RememberActMutationResult(scope, group.Acts[0]);
         }
         catch (Exception ex)
         {

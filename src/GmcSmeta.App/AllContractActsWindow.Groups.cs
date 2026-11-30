@@ -123,7 +123,7 @@ public partial class AllContractActsWindow
                 _connectionString, _contractId, ids, from, to, rename, revision, date));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _markedIds.ExceptWith(ids);
-            SetSelectedGroup(to);
+            RememberGroupMutationResult(scope, to, ids);
         }
         catch (Exception ex)
         {

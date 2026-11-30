@@ -1,3 +1,5 @@
+- 30.11.2026 — KS-V2-05/10 PARTIAL: навигация к точному результату merge/reassign/initial/dissolve после обязательной сверки; скрытый селектор не заполняется; старые окна сохранены до полного поиска ссылок. Build/WPF/Pilot не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
+
 - 30.11.2026 — KS-V2-08/09 PARTIAL: сохранение force refresh, раскрытие дерева без лишнего чтения, guard фильтров viewport, общие кисти сеток и непустые tooltip, compact сохраняет навигацию; сборка/WPF/Pilot не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
 
 - 30.11.2026 — KS-V2-08 PARTIAL: повторное использование контекста источника, проверка ревизии дерева без пересоздания VM, viewport КС-2; source guards добавлены, сборка/WPF/Pilot/замеры не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).

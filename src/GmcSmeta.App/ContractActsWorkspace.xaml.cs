@@ -319,15 +319,19 @@ public partial class ContractActsWorkspace : UserControl
         };
         overview.MutationCompleted += (_, _) =>
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (!ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible || !ActsPage.IsVisible)
             {
-                if (ReferenceEquals(_allActs, overview) && IsVisible &&
-                    EditorGroupHost.Content is null && ActsPage.IsVisible)
-                {
-                    overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
-                    EmbeddedEditor.RefreshOnTabReturn();
-                }
-            }));
+                overview.DiscardMutationResult();
+                return;
+            }
+            // Readback has finished and the mutation flag is released. Open the
+            // confirmed destination instead of resetting to the old editor ID.
+            if (overview.TryOpenMutationResult()) return;
+            if (EditorGroupHost.Content is null)
+            {
+                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+                EmbeddedEditor.RefreshOnTabReturn();
+            }
         };
         _allActs = overview;
         overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
