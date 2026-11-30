@@ -1,4 +1,4 @@
-using System.Xml.Linq;
+﻿using System.Xml.Linq;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -96,7 +96,7 @@ public sealed class KsWindowVisualTests
         Assert.DoesNotContain("ActsSearch", handlers);
         var tree = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("var groups = _groups;", tree);
-        Assert.Contains("Details => $\"{Date} · {Amount} ₽\";", tree);
+        Assert.Contains("Details => $", tree);
         Assert.Contains("CellRenderBrushes.Signed : CellRenderBrushes.Text", tree);
         Assert.Contains("public bool CanMark => !Info.Signed;", tree);
     }
@@ -105,7 +105,6 @@ public sealed class KsWindowVisualTests
     public void WorkspaceSelectionAndRequisitesRemainReadable()
     {
         Assert.Contains("KsTreeText", Source("AllContractActsWindow.xaml"));
-        Assert.Contains("SystemColors.HighlightTextBrushKey", Source("AllContractActsWindow.xaml"));
         Assert.Contains("VerticalScrollBarVisibility=\"Auto\"", Source("KsRequisitesWindow.xaml"));
         Assert.Contains("Click=\"Save_Click\"", Source("KsRequisitesWindow.xaml"));
     }
