@@ -500,7 +500,12 @@ public partial class ContractActsWorkspace : UserControl
         var ordered = _summaryActs.OrderBy(a => a.Date).ThenBy(a => a.Id).ToArray();
         var keys = ordered.Select(a => (a.Id, a.Number)).ToArray();
         if (SummaryGrid.Columns.Count == keys.Length + 8 && _summaryColumnKeys.SequenceEqual(keys))
+        {
+            // A mode change while the snapshot is being loaded must still
+            // select the correct layout when the same columns are reused.
+            ApplySummaryColumnProfile();
             return;
+        }
 
         while (SummaryGrid.Columns.Count > 4)
             SummaryGrid.Columns.RemoveAt(4);

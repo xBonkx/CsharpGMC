@@ -28,7 +28,10 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.Contains("var contractId = _contractId;", code);
         Assert.Contains("SummarySourceText.Text = \"Сводная: \" + title;", code);
         Assert.Contains("SqlServerActs.SummaryWithExtras(conn, contractId, token", code);
-        Assert.Contains("ApplySummaryColumnProfile();", code);
+        var sameColumns = code.IndexOf("_summaryColumnKeys.SequenceEqual(keys)", StringComparison.Ordinal);
+        var reusedProfile = code.IndexOf("ApplySummaryColumnProfile();", sameColumns, StringComparison.Ordinal);
+        var rebuild = code.IndexOf("while (SummaryGrid.Columns.Count > 4)", sameColumns, StringComparison.Ordinal);
+        Assert.True(sameColumns >= 0 && reusedProfile > sameColumns && rebuild > reusedProfile);
         Assert.Contains("TableColumnMenu.SetDefaultHidden(column, !detailed)", presentation);
         Assert.Contains("detailed ? \"contract-acts-summary\"", presentation);
         Assert.Contains("\"contract-acts-summary-compact\"", presentation);
