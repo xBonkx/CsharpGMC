@@ -22,6 +22,7 @@
 | Перенос, выпуск, SQL | [Python parity](PYTHON_0664_TO_0679_PARITY.md), [SQL release](SQL_MIGRATION_RELEASE_TODO.md), [миграция](MIGRATION.md), [Pilot E2E](SQL_PILOT_E2E.md), [Remote setup](REMOTE_SQL_SETUP.md) |
 | Экспорт | [КС](KS_EXPORT_PARITY.md), [Golden КС](KS_FORMS_GOLDEN_ACCEPTANCE.md), [Golden документы](DOCUMENTS_GOLDEN_ACCEPTANCE.md), [DOCX](DOCX_PARITY_ACCEPTANCE.md), [договоры](CONTRACT_EXPORT_ACCEPTANCE_20261121.md) |
 | Будущие улучшения | [контрагенты](COUNTERPARTIES_TODO_20261127.md) — отложено, не блокирует релиз |
+| КС-2/КС-3 2.0 | [Единое рабочее пространство](KS_WORKSPACE_V2_TODO.md) — отложено, без отдельного реестра; реализация по указанию пользователя |
 | Выпуски и подтверждённая приёмка | [CHANGELOG](CHANGELOG.md) |
 
 Прочие `*_PARITY*`, `*_ACCEPTANCE*`, `DESIGN_PASS_*` и профильные аудиты — адресные критерии и доказательства, не второй активный TODO. Сохраняются, поскольку на них ссылаются задания и история; не перечитывать целиком и не копировать в MASTER/CURRENT_TASK. `ROADMAP`, `SMALL_TASKS`, старые SQL/переносные документы — исторический контекст, не самостоятельный счётчик новых задач. Исторический план зачистки файлового backend не означает разрешение его поддерживать.
