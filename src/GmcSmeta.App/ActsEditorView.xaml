@@ -356,7 +356,7 @@
                                    Text="ИТОГО по акту с НДС"
                                    TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Foreground="White"
+                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Foreground="#1D4ED8"
                                    Text="0,00" Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
