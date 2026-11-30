@@ -17,7 +17,7 @@ public sealed class MainAndAddMenuParitySourceTests
         var code = Source("MainWindow.Navigation.cs");
         Assert.Contains("new[] { LettersMenuItem, MetalWarehouseMenuItem, MetalRegisterMenuItem }", code);
         Assert.Contains("if (writes && !SqlWritesEnabled) return;", code);
-        Assert.Contains("RunLocalNavigationAction(\"Как работать\", OpenWorkspaceHelp)", code);
+        Assert.DoesNotContain("OpenWorkspaceHelp", code);
         Assert.Contains("Резервные копии SQL Server", code);
         Assert.Contains("Сведения о подключении SQL Server", code);
         Assert.Contains("top.Items.Add(settings);", code);
@@ -54,7 +54,7 @@ public sealed class MainAndAddMenuParitySourceTests
     {
         var code = Source("EstimateView.xaml.cs");
         var start = code.IndexOf("private void AddOptions_Click", StringComparison.Ordinal);
-        var end = code.IndexOf("private void Help_Click", start, StringComparison.Ordinal);
+        var end = code.IndexOf("private void EstimateSearch_TextChanged", start, StringComparison.Ordinal);
         var menu = code[start..end];
         Assert.True(menu.IndexOf("Group(\"Строки\")", StringComparison.Ordinal) <
             menu.IndexOf("Group(\"Системы\")", StringComparison.Ordinal));

@@ -30,7 +30,7 @@
 
         <!-- Python kp_editor.py: Page background and 24/18 margin; no white header strip.
              Line 1: object crumb + chips «КП» / организация / замок; line 2: title + pencil.
-             Buttons top-right: Отменить · Вернуть · Помощь · Действия · Сохранить в Excel / PDF. -->
+             Buttons top-right: Отменить · Вернуть · Действия · Сохранить в Excel / PDF. -->
         <local:ResponsiveToolbarPanel x:Name="DocumentHeaderLayout" Grid.Row="0"
                                        Background="Transparent" Margin="{StaticResource LayoutPageHeaderPadding}"
                                        MinimumLeftWidth="420">
@@ -88,7 +88,6 @@
                 <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Top">
                     <Button x:Name="UndoButton" Style="{StaticResource PythonToolbarButton}" Content="Отменить" ContentTemplate="{StaticResource IconLabelUndo}" Click="Undo_Click" ToolTip="Отменить последнее действие (Ctrl+Z)" IsEnabled="False" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                     <Button x:Name="RedoButton" Style="{StaticResource PythonToolbarButton}" Content="Вернуть" ContentTemplate="{StaticResource IconLabelRedo}" Click="Redo_Click" ToolTip="Вернуть отменённое (Ctrl+Y)" IsEnabled="False" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
-                    <Button Content="Помощь" Style="{StaticResource PythonToolbarButton}" Click="Help_Click" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                     <Button x:Name="MoreActionsButton" Style="{StaticResource PythonToolbarButton}" Content="Действия" ContentTemplate="{StaticResource IconLabelMore}" Click="MoreActions_Click"
                             ToolTip="Всё, что делается с документом целиком" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                     <Button x:Name="ExportButton" Style="{StaticResource PythonToolbarPrimary}" Content="Сохранить в Excel / PDF" ContentTemplate="{StaticResource IconLabelDownload}" Click="ExportExcelPdf_Click"

@@ -668,11 +668,6 @@ public partial class EstimateView : UserControl
         menu.IsOpen = true;
     }
 
-    private void Help_Click(object sender, RoutedEventArgs e)
-    {
-        new HelpDialog(Window.GetWindow(this)).ShowDialog();
-    }
-
     private void EstimateSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_estimateSearchTimer is null || _estimate is null) return;

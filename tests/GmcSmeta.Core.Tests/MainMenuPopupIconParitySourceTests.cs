@@ -32,7 +32,6 @@ public sealed class MainMenuPopupIconParitySourceTests
             "Item(\"Люди и автомобили (для допуска)…\", OpenPeopleWorkspace, \"Users\", writes: true)",
             "Item(\"Журнал изменений…\", () => OpenHistory(null), \"History\")",
             "Item(\"Корзина (удалённые карточки и документы)…\", OpenTrash, \"Trash\", writes: true)",
-            "Item(\"Как работать\", OpenWorkspaceHelp, \"Book\", \"F1\", local: true)",
             "ContextMenuIcons.Set(PtoMenuItem, \"File\")",
             "new[] { LettersMenuItem, MetalWarehouseMenuItem, MetalRegisterMenuItem }",
             "if (ReferenceEquals(tool, MetalRegisterMenuItem)) tool.Icon = null;",

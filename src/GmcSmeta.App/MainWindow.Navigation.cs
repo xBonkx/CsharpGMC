@@ -64,8 +64,6 @@ public partial class MainWindow
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
             top.Items.Add(Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash", writes: true));
             top.Items.Add(new Separator());
-            top.Items.Add(Item("Как работать", OpenWorkspaceHelp, "Book", "F1", local: true));
-            top.Items.Add(new Separator());
             ContextMenuIcons.Set(PtoMenuItem, "File");
             top.Items.Add(PtoMenuItem);
             // Exact Python order, with the C# metal register retained after warehouse.
@@ -130,8 +128,6 @@ public partial class MainWindow
         PreviewKeyDown += WorkspaceNavigationKeyDown;
     }
 
-    private void OpenWorkspaceHelp() => new HelpDialog(this).ShowDialog();
-
     private void ShowConnectionDetails() =>
         MessageBox.Show(this, DatabaseLabel.Text, "Подключение SQL Server",
             MessageBoxButton.OK, MessageBoxImage.Information);
@@ -168,11 +164,6 @@ public partial class MainWindow
         if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control)
         {
             RunNavigationAction("Найти везде", OpenGlobalSearch);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)
-        {
-            RunLocalNavigationAction("Как работать", OpenWorkspaceHelp);
             e.Handled = true;
         }
         else if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)

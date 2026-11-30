@@ -367,9 +367,10 @@ internal static class Program
         if (names.Contains("Сервис") || Array.IndexOf(names, "Письма") >= Array.IndexOf(names, "Склад металла") ||
             Array.IndexOf(names, "Склад металла") >= Array.IndexOf(names, "Учёт металла"))
             throw new Exception("Main menu order does not match the Python reference plus metal register.");
-        if (!top.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Найти везде…" && m.InputGestureText == "Ctrl+P") ||
-            !top.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Как работать" && m.InputGestureText == "F1"))
-            throw new Exception("Global search/help shortcuts are missing.");
+        if (!top.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Найти везде…" && m.InputGestureText == "Ctrl+P"))
+            throw new Exception("Global search shortcut is missing.");
+        if (top.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Как работать" || m.InputGestureText == "F1"))
+            throw new Exception("Removed help menu must not be present.");
         if (!settings.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Сведения о подключении SQL Server") ||
             !settings.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Резервные копии SQL Server"))
             throw new Exception("SQL Server settings entries are missing.");

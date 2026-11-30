@@ -32,15 +32,6 @@ public sealed class ScopedDialogKeyboardSourceTests
     }
 
     [Fact]
-    public void HelpDoesNotCloseOnDefaultEnterDuringNavigation()
-    {
-        var source = Source("HelpDialog.cs");
-        Assert.DoesNotContain("IsDefault = true", source);
-        Assert.Contains("IsCancel = true, TabIndex = 2", source);
-        Assert.Contains("Loaded += (_, _) => _list.Focus()", source);
-    }
-
-    [Fact]
     public void SectionMoveRequiresExplicitSelectionAndConfirmation()
     {
         var source = Source("SectionPickerDialog.cs");

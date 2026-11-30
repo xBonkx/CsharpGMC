@@ -60,8 +60,9 @@ public sealed class SharedGlyphCatalogSourceTests
     {
         var doc = Load("EstimateView.xaml");
         var buttons = doc.Descendants(W + "Button").Where(e => new[] { "Undo_Click", "Redo_Click",
-            "Help_Click", "MoreActions_Click", "ExportExcelPdf_Click" }.Contains((string?)e.Attribute("Click"))).ToArray();
-        Assert.Equal(5, buttons.Length);
+            "MoreActions_Click", "ExportExcelPdf_Click" }.Contains((string?)e.Attribute("Click"))).ToArray();
+        Assert.Equal(4, buttons.Length);
+        Assert.DoesNotContain(doc.Descendants(W + "Button"), e => (string?)e.Attribute("Content") == "Помощь");
         foreach (var button in buttons)
         {
             Assert.Equal("{StaticResource LayoutHeaderActionMinHeight}", (string?)button.Attribute("MinHeight"));

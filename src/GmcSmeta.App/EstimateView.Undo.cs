@@ -223,12 +223,6 @@ public partial class EstimateView
             e.Handled = true;
             return;
         }
-        if (key == Key.F1 && modifiers == ModifierKeys.None)
-        {
-            Help_Click(sender, e);
-            e.Handled = true;
-            return;
-        }
         if (inTable && modifiers == ModifierKeys.None && e.Key == Key.F2 &&
             EstimateGrid.SelectedItem is EditableEstimateRow { IsSystem: true } section)
         {
