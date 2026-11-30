@@ -48,7 +48,9 @@ public sealed class KsWindowVisualTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var grid = XDocument.Parse(Source(file)).Descendants()
             .Single(e => e.Name.LocalName == "DataGrid" && (string?)e.Attribute(x + "Name") == name);
-        Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
+        if (file == "ActsEditorView.xaml")
+            Assert.Equal("True", (string?)grid.Attribute(XName.Get("AdaptiveGridRowHeight.Enabled", "clr-namespace:GmcSmeta.App")));
+        else Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
         Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));
     }
 

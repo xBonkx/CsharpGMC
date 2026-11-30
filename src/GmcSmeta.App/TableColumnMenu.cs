@@ -557,6 +557,19 @@ public static class TableColumnMenu
                 RequestSummaryFit();
             };
             menu.Items.Add(widths);
+            // Restore only the flexible KS name column, retaining other preferences.
+            if (key == "ks-editor" && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded) is { } flex)
+            {
+                var fill = new MenuItem { Header = "Наименование — по свободной ширине" };
+                fill.Click += (_, _) =>
+                {
+                    if (!Current()) return;
+                    flex.Column.Width = flex.Width;
+                    Save(prefs => prefs.Widths.Remove(flex.Id));
+                    RequestSummaryFit();
+                };
+                menu.Items.Add(fill);
+            }
             var order = new MenuItem { Header = "Вернуть порядок столбцов", IsEnabled = grid.CanUserReorderColumns };
             order.Click += (_, _) =>
             {
@@ -656,6 +669,9 @@ public static class TableColumnMenu
                 var column = entry.Column;
                 if (!before.TryGetValue(column, out var width) || width.Equals(column.Width) ||
                     column.Visibility != Visibility.Visible) continue;
+                // Do not store a fixed width when only the star display width changed.
+                if (key == "ks-editor" && entry.Width.IsStar && width.IsStar &&
+                    column.Width.IsStar && width.Value == column.Width.Value) continue;
                 var actual = column.ActualWidth;
                 if (!double.IsFinite(actual) || actual is < 36 or > 2000) continue;
                 changed[entry.Id] = actual;

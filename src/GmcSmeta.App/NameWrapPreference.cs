@@ -42,7 +42,7 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
         return EstimateUiSettings.Load().WrapNames;
     }
 
-    private void SetEnabled(bool enabled)
+    internal void SetEnabled(bool enabled)
     {
         if (IsEnabled == enabled) return;
         IsEnabled = enabled;
@@ -86,4 +86,18 @@ public sealed class SingleLineNameConverter : IValueConverter
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         Binding.DoNothing;
+}
+
+ 
+/// <summary>One-way cell display, preserving raw multiline text in the row model.</summary>
+public sealed class WrapAwareNameConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var name = values.Length > 0 ? values[0] as string ?? "" : "";
+        return values.Length > 1 && values[1] is false ? NameDisplayText.SingleLine(name) : name;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
 }

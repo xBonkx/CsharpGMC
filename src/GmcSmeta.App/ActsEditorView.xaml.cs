@@ -470,9 +470,7 @@ public partial class ActsEditorView : UserControl
 
     // ------------------------------------------------------------------ grid
 
-    private static string Qty(decimal v) => v == decimal.Truncate(v)
-        ? v.ToString("0", CultureInfo.CurrentCulture)
-        : v.ToString("0.###", CultureInfo.CurrentCulture);
+    private static string Qty(decimal v) => KsQuantityDisplay.Display(v);
 
     private decimal LineAmount(decimal qty, decimal price) => decimal.Round(qty * price, 2,
         _roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
@@ -542,7 +540,7 @@ public partial class ActsEditorView : UserControl
             Before = p.ClosedByOthers == 0m ? "" : Qty(p.ClosedByOthers),
             Now = nowText,
             NowValue = now,
-            NowRaw = displayed.Length > 0 ? displayed : nowText,
+            NowRaw = displayed.Length > 0 ? displayed : KsQuantityDisplay.Editor(now, nowText.Length != 0),
             NowToolTip = displayed,
             Left = p.OutOfKp ? "" : (Math.Abs(left) > 0.000000001m ? Qty(left) : "—"),
             LeftRaw = left,
@@ -608,7 +606,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActFilterBar_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.WidthChanged) KsToolbarLayout.Arrange(ActPositionFilters, ActViewOptions, e.NewSize.Width, 740);
+        if (e.WidthChanged) KsToolbarLayout.Arrange(ActPositionFilters, ActViewOptions, e.NewSize.Width, 830);
     }
 
     private void Compact_Changed(object sender, RoutedEventArgs e)
@@ -804,6 +802,7 @@ public partial class ActsEditorView : UserControl
             _revision == target.Revision && ReferenceEquals(sheet, _sheet) &&
             KsReadRevisionPolicy.IsSameGeneration(target.ReadGeneration, target.AttachmentGeneration,
                 _actLoadGeneration, _exportAttachmentGeneration);
+        var priorOrder = step == 0 ? Array.Empty<long>() : VisiblePositionOrder();
         var advance = false;
         _inSave = true;
         try
@@ -851,7 +850,11 @@ public partial class ActsEditorView : UserControl
         }
         // BeginningEdit refuses concurrent writes. Advance only after the
         // readback and save guard have both finished.
-        if (advance) StepRow(positionId, step);
+        if (advance && IsLoaded && _contractId == target.ContractId && _actId == target.ActId &&
+            _connectionString == target.ConnectionString &&
+            KsReadRevisionPolicy.IsSameGeneration(target.ReadGeneration, target.AttachmentGeneration,
+                _actLoadGeneration, _exportAttachmentGeneration))
+            StepRow(positionId, step, priorOrder);
     }
 
     private decimal RemainingOf(long positionId)
@@ -929,7 +932,7 @@ public partial class ActsEditorView : UserControl
                 vm.Before = p.ClosedByOthers == 0m ? "" : Qty(p.ClosedByOthers);
                 vm.Now = nowText;
                 vm.NowValue = p.LineQty;
-                vm.NowRaw = displayed.Length > 0 ? displayed : nowText;
+                vm.NowRaw = displayed.Length > 0 ? displayed : KsQuantityDisplay.Editor(p.LineQty, nowText.Length != 0);
                 vm.NowToolTip = displayed;
                 vm.Left = p.OutOfKp ? "" : (Math.Abs(left) > 0.000000001m ? Qty(left) : "—");
                 vm.LeftRaw = left;
@@ -958,34 +961,6 @@ public partial class ActsEditorView : UserControl
         UpdateSelectionQty();
         ActsChanged?.Invoke(this, EventArgs.Empty);
         return true;
-    }
-
-    /// <summary>↓ / Enter — к «В этом акте» следующей видимой строки, ↑ — к предыдущей.</summary>
-    private void StepRow(long positionId, int step)
-    {
-        if (_rows is null) return;
-        var view = CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
-        Predicate<object>? filter = view?.Filter;
-        KsRowVm? target = null;
-        KsRowVm? previous = null;
-        var found = false;
-        foreach (var row in _rows)
-        {
-            if (row.IsSection || (filter is not null && !filter(row))) continue;
-            if (found) { target = row; break; }
-            if (row.PositionId == positionId)
-            {
-                if (step < 0) { target = previous; break; }
-                found = true;
-            }
-            previous = row;
-        }
-        if (target is null) return;
-        var column = ActGrid.Columns.FirstOrDefault(c => c.Header?.ToString() == "В этом акте");
-        if (column is null) return;
-        ActGrid.ScrollIntoView(target);
-        if (!GridSelectionScope.SelectSingleCell(ActGrid, new DataGridCellInfo(target, column))) return;
-        ActGrid.BeginEdit();
     }
 
     private bool _actSelectionQtyQueued;

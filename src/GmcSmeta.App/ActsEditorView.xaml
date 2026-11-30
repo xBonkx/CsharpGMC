@@ -8,6 +8,17 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
+        <local:WrapAwareNameConverter x:Key="KsWrapAwareName"/>
+        <Style x:Key="KsNameDisplay" TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="TextTrimming" Value="None"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
+                    <Setter Property="TextWrapping" Value="NoWrap"/>
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <!-- KS totals are working fields, not dashboard cards. Keep this local to the act editor. -->
         <Style x:Key="KsFooterTile" TargetType="Border" BasedOn="{StaticResource PythonTile}">
             <Setter Property="CornerRadius" Value="0"/>
@@ -215,6 +226,9 @@
                             </Button.Style>
                         </Button>
                     </Grid>
+                <ToggleButton x:Name="WrapNamesToggle" Content="Перенос" Style="{StaticResource KsToolToggle}" Margin="0,0,4,2"
+                              IsChecked="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}, Mode=OneWay}"
+                              Click="WrapNames_Click" ToolTip="Переносить длинные наименования на несколько строк (общая настройка таблиц)"/>
                 <ToggleButton x:Name="TilesToggle" Content="Итоги" Style="{StaticResource KsToolToggle}"
                                   IsChecked="True" Margin="0,0,4,2" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
                                   ToolTip="Показать / свернуть плашки итогов внизу"/>
@@ -228,7 +242,7 @@
                  Остаток · Выдано на объект · Цена · Сумма в акте -->
             <DataGrid local:TableColumnMenu.Key="ks-editor" Grid.Row="3" x:Name="ActGrid" Margin="0,5,0,0" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
                       CellStyle="{StaticResource CompactCostCell}" ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
-                      MinRowHeight="27"
+                      local:AdaptiveGridRowHeight.Enabled="True"
                       AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                       HeadersVisibility="Column" GridLinesVisibility="All"
                       RowHeaderWidth="0"
@@ -265,8 +279,15 @@
                 <DataGrid.Columns>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="44" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="170" IsReadOnly="True"
-                                        CellStyle="{StaticResource KsNameCell}" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
+                    <DataGridTextColumn Header="Наименование" SortMemberPath="Name" Width="*" MinWidth="170" IsReadOnly="True"
+                                        CellStyle="{StaticResource KsNameCell}" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource KsNameDisplay}">
+                        <DataGridTextColumn.Binding>
+                            <MultiBinding Converter="{StaticResource KsWrapAwareName}" Mode="OneWay">
+                                <Binding Path="Name"/>
+                                <Binding Path="IsEnabled" Source="{x:Static local:NameWrapPreference.Current}"/>
+                            </MultiBinding>
+                        </DataGridTextColumn.Binding>
+                    </DataGridTextColumn>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="42" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="QtyByKp" Header="По смете" Binding="{Binding QtyByKp}" Width="66" IsReadOnly="True"

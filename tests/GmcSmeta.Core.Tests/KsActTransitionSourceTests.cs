@@ -67,7 +67,7 @@ public sealed class KsActTransitionSourceTests
             editor.IndexOf("private decimal RemainingOf", StringComparison.Ordinal)];
         Assert.Contains("advance = await RefreshChangedRowsAsync(positionId)", save);
         Assert.True(save.LastIndexOf("_inSave = false;", StringComparison.Ordinal) <
-            save.IndexOf("if (advance) StepRow(positionId, step);", StringComparison.Ordinal));
+            save.IndexOf("StepRow(positionId, step, priorOrder);", StringComparison.Ordinal));
         Assert.Contains("KsActSheetProjection.QuantityPatch(previousSheet, snapshot.Sheet, editedPositionId)", editor);
         Assert.Contains("if (!patch.TryGetValue(vm.PositionId, out var p))", editor);
     }

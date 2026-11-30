@@ -1,3 +1,5 @@
+30.11.2026 — KS-V2-04/09 PARTIAL: [UX проход 3](docs/KS_WORKSPACE_UX_TODO_20261130.md), ширина, общий перенос, формат количества, Enter по отображаемому порядку. Windows build/xUnit/WPF/Pilot не запускались, БД и релиз не изменены.
+
 30.11.2026 — KS-V2-03/04/06/09 PARTIAL: [UX проход 2](docs/KS_WORKSPACE_UX_TODO_20261130.md), дерево и итоги, Ctrl/Shift и единый прежний маршрут объединения; Windows build/xUnit/WPF/Pilot не запускались, БД и релиз не изменены.
 
 30.11.2026 — KS-V2-09/04 PARTIAL: начат [UX TODO КС](docs/KS_WORKSPACE_UX_TODO_20261130.md); убрана шапка сметы в КС, нейтральный стиль итогов КС-2. Windows build/xUnit/WPF/Pilot не запускались, БД и релиз не изменены.
