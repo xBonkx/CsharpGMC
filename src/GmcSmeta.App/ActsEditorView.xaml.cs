@@ -69,6 +69,7 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Компактно» — спрятать шапку вкладки.</summary>
     public event EventHandler<bool>? CompactChanged;
     public event EventHandler<string>? StatusRequested;
+    internal event EventHandler<KsGroupReportWindow>? GroupReportRequested;
 
     public long SelectedActId => _resumeActId ?? (_loadingAct ? _activeReadActId : _actId);
     public IReadOnlyList<SqlServerActs.ActInfo> ActsSnapshot => _acts;
@@ -95,8 +96,21 @@ public partial class ActsEditorView : UserControl
 
     /// <summary>Bind the same editor to a document, whether hosted inline or in a legacy window.</summary>
     public void Bind(string connectionString, int contractId, string title, long? selectedActId = null)
+        => BindDocument(connectionString, contractId, title, selectedActId, exactAct: false);
+
+    internal bool TryBindOverviewAct(string connectionString, int contractId, string title, long actId)
+    {
+        if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
+            return false;
+        BindDocument(connectionString, contractId, title, actId, exactAct: true);
+        return true;
+    }
+
+    private void BindDocument(string connectionString, int contractId, string title,
+        long? selectedActId, bool exactAct)
     {
         if (ActWritePending || _actLoadRequired) return;
+        _exactOverviewActId = exactAct ? selectedActId : null;
         if (_contractId != contractId || _connectionString != connectionString)
         {
             _actExportCancellation?.Cancel();
@@ -366,6 +380,7 @@ public partial class ActsEditorView : UserControl
             ActCaption.Text = $"КС-2 № {current.Number}" +
                 (current.Date == default ? "" : $" от {current.Date:dd.MM.yyyy}");
             var bits = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_title)) bits.Add(_title);
             if (current.PeriodFrom is not null || current.PeriodTo is not null)
                 bits.Add($"период {(current.PeriodFrom is DateTime f ? f.ToString("dd.MM.yyyy") : "…")} – " +
                          $"{(current.PeriodTo is DateTime t ? t.ToString("dd.MM.yyyy") : "…")}");

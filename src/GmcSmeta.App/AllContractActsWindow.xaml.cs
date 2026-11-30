@@ -58,7 +58,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private bool _loading;
     private readonly CancellationTokenSource _readLifetime = new();
     public event EventHandler? BackRequested;
-    public event EventHandler<long>? LocalActRequested;
+    internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
     internal bool IsBusy => _loading;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
@@ -282,17 +282,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1) return;
         var act = _visibleRows.GetValueOrDefault(_selectedActId)?.Info;
         if (act is null) return;
-        if (act.ContractId == _contractId && LocalActRequested is not null)
-        {
-            LocalActRequested.Invoke(this, act.Id);
-            return;
-        }
+        if (ActRequested is not { } open) return;
         try
         {
-            var window = new ActsWindow(_connectionString, checked((int)act.ContractId), act.SourceName, act.Id)
-            { Owner = Window.GetWindow(this) };
-            window.ShowDialog();
-            _ = RefreshActsAsync();
+            if (!_scope.Documents.Any(document => document.Id == act.ContractId))
+                throw new InvalidOperationException("КС-2 больше не относится к открытому договору.");
+            open(this, act);
         }
         catch (Exception ex)
         {

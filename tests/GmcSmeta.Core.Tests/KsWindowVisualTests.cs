@@ -47,7 +47,7 @@ public sealed class KsWindowVisualTests
         Assert.Contains("AllActsHost.Content = overview;", workspace);
         Assert.Contains("overview.Dispose();", workspace);
         Assert.Contains("overview.BackRequested +=", workspace);
-        Assert.Contains("overview.LocalActRequested +=", workspace);
+        Assert.Contains("overview.ActRequested +=", workspace);
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("SqlServerKsExplicitGroups.Save(", code);
         Assert.Contains("var groupNumber = dialog.GroupNumber;", code);

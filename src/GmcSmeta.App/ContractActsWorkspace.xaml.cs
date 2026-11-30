@@ -112,15 +112,17 @@ public partial class ContractActsWorkspace : UserControl
         HintText.Text = KsHintText;
         HintBar.Visibility = _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
+        EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
         EmbeddedEditor.ListToggleChanged += Editor_ListToggleChanged;
         EmbeddedEditor.CompactChanged += Editor_CompactChanged;
-        Unloaded += (_, _) => { CloseAllActs(refresh: false); InvalidateSummary(); };
+        Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false); CloseAllActs(refresh: false); InvalidateSummary(); };
         Loaded += (_, _) => ResumeSummaryIfNeeded();
         IsVisibleChanged += (_, _) =>
         {
             // A cached contract tab can be collapsed without being unloaded.
             if (!IsVisible)
             {
+                CloseEditorGroupReport(refresh: false);
                 CloseAllActs(refresh: false);
                 CancelSummaryRead();
             }
@@ -139,6 +141,7 @@ public partial class ContractActsWorkspace : UserControl
                 _ = RefreshSummaryAsync();
             return;
         }
+        CloseEditorGroupReport(refresh: false);
         CloseAllActs(refresh: false);
         InvalidateSummary();
         _bound = true;
@@ -146,6 +149,8 @@ public partial class ContractActsWorkspace : UserControl
         _contractId = contractId;
         _title = title;
         NewActButton.IsEnabled = false;
+        ActSourceText.Text = title;
+        ProgressMode.ToolTip = "Сводная исходного приложения / ДС: " + title;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
         EmbeddedEditor.ShowListToggle(true);
@@ -223,10 +228,17 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (_syncingList) return;
         if (ActList.SelectedItem is KsActListVm item && item.Id != EmbeddedEditor.SelectedActId)
+        {
+            CloseEditorGroupReport(refresh: false);
             EmbeddedEditor.SelectAct(item.Id);
+        }
     }
 
-    private void NewAct_Click(object sender, RoutedEventArgs e) => EmbeddedEditor.CreateAct();
+    private void NewAct_Click(object sender, RoutedEventArgs e)
+    {
+        CloseEditorGroupReport(refresh: false);
+        EmbeddedEditor.CreateAct();
+    }
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
     {
@@ -245,16 +257,28 @@ public partial class ContractActsWorkspace : UserControl
             MessageBox.Show("Завершите редактирование или сохранение акта.", "Все КС договора");
             return;
         }
+        CloseEditorGroupReport(refresh: false);
         _modeBeforeOverview = SummaryPage.Visibility == Visibility.Visible ? "progress" : "acts";
         CancelSummaryRead();
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
         overview.BackRequested += (_, _) => CloseAllActs(refresh: true);
-        overview.LocalActRequested += (_, actId) =>
+        overview.ActRequested += (_, act) =>
         {
+            if (!ReferenceEquals(_allActs, overview) || !IsVisible || EmbeddedEditor.HasCacheActivity)
+                return;
+            var sourceId = checked((int)act.ContractId);
+            // The overview uses legal agreement scope; the editor must use the
+            // actual source document, not the original tab's document ID.
+            if (!EmbeddedEditor.TryBindOverviewAct(_connectionString, sourceId, act.SourceName, act.Id))
+                return;
+            ActSourceText.Text = act.SourceName;
+            NewActButton.IsEnabled = false;
+            _syncingList = true;
+            try { ActList.ItemsSource = null; }
+            finally { _syncingList = false; }
             CloseAllActs(refresh: false);
             ActsMode.IsChecked = true;
             ShowMode("acts");
-            EmbeddedEditor.SelectAct(actId);
         };
         _allActs = overview;
         ActsPage.Visibility = SummaryPage.Visibility = ModeBarPanel.Visibility = HintBar.Visibility = Visibility.Collapsed;
@@ -293,6 +317,7 @@ public partial class ContractActsWorkspace : UserControl
     private void ShowMode(string mode)
     {
         var progress = mode == "progress";
+        if (progress) CloseEditorGroupReport(refresh: false);
         ActsPage.Visibility = progress ? Visibility.Collapsed : Visibility.Visible;
         SummaryPage.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         SummaryBarPanel.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;

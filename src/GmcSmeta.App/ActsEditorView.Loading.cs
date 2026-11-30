@@ -18,6 +18,7 @@ public partial class ActsEditorView
         IReadOnlyList<SqlServerActs.ActInfo> Acts, ContractTotals? Totals, TagRules? Rules);
 
     private ActReadContext? _actReadContext;
+    private long? _exactOverviewActId;
 
     internal ActReadContext? CaptureReadContext(string connectionString, int contractId) =>
         _actReadContext is { } cached && cached.ConnectionString == connectionString &&
@@ -29,7 +30,8 @@ public partial class ActsEditorView
 
     private static ActLoadSnapshot ReadActSnapshot(string connectionString, int contractId,
         long requestedId, List<SqlServerActs.ActInfo>? cachedActs, string cachedRevision,
-        CancellationToken token = default, ActReadContext? cachedContext = null)
+        CancellationToken token = default, ActReadContext? cachedContext = null,
+        bool exactRequested = false)
     {
         token.ThrowIfCancellationRequested();
         using var conn = token.CanBeCanceled
@@ -46,6 +48,10 @@ public partial class ActsEditorView
             var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);
             var acts = cachedActs is not null && KsReadRevisionPolicy.IsStable(cachedRevision, before)
                 ? cachedActs : SqlServerActs.ActsOf(conn, contractId, token: token);
+            // An explicit selection from the contract tree must never open a
+            // different act if that target disappeared during navigation.
+            if (exactRequested && !acts.Any(a => a.Id == requestedId))
+                throw new InvalidOperationException("Выбранная КС-2 больше недоступна. Обновите список актов.");
             var id = KsWorkspaceProjection.ResolveActId(acts, requestedId);
             ContractTotals? totals = null;
             TagRules? rules = null;
@@ -173,6 +179,7 @@ public partial class ActsEditorView
         var cachedActs = reuseList ? _acts.ToList() : null;
         var cachedRevision = _actsRevision;
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
+        var exactRequested = _exactOverviewActId == requested;
         _loadingAct = true;
         _contractLocked = true;
         _loadFailed = false;
@@ -185,13 +192,14 @@ public partial class ActsEditorView
         try
         {
             var loaded = await Task.Run(() => ReadActSnapshot(connectionString, contractId,
-                requested, cachedActs, cachedRevision, token, cachedContext), token);
+                requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token);
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
             _actId = loaded.ActId;
+            _exactOverviewActId = null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);

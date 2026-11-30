@@ -183,21 +183,20 @@ public partial class ActsEditorView
 
     private void OpenGroupReport(string key, string? expectedRevision = null, long? memberActId = null)
     {
+        if (GroupReportRequested is not { } open)
+        {
+            SetStatus("Откройте КС-3 во вкладке договора.", true);
+            return;
+        }
+        KsGroupReportWindow? report = null;
         try
         {
-            var report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId);
-            var host = new Window
-            {
-                Title = "Общая КС-3 и комплект КС-2", Width = 1070, Height = 730,
-                MinWidth = 850, MinHeight = 510, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Owner = Window.GetWindow(this), Content = report
-            };
-            report.CloseRequested += (_, _) => host.Close();
-            host.Closed += (_, _) => report.Dispose();
-            host.ShowDialog();
+            report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId);
+            open(this, report);
         }
         catch (Exception ex)
         {
+            report?.Dispose();
             SetStatus("Ошибка расчёта КС-3: " + ex.Message, true);
         }
     }
