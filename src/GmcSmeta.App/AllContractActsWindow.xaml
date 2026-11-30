@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:GmcSmeta.App"
         Background="#F4F6FA"
-        FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+        FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" SizeChanged="TreeWidth_Changed" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
     <!-- Постоянное дерево КС-3 / КС-2 юридического договора. -->
     <UserControl.Resources>
         <Style x:Key="KsTreeText" TargetType="TextBlock">
@@ -28,9 +28,19 @@
                 <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
                           Focusable="False" VerticalAlignment="Center" Margin="0,0,4,0"
                           Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения или пакетного переноса из одной группы"/>
-                <StackPanel>
+                <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding TreeLabel}" Style="{StaticResource KsTreeText}" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Text="{Binding Details}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Details}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource KsTreeText}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CompactRows, RelativeSource={RelativeSource AncestorType={x:Type local:AllContractActsWindow}}}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                 </StackPanel>
             </DockPanel>
         </DataTemplate>

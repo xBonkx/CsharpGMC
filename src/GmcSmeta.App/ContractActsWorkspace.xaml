@@ -47,10 +47,10 @@
                           Checked="WorkspaceTreeToggle_Changed" Unchecked="WorkspaceTreeToggle_Changed"
                           ToolTip="Показать / скрыть дерево КС-2 и КС-3"/>
             <WrapPanel x:Name="ModeOptionsPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                <RadioButton x:Name="ActsMode" GroupName="KsWorkspaceMode" Content="Акты (КС-2, КС-3)"
+                <RadioButton x:Name="ActsMode" GroupName="KsWorkspaceMode" Content="КС-2 / КС-3" ToolTip="Акты и справки по договору"
                              Style="{StaticResource ObjectSubTab}" IsChecked="True"
                              Checked="ActsMode_Checked"/>
-                <RadioButton x:Name="ProgressMode" GroupName="KsWorkspaceMode" Content="Сводная по выполнению"
+                <RadioButton x:Name="ProgressMode" GroupName="KsWorkspaceMode" Content="Сводная" ToolTip="Сводная по выполнению"
                              Style="{StaticResource ObjectSubTab}" Checked="ProgressMode_Checked"/>
                 <Button x:Name="SettingsButton" Content="Настройки КС" ContentTemplate="{StaticResource IconLabelBuilding}"
                         Style="{StaticResource PythonToolbarButton}" Margin="6,0,4,0" Click="Settings_Click">
@@ -63,10 +63,10 @@
                 </Button>
             </WrapPanel>
             <WrapPanel x:Name="CreateActPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                <ComboBox x:Name="ActSourceCombo" Width="220" DisplayMemberPath="Label" SelectedValuePath="Id"
+                <ComboBox x:Name="ActSourceCombo" Width="180" DisplayMemberPath="Label" SelectedValuePath="Id"
                           SelectionChanged="ActSource_Changed" IsEnabled="False" Margin="4,0,4,0"
                           AutomationProperties.Name="Приложение или ДС для новой КС-2"
-                          ToolTip="Выберите приложение или допсоглашение для создания КС-2"/>
+                          ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 <Button x:Name="NewActButton" IsEnabled="False" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}"
                         Style="{StaticResource PythonToolbarPrimary}" Click="NewAct_Click" Margin="0,0,4,0"
                         ToolTip="Создать КС-2 в выбранном приложении или ДС. Номер и период поставятся сами."/>
@@ -143,11 +143,11 @@
                           ScrollViewer.VerticalScrollBarVisibility="Auto"
                           EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
                     <DataGrid.Columns>
-                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="56" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                        <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="190" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="48"
+                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="44" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
+                        <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="170" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
+                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="42"
                                             ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Qty" Header="По смете" Binding="{Binding Qty}" Width="84"
+                        <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Qty" Header="По смете" Binding="{Binding Qty}" Width="68"
                                             ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     </DataGrid.Columns>
                 </DataGrid>
@@ -204,39 +204,43 @@
                                      Margin="0,4,0,0" SizeChanged="SummaryTiles_SizeChanged">
                 <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы сдано"/>
+                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы сдано" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumMatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР сдано"/>
+                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР сдано" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumSmrValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTileAccent}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="SumTotalCaption" Style="{StaticResource PythonTileLabel}"
-                                   Foreground="#DDE7FF" Text="Всего сдано"/>
+                                   Foreground="#DDE7FF" Text="Всего сдано" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumTotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}"
                                    Foreground="White" Text="—"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
-                        <TextBlock x:Name="SumPendingCaption" Style="{StaticResource PythonTileLabel}" Text="На сдаче"/>
+                        <TextBlock x:Name="SumPendingCaption" Style="{StaticResource PythonTileLabel}" Text="На сдаче" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumPendingValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="Осталось сдать"/>
+                        <TextBlock Style="{StaticResource PythonTileLabel}" Text="Осталось сдать" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumLeftValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
             </local:EqualGapTilePanel>
@@ -245,7 +249,7 @@
                 <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="SumExtraCaption" Style="{StaticResource PythonTileLabel}"
-                                   Text="Вне сметы (подписано)"/>
+                                   Text="Вне сметы (подписано)" TextWrapping="Wrap"/>
                         <TextBlock x:Name="SumExtraValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>

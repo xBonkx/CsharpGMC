@@ -12,7 +12,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <WrapPanel Grid.Row="0" VerticalAlignment="Center" Margin="0,0,0,4">
-            <StackPanel MaxWidth="360" Margin="0,0,8,2" VerticalAlignment="Center">
+            <StackPanel MaxWidth="240" Margin="0,0,8,2" VerticalAlignment="Center">
                 <TextBlock x:Name="TitleText" Text="Общая КС-3"
                            FontSize="{StaticResource UiH2Size}" FontWeight="Bold"
                            Foreground="#1E293B" TextTrimming="CharacterEllipsis"
@@ -44,20 +44,24 @@
                                  Margin="0,0,0,4" SizeChanged="AmountsPanel_SizeChanged">
             <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                 <StackPanel><TextBlock Text="За период без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PeriodText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
+                    <TextBlock x:Name="PeriodText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
             <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                 <StackPanel><TextBlock x:Name="YearAmountLabel" Text="С начала года без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="YearText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
+                    <TextBlock x:Name="YearText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
             <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                 <StackPanel><TextBlock x:Name="StartAmountLabel" Text="С начала работ без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="StartText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
+                    <TextBlock x:Name="StartText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
             <Border Style="{StaticResource PythonTileAccent}" Padding="8,4" MinHeight="0">
                 <StackPanel><TextBlock Text="За период с НДС, ₽" Style="{StaticResource PythonTileLabel}" Foreground="White" TextWrapping="Wrap"/>
                     <TextBlock x:Name="GrossText" Style="{StaticResource PythonTileValue}" Foreground="White"
-                               FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
+                               FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
             </Border>
         </local:EqualGapTilePanel>
         <Grid Grid.Row="2">
@@ -79,15 +83,15 @@
                               RowStyle="{StaticResource KsReportRow}" AlternationCount="2"
                               GridLinesVisibility="All" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" CanUserResizeRows="False">
                         <DataGrid.Columns>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Number" Header="КС-2" Binding="{Binding Number}" Width="110" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                            <DataGridTextColumn Header="Приложение / ДС" Binding="{Binding SourceName}" Width="*" MinWidth="150" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="110" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Number" Header="КС-2" Binding="{Binding Number}" Width="76" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
+                            <DataGridTextColumn Header="Приложение / ДС" Binding="{Binding SourceName}" Width="*" MinWidth="140" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="92" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Ks3Net" Header="Без НДС, ₽" Binding="{Binding Ks3Net, StringFormat=N2}"
-                                                Width="140" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="112" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Vat" Header="НДС, ₽" Binding="{Binding Vat, StringFormat=N2}"
-                                                Width="105" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="96" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Total" Header="С НДС, ₽" Binding="{Binding Total, StringFormat=N2}"
-                                                Width="140" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="112" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
@@ -103,14 +107,14 @@
                               RowStyle="{StaticResource KsReportRow}" AlternationCount="2"
                               GridLinesVisibility="All" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" CanUserResizeRows="False" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Номер группы" Binding="{Binding Key}" Width="140" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="130" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
+                            <DataGridTextColumn Header="Номер группы" Binding="{Binding Key}" Width="100" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="92" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Net" Header="Без НДС, ₽" Binding="{Binding Net, StringFormat=N2}"
-                                                Width="175" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="116" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Vat" Header="НДС, ₽" Binding="{Binding Vat, StringFormat=N2}"
-                                                Width="140" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="96" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Gross" Header="С НДС, ₽" Binding="{Binding Gross, StringFormat=N2}"
-                                                Width="175" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
+                                                Width="116" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>

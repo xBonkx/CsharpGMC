@@ -108,7 +108,7 @@
                               ToolTip="Показать / скрыть список актов слева"/>
                 <ComboBox x:Name="ActCombo" Width="240" Margin="4,0,4,0" Visibility="Collapsed"
                           SelectionChanged="Act_Changed" ToolTip="Акт документа"/>
-                <StackPanel MaxWidth="340" VerticalAlignment="Center" Margin="0,0,6,0">
+                <StackPanel MaxWidth="240" VerticalAlignment="Center" Margin="0,0,6,0">
                     <TextBlock x:Name="ActCaption" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                FontSize="{StaticResource UiH2Size}" FontWeight="Bold" Foreground="#0F172A"
                                Cursor="Hand" MouseLeftButtonDown="ActCaption_Click"
@@ -180,7 +180,7 @@
                     <ToggleButton x:Name="TilesToggle" Content="Итоги" ContentTemplate="{StaticResource IconLabelLayers}" Style="{StaticResource KsToolToggle}"
                                   IsChecked="True" Margin="0,0,2,0" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
                                   ToolTip="Показать / свернуть плашки итогов внизу"/>
-                    <Grid Width="176">
+                    <Grid Width="148">
                         <TextBox x:Name="SearchBox" Style="{StaticResource PythonSearch}" VerticalContentAlignment="Center" Padding="32,5,32,5" AutomationProperties.Name="Найти позицию"
                                  TextChanged="Search_Changed"/>
                         <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
@@ -245,26 +245,26 @@
                     </Style>
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="64" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="44" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="190" IsReadOnly="True"
+                    <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="170" IsReadOnly="True"
                                         CellStyle="{StaticResource KsNameCell}" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="48" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="42" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="QtyByKp" Header="По смете" Binding="{Binding QtyByKp}" Width="80" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="QtyByKp" Header="По смете" Binding="{Binding QtyByKp}" Width="66" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Before" Header="Сдано ранее" Binding="{Binding Before}" Width="92" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Before" Header="Сдано ранее" Binding="{Binding Before}" Width="72" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Binding="{Binding Now}" Width="96"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Binding="{Binding Now}" Width="84"
                                         CellStyle="{StaticResource KsNowCell}" ElementStyle="{StaticResource CompactCostCenter}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsNowHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Left" Header="Остаток" Binding="{Binding Left}" Width="80" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Left" Header="Остаток" Binding="{Binding Left}" Width="68" IsReadOnly="True"
                                         CellStyle="{StaticResource KsLeftCell}"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Issued" Header="Выдано на объект" Binding="{Binding Issued}" Width="132" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Issued" Header="Выдано на объект" Binding="{Binding Issued}" Width="84" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Price" Header="Цена" Binding="{Binding Price}" Width="100" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Price" Header="Цена" Binding="{Binding Price}" Width="88" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма в акте" Binding="{Binding Amount}" Width="120" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма в акте" Binding="{Binding Amount}" Width="108" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                 </DataGrid.Columns>
             </DataGrid>
@@ -279,7 +279,8 @@
                            TextTrimming="CharacterEllipsis" Visibility="Collapsed"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 <TextBlock x:Name="SelectionQty" Grid.Column="1" Foreground="{StaticResource UiMutedTextBrush}" HorizontalAlignment="Right"
-                           Margin="6,0,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                           Margin="6,0,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
             </Grid>
 
             <!-- плитки итогов акта (SizePolicy.Ignored в Python: сжимаются, не уводят окно) -->
@@ -298,6 +299,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР в акте, ₽" TextWrapping="Wrap"/>
                         <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
+                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="SmrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="SmrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
@@ -312,6 +314,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Транспорт в акте, ₽" TextWrapping="Wrap"/>
                         <TextBox x:Name="TrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
+                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="TrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="TrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
@@ -323,6 +326,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Пусконаладка в акте, ₽" TextWrapping="Wrap"/>
                         <TextBox x:Name="PnrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
+                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                  LostFocus="PnrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="PnrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"

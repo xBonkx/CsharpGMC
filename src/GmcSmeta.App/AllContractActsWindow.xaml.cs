@@ -15,7 +15,7 @@ public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
     public string Title => "КС-2 № " + Info.Number;
     public string Source => Info.SourceName;
     public string TreeLabel => $"{Title} · {Source}";
-    public string Caption => $"{Info.SourceName} · {Info.Date:dd.MM.yyyy} · {Money.Format(Info.Total)} ₽";
+    public string Caption => $"{TreeLabel} · {Details}";
     public string Date => Info.Date.ToString("dd.MM.yyyy");
     public string Period => $"{Info.PeriodFrom:dd.MM.yyyy} — {Info.PeriodTo:dd.MM.yyyy}";
     public int Count => Info.Lines;

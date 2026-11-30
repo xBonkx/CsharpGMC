@@ -536,10 +536,10 @@ public partial class ContractActsWorkspace : UserControl
             TableColumnMenu.SetFitDisplayPath(column, nameof(KsSummaryVm.PerAct));
             SummaryGrid.Columns.Add(column);
         }
-        AddTextColumn("Сдано всего", nameof(KsSummaryVm.Done), 96);
-        AddTextColumn("Остаток", nameof(KsSummaryVm.Left), 84);
-        AddTextColumn("Остаток, ₽", nameof(KsSummaryVm.LeftSum), 110, right: true);
-        AddTextColumn("Выдано на объект", nameof(KsSummaryVm.Issued), 110);
+        AddTextColumn("Сдано всего", nameof(KsSummaryVm.Done), 78);
+        AddTextColumn("Остаток", nameof(KsSummaryVm.Left), 68);
+        AddTextColumn("Остаток, ₽", nameof(KsSummaryVm.LeftSum), 100, right: true);
+        AddTextColumn("Выдано на объект", nameof(KsSummaryVm.Issued), 84);
         _summaryColumnKeys = keys;
         ApplySummaryColumnProfile();
     }
