@@ -8,7 +8,6 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
-        <BooleanToVisibilityConverter x:Key="KsFooterDetailsVisibility"/>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
         <Style x:Key="KsTileInput" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -316,71 +315,71 @@
                     Visibility="{Binding Visibility, ElementName=TilesPanel}">
             <local:EqualGapTilePanel Gap="0" x:Name="TilesPanel" Columns="4"
                          SizeChanged="TilesPanel_SizeChanged">
-                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
+                <Border Style="{StaticResource KsFooterTile}" Padding="12,8" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы в акте"
                                    TextWrapping="Wrap" ToolTip="Материалы в акте"/>
-                        <TextBlock x:Name="MatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="0,00"
-                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                        <TextBlock x:Name="MatValue" Style="{StaticResource PythonTileValue}" Text="0,00"
+                                   Margin="0,3,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="SmrTile">
+                <Border Style="{StaticResource KsFooterTile}" Padding="12,8" MinHeight="0" x:Name="SmrTile">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
-                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
+                        <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                                 ToolTip="{Binding Text, ElementName=SmrHint, Converter={StaticResource NonBlankToolTip}}"
+                                 ToolTipService.ShowOnDisabled="True"
                                  LostFocus="SmrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="SmrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
+                                   Visibility="Collapsed"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,2,0,0"
+                        <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,4,0,0"
                                   Checked="SmrBySystem_Changed" Unchecked="SmrBySystem_Changed"
                                   ToolTip="В КС-2 строка «СМР:» под каждой системой (как в актах по Анне)"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="TrTile"
+                <Border Style="{StaticResource KsFooterTile}" Padding="12,8" MinHeight="0" x:Name="TrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Транспорт в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="TrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
-                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
+                        <TextBox x:Name="TrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                                 ToolTip="{Binding Text, ElementName=TrHint, Converter={StaticResource NonBlankToolTip}}"
+                                 ToolTipService.ShowOnDisabled="True"
                                  LostFocus="TrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="TrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
+                                   Visibility="Collapsed"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0" x:Name="PnrTile"
+                <Border Style="{StaticResource KsFooterTile}" Padding="12,8" MinHeight="0" x:Name="PnrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Пусконаладка в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="PnrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
-                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
+                        <TextBox x:Name="PnrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                                 ToolTip="{Binding Text, ElementName=PnrHint, Converter={StaticResource NonBlankToolTip}}"
+                                 ToolTipService.ShowOnDisabled="True"
                                  LostFocus="PnrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="PnrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   Visibility="{Binding IsChecked, ElementName=FooterDetailsToggle, Converter={StaticResource KsFooterDetailsVisibility}}"
+                                   Visibility="Collapsed"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
+                <Border Style="{StaticResource KsFooterTile}" Padding="12,8" MinHeight="0" BorderThickness="0" Background="#F4F7FF">
                     <StackPanel>
                         <TextBlock x:Name="TotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="ИТОГО по акту с НДС"
                                    TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Foreground="#1D4ED8"
-                                   Text="0,00" Margin="0,2,0,0" TextWrapping="Wrap"
+                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiH1Size}" Foreground="#1D4ED8"
+                                   Text="0,00" Margin="0,3,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <TextBlock x:Name="TotalTaxLine" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                   TextWrapping="Wrap" Margin="0,3,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <ToggleButton x:Name="FooterDetailsToggle" Content="Подробнее" Style="{StaticResource KsToolToggle}"
-                                      HorizontalAlignment="Left" MinHeight="24" Padding="4,0" Margin="0,2,0,0"
-                                      ToolTip="Показать дополнительные сведения об остатках СМР, транспорта и ПНР"/>
                     </StackPanel>
                 </Border>
 
