@@ -22,16 +22,12 @@ public sealed record CopiedRow(string Name, string Unit, decimal Qty, decimal Pr
 /// <summary>Atomic batch insertion into SQL Server; never performs per-cell network writes.</summary>
 public static partial class SqlServerDatabase
 {
-    /// <summary>
-    /// Вставить скопированные строки (внутренний буфер или Ctrl+D) под <paramref name="afterPositionId"/>
-    /// (после его комплектующих) одним пакетом — перенос add_positions_bulk: нумерация один раз,
-    /// записи журнала нет (у вставки из буфера нет своей записи — как в Python), отмена через undo.
-    /// </summary>
-    public static SaveResult InsertCopiedRows(string connectionString, long contractId,
-        long sectionId, long? afterPositionId, IReadOnlyList<CopiedRow> rows, string expectedRevision)
+    // Shared local validation: a provisional UI batch and the SQL writer
+    // must use the same acceptance rules. The writer always checks again.
+    public static string? ValidateCopiedRows(IReadOnlyList<CopiedRow> rows)
     {
-        if (contractId <= 0 || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
-            return SaveResult.Fail("Выбери раздел и от 1 до 5000 строк.", expectedRevision);
+        if (rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
+            return "Выбери раздел и от 1 до 5000 строк.";
         var total = 0;
         foreach (var r in rows)
         {
@@ -42,10 +38,26 @@ public static partial class SqlServerDatabase
                 r.Children is { } kids && kids.Any(c => string.IsNullOrWhiteSpace(c.Name) ||
                     c.Name.Length > 2000 || c.Unit.Length > 32 || c.Note.Length > 10_000 || c.Qty < 0) ||
                 Catalog.Key(r.Name, r.Unit).Length > 600)
-                return SaveResult.Fail("Данные вставки не прошли проверку. Проверь названия, единицы и цены.", expectedRevision);
+                return "Данные вставки не прошли проверку. Проверь названия, единицы и цены.";
         }
         if (total > PastedPositions.MaxRows)
-            return SaveResult.Fail("Слишком много строк для вставки (лимит 5000).", expectedRevision);
+            return "Слишком много строк для вставки (лимит 5000).";
+
+        return null;
+    }
+
+    /// <summary>
+    /// Вставить скопированные строки (внутренний буфер или Ctrl+D) под <paramref name="afterPositionId"/>
+    /// (после его комплектующих) одним пакетом — перенос add_positions_bulk: нумерация один раз,
+    /// записи журнала нет (у вставки из буфера нет своей записи — как в Python), отмена через undo.
+    /// </summary>
+    public static SaveResult InsertCopiedRows(string connectionString, long contractId,
+        long sectionId, long? afterPositionId, IReadOnlyList<CopiedRow> rows, string expectedRevision)
+    {
+        if (contractId <= 0 || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
+            return SaveResult.Fail("Выбери раздел и от 1 до 5000 строк.", expectedRevision);
+        if (ValidateCopiedRows(rows) is { } error)
+            return SaveResult.Fail(error, expectedRevision);
 
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = Open(connectionString);

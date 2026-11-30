@@ -399,16 +399,22 @@ public partial class EstimateView
         var count = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Добавление из справочника… ({count})", false);
-        await _writeLock.WaitAsync();
+        var writeLockHeld = false;
+        var writeDispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Серверная смета устарела, обнови её.");
+            TryPublishBulkInsertPreview(systemId, afterId, rows);
+            writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, systemId, afterId, rows, revision));
             if (!result.Saved)
             {
                 _serverConflict = true;
+                RestoreRejectedBulkInsert();
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил вставку.");
             }
             _serverRevision = result.Revision;
@@ -417,13 +423,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Вставка из справочника не подтверждена: " + ex.Message;
         }
         finally
         {
-            _writeLock.Release();
+            if (writeLockHeld) _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 SetStatus(_saveError is null
@@ -968,17 +975,24 @@ public partial class EstimateView
         SetStatus($"Вставка из Excel: {parsed.Count} строк…", false);
         string? error = null;
         var saved = false;
-        await _writeLock.WaitAsync();
+        var writeLockHeld = false;
+        var writeDispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
+            TryPublishBulkInsertPreview(section, after, parsed.Select(r => new CopiedRow(
+                r.Name, r.Unit, r.Qty, r.Price, r.PurchasePrice, r.Note, "", null)).ToList());
+            writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.PastePositions(
                 _sqlConnectionString, _contractId, section, after, parsed, revision));
             if (!result.Saved)
             {
                 _serverConflict = result.Revision != _serverRevision;
                 error = result.Error ?? "SQL Server отклонил вставку.";
+                RestoreRejectedBulkInsert();
             }
             else
             {
@@ -993,6 +1007,7 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             error = "Запись не подтверждена SQL Server. Не повторяй вставку до обновления.\n" + ex.Message;
@@ -1000,7 +1015,7 @@ public partial class EstimateView
         finally
         {
             if (error is not null) _saveError = error;
-            _writeLock.Release();
+            if (writeLockHeld) _writeLock.Release();
             Interlocked.Decrement(ref _pendingWrites);
             _reloadTimer.Stop();
             _reloadTimer.Start();

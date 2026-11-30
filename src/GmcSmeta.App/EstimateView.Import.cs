@@ -121,20 +121,26 @@ public partial class EstimateView
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Импорт… ({pending})", false);
-        await _writeLock.WaitAsync();
+        var writeLockHeld = false;
+        var writeDispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Смета или выделение изменились до записи импорта.");
             var afterId = selected.IsSystem ? (long?)null : selected.Source.ParentPositionId ?? selected.Id;
             var copied = parsed.Select(r => new CopiedRow(r.Name, r.Unit, r.Qty, r.Price,
                 r.PurchasePrice, r.Note, "", null)).ToList();
+            TryPublishBulkInsertPreview(selected.Source.SystemId, afterId, copied);
+            writeDispatched = true;
             var saved = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, selected.Source.SystemId, afterId, copied, revision));
             if (!saved.Saved)
             {
                 _saveError = saved.Error ?? "Импорт не выполнен";
                 _serverConflict = true;
+                RestoreRejectedBulkInsert();
             }
             else
             {
@@ -144,13 +150,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Импорт не подтверждён: " + ex.Message;
         }
         finally
         {
-            _writeLock.Release();
+            if (writeLockHeld) _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 SetStatus(_saveError is null ? "Строки записаны, выполняется сверка…" : "Ошибка: " + _saveError,

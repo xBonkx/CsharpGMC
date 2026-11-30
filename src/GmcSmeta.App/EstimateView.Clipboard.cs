@@ -187,18 +187,24 @@ public partial class EstimateView
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Вставка… ({pending})", false);
-        await _writeLock.WaitAsync();
+        var writeLockHeld = false;
+        var writeDispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
                 EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, target))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
+            TryPublishBulkInsertPreview(sectionId, afterId, copied);
+            writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, sectionId, afterId, copied, revision));
             if (!result.Saved)
             {
                 _saveError = result.Error ?? "Не удалось вставить строки";
                 _serverConflict = true;
+                RestoreRejectedBulkInsert();
             }
             else
             {
@@ -209,13 +215,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Запись не подтверждена: " + ex.Message;
         }
         finally
         {
-            _writeLock.Release();
+            if (writeLockHeld) _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 SetStatus(_saveError is null ? "Записано в SQL Server, выполняется сверка…" : "Ошибка записи: " + _saveError,
@@ -256,17 +263,23 @@ public partial class EstimateView
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Копирование… ({pending})", false);
-        await _writeLock.WaitAsync();
+        var writeLockHeld = false;
+        var writeDispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
+            TryPublishBulkInsertPreview(sectionId, afterId, picked);
+            writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, sectionId, afterId, picked, revision));
             if (!result.Saved)
             {
                 _saveError = result.Error ?? "Не удалось продублировать строки";
                 _serverConflict = true;
+                RestoreRejectedBulkInsert();
             }
             else
             {
@@ -277,13 +290,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Запись не подтверждена: " + ex.Message;
         }
         finally
         {
-            _writeLock.Release();
+            if (writeLockHeld) _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 SetStatus(_saveError is null ? "Записано в SQL Server, выполняется сверка…" : "Ошибка записи: " + _saveError,

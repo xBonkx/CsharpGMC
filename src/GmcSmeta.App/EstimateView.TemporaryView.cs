@@ -276,6 +276,11 @@ public partial class EstimateView
     private bool CanChangeEstimateView()
     {
         if (_detached || _estimate is null) return false;
+        if (_bulkInsertPreview is not null)
+        {
+            SetStatus("Дождитесь сверки вставленных строк с SQL Server.", false);
+            return false;
+        }
         if (!HasActiveEstimateEdit()) return true;
         SetStatus("Завершите редактирование ячейки перед изменением вида.", true);
         return false;

@@ -30,7 +30,8 @@ public partial class EstimateView : UserControl
     public string ServerRevision => _serverRevision;
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0;
-    internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending || Volatile.Read(ref _pendingWrites) > 0 ||
+    internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending ||
+        _bulkInsertPreview is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
@@ -219,6 +220,8 @@ public partial class EstimateView : UserControl
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         var deleteReadback = _deletePreview is not null;
         var moveReadback = _moveReadbackPending;
+        var bulkReadback = _bulkInsertPreview is not null;
+        _bulkInsertPreview = null;
         var previousRows = (_deletePreviewIndex ?? _movePreviewIndex)?.Rows as List<EditableEstimateRow> ?? _rows;
         _movePreview = null;
         _movePreviewIndex = null;
@@ -246,7 +249,7 @@ public partial class EstimateView : UserControl
             section.IsCollapsed = _collapsedSectionIds.Contains(section.Source.SystemId);
         foreach (var summary in _rows.Where(r => r.IsAreaSummary))
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
-        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback);
+        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback);
         var focusId = _focusAfterReload ?? selectedId;
         var focusSystem = _focusSystemAfterReload;
         var editAfterReload = _editAfterReload;
@@ -758,7 +761,7 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false)
+    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false, bool bulkReadback = false)
     {
         _estimateSearchTimer?.Stop();
         _searchPending = false;
@@ -815,6 +818,7 @@ public partial class EstimateView : UserControl
 
         visible = ApplyInlineStagesFilter(visible);
         IncludePendingInsert(visible);
+        IncludeBulkInsertPreview(visible);
         // No collection reset if the filtered projection is identical. WPF
         // then keeps the current cell, selection and scroll position intact.
         if (EstimateGrid.ItemsSource is not IEnumerable<EditableEstimateRow> existing ||
@@ -824,13 +828,14 @@ public partial class EstimateView : UserControl
             // A stable source reference can now contain a new bulk projection.
             // Invalidate measured widths explicitly rather than relying on identity.
             var moving = moveReadback || _moveReadbackPending;
-            if (deleteReadback || _deletePreview is not null || moving) _estimateMeasuredMinimums = null;
-            if (moving || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
+            var bulk = bulkReadback || _bulkInsertPreview is not null;
+            if (deleteReadback || _deletePreview is not null || moving || bulk) _estimateMeasuredMinimums = null;
+            if (moving || bulk || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null || moving,
-                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null || moving,
-                    preserveAllSelection: moving);
+                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null || moving || bulk,
+                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null || moving || bulk,
+                    preserveAllSelection: moving || bulk);
         }
 
         RefreshTemporaryViewControls();

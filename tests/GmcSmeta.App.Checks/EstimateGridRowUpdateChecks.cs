@@ -2,12 +2,14 @@ using System.Collections.Specialized;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 internal static class EstimateGridRowUpdateChecks
 {
     internal static void Run()
     {
         CheckPendingInsertPlacement();
+        CheckBulkInsertPreview();
         CheckLargeDeleteSnapshots();
         CheckMoveSelection();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
@@ -200,6 +202,55 @@ internal static class EstimateGridRowUpdateChecks
                 !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance) ||
                 !ReferenceEquals(grid.SelectedItem, survivor))
                 throw new Exception("Large delete rollback lost order or selected identity.");
+        }
+    }
+
+    private static void CheckBulkInsertPreview()
+    {
+        var heading = new EditableEstimateRow(new EstimateRow(RowKind.System,
+            0, 0, 1, false, "1", "Система", "", 0m, 0m, 0m, null, false, "")
+            { SystemId = 1 });
+        var rows = new[]
+        {
+            new CopiedRow("Корень", "шт", 3m, 20m, 5m, "note", "{\"qty\":\"=3\"}",
+                new[] { new CopiedChild("Комплектующая", "шт", 2m, "child") }),
+            new CopiedRow("Следующая", "м", 1m, 5m, null, "", "", null)
+        };
+        var id = -10;
+        var drafts = EstimateView.BuildBulkInsertRows(heading, rows, ref id)
+            ?? throw new Exception("Valid batch rejected.");
+        if (drafts.Count != 3 || id != -13 || drafts.Any(r => !r.IsVirtual || r.Id >= 0) ||
+            drafts[1].Source.ParentPositionId != drafts[0].Id ||
+            drafts[0].Source.Formulas != "{\"qty\":\"=3\"}" ||
+            drafts[0].Source.PurchasePrice != 5m || drafts[0].DisplayAmountText != "…" ||
+            !drafts[1].IsSub || drafts[2].Source.ParentPositionId is not null)
+            throw new Exception("Invalid provisional batch identity, hierarchy or financial presentation.");
+
+        var savedId = id;
+        var invalid = new[] { rows[0] with { Name = "" } };
+        if (EstimateView.BuildBulkInsertRows(heading, invalid, ref id) is not null || id != savedId)
+            throw new Exception("Invalid batch consumed provisional IDs or displayed rows.");
+
+        foreach (var size in new[] { 100, 2500, 5000 })
+        {
+            var batch = Enumerable.Range(0, size).Select(i => rows[1] with { Name = "Строка " + i }).ToArray();
+            var preview = EstimateView.BuildBulkInsertRows(heading, batch, ref id)
+                ?? throw new Exception("Valid large batch rejected.");
+            var source = EstimateGridRowUpdates.CreateSource(new[] { heading });
+            var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, ItemsSource = source };
+            var actions = new List<NotifyCollectionChangedAction>();
+            source.CollectionChanged += (_, e) => actions.Add(e.Action);
+            var projection = new List<EditableEstimateRow> { heading };
+            projection.AddRange(preview);
+            EstimateGridRowUpdates.PublishFull(grid, projection, preserveViewport: true, reuseSource: true);
+            if (!ReferenceEquals(grid.ItemsSource, source) || actions.Count != 1 ||
+                actions[0] != NotifyCollectionChangedAction.Reset || source.Count != size + 1 ||
+                preview.Select(r => r.Id).Distinct().Count() != size)
+                throw new Exception("Bulk preview did not use a single collection reset.");
+            EstimateGridRowUpdates.PublishFull(grid, new List<EditableEstimateRow> { heading },
+                preserveViewport: true, reuseSource: true);
+            if (actions.Count != 2 || source.Count != 1 || !ReferenceEquals(source[0], heading))
+                throw new Exception("Bulk preview rollback did not restore the confirmed row.");
         }
     }
 
