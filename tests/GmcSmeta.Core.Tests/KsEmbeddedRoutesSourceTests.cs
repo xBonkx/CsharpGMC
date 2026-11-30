@@ -103,9 +103,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("origins.Length != 1", batch);
         Assert.Contains("SetEquals(ids)", batch);
         Assert.Contains("ids.All(id => CanTransfer(id, to))", batch);
-        Assert.Contains("MessageBoxResult.No", batch);
-        Assert.Contains("|| !CanMove(to)", batch);
-        Assert.Contains("await ReassignAsync(from, to, ids, false);", batch);
+        Assert.Contains("ConfirmMarkedTransferAsync(from, to, ids,", batch);
         Assert.DoesNotContain("TransferAsync(id,", batch);
         Assert.DoesNotContain("SqlServerKsExplicitGroups.", batch);
         Assert.Contains("_markedIds.ExceptWith(ids);", groups);

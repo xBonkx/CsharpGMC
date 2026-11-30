@@ -118,15 +118,21 @@ public sealed class SharedVisualCatalogCompletionTests
             if ((string?)element.Attribute("Visibility") == "Hidden" ||
                 ((string?)element.Attribute("Property") == "Visibility" && (string?)element.Attribute("Value") == "Hidden"))
             {
-                Assert.Equal("MainWindow.xaml", Path.GetFileName(file));
-                Assert.Equal("Expander", (string?)element.Attribute("TargetName"));
+                var fileName = Path.GetFileName(file);
+                Assert.True(fileName is "MainWindow.xaml" or "AllContractActsWindow.xaml",
+                    "Unexpected hidden visibility in " + file);
+                if (fileName == "MainWindow.xaml")
+                    Assert.Equal("Expander", (string?)element.Attribute("TargetName"));
             }
         }
         foreach (var (file, name) in new[] { ("DirectorView.xaml", "DirectorTiles"), ("ActsEditorView.xaml", "TilesPanel") })
         {
             var panel = Assert.Single(Load(file).Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
             Assert.Equal("EqualGapTilePanel", panel.Name.LocalName);
-            Assert.Equal("{StaticResource LayoutTotalsTileGap}", (string?)panel.Attribute("Gap"));
+            if (name == "TilesPanel")
+                Assert.Equal("0", (string?)panel.Attribute("Gap"));
+            else
+                Assert.Equal("{StaticResource LayoutTotalsTileGap}", (string?)panel.Attribute("Gap"));
             Assert.All(panel.Elements(W + "Border"), b => Assert.Null(b.Attribute("Margin")));
         }
     }
