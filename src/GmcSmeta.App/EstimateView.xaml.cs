@@ -471,6 +471,7 @@ public partial class EstimateView : UserControl
         var acts = page == "acts";
         // KS has its own document identity and navigation; no duplicate estimate header.
         DocumentIdentityPanel.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;
+        DocumentHeaderLayout.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;
         DocumentHeaderLayout.MinimumLeftWidth = acts ? 0 : 420;
         EstimateTablePanel.Visibility = estimate ? Visibility.Visible : Visibility.Collapsed;
         ContractActsPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;

@@ -45,6 +45,7 @@ public sealed class EstimateHeaderToolbarParitySourceTests
         var code = Source("EstimateView.xaml.cs");
         Assert.Contains("DocumentIdentityPanel.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;", code);
         Assert.Contains("DocumentHeaderLayout.MinimumLeftWidth = acts ? 0 : 420;", code);
+        Assert.Contains("DocumentHeaderLayout.Visibility = acts ? Visibility.Collapsed : Visibility.Visible;", code);
         Assert.Contains("EditTitleButton.IsEnabled = !est.Locked;", code);
     }
 
