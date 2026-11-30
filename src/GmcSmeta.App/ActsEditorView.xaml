@@ -101,13 +101,16 @@
             </Grid.RowDefinitions>
 
             <!-- Identity and document actions; the embedded host owns tree navigation. -->
-            <WrapPanel Grid.Row="0">
+            <Grid Grid.Row="0" x:Name="ActHeaderBar" SizeChanged="ActHeaderBar_SizeChanged">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <WrapPanel x:Name="ActIdentityPanel" VerticalAlignment="Center">
                 <ToggleButton x:Name="ListToggle" Content="Акты" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
                               IsChecked="True" Checked="ListToggle_Changed" Unchecked="ListToggle_Changed"
                               ToolTip="Показать / скрыть список актов слева"/>
                 <ComboBox x:Name="ActCombo" Width="240" Margin="4,0,4,0" Visibility="Collapsed"
                           SelectionChanged="Act_Changed" ToolTip="Акт документа"/>
-                <StackPanel MaxWidth="240" VerticalAlignment="Center" Margin="0,0,6,0">
+                <StackPanel MaxWidth="340" VerticalAlignment="Center" Margin="0,0,6,0">
                     <TextBlock x:Name="ActCaption" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                FontSize="{StaticResource UiH2Size}" FontWeight="Bold" Foreground="#0F172A"
                                Cursor="Hand" MouseLeftButtonDown="ActCaption_Click"
@@ -116,8 +119,10 @@
                                TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 </StackPanel>
-                <Button x:Name="PropsButton" Content="Свойства…" ContentTemplate="{StaticResource IconLabelEdit}" Style="{StaticResource PythonToolbarButton}"
-                        Margin="0,0,4,0" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
+                <Button x:Name="PropsButton" Content="Свойства…" ContentTemplate="{StaticResource IconOnlyEdit}" Style="{StaticResource PythonToolbarButton}"
+                        Width="34" Padding="4,0" Margin="0,0,4,2" AutomationProperties.Name="Свойства акта" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
+                </WrapPanel>
+                <WrapPanel x:Name="ActActionsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <CheckBox x:Name="SignedCheck" Content="Подписан" Margin="4,0,6,0"
                           VerticalAlignment="Center" Checked="Signed_Changed" Unchecked="Signed_Changed"
                           ToolTip="Подписанный акт защищён от изменений. Перед подписанием проверяются объёмы, цены, позиции вне КП и выдача"/>
@@ -147,13 +152,14 @@
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
-                <ToggleButton x:Name="CompactToggle" Content="Компактно" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
-                              Checked="Compact_Changed" Unchecked="Compact_Changed"
-                              ToolTip="Свернуть шапку и плашки итогов, оставив краткую строку сумм"/>
-            </WrapPanel>
+                </WrapPanel>
+            </Grid>
 
             <!-- Volume commands and independent position filters. -->
-            <WrapPanel Grid.Row="2" Margin="0,3,0,0">
+            <Grid Grid.Row="2" x:Name="ActFilterBar" Margin="0,3,0,0" SizeChanged="ActFilterBar_SizeChanged">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <WrapPanel x:Name="ActPositionFilters" VerticalAlignment="Center">
                 <Button x:Name="CloseVolumesButton" Content="Закрыть объёмы" ContentTemplate="{StaticResource IconLabelCheck}" Style="{StaticResource PythonToolbarMain}"
                         Margin="0,0,6,0" Click="HeaderMore_Click" ToolTip="Закрытие и удаление объёмов из акта">
                     <Button.ContextMenu>
@@ -170,16 +176,15 @@
                 </Button>
                 <Button x:Name="AllPositionsButton" Content="Все" Style="{StaticResource PythonToolbarButton}"
                         Margin="0,0,2,0" Click="AllPositions_Click" ToolTip="Сбросить фильтры «В акте» и «Остатки», сохранив поиск"/>
-                <ToggleButton x:Name="OnlyActToggle" Content="В акте" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
+                <ToggleButton x:Name="OnlyActToggle" Content="В акте" Style="{StaticResource KsToolToggle}"
                                   Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
                                   ToolTip="Показать только строки этого акта"/>
-                    <ToggleButton x:Name="OnlyRestToggle" Content="Остатки" ContentTemplate="{StaticResource IconLabelSearch}" Style="{StaticResource KsToolToggle}"
+                    <ToggleButton x:Name="OnlyRestToggle" Content="Остатки" Style="{StaticResource KsToolToggle}"
                                   Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
                                   ToolTip="Только остатки: скрыть строки, полностью закрытые прошлыми актами"/>
-                    <ToggleButton x:Name="TilesToggle" Content="Итоги" ContentTemplate="{StaticResource IconLabelLayers}" Style="{StaticResource KsToolToggle}"
-                                  IsChecked="True" Margin="0,0,2,0" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
-                                  ToolTip="Показать / свернуть плашки итогов внизу"/>
-                    <Grid Width="148">
+                    </WrapPanel>
+                <WrapPanel x:Name="ActViewOptions" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Grid Width="172" Margin="0,0,8,2">
                         <TextBox x:Name="SearchBox" Style="{StaticResource PythonSearch}" VerticalContentAlignment="Center" Padding="32,5,32,5" AutomationProperties.Name="Найти позицию"
                                  TextChanged="Search_Changed"/>
                         <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
@@ -202,8 +207,14 @@
                             </Button.Style>
                         </Button>
                     </Grid>
-                
-            </WrapPanel>
+                <ToggleButton x:Name="TilesToggle" Content="Итоги" Style="{StaticResource KsToolToggle}"
+                                  IsChecked="True" Margin="0,0,4,2" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
+                                  ToolTip="Показать / свернуть плашки итогов внизу"/>
+                <ToggleButton x:Name="CompactToggle" Content="Компактно" Style="{StaticResource KsToolToggle}"
+                              Margin="0,0,0,2" Checked="Compact_Changed" Unchecked="Compact_Changed"
+                              ToolTip="Свернуть шапку и плашки итогов, оставив краткую строку сумм"/>
+                </WrapPanel>
+            </Grid>
 
             <!-- грид строк акта: № · Наименование · Ед. · По смете · Сдано ранее · В этом акте ·
                  Остаток · Выдано на объект · Цена · Сумма в акте -->

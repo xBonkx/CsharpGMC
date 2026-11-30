@@ -193,6 +193,11 @@ public partial class ContractActsWorkspace : UserControl
         _uiSettings.Save();
     }
 
+    private void ModeBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) KsToolbarLayout.Arrange(ModeOptionsPanel, WorkspaceActionsPanel, e.NewSize.Width, 780);
+    }
+
     private void Editor_CompactChanged(object? sender, bool compact) => ApplyModeBarLayout();
 
     private void ApplyModeBarLayout()

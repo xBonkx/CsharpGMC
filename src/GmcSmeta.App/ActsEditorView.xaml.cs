@@ -601,10 +601,20 @@ public partial class ActsEditorView : UserControl
     private void ListToggle_Changed(object sender, RoutedEventArgs e) =>
         ListToggleChanged?.Invoke(this, ListToggle.IsChecked == true);
 
+    private void ActHeaderBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) KsToolbarLayout.Arrange(ActIdentityPanel, ActActionsPanel, e.NewSize.Width, 620);
+    }
+
+    private void ActFilterBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) KsToolbarLayout.Arrange(ActPositionFilters, ActViewOptions, e.NewSize.Width, 740);
+    }
+
     private void Compact_Changed(object sender, RoutedEventArgs e)
     {
         var compact = CompactToggle.IsChecked == true;
-        CompactToggle.Content = compact ? "Развернуть меню" : "Компактно";
+        CompactToggle.Content = compact ? "Развернуть" : "Компактно";
         if (ActSub is not null)
             ActSub.Visibility = !compact && ActSub.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ApplyTilesVisibility();

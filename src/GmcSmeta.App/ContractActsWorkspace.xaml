@@ -41,28 +41,22 @@
         </Grid.RowDefinitions>
 
         <!-- режимы вкладки + кнопки; справа — фильтры сводной -->
-        <WrapPanel Grid.Row="0" x:Name="ModeBarPanel" Margin="0,0,0,6">
-            <ToggleButton x:Name="WorkspaceTreeToggle" Content="Акты" ContentTemplate="{StaticResource IconLabelList}"
-                          Style="{StaticResource PythonToolToggle}" Margin="0,0,6,0"
+        <Grid Grid.Row="0" x:Name="ModeBarPanel" Margin="0,0,0,4" SizeChanged="ModeBar_SizeChanged">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <WrapPanel x:Name="ModeOptionsPanel" VerticalAlignment="Center">
+            <ToggleButton x:Name="WorkspaceTreeToggle" Content="Дерево" ContentTemplate="{StaticResource IconLabelList}"
+                          Style="{StaticResource PythonToolToggle}" Margin="0,0,8,2"
                           Checked="WorkspaceTreeToggle_Changed" Unchecked="WorkspaceTreeToggle_Changed"
                           ToolTip="Показать / скрыть дерево КС-2 и КС-3"/>
-            <WrapPanel x:Name="ModeOptionsPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                <RadioButton x:Name="ActsMode" GroupName="KsWorkspaceMode" Content="КС-2 / КС-3" ToolTip="Акты и справки по договору"
+                <RadioButton x:Name="ActsMode" GroupName="KsWorkspaceMode" Content="Акты" ToolTip="Акты и справки по договору"
                              Style="{StaticResource ObjectSubTab}" IsChecked="True"
                              Checked="ActsMode_Checked"/>
                 <RadioButton x:Name="ProgressMode" GroupName="KsWorkspaceMode" Content="Сводная" ToolTip="Сводная по выполнению"
                              Style="{StaticResource ObjectSubTab}" Checked="ProgressMode_Checked"/>
-                <Button x:Name="SettingsButton" Content="Настройки КС" ContentTemplate="{StaticResource IconLabelBuilding}"
-                        Style="{StaticResource PythonToolbarButton}" Margin="6,0,4,0" Click="Settings_Click">
-                    <Button.ContextMenu>
-                        <ContextMenu Opened="Settings_Opened">
-                            <MenuItem x:Name="RequisitesMenuItem" Header="Реквизиты для КС…" Click="Requisites_Click"/>
-                            <MenuItem x:Name="InitialCostsMenuItem" Header="Скорректировать начальные стоимости…" Click="InitialCosts_Click"/>
-                        </ContextMenu>
-                    </Button.ContextMenu>
-                </Button>
             </WrapPanel>
-            <WrapPanel x:Name="CreateActPanel" Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel x:Name="WorkspaceActionsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <WrapPanel x:Name="CreateActPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,2">
                 <ComboBox x:Name="ActSourceCombo" Width="180" DisplayMemberPath="Label" SelectedValuePath="Id"
                           SelectionChanged="ActSource_Changed" IsEnabled="False" Margin="4,0,4,0"
                           AutomationProperties.Name="Приложение или ДС для новой КС-2"
@@ -87,7 +81,17 @@
                         Click="SummaryExport_Click"
                         ToolTip="Сводная по выполнению: по позициям и актам"/>
             </WrapPanel>
-        </WrapPanel>
+                <Button x:Name="SettingsButton" Content="Настройки" ContentTemplate="{StaticResource IconLabelBuilding}"
+                        Style="{StaticResource PythonToolbarButton}" Margin="8,0,0,2" Click="Settings_Click">
+                    <Button.ContextMenu>
+                        <ContextMenu Opened="Settings_Opened">
+                            <MenuItem x:Name="RequisitesMenuItem" Header="Реквизиты для КС…" Click="Requisites_Click"/>
+                            <MenuItem x:Name="InitialCostsMenuItem" Header="Скорректировать начальные стоимости…" Click="InitialCosts_Click"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+            </WrapPanel>
+        </Grid>
 
         <!-- подсказка вкладки (Python HintBar «ks») -->
         <Border Grid.Row="1" x:Name="HintBar" Background="#E8F0FE" CornerRadius="8"
