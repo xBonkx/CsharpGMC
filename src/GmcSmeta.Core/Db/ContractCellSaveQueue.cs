@@ -30,7 +30,7 @@ public sealed class ContractCellSaveQueue
     private bool _running;
     private bool _blocked;
     private int _outstanding;
-    private string? _lastError;
+    private Receipt? _firstFailure;
 
     public ContractCellSaveQueue(Func<Edit, Task<Receipt>> write, TimeSpan? debounce = null)
         : this((edit, _) => write(edit), debounce)
@@ -49,7 +49,10 @@ public sealed class ContractCellSaveQueue
 
     public int PendingCount { get { lock (_sync) return _outstanding; } }
     public bool Blocked { get { lock (_sync) return _blocked; } }
-    public string? LastError { get { lock (_sync) return _lastError; } }
+    public string? LastError { get { lock (_sync) return _firstFailure?.Error; } }
+    // The initiating failure is shared by the whole stopped burst. Later
+    // continuations may complete in any order, but cannot change its cause.
+    public Receipt? FirstFailure { get { lock (_sync) return _firstFailure; } }
 
     public Task<Receipt> Enqueue(Edit edit, OrderedWriteGate.Ticket? reservation = null)
     {
@@ -59,7 +62,8 @@ public sealed class ContractCellSaveQueue
             {
                 reservation?.Dispose();
                 return Task.FromResult(Receipt.Reject(
-                    _lastError ?? "Запись заблокирована до повторного чтения SQL Server."));
+                    "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
+                    _firstFailure?.Revision ?? ""));
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -94,7 +98,7 @@ public sealed class ContractCellSaveQueue
             if (_outstanding != 0 || _running)
                 throw new InvalidOperationException("Нельзя возобновлять очередь до завершения записи.");
             _blocked = false;
-            _lastError = null;
+            _firstFailure = null;
         }
     }
 
@@ -133,19 +137,27 @@ public sealed class ContractCellSaveQueue
 
             lock (_sync)
             {
+                if (!receipt.Saved)
+                {
+                    _blocked = true;
+                    _firstFailure = receipt with
+                    {
+                        Error = receipt.Error ?? "SQL Server отклонил запись."
+                    };
+                }
+                // Publish the failure under the same lock before waking any
+                // UI continuation, including the first failed entry.
                 entry.Completion.TrySetResult(receipt);
                 _outstanding--;
                 if (!receipt.Saved)
                 {
-                    _blocked = true;
-                    _lastError = receipt.Error ?? "SQL Server отклонил запись.";
                     while (_items.TryDequeue(out var skipped))
                     {
                         _outstanding--;
                         skipped.Reservation?.Dispose();
                         skipped.Completion.TrySetResult(Receipt.Reject(
                             "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
-                            receipt.Revision, receipt.UnknownCommit));
+                            receipt.Revision)); // this edit never reached SQL
                     }
                     _running = false;
                 }

@@ -18,21 +18,29 @@ public partial class EstimateView
     private async Task<ContractCellSaveQueue.Receipt> WriteCellOnBackgroundAsync(
         ContractCellSaveQueue.Edit edit, OrderedWriteGate.Ticket? reservation)
     {
-        await _writeLock.WaitReservedAsync(reservation ?? _writeLock.Reserve()).ConfigureAwait(false);
+        var acquired = false;
         try
         {
+            await _writeLock.WaitReservedAsync(reservation ?? _writeLock.Reserve()).ConfigureAwait(false);
+            acquired = true;
             return WriteCellUnderLock(edit);
         }
-        catch
+        catch (Exception ex)
         {
-            // COMMIT may be ambiguous. Block other writers before releasing
-            // the gate; the cell queue still creates the error receipt.
             _serverConflict = true;
+            InvalidateSparseReadback();
+            // Failure while preparing the Undo baseline cannot be a lost
+            // COMMIT of this cell: SaveCell has not been called.
+            if (!acquired)
+                return ContractCellSaveQueue.Receipt.Reject(
+                    "Правка не отправлена: не удалось подготовить запись. " + ex.Message);
+            // Once inside SaveCell, a lost acknowledgement is ambiguous.
+            // Block other writers before releasing the held gate.
             throw;
         }
         finally
         {
-            _writeLock.Release();
+            if (acquired) _writeLock.Release();
         }
     }
 
@@ -88,9 +96,11 @@ public partial class EstimateView
             {
                 _serverConflict = true;
                 _saveAwaitingReadback = false;
-                _saveError = receipt.UnknownCommit
-                    ? "Исход SQL COMMIT неизвестен: " + receipt.Error
-                    : receipt.Error ?? "Сервер отказал в записи.";
+                InvalidateSparseReadback();
+                var failure = _cellSaveQueue.FirstFailure ?? receipt;
+                _saveError ??= failure.UnknownCommit
+                    ? "Исход SQL COMMIT неизвестен: " + failure.Error
+                    : failure.Error ?? "Сервер отказал в записи.";
             }
             else
             {
@@ -102,7 +112,8 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = false;
-            _saveError = "Исход COMMIT неизвестен: " + ex.Message;
+            InvalidateSparseReadback();
+            _saveError ??= "Исход COMMIT неизвестен: " + ex.Message;
         }
         finally
         {

@@ -281,10 +281,10 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 249 | 0 | 0 | 2 | 0 | 0 | 0 |
-| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 63 | 1 | 13 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 63 | 0 | 14 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 58 | 0 | 0 | 16 | 42 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 423 | 1 | 33 | 325 | 62 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 423 | 0 | 34 | 325 | 62 | 0 | 2 | 0 | 0 | 0 |
 
 Не считать CODE READY за DONE. 361 ID остаются до приёмки; 36 не достигли CODE READY. 62 DONE: фактические статусы четырёх основных разделов на момент пересчёта (29.11.2026, приёмка BUG-F29…F58: 10 DONE, F37–F45 возвращены CODE READY). Это исторические родительские реестры, не число отдельных ошибок.
 
@@ -619,8 +619,8 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [PERF-059](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/PERFORMANCE_TODO_20261124.md#L121) | P1 | Завести итоговую матрицу до/после с SHA, сценарием, размером, topology/cache, p50/p95/p99, SQL count, UI stalls, память, correctness, статусом DONE/PARTIAL/BLOCKED/OPEN и ссылкой на сырой результат. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L814) | Actual Windows/SQL Pilot/representative before-after evidence and manual acceptance pending; not run |
 | [PERF-060](PERFORMANCE_TODO_20261124.md#perf-060) | P0 | Оптимистичное удаление позиций | PARTIAL | 30.11.2026: обычная смета, этапы, последовательная очередь, 36315f0/0bfb64e/f964a42/00fd46e/213f4b5/e1361de/08cde09; [критерии и остаток](PERFORMANCE_TODO_20261124.md#perf-060). | [PERF-060.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
 | [PERF-061](PERFORMANCE_TODO_20261124.md#perf-061) | P1 | Оптимистичное добавление позиций | PARTIAL | 01.12.2026: сверены существующие одиночные черновики, исправлен Insert/Shift+Insert на живом черновике и сохранение первой ошибки; [детали](PERFORMANCE_TODO_20261124.md#perf-061). | [PERF-061.01](EXECUTION_TODO_20261128.md), формулы/проекции/итоги/приёмка; массовые вставки PERF-064. |
-| [PERF-062](PERFORMANCE_TODO_20261124.md#perf-062) | P1 | Оптимистичное редактирование | UNVERIFIED | 30.11.2026: запрос владельца; После PERF-060; не переписывать готовое. | [PERF-062.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
-| [PERF-063](PERFORMANCE_TODO_20261124.md#perf-063) | P1 | Оптимистичное перемещение позиций | PARTIAL | 30.11 r2: пакетные стрелки/ПКМ/drag и мгновенная проекция внутри системы, 335a0f0/2048e5f/7d261a0/2e643ad; [остаток](PERFORMANCE_TODO_20261124.md#perf-063). | [PERF-063.01](EXECUTION_TODO_20261128.md), реализация и приёмка по профильным критериям. |
+| [PERF-062](PERFORMANCE_TODO_20261124.md#perf-062) | P1 | Оптимистичное редактирование | PARTIAL | 01.12: сохранена первая причина отказа очереди, неотправленные правки отделены от unknown COMMIT, полный readback после ошибки; [детали](PERFORMANCE_TODO_20261124.md#perf-062). | [PERF-062.01](EXECUTION_TODO_20261128.md), формулы/итоги/восстановление ввода и приёмка. |
+| [PERF-063](PERFORMANCE_TODO_20261124.md#perf-063) | P1 | Мгновенное перемещение позиций | PARTIAL | 30.11 r2: within-system preview; 01.12 владелец повторно потребовал мгновенную проекцию до gate/Undo/SQL для одиночных и пакетных переносов, включая разрешённый межсистемный перенос; [критерии](PERFORMANCE_TODO_20261124.md#perf-063). | [PERF-063.01](EXECUTION_TODO_20261128.md), остаток реализации и живая приёмка. |
 | [PERF-064](PERFORMANCE_TODO_20261124.md#perf-064) | P1 | Оптимистичная массовая вставка | PARTIAL | 01.12.2026: предварительная проекция пяти маршрутов, общая валидация, одна публикация, исправлено ожидание write gate; [детали](PERFORMANCE_TODO_20261124.md#perf-064). | [PERF-064.01](EXECUTION_TODO_20261128.md), preview до gate, сложные режимы, зависимые команды и приёмка. |
 
 ## Контекстные меню

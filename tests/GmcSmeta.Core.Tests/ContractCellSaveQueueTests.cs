@@ -85,9 +85,53 @@ public sealed class ContractCellSaveQueueTests
         Assert.True(first.UnknownCommit);
         Assert.Contains("lost COMMIT", first.Error);
         Assert.Equal(1, attempts);
-        Assert.False((await queue.Enqueue(Edit(2))).Saved);
+        var skipped = await queue.Enqueue(Edit(2));
+        Assert.False(skipped.Saved);
+        Assert.False(skipped.UnknownCommit);
+        Assert.Equal(first, queue.FirstFailure!.Value);
         Assert.Equal(1, attempts);
         await queue.WhenIdleAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppedBurstRetainsOriginalFailureBeforeAnyContinuation(bool unknownCommit)
+    {
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempted = new List<long>();
+        var queue = new ContractCellSaveQueue(async edit =>
+        {
+            attempted.Add(edit.PositionId);
+            started.TrySetResult(true);
+            await release.Task;
+            if (unknownCommit) throw new IOException("lost acknowledgement");
+            return ContractCellSaveQueue.Receipt.Reject("foreign revision", "rev-remote");
+        }, TimeSpan.Zero);
+
+        var first = queue.Enqueue(Edit(1));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Repeated edits to the same cell must still stop after the first failure.
+        var second = queue.Enqueue(new ContractCellSaveQueue.Edit(1, "note", "newer value"));
+        var third = queue.Enqueue(Edit(3));
+        release.TrySetResult(true);
+        var failed = await first.WaitAsync(TimeSpan.FromSeconds(5));
+        var skipped = await Task.WhenAll(second, third).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(unknownCommit, failed.UnknownCommit);
+        Assert.Equal(failed, queue.FirstFailure!.Value);
+        Assert.Equal(failed.Error, queue.LastError);
+        Assert.All(skipped, r =>
+        {
+            Assert.False(r.Saved);
+            Assert.False(r.UnknownCommit);
+            Assert.Contains("не отправлена", r.Error);
+        });
+        Assert.Equal(new long[] { 1 }, attempted);
+        await queue.WhenIdleAsync();
+        queue.ResumeAfterReadback();
+        Assert.Null(queue.FirstFailure);
+        Assert.Null(queue.LastError);
     }
 
     [Fact]
