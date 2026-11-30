@@ -23,8 +23,8 @@
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 29 | 0 | 19 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 57 | 18 | 0 | 39 | 0 | 0 |
-| **Всего** | 380 | 321 | 0 | 58 | 1 | 0 |
+| Функциональные дефекты | 57 | 17 | 0 | 40 | 0 | 0 |
+| **Всего** | 380 | 320 | 0 | 59 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -412,7 +412,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L465) | P1 | заполнение СМР из справочника сбрасывает историю отмены и меняет revision без фактических правок | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
 | [BUG-F34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L466) | P1 | перенос СМР по системам округлял каждую строку вместо итога | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |
 | [BUG-F35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L467) | P1 | массовая наценка/очистка СМР молча пропускала чужие ID и не различала NULL/0 | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |
-| [BUG-F36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L468) | P2 | переименование справочника допускает пустое имя, усечение единицы и ложную ревизию | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
+| [BUG-F36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L468) | P2 | переименование справочника допускает пустое имя, усечение единицы и ложную ревизию | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: имя/32–33 символа/no-op/слияние и история](ACCEPTANCE_BUGF36_20261130.md) |
 | [BUG-F37](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L469) | P0 | удаление файлов ПТО после неопределённого COMMIT | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | [Офлайн-контракты PtoArchive/PtoEditor/AuxiliaryWriteReceiptGuard + живой Pto.SqlChecks 37/37 (rev-guard, THROW-откат); для DONE не хватает живой инъекции потери ack COMMIT — шва в прод-коде нет](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F38](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L470) | P1 | карточка ПТО перезаписывала реквизиты коллеги | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | [Конфликт ревизий карточки ПТО живьём в Pto.SqlChecks 37/37 (DBConcurrencyException, данные первого клиента целы); не хватает двухклиентского WPF-сценария и инъекции ack COMMIT](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F39](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L471) | P0 | потеря PDF паспорта при неизвестном COMMIT и экспорт устаревшей версии | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | [PassportWindowLifecycle 6/6 + живой Passports.SqlChecks 23/23 (RegisterExport rev-guard); не хватает инъекции неопределённого COMMIT](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
