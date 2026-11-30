@@ -20,6 +20,19 @@ internal static partial class Program
         Assert(act.Cell("F12").GetDouble() == 8 && act.Cell("G12").GetDouble() == 4 && act.Cell("H12").GetDouble() == 2026,
             "Contract date is split into original day/month/year cells");
         Assert(act.Cell("E25").GetString() == "№1.1", "Act number is preserved");
+        foreach (var sheet in book.Worksheets.Take(package.Report.Acts.Count))
+        {
+            Assert(sheet.Cell("A28").IsEmpty(XLCellsUsedOptions.Contents),
+                "No duplicated source or DS label above the table");
+            foreach (var cell in sheet.Column(1).CellsUsed().Where(c =>
+                c.Address.RowNumber >= 32 && c.DataType == XLDataType.Number))
+            {
+                AssertCentered(cell);
+                var row = cell.Address.RowNumber;
+                if (sheet.Cell(row, 6).DataType != XLDataType.Number) continue;
+                foreach (var col in new[] { 2, 5, 6 }) AssertCentered(sheet.Cell(row, col));
+            }
+        }
         Assert(act.PageSetup.FirstRowToRepeatAtTop == 29 && act.PageSetup.LastRowToRepeatAtTop == 31,
             "Only the original three table heading rows repeat");
         Assert(act.PageSetup.PageOrientation == XLPageOrientation.Landscape, "KS2 landscape");
@@ -40,5 +53,54 @@ internal static partial class Program
         MoneyEquals(package.Report.PeriodVat, (decimal)summary.Cell("G28").GetDouble(), "Template VAT");
         MoneyEquals(package.Report.SinceStartNet, (decimal)summary.Cell("D25").GetDouble(), "Template cumulative");
         Roundtrip(book, "standard_ORIGINAL_FORM.xlsx", writeArtifact: true);
+    }
+
+    private static void AssertCentered(IXLCell cell)
+    {
+        Assert(cell.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Center &&
+            cell.Style.Alignment.Vertical == XLAlignmentVerticalValues.Center,
+            cell.Address + " must be centered horizontally and vertically");
+    }
+
+    private static void CheckKs2QuantityFormat(string form)
+    {
+        var cases = new (decimal Quantity, string Format, string Display)[]
+        {
+            (648m, "#,##0", "648"),
+            (680m, "#,##0", "680"),
+            (562m, "#,##0", "562"),
+            (344m, "#,##0", "344"),
+            (1m, "#,##0", "1"),
+            (968.9700m, "#,##0.00", "968.97"),
+            (1114.3155m, "#,##0.0000", "1,114.3155"),
+            (0.123456m, "#,##0.000000", "0.123456"),
+            (999.99996m, "#,##0.00000", "999.99996"),
+        };
+        var original = Fixture(form, cases.Length);
+        var lines = original.Lines.Select((line, i) => line with
+            { Name = "KS2-QTY-" + i, Quantity = cases[i].Quantity }).ToList();
+        using var book = KsCustomerForms.Create(original with { Lines = lines });
+        using var stream = new System.IO.MemoryStream();
+        book.SaveAs(stream);
+        stream.Position = 0;
+        using var reopened = new XLWorkbook(stream);
+        var sheet = reopened.Worksheets.First();
+        var nameCol = form == "r4" ? 4 : 3;
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var label = "KS2-QTY-" + i;
+            var name = sheet.Column(nameCol).CellsUsed().Single(c => c.GetString() == label);
+            var row = name.Address.RowNumber;
+            var quantity = sheet.Cell(row, 6);
+            var expected = cases[i];
+            Assert(quantity.DataType == XLDataType.Number, label + " must remain numeric");
+            Assert((decimal)quantity.GetDouble() == expected.Quantity, label + " quantity changed");
+            Assert(quantity.Style.NumberFormat.Format == expected.Format, label + " wrong number format");
+            var displayed = quantity.GetFormattedString(System.Globalization.CultureInfo.InvariantCulture);
+            Assert(displayed == expected.Display, label + " displayed as " + displayed);
+            Assert(sheet.Cell(row, 8).FormulaA1.Length > 0, label + " amount formula lost");
+            if (form == "standard")
+                foreach (var col in new[] { 1, 2, 5, 6 }) AssertCentered(sheet.Cell(row, col));
+        }
     }
 }

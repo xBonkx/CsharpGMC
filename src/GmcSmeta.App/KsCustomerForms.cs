@@ -240,6 +240,7 @@ public static class KsCustomerForms
                 ws.Cell(row,3).Value=line.Name;
                 ws.Cell(row,5).Value=line.Unit;
                 ws.Cell(row,6).Value=(double)line.Quantity;
+                ws.Cell(row,6).Style.NumberFormat.Format=KsExcelForms.QuantityNumberFormat(line.Quantity);
                 ws.Cell(row,7).Value=(double)line.Price;
                 ws.Cell(row,8).FormulaA1=(act.RowsExact || !act.RoundRows
                     ? "F"+row+"*G"+row
@@ -323,6 +324,7 @@ public static class KsCustomerForms
             if(item.Qty is not null)
             {
                 ws.Cell(row,6).Value=(double)item.Qty.Value;
+                ws.Cell(row,6).Style.NumberFormat.Format=KsExcelForms.QuantityNumberFormat(item.Qty.Value);
                 ws.Cell(row,7).Value=(double)item.Price;
                 ws.Cell(row,8).FormulaA1=act.RowsExact
                     ? "F"+row+"*G"+row

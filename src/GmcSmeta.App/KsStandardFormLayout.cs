@@ -107,7 +107,7 @@ public static class KsStandardFormLayout
     private static void Act(IXLWorksheet ws, IXLWorksheet source,
         IReadOnlyList<KsLegalRequisites.Supplement>? supplements)
     {
-        var header = Capture(ws, "A6", "A7", "A8", "F11", "F12", "A14", "A15",
+        var header = Capture(ws, "A6", "A7", "A8", "F11", "F12", "A15",
             "E17", "F17", "G17", "H17");
         if (supplements is null)
         {
@@ -154,7 +154,9 @@ public static class KsStandardFormLayout
         {
             ws.Range("C13:H20").Unmerge().Merge().Value = header["A15"];
         }
-        ws.Cell("A28").Value = header["A14"].ToString().Replace("Источник: ", "", StringComparison.Ordinal);
+        // Supplements are already printed in the legal header (rows 13–20).
+        // Keep the original blank line before the table, not a second source label.
+        ws.Cell("A28").Clear(XLClearOptions.Contents);
         foreach (var (before, after) in new[] { ("E17", "E25"), ("F17", "F25"), ("G17", "G25"), ("H17", "H25") })
             ws.Cell(after).Value = header[before];
         ws.Range("F25:H25").Style.NumberFormat.Format = "dd.mm.yyyy";
@@ -163,7 +165,23 @@ public static class KsStandardFormLayout
         body.Style.Font.FontSize = 10;
         body.Style.Fill.BackgroundColor = XLColor.NoColor;
         for (var row = 32; row < signStart - 2; row++)
+        {
             if (ws.Row(row).Height <= 24) ws.Row(row).Height = 18.75;
+            // Center serial numbers including sections/SMR/transport.
+            if (ws.Cell(row, 1).DataType == XLDataType.Number)
+                CenterBodyCell(ws.Cell(row, 1));
+            // Only detail rows have a numeric quantity in F. Do not touch
+            // merged subtotal labels, prices, amounts or signature cells.
+            var quantity = ws.Cell(row, 6);
+            if (quantity.DataType != XLDataType.Number) continue;
+            foreach (var column in new[] { 2, 5, 6 })
+                CenterBodyCell(ws.Cell(row, column));
+            // ApplyExisting also accepts workbooks from the previous exporter.
+            // Replace the legacy format without changing the existing value.
+            if (quantity.Style.NumberFormat.Format == "#,##0.###")
+                quantity.Style.NumberFormat.Format =
+                    KsExcelForms.QuantityNumberFormat((decimal)quantity.GetDouble());
+        }
         Clear(ws, signStart - 2, end + 3, 8);
         var sign = signStart;
         foreach (var entry in signatures.OrderBy(s => s.Caption == "Принял:" ? 0 : s.Caption == "Сдал:" ? 2 : 1))
@@ -178,6 +196,12 @@ public static class KsStandardFormLayout
         }
         Print(ws, source, sign, 8);
         ws.PageSetup.SetRowsToRepeatAtTop(29, 31);
+    }
+
+    private static void CenterBodyCell(IXLCell cell)
+    {
+        cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
     }
 
     private static void Summary(IXLWorksheet ws, IXLWorksheet source)

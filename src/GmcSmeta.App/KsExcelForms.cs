@@ -15,7 +15,6 @@ namespace GmcSmeta.App;
 public static class KsExcelForms
 {
     private const string AmountFormat = "#,##0.00";
-    private const string QtyFormat = "#,##0.###";
     private const string DateFormat = "dd.mm.yyyy";
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     private static readonly XLColor Header = XLColor.FromHtml("#E9F0FA");
@@ -182,8 +181,6 @@ public static class KsExcelForms
         Text(ws,"F12",co.ContractDate);
         Text(ws,"E13","Вид операции");
         Text(ws,"F13","СМР");
-        Merged(ws,14,1,8,"Источник: "+contract.Label+
-            (string.IsNullOrWhiteSpace(contract.SitePart) ? "" : "; "+contract.SitePart));
         KsPrintedRequisites.SingleLine(ws,"A15:D16",string.Join("; ",KsLegalRequisites.ForActSupplements(p,act).Select(ds=>ds.Label)));
         Text(ws,"E15","Номер документа");
         Text(ws,"F15","Дата составления");
@@ -347,6 +344,17 @@ public static class KsExcelForms
         return new ActCells(ws.Name,grossRow,vatRow);
     }
 
+    // Quantities remain numeric and retain their original precision. Excel
+    // displays a dangling decimal separator for an integer with "0.###".
+    // Derive the number of significant decimal places without rounding the value.
+    internal static string QuantityNumberFormat(decimal quantity)
+    {
+        if (quantity == decimal.Truncate(quantity)) return "#,##0";
+        var text = quantity.ToString("0.############################", Invariant);
+        var separator = text.IndexOf('.');
+        return separator < 0 ? "#,##0" : "#,##0." + new string('0', text.Length - separator - 1);
+    }
+
     private static void WritePosition(IXLWorksheet ws,int row,int serial,string description,
         string position,string code,string unit,decimal qty,decimal price,bool italic,bool rounding)
     {
@@ -358,7 +366,7 @@ public static class KsExcelForms
         ws.Cell(row,6).Value=(double)qty;
         ws.Cell(row,7).Value=(double)price;
         ws.Cell(row,8).FormulaA1=(rounding?"ROUND(F"+row+"*G"+row+",2)":"F"+row+"*G"+row);
-        ws.Cell(row,6).Style.NumberFormat.Format=QtyFormat;
+        ws.Cell(row,6).Style.NumberFormat.Format=QuantityNumberFormat(qty);
         ws.Range(row,7,row,8).Style.NumberFormat.Format=AmountFormat;
         if(italic)ws.Cell(row,3).Style.Font.Italic=true;
         ws.Row(row).Height=Math.Min(90,Math.Max(22,Math.Ceiling(description.Length/75d)*13));

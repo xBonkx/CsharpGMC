@@ -39,6 +39,8 @@ internal static partial class Program
                 () => CheckMultiDs(frozenForm));
             Check(form + ": VOR numeric quantities without dangling separator",
                 () => CheckVorQuantityFormat(frozenForm));
+            Check(form + ": KS2 numeric quantities without dangling separator or precision loss",
+                () => CheckKs2QuantityFormat(frozenForm));
             Check(form + ": VOR numbering and act/section boundaries",
                 () => CheckVorNumbering(frozenForm, 12));
             foreach(var count in new[] { 2,300 })
