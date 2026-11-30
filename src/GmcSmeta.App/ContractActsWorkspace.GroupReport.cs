@@ -66,13 +66,17 @@ public partial class ContractActsWorkspace
 
         ClearPendingGroup();
         CloseEditorGroupReport(refresh: false);
-        report.CloseRequested += (_, _) =>
+        report.ActRequested += (_, act) =>
         {
-            if (ReferenceEquals(EditorGroupHost.Content, report))
-            {
-                ClearPendingGroup();
-                CloseEditorGroupReport(refresh: true);
-            }
+            if (ReferenceEquals(EditorGroupHost.Content, report) && _allActs is { } overview &&
+                !overview.TryOpenReportAct(report, act))
+                overview.RequestRefresh();
+        };
+        report.GroupActionsRequested += (_, anchor) =>
+        {
+            if (ReferenceEquals(EditorGroupHost.Content, report) && _allActs is { } overview &&
+                !overview.TryOpenReportActions(report, anchor))
+                overview.RequestRefresh();
         };
         EmbeddedEditor.Visibility = Visibility.Collapsed;
         EditorGroupHost.Content = report;

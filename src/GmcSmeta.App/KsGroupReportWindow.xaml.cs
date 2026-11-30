@@ -25,7 +25,10 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private bool _exportInProgress;
     private bool _closed;
     private readonly CancellationTokenSource _lifetime = new();
-    public event EventHandler? CloseRequested;
+    internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
+    internal event EventHandler<Button>? GroupActionsRequested;
+    internal string? ExpectedRevision => _expectedRevision;
+    private SqlServerActs.ActInfo? _vorMenuAct;
     internal string? InitialExport { get; set; }
     internal string GroupKey => _groupKey;
     internal bool IsSavedGroup => _selectedActIds is null;
@@ -42,6 +45,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         _selectedActIds = selectedActIds?.ToArray();
         _memberActId = memberActId;
         InitializeComponent();
+        ContextMenuIcons.Set(ExcelButton, "Download");
+        ContextMenuIcons.Set(PdfButton, "Download");
+        ContextMenuIcons.Set(VorButton, "Download");
         TitleText.Text="КС-3 № " + groupKey;
         Loaded += OnLoaded;
     }
@@ -68,7 +74,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 " · " + r.Date.ToString("dd.MM.yyyy") + " · период " +
                 r.PeriodFrom?.ToString("dd.MM.yyyy") + " — " +
                 r.PeriodTo?.ToString("dd.MM.yyyy");
-            CountText.Text=r.Acts.Count.ToString();
+            CountText.Text=$"Состав КС-3 · {r.Acts.Count} КС-2";
             PeriodText.Text=Money.Format(r.PeriodNet);
             YearAmountLabel.Text=r.GrossCumulative ? "С начала года с НДС (начальный остаток)" : "С начала года без НДС";
             StartAmountLabel.Text=r.GrossCumulative ? "С начала работ с НДС (начальный остаток)" : "С начала работ без НДС";
@@ -78,6 +84,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             VatText.Text="НДС за период: "+Money.Format(r.PeriodVat)+" ₽";
             ActGrid.ItemsSource=r.Acts;
             PreviousGrid.ItemsSource=r.Previous;
+            HistoryExpander.Header = $"Предыдущие КС-3 ({r.Previous.Count})";
+            if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];
             StatusText.Text=$"Группа из {r.Acts.Count} КС-2, " +
                 $"{package.Scope.Documents.Count} документ(ов) договора. " +
                 $"Прочитано {package.Lines.Count} строк." +
@@ -87,9 +95,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 var applied = initial.ForDate(r.Date);
                 StatusText.Text += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
             }
-            ExcelButton.IsEnabled=true;
-            VorButton.IsEnabled=true;
-            PdfButton.IsEnabled=true;
+            SetExportButtons(true);
+            UpdateCardCommands();
             if (InitialExport == "excel") Excel_Click(this, new RoutedEventArgs());
             else if (InitialExport == "pdf") Pdf_Click(this, new RoutedEventArgs());
             InitialExport = null;
@@ -122,9 +129,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private async void Vor_Click(object sender, RoutedEventArgs e)
     {
         if (_package is not { } p) return;
-        var act = ActGrid.SelectedItem as SqlServerActs.ActInfo
-            ?? p.Report.Acts.FirstOrDefault();
-        if (act is null) return;
+        var act = _vorMenuAct;
+        if (act is null || !ReferenceEquals(act, ActGrid.SelectedItem) ||
+            !p.Report.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) return;
         await ExportFileAsync("ВОР КС-2 №" + act.Number, false,
             stream => SaveWorkbook(stream, () => KsVorForms.Create(p, act.Id)));
     }
@@ -139,9 +146,68 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void SetExportButtons(bool enabled)
     {
-        ExcelButton.IsEnabled = enabled;
-        PdfButton.IsEnabled = enabled;
-        VorButton.IsEnabled = enabled;
+        ExportButton.IsEnabled = ExcelButton.IsEnabled = PdfButton.IsEnabled = enabled;
+        VorButton.IsEnabled = enabled && SelectedReportAct() is not null;
+    }
+
+    private SqlServerActs.ActInfo? SelectedReportAct() =>
+        _package is { } p && ActGrid.SelectedItem is SqlServerActs.ActInfo selected
+            ? p.Report.Acts.SingleOrDefault(a => a.Id == selected.Id && a.ContractId == selected.ContractId) : null;
+
+    private void UpdateCardCommands()
+    {
+        if (OpenActButton is null || GroupActionsButton is null) return;
+        OpenActButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && SelectedReportAct() is not null;
+        GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup &&
+            _package is not null && !string.IsNullOrWhiteSpace(_expectedRevision);
+    }
+
+    private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateCardCommands();
+
+    private void ExportMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (_closed || _exportInProgress || _package is null || ExportButton.ContextMenu is not { } menu) return;
+        menu.PlacementTarget = ExportButton;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void ExportMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        _vorMenuAct = SelectedReportAct();
+        SetExportButtons(!_closed && !_exportInProgress && _package is not null);
+    }
+
+    private void ExportInfo_Click(object sender, RoutedEventArgs e)
+    {
+        if (ExportInfoButton.ToolTip is string warning)
+            MessageBox.Show(Window.GetWindow(this), warning, "Формы КС", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void OpenAct_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_closed && !_exportInProgress && IsSavedGroup && SelectedReportAct() is { } act)
+            ActRequested?.Invoke(this, act);
+    }
+
+    private void GroupActions_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_closed && !_exportInProgress && IsSavedGroup && _package is not null)
+            GroupActionsRequested?.Invoke(this, GroupActionsButton);
+    }
+
+    private void History_Changed(object sender, RoutedEventArgs e)
+    {
+        if (HistoryRow is null || HistoryExpander is null) return;
+        HistoryRow.Height = HistoryExpander.IsExpanded ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        var grid = (Grid)HistoryExpander.Parent;
+        grid.RowDefinitions[0].Height = new GridLength(2, GridUnitType.Star);
+    }
+
+    private void AmountsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || e.NewSize.Width <= 0) return;
+        AmountsPanel.Columns = Math.Clamp((int)(e.NewSize.Width / 150), 1, 4);
     }
 
     // The preview package and selected act are captured on the UI thread.
@@ -151,6 +217,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         if (_closed || _exportInProgress) return;
         _exportInProgress = true;
         SetExportButtons(false);
+        UpdateCardCommands();
         ExportFilePublication.PreparedExport? prepared = null;
         var token = _lifetime.Token;
         try
@@ -196,6 +263,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 await Task.Run(prepared.Dispose);
             _exportInProgress = false;
             if (!_closed) SetExportButtons(_package is not null);
+            if (!_closed) UpdateCardCommands();
         }
     }
 
@@ -207,5 +275,4 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         _lifetime.Dispose();
     }
 
-    private void Close_Click(object sender,RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
 }

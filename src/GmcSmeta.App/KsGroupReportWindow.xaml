@@ -4,85 +4,74 @@
         xmlns:local="clr-namespace:GmcSmeta.App"
         Background="#F4F6FA" FontFamily="{StaticResource UiFontFamily}"
         FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
-    <Grid Margin="22,18,22,16">
+    <Grid Margin="4">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <!-- The export commands stay visible on a compact 125%-DPI window:
-             the entire action group can move below the report title. -->
-        <WrapPanel Grid.Row="0" VerticalAlignment="Center">
-            <StackPanel MinWidth="200" MaxWidth="420" Margin="0,0,16,7">
+        <WrapPanel Grid.Row="0" VerticalAlignment="Center" Margin="0,0,0,4">
+            <StackPanel MaxWidth="360" Margin="0,0,8,2" VerticalAlignment="Center">
                 <TextBlock x:Name="TitleText" Text="Общая КС-3"
-                           FontSize="{StaticResource UiH1Size}" FontWeight="Bold"
-                           Foreground="#1E293B" TextWrapping="Wrap"/>
-                <TextBlock x:Name="SubtitleText" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,5,0,0"
+                           FontSize="{StaticResource UiH2Size}" FontWeight="Bold"
+                           Foreground="#1E293B" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                <TextBlock x:Name="SubtitleText" Foreground="{StaticResource UiMutedTextBrush}"
                            TextTrimming="CharacterEllipsis"
-                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
             </StackPanel>
-            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,7">
-                <Button x:Name="ExcelButton" Content="Комплект КС-2 + общая КС-3" ContentTemplate="{StaticResource IconLabelDownload}"
-                        Click="Excel_Click" IsEnabled="False"
-                        Style="{StaticResource PrimaryButton}" Margin="0,0,8,5"/>
-                <Button x:Name="PdfButton" Content="КС-2 + КС-3 PDF" ContentTemplate="{StaticResource IconLabelDownload}"
-                        Click="Pdf_Click" IsEnabled="False"
-                        Style="{StaticResource PythonToolbarButton}" Margin="0,0,8,5"/>
-                <Button x:Name="VorButton" Content="ВОР выбранного акта" ContentTemplate="{StaticResource IconLabelDownload}"
-                        Click="Vor_Click" IsEnabled="False"
-                        Style="{StaticResource PythonToolbarButton}" Margin="0,0,8,5"/>
-                <Button Style="{StaticResource PythonToolbarButton}" Content="К списку КС"
-                        Click="Close_Click" Margin="0,0,0,5"/>
-            </WrapPanel>
+            <Button x:Name="ExportButton" Content="Экспорт" ContentTemplate="{StaticResource IconLabelDownload}"
+                    Click="ExportMenu_Click" IsEnabled="False" Style="{StaticResource PythonToolbarPrimary}" Margin="0,0,4,2"
+                    ToolTip="Комплект КС-2 и КС-3 в Excel/PDF, ВОР выбранного акта">
+                <Button.ContextMenu>
+                    <ContextMenu Opened="ExportMenu_Opened">
+                        <MenuItem x:Name="ExcelButton" Header="Комплект КС-2 и КС-3 в Excel…" Click="Excel_Click" IsEnabled="False"/>
+                        <MenuItem x:Name="PdfButton" Header="Комплект КС-2 и КС-3 в PDF…" Click="Pdf_Click" IsEnabled="False"/>
+                        <MenuItem x:Name="VorButton" Header="ВОР выбранной КС-2…" Click="Vor_Click" IsEnabled="False"
+                                  ToolTip="Выберите одну КС-2 в таблице состава"/>
+                    </ContextMenu>
+                </Button.ContextMenu>
+            </Button>
+            <Button x:Name="GroupActionsButton" Content="Состав…" ContentTemplate="{StaticResource IconLabelLayers}"
+                    Style="{StaticResource PythonToolbarButton}" Click="GroupActions_Click" IsEnabled="False" Margin="0,0,4,2"
+                    ToolTip="Изменить номер, дату, состав и начальные стоимости КС-3"/>
+            <Button x:Name="ExportInfoButton" Content="О формах" Style="{StaticResource PythonToolbarButton}"
+                    Margin="0,0,4,2" Click="ExportInfo_Click"
+                    ToolTip="Excel использует бланки ДНС/Р4 и ВОР из Python; PDF создаётся в типовом печатном оформлении. «Днепровский» требует внешний оригинал. Перед подписанием сверьте суммы и вид формы."/>
         </WrapPanel>
-        <Border Grid.Row="1" BorderBrush="#F1DEBD" BorderThickness="1"
-                Background="#FFF8EB" CornerRadius="8" Padding="10"
-                Margin="0,12,0,10">
-            <TextBlock Text="Excel использует бланки ДНС/Р4 и ВОР из Python; PDF создаётся в типовом печатном оформлении. «Днепровский» требует внешний оригинал. Перед подписанием сверьте суммы и вид формы."
-                       TextWrapping="Wrap" Foreground="#8B5E20"/>
-        </Border>
-        <UniformGrid Grid.Row="2" Columns="5" Margin="0,0,0,9">
-            <Border Style="{StaticResource PythonTile}" Margin="0,0,8,0">
-                <StackPanel><TextBlock Text="КС-2 в группе" Style="{StaticResource PythonTileLabel}" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="CountText" FontSize="{StaticResource UiH2Size}" FontWeight="Bold" TextWrapping="Wrap"/></StackPanel>
+        <local:EqualGapTilePanel Grid.Row="1" x:Name="AmountsPanel" Columns="4" Gap="{StaticResource LayoutTotalsTileGap}"
+                                 Margin="0,0,0,4" SizeChanged="AmountsPanel_SizeChanged">
+            <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
+                <StackPanel><TextBlock Text="За период без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PeriodText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource PythonTile}" Background="#EAF2FF"
-                    BorderBrush="#D4E4FA" Margin="0,0,8,0">
-                <StackPanel><TextBlock Text="За период без НДС" Style="{StaticResource PythonTileLabel}" Foreground="#476A98" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PeriodText" FontSize="{StaticResource UiH2Size}" FontWeight="Bold" TextWrapping="Wrap"/></StackPanel>
+            <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
+                <StackPanel><TextBlock x:Name="YearAmountLabel" Text="С начала года без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="YearText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource PythonTile}" Background="#EAF2FF"
-                    BorderBrush="#D4E4FA" Margin="0,0,8,0">
-                <StackPanel><TextBlock x:Name="YearAmountLabel" Text="С начала года без НДС" Style="{StaticResource PythonTileLabel}" Foreground="#476A98" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="YearText" FontSize="{StaticResource UiH2Size}" FontWeight="Bold" TextWrapping="Wrap"/></StackPanel>
+            <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
+                <StackPanel><TextBlock x:Name="StartAmountLabel" Text="С начала работ без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="StartText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
             </Border>
-            <Border Style="{StaticResource PythonTile}" Background="#EAF2FF"
-                    BorderBrush="#D4E4FA" Margin="0,0,8,0">
-                <StackPanel><TextBlock x:Name="StartAmountLabel" Text="С начала работ без НДС" Style="{StaticResource PythonTileLabel}" Foreground="#476A98" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="StartText" FontSize="{StaticResource UiH2Size}" FontWeight="Bold" TextWrapping="Wrap"/></StackPanel>
+            <Border Style="{StaticResource PythonTileAccent}" Padding="8,4" MinHeight="0">
+                <StackPanel><TextBlock Text="За период с НДС, ₽" Style="{StaticResource PythonTileLabel}" Foreground="White" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="GrossText" Style="{StaticResource PythonTileValue}" Foreground="White"
+                               FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"/></StackPanel>
             </Border>
-            <Border CornerRadius="12" Padding="16,11">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#2563EB" Offset="0"/>
-                        <GradientStop Color="#4F46E5" Offset="1"/>
-                    </LinearGradientBrush>
-                </Border.Background>
-                <StackPanel><TextBlock Text="ИТОГО с НДС, ₽" Style="{StaticResource PythonTileLabel}" Foreground="White" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="GrossText" Foreground="White"
-                               FontSize="{StaticResource UiH2Size}" FontWeight="Bold" TextWrapping="Wrap"/></StackPanel>
-            </Border>
-        </UniformGrid>
-        <Grid Grid.Row="3">
-            <Grid.RowDefinitions><RowDefinition Height="2*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        </local:EqualGapTilePanel>
+        <Grid Grid.Row="2">
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="HistoryRow" Height="Auto"/></Grid.RowDefinitions>
             <Border Background="White" BorderBrush="#E4E8EF" BorderThickness="1"
-                    CornerRadius="12" Margin="0,0,0,9" Padding="8">
+                    CornerRadius="6" Margin="0,0,0,4" Padding="4">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="Акты, включённые в КС-3" FontWeight="SemiBold"
-                               Margin="2,0,0,8"/>
+                    <DockPanel DockPanel.Dock="Top" Margin="2,0,0,4">
+                        <Button x:Name="OpenActButton" DockPanel.Dock="Right" Content="Открыть КС-2" ContentTemplate="{StaticResource IconLabelEdit}"
+                                Style="{StaticResource PythonToolbarButton}" IsEnabled="False" Click="OpenAct_Click"/>
+                        <TextBlock x:Name="CountText" Text="Акты, включённые в КС-3" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
                     <DataGrid local:TableColumnMenu.Key="ks-group-acts" local:TableColumnMenu.Protect="КС-2" CellStyle="{StaticResource CompactCostCell}" x:Name="ActGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                              SelectionMode="Single" SelectionUnit="FullRow" SelectionChanged="ActGrid_SelectionChanged"
                               CanUserAddRows="False" CanUserDeleteRows="False"
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
                               RowHeaderWidth="0" MinRowHeight="27"
@@ -103,11 +92,10 @@
                     </DataGrid>
                 </DockPanel>
             </Border>
-            <Border Grid.Row="1" Background="White" BorderBrush="#E4E8EF"
-                    BorderThickness="1" CornerRadius="12" Padding="8">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="Предыдущие КС-3 для накопительного расчёта"
-                               FontWeight="SemiBold" Margin="2,0,0,8"/>
+            <Expander Grid.Row="1" x:Name="HistoryExpander" IsExpanded="False" Header="Предыдущие КС-3"
+                      Expanded="History_Changed" Collapsed="History_Changed" Padding="2" VerticalContentAlignment="Stretch">
+                <Border Background="White" BorderBrush="#E4E8EF"
+                        BorderThickness="1" CornerRadius="6" Padding="4">
                     <DataGrid local:TableColumnMenu.Key="ks-group-previous" local:TableColumnMenu.Protect="Номер группы" CellStyle="{StaticResource CompactCostCell}" x:Name="PreviousGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0"
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}" MinRowHeight="27"
@@ -125,14 +113,17 @@
                                                 Width="175" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                         </DataGrid.Columns>
                     </DataGrid>
-                </DockPanel>
-            </Border>
+                </Border>
+            </Expander>
         </Grid>
-        <DockPanel Grid.Row="4" Margin="2,10,2,0">
+        <Grid Grid.Row="3" Margin="2,3,2,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto" MaxWidth="240"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" Text="Загрузка из SQL Server…"
-                       Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap"/>
-            <TextBlock DockPanel.Dock="Right" x:Name="VatText" Foreground="{StaticResource UiMutedTextBrush}"
-                       HorizontalAlignment="Right"/>
-        </DockPanel>
+                       Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+            <TextBlock Grid.Column="1" x:Name="VatText" Foreground="{StaticResource UiMutedTextBrush}"
+                       Margin="8,0,0,0" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+        </Grid>
     </Grid>
 </UserControl>

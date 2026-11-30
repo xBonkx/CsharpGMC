@@ -48,6 +48,11 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("KsCustomerForms.Create(p)", code);
         Assert.Contains("KsPdfForms.Create(p)", code);
         Assert.Contains("KsVorForms.Create(p, act.Id)", code);
+        Assert.Contains("_vorMenuAct = SelectedReportAct();", code);
+        Assert.Contains("!ReferenceEquals(act, ActGrid.SelectedItem)", code);
+        Assert.Contains("a.Id == act.Id && a.ContractId == act.ContractId", code);
+        Assert.DoesNotContain("?? p.Report.Acts.FirstOrDefault()", code);
+        Assert.Contains("if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];", code);
         Assert.Contains("if (_closed || _exportInProgress) return;", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (_closed) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);

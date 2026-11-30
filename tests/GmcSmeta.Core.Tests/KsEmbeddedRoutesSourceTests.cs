@@ -47,12 +47,29 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("report.Dispose();", host);
         Assert.Contains("EmbeddedEditor.Visibility = Visibility.Visible;", host);
         Assert.Contains("EmbeddedEditor.RefreshOnTabReturn();", host);
+        Assert.Contains("overview.TryOpenReportAct(report, act)", host);
+        Assert.Contains("overview.TryOpenReportActions(report, anchor)", host);
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("GroupReportRequested += (_, report) => ShowEditorGroupReport(report)", workspace);
         Assert.Contains("Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead();", workspace);
         Assert.Contains("if (progress)", workspace);
         Assert.Contains("CloseEditorGroupReport(refresh: false);", workspace);
         Assert.Contains("x:Name=\"EditorGroupHost\"", Source("ContractActsWorkspace.xaml"));
+    }
+
+    [Fact]
+    public void GroupCardAndTreeUseSameCurrentScopedCommands()
+    {
+        var selection = Source("AllContractActsWindow.Selection.cs");
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        Assert.Contains("scope.Revision != report.ExpectedRevision", selection);
+        Assert.Contains("a.Id == requested.Id && a.ContractId == requested.ContractId", selection);
+        Assert.Contains("open(this, act);", selection);
+        Assert.Contains("ShowGroupActionsMenu(group, anchor, includeNavigationAndExport: false)", selection);
+        Assert.Contains("ShowGroupActionsMenu(group, item, includeNavigationAndExport: true)", groups);
+        Assert.Contains("ReferenceEquals(scope, _scope)", groups);
+        Assert.Contains("if (StillCurrent()) await TransferAsync", groups);
+        Assert.Contains("if (StillCurrent()) EditGroupNumber", groups);
     }
 
     [Fact]

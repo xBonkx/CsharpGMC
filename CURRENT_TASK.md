@@ -1,3 +1,5 @@
+- 30.11.2026 — KS-V2-05/06 PARTIAL: компактная карточка КС-3, раскрываемая история, экспорт с точным выбором ВОР, общий builder состава, открытие КС-2 по ID; source guards добавлены, build/WPF/Pilot/Golden не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
+
 - 30.11.2026 — KS-V2-04 PARTIAL: меню закрытия объёмов/экспорта/редких действий, компактная шапка и итоги; существующие handlers и popup guards сохранены, source guards адаптированы; сборка, WPF и Pilot не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
 
 - 30.11.2026 — KS-V2-03 PARTIAL: выбор приложения/ДС из состава договора перед созданием КС-2, единственный существующий SQL Create, проверка scope/revision и точный readback, обновление дерева после него. Source guards добавлены/адаптированы; сборка, WPF, SQL Pilot не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).

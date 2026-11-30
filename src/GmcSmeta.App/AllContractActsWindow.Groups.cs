@@ -143,16 +143,27 @@ public partial class AllContractActsWindow
         var group = _groups.SingleOrDefault(g => g.Key == vm.Info.Key);
         if (group is null) return;
         e.Handled = true;
+        ShowGroupActionsMenu(group, item, includeNavigationAndExport: true);
+    }
+
+    private void ShowGroupActionsMenu(KsWorkspaceProjection.Ks3Group group, FrameworkElement anchor,
+        bool includeNavigationAndExport)
+    {
+        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
+            !_groups.Any(g => ReferenceEquals(g, group))) return;
         var key = group.Key;
-        var editable = _scope?.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
-        var menu = new ContextMenu { PlacementTarget = item };
+        bool StillCurrent() => CanUseTree && ReferenceEquals(scope, _scope) &&
+            _groups.Any(g => ReferenceEquals(g, group));
+        var editable = scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
+        var menu = new ContextMenu { PlacementTarget = anchor,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         void Add(string title, bool enabled, Action action)
         {
             var entry = new MenuItem { Header = title, IsEnabled = enabled };
-            entry.Click += (_, _) => action();
+            entry.Click += (_, _) => { if (StillCurrent()) action(); };
             menu.Items.Add(entry);
         }
-        Add("Открыть КС-3", true, () => OpenGroupKs3(key));
+        if (includeNavigationAndExport) Add("Открыть КС-3", true, () => OpenGroupKs3(key));
         Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group));
         Add("Скорректировать начальные стоимости…", _scope?.LegalAgreementId is not null,
             () => EditInitialCosts());
@@ -161,7 +172,7 @@ public partial class AllContractActsWindow
         {
             var id = act.Id;
             var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
-            entry.Click += async (_, _) => await TransferAsync(id, key);
+            entry.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, key); };
             add.Items.Add(entry);
         }
         if (add.Items.Count == 0) add.IsEnabled = false;
@@ -175,20 +186,23 @@ public partial class AllContractActsWindow
             {
                 var to = target.Key;
                 var destination = new MenuItem { Header = "КС-3 № " + to };
-                destination.Click += async (_, _) => await TransferAsync(id, to);
+                destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to); };
                 entry.Items.Add(destination);
             }
             var separate = new MenuItem { Header = "Исключить в отдельную КС-3…" };
-            separate.Click += (_, _) => EditGroupNumber(group, id);
+            separate.Click += (_, _) => { if (StillCurrent()) EditGroupNumber(group, id); };
             entry.Items.Add(separate);
             edit.Items.Add(entry);
         }
         menu.Items.Add(edit);
         Add("Разъединить КС-3", editable && group.Acts.All(a => a.ExplicitKs3Group == key),
             () => { if (_groups.Any(g => g.Key == key)) { SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group); } });
-        menu.Items.Add(new Separator());
-        Add("Сохранить комплект в Excel…", true, () => OpenGroupKs3(key, "excel"));
-        Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
+        if (includeNavigationAndExport)
+        {
+            menu.Items.Add(new Separator());
+            Add("Сохранить комплект в Excel…", true, () => OpenGroupKs3(key, "excel"));
+            Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
+        }
         menu.IsOpen = true;
     }
 

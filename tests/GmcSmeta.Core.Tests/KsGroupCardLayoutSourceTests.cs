@@ -1,0 +1,34 @@
+using System.Xml.Linq;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsGroupCardLayoutSourceTests
+{
+    [Fact]
+    public void GroupCardUsesCompactAmountsAndCollapsibleHistoryWithExistingTables()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.App", "KsGroupReportWindow.xaml");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var doc = XDocument.Load(Path.Combine(root!.FullName, path));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XNamespace w = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XElement Named(string name) => Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
+        var menu = Assert.Single(Named("ExportButton").Descendants(w + "ContextMenu"));
+        Assert.Equal(new[] { "Excel_Click", "Pdf_Click", "Vor_Click" },
+            menu.Elements(w + "MenuItem").Select(e => (string?)e.Attribute("Click")));
+        var history = Named("HistoryExpander");
+        Assert.Equal("False", (string?)history.Attribute("IsExpanded"));
+        Assert.Contains(Named("PreviousGrid"), history.Descendants());
+        Assert.DoesNotContain(Named("ActGrid"), history.Descendants());
+        Assert.Equal("EqualGapTilePanel", Named("AmountsPanel").Name.LocalName);
+        Assert.Equal("Auto", (string?)Named("HistoryRow").Attribute("Height"));
+        Assert.Equal("Single", (string?)Named("ActGrid").Attribute("SelectionMode"));
+        Assert.Equal("FullRow", (string?)Named("ActGrid").Attribute("SelectionUnit"));
+        foreach (var name in new[] { "PeriodText", "YearText", "StartText", "GrossText", "VatText",
+            "YearAmountLabel", "StartAmountLabel", "GroupActionsButton", "OpenActButton", "ExportInfoButton" })
+            Assert.NotNull(Named(name));
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "К списку КС");
+    }
+}

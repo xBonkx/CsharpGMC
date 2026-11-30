@@ -70,6 +70,36 @@ public partial class AllContractActsWindow
         !_closed && !_loading && !_mutating && ReferenceEquals(_scope, target.Scope) &&
         target.Scope.Documents.Contains(target.Document) && !string.IsNullOrWhiteSpace(target.Scope.Revision);
 
+    // Report and tree use the same current legal snapshot and the same ActRequested
+    // route. A stale report cannot redirect a command to a different group.
+    private GmcSmeta.Core.Domain.KsWorkspaceProjection.Ks3Group? CurrentReportGroup(KsGroupReportWindow report)
+    {
+        if (!CanUseTree || !report.IsSavedGroup || _scope is not { } scope ||
+            string.IsNullOrWhiteSpace(scope.Revision) || scope.Revision != report.ExpectedRevision ||
+            !scope.Documents.Any(d => d.Id == report.SourceDocumentId)) return null;
+        return _groups.SingleOrDefault(g => g.Key == report.GroupKey);
+    }
+
+    internal bool TryOpenReportAct(KsGroupReportWindow report, SqlServerActs.ActInfo requested)
+    {
+        if (CurrentReportGroup(report) is not { } group ||
+            group.Acts.SingleOrDefault(a => a.Id == requested.Id && a.ContractId == requested.ContractId) is not { } act ||
+            ActRequested is not { } open) return false;
+        // The act may be filtered out or the tree collapsed. Its identity,
+        // not the visible rows, is the authoritative report selection.
+        SetSelectedAct(act);
+        QueueTreeSelection();
+        open(this, act);
+        return true;
+    }
+
+    internal bool TryOpenReportActions(KsGroupReportWindow report, System.Windows.Controls.Button anchor)
+    {
+        if (CurrentReportGroup(report) is not { } group) return false;
+        ShowGroupActionsMenu(group, anchor, includeNavigationAndExport: false);
+        return true;
+    }
+
     internal sealed record GroupSelection(string Key, long SourceDocumentId, long? MemberActId,
         long? LegalAgreementId, long[] ActIds);
 
