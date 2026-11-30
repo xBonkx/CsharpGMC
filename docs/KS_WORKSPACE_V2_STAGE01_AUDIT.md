@@ -35,7 +35,7 @@
 | AllContractActsWindow.xaml.cs:261–302 дерево/таблица, OpenSelected: local event либо ActsWindow.ShowDialog для чужого приложения | Один выбор узла → Bind существующего редактора с фактическим ContractId акта и точным ActId. Не использовать ID приложения, с которого вошли, для записи чужого акта. |
 | AllContractActsWindow.xaml.cs:304–325 OpenGroupKs3 → GroupReportHost | Оставить существующий встроенный отчёт; использовать тот же правый хост, дерево остаётся. |
 | ActsEditorView.Export.cs:176–203 ExportGroup_Click → OpenGroupReport → новый Window.ShowDialog | Навигация в ту же карточку КС-3; сохранить memberActId/expectedRevision и семантику forceGroup. |
-| Ks3ReportWindow.xaml.cs:48–153 → Ks3Figures и CreateWorkbook | Поиск прямых new Ks3ReportWindow среди доступных результатов не обнаружил вызова в приложении; это не доказательство отсутствия всех ссылок. Проверить локальный exact rg/XAML, сохранить отдельный финансовый отчёт или встроить его содержимое при необходимости; не удалять вслепую. |
+| Ks3ReportWindow.xaml.cs:48–153 → Ks3Figures и CreateWorkbook | Точный индексированный поиск имени Ks3ReportWindow по src/GmcSmeta.App дал только два файла определения (.xaml и .xaml.cs). Прямых вызовов не найдено. Перед удалением проверить локальный rg/XAML, динамические ссылки и source guards; сохранить отдельный смысл финансового экспорта, если маршрут нужен. |
 | ContractActsWorkspace: Requisites_Click, ProgressMode_Checked | Существующие реквизиты/сводная; дерево и выбор не терять. |
 
 Границы: текущий Bind редактора привязан к сметному contractId, а ReadOverview — к юридической области. Хост обязан различать эти идентификаторы. Номер КС не является ID; для записи использовать исходный ActId/ContractId и ревизию.
@@ -109,13 +109,67 @@ dotnet build GmcSmeta.slnx -c Release --no-restore
 dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj -c Release
 dotnet run --project tests/GmcSmeta.KsGoldenChecks/GmcSmeta.KsGoldenChecks.csproj -c Release
 dotnet run --project tests/GmcSmeta.Export.Checks/GmcSmeta.Export.Checks.csproj -c Release
-dotnet run --project tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Release
+dotnet run --project tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Release -- --offline-check
 ```
 
-Сохранить stdout, commit SHA, числа PASS/FAIL/SKIP, синтетические исходные и сформированные файлы (в отдельном тестовом каталоге). Для B09 использовать актуальный регламент SQL Pilot и read-only проверку подключения перед любыми записями. Не запускать тесты с production connection string. При сравнении XLSX проверять значения, формулы, OOXML имена, области печати и реквизиты, а не только байтовый хэш.
+Для запуска без SQL использовать именно --offline-check: запуск App.Checks без параметра после offline проверок переходит к SQL. Перед offline прогоном очистить переменные соединений в дочернем процессе, не печатать секреты. Сохранить stdout, commit SHA, числа PASS/FAIL/SKIP, синтетические исходные и сформированные файлы (в отдельном тестовом каталоге). Для B09 использовать актуальный регламент SQL Pilot и read-only проверку подключения перед любыми записями. Не запускать тесты с production connection string. При сравнении XLSX проверять значения, формулы, OOXML имена, области печати и реквизиты, а не только байтовый хэш.
 
 ## 7. Итог и ограничения
 
-Выполнено: статическая карта основных маршрутов, команд, сохраняемых модулей, границ ответственности и регрессионных сценариев; разобраны свежие отчёты по переносу, начальным суммам и экспортным исправлениям. Дополнительная полная локальная проверка ссылок (включая Ks3ReportWindow) и новый исполняемый baseline остаются открытыми: текущий доступ — GitHub чтение/запись документации, среда Linux без dotnet и Windows/WPF/SQL Pilot. Не выполнены новая сборка, xUnit, Golden, Excel/PDF генерация, UI или SQL. Прежние результаты не присвоены текущему снимку как свежий PASS.
+Выполнено: статическая карта основных маршрутов, команд, сохраняемых модулей, границ ответственности и регрессионных сценариев; разобраны свежие отчёты по переносу, начальным суммам и экспортным исправлениям. Дополнительный точный поиск по индексу GitHub выполнен (см. §8); полная локальная проверка ссылок перед удалением оболочек и новый исполняемый baseline остаются открытыми. Среда Linux без dotnet, Windows/WPF/SQL Pilot; проверено наличие dotnet и локального checkout. Не выполнены новая сборка, xUnit, Golden, Excel/PDF генерация, UI или SQL. Прежние результаты не присвоены текущему снимку как свежий PASS.
 
 Следующий шаг по указанию владельца: завершить baseline на Windows, затем KS-V2-02 (только оконная оболочка и маршруты; существующие модули неизменны). Не начинать параллельную реализацию остальных этапов.
+
+
+## 8. Продолжение KS-V2-01 — точные ссылки и привязка baseline (30.11.2026)
+
+Снимок перед дополнением: [abf8bd23](https://github.com/xBonkx/CsharpGMC/tree/abf8bd23a09253225242d5a0ed6613d89fd6757e). GitHub tree полный, 330 исходных C#/XAML-файлов приложения. Для каждого имени выполнен точный поиск GitHub Code Search по src/GmcSmeta.App; incomplete_results=false. Результаты:
+
+| Имя | Файлов в индексе | Проверка |
+|---|---:|---|
+| ActsWindow | 9 | Два файла определения, два реальных конструктора в MainWindow.SqlServer.cs и AllContractActsWindow.xaml.cs; прочие совпадения связаны с AllContractActsWindow/его partial. |
+| KsGroupReportWindow | 5 | Два файла определения, ActsEditorView.Export.cs, AllContractActsWindow.xaml.cs и Groups.cs. Оба известных маршрута должны использовать один существующий control. |
+| ContractActsWorkspace | 4 | XAML, code-behind, Export.cs, EstimateView.xaml.cs. Существующий lazy host остаётся. |
+| Ks3ReportWindow | 2 | Только XAML и code-behind. Кандидат на удаление оболочки, но сначала локальный exact rg и аудит source guards. |
+
+GitHub search — индекс, не локальный компилятор; возможны неиндексируемые/динамические ссылки. При реализации перед удалением проверить весь checkout, включая тесты, XAML и строковые ссылки. Не считать отчётные семантики одинаковыми из-за отсутствия вызова.
+
+### Проверяемая исходная точка
+
+Сравнены SHA всех blob в трёх полных деревьях Git (не только имена или даты файлов):
+
+- [c1ce2727](https://github.com/xBonkx/CsharpGMC/commit/c1ce2727cae848e3633461e5dc78e243674885b2) — коммит с отчётом KS_EXCEL_FORM_PARITY: 4076 Core PASS, 38 Golden PASS/1 SKIP. Между ним и abf8bd23 изменены только четыре файла внутри src/tests/tools: KsR4FormLayout.cs, KsStandardFormLayout.cs, GmcSmeta.KsGoldenChecks/Program.cs и R4FormChecks.cs. Остальные изменения — документация/версия. Это исторический полный прогон, не новый PASS текущего снимка.
+- [5dc65ec5](https://github.com/xBonkx/CsharpGMC/commit/5dc65ec5bcc7acbea77d00ef1748e9694bba5c7a) — финальная правка конфликта Excel, отчёт о Release, 5 адресных PASS и COM 8/8. С abf8bd23 **ни одного отличающегося blob в src/, tests/, tools/**; всего восемь иных путей (документация, RELEASE_VERSION). Исходники/тесты совпадают, но результаты остаются документированными прежними проверками; версии, окружение, печать и непройденные тесты не объявлять проверенными.
+- Сохранённая исходная точка для будущего сравнения: abf8bd23. Не заменять её новым main после начала UI-рефакторинга. До/после сверять src/GmcSmeta.Core и экспортные модули; любые изменения бизнес-логики требуют отдельного обоснования, а не скрытой правки оболочки.
+
+### Повторяемый сбор baseline без новых модулей
+
+Использовать существующий tools/local-qa/Invoke-LocalAcceptance.ps1: он уже записывает head/status, restore/build/test, offline WPF/export и результаты. Не передавать SQL параметры, PilotE2E или иные SQL-опции при сборе offline baseline. Встроенный recorder не заменяет профильный KS Golden; дополнительно выполнить существующий GmcSmeta.KsGoldenChecks с GMC_KS_GOLDEN_OUTPUT (синтетические XLSX/PDF) и GmcSmeta.Export.Checks с GMC_EXPORT_SAMPLE_DIR (синтетические файлы).
+
+Пример Windows PowerShell, из чистого checkout исходной точки, отдельный дочерний процесс без офисных подключений:
+
+```powershell
+$env:GMC_SMETA_SQL_CONNECTION = $null
+$env:GMC_CONTRACT_EXPORT_SQL_PILOT = $null
+$env:GMC_PILOT_E2E_ADMIN = $null
+$env:GMC_PILOT_E2E_EXPECTED_SERVER = $null
+$baseline = Join-Path $env:TEMP ('GMC-KS-V2-baseline-' + (Get-Date -Format yyyyMMdd-HHmmss))
+New-Item -ItemType Directory -Path $baseline | Out-Null
+git rev-parse HEAD | Set-Content (Join-Path $baseline 'commit.txt')
+git status --porcelain | Set-Content (Join-Path $baseline 'status.txt')
+$env:GMC_KS_GOLDEN_OUTPUT = Join-Path $baseline 'golden'
+$env:GMC_EXPORT_SAMPLE_DIR = Join-Path $baseline 'export'
+dotnet run --project tests/GmcSmeta.KsGoldenChecks/GmcSmeta.KsGoldenChecks.csproj -c Release 2>&1 | Tee-Object (Join-Path $baseline 'golden.log')
+$goldenExit = $LASTEXITCODE
+dotnet run --project tests/GmcSmeta.Export.Checks/GmcSmeta.Export.Checks.csproj -c Release 2>&1 | Tee-Object (Join-Path $baseline 'export.log')
+$exportExit = $LASTEXITCODE
+dotnet run --project tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Release -- --offline-check 2>&1 | Tee-Object (Join-Path $baseline 'wpf.log')
+$wpfExit = $LASTEXITCODE
+"golden=$goldenExit; export=$exportExit; wpf=$wpfExit" | Set-Content (Join-Path $baseline 'exit-codes.txt')
+Get-ChildItem -LiteralPath $baseline -File -Recurse | Get-FileHash -Algorithm SHA256 | Export-Csv (Join-Path $baseline 'sha256.csv') -NoTypeInformation
+if ($goldenExit -ne 0 -or $exportExit -ne 0 -or $wpfExit -ne 0) { throw 'Baseline failed; inspect logs.' }
+```
+
+Команды предназначены для Windows, здесь не исполнялись. Хэши фиксируют исходные артефакты, а не заменяют семантическое сравнение XLSX/PDF. Core/build — отдельные команды выше или существующий recorder. Если GMC_KS_PY_ORACLE не задан, ожидаемый SKIP фиксируется, не считается PASS. SQL/живой WPF и печать требуют отдельных подтверждений. Никаких новых редакторов, калькуляторов или тестовых копий существующих модулей для этой подготовки не создано.
+
+Статус: карта маршрутов завершена на уровне доступного исходного индекса, исходный снимок и исторические доказательства закреплены. Новый baseline с сохранёнными артефактами не получен (нет .NET/Windows), поэтому KS-V2-01 остаётся PARTIAL, не DONE.
