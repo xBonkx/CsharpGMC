@@ -605,7 +605,9 @@ public partial class ActsEditorView : UserControl
     {
         var compact = CompactToggle.IsChecked == true;
         CompactToggle.Content = compact ? "Развернуть меню" : "Компактно";
-        ActSub.Visibility = !compact && ActSub.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (ActSub is not null)
+            ActSub.Visibility = !compact && ActSub.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ApplyTilesVisibility();
         CompactChanged?.Invoke(this, compact);
     }
 
@@ -619,8 +621,13 @@ public partial class ActsEditorView : UserControl
     {
         // IsChecked="True" в XAML поднимает Checked ещё до создания TotLine
         if (TilesPanel is null || TotLine is null) return;
-        TilesPanel.Visibility = _tilesVisible ? Visibility.Visible : Visibility.Collapsed;
-        TotLine.Visibility = !_tilesVisible && TotLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Compact mode overrides the manual totals preference without changing it.
+        var compact = CompactToggle?.IsChecked == true;
+        var showTiles = _tilesVisible && !compact;
+        if (TilesToggle is not null)
+            TilesToggle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        TilesPanel.Visibility = showTiles ? Visibility.Visible : Visibility.Collapsed;
+        TotLine.Visibility = !showTiles && TotLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ActCaption_Click(object sender, MouseButtonEventArgs e)
@@ -697,7 +704,7 @@ public partial class ActsEditorView : UserControl
         TotLine.Inlines.Add($"   ·   подписано {pct:0}%" +
             (pending != 0m ? $", на сдаче {Money.Format(pending)}" : "") +
             $", остаток {Money.Format(left)}");
-        TotLine.Visibility = !_tilesVisible && TotLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ApplyTilesVisibility();
     }
 
     private static string FormatRate(decimal rate) =>

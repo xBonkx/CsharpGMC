@@ -36,6 +36,27 @@ public sealed class KsCompactLayoutSourceTests
     }
 
     [Fact]
+    public void CompactActModeHidesTilesAndKeepsManualPreferenceOnReload()
+    {
+        var code = Source("ActsEditorView.xaml.cs");
+        var start = code.IndexOf("private void Compact_Changed(", StringComparison.Ordinal);
+        var end = code.IndexOf("private void ActCaption_Click(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var presentation = code[start..end];
+        var compactHandler = presentation[..presentation.IndexOf("private void Tiles_Changed(", StringComparison.Ordinal)];
+        Assert.Contains("ApplyTilesVisibility();", compactHandler);
+        Assert.DoesNotContain("_tilesVisible =", compactHandler);
+        Assert.Contains("var showTiles = _tilesVisible && !compact;", presentation);
+        Assert.Contains("TilesToggle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;", presentation);
+        Assert.Contains("TilesPanel.Visibility = showTiles ? Visibility.Visible : Visibility.Collapsed;", presentation);
+        Assert.Contains("TotLine.Visibility = !showTiles && TotLine.Text.Length > 0", presentation);
+        var totals = code.IndexOf("TotLine.Inlines.Clear();", StringComparison.Ordinal);
+        Assert.True(totals >= 0);
+        Assert.Contains("ApplyTilesVisibility();", code[totals..code.IndexOf("private static string FormatRate", totals, StringComparison.Ordinal)]);
+        Assert.DoesNotContain("TotLine.Visibility = !_tilesVisible", code);
+    }
+
+    [Fact]
     public void TreeViewportCapDoesNotPersistAutomaticResize()
     {
         var layout = Source("ContractActsWorkspace.TreeLayout.cs");

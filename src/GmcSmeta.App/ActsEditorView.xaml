@@ -149,7 +149,7 @@
                 </Button>
                 <ToggleButton x:Name="CompactToggle" Content="Компактно" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
                               Checked="Compact_Changed" Unchecked="Compact_Changed"
-                              ToolTip="Свернуть шапку и освободить место для таблицы"/>
+                              ToolTip="Свернуть шапку и плашки итогов, оставив краткую строку сумм"/>
             </WrapPanel>
 
             <!-- Volume commands and independent position filters. -->
