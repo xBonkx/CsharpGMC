@@ -1,0 +1,46 @@
+using System.IO;
+using ClosedXML.Excel;
+using GmcSmeta.App;
+
+internal static partial class Program
+{
+    private static void CheckR4Form()
+    {
+        var original = Fixture("r4", 2);
+        var package = original with { Contractors = original.Contractors.ToDictionary(p => p.Key,
+            p => p.Value with { LegalName = p.Value.CompanyName + ", полный юридический адрес" }),
+            Lines = original.Lines.Select((line,index)=>index==0 ? line with { Name="Монтаж оборудования" } : line).ToArray() };
+        using var book = KsCustomerForms.Create(package);
+        using var stream = typeof(KsCustomerForms).Assembly.GetManifestResourceStream("GmcSmeta.App.Templates.ks_r4_template.xlsx")!;
+        using var template = new XLWorkbook(stream);
+        var act = book.Worksheets.First();
+        var summary = book.Worksheets.Last();
+        Assert(KsCustomerForms.Resolve(package) == KsCustomerForms.Form.R4, "Use the existing r4 tag");
+        Assert(summary.PageSetup.PageOrientation == XLPageOrientation.Portrait, "R4 KS3 original portrait");
+        Assert(act.PageSetup.PageOrientation == XLPageOrientation.Landscape, "R4 KS2 original landscape");
+        for (var i = 1; i <= 9; i++)
+            Assert(Math.Abs(summary.Column(i).Width - template.Worksheet(2).Column(i).Width) < 0.0001,
+                "R4 KS3 original column " + i);
+        Assert(summary.PageSetup.Margins.Left == template.Worksheet(2).PageSetup.Margins.Left,
+            "R4 original print margins");
+        Assert(act.Cell("B7").GetString().Contains("\nГенподрядчик:") &&
+            act.Cell("B7").GetString().Contains("\nОбъект:"), "Approved R4 header roles");
+        var subcontractor = act.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Субподрядчик");
+        Assert(!act.Cell(subcontractor.Address.RowNumber + 1, 3).GetString().Contains("юридический адрес"),
+            "Short legal company name in the signature, full name only in header");
+        Assert(!summary.Cell("B39").GetString().Contains("юридический адрес"), "R4 KS3 signature must fit original line");
+        Assert(act.Cell("A15").IsEmpty() && summary.Cell("A15").IsEmpty(),
+            "Do not insert generic fields into the approved R4 blank row");
+        Assert(act.DefinedNames.Contains("Область_печати") && summary.DefinedNames.Contains("Область_печати"),
+            "Russian Excel print-area compatibility");
+        MoneyEquals(package.Report.PeriodGross, (decimal)summary.Cell("G29").GetDouble(), "R4 form gross unchanged");
+        MoneyEquals(package.Report.PeriodVat, (decimal)summary.Cell("G28").GetDouble(), "R4 form VAT unchanged");
+        var work=act.Column(6).CellsUsed().Single(c=>c.GetString()=="Итого СМР:");
+        var material=act.Column(6).CellsUsed().Single(c=>c.GetString()=="Итого материалы:");
+        MoneyEquals(200m+package.Report.Acts[0].Smr+package.Report.Acts[0].Pnr,
+            (decimal)act.Cell(work.Address.RowNumber,8).GetDouble(),"Priced work positions belong in SMR subtotal");
+        MoneyEquals(package.Report.Acts[0].Materials-200m+package.Report.Acts[0].Transport,
+            (decimal)act.Cell(material.Address.RowNumber,8).GetDouble(),"R4 material subtotal excludes printed work positions");
+        Roundtrip(book, "r4_ORIGINAL_FORM.xlsx", writeArtifact: true);
+    }
+}

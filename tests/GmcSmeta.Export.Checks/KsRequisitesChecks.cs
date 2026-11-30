@@ -23,8 +23,10 @@ internal static class KsRequisitesChecks
             Require(ks2.Cell(baseNumber).GetString() == "42", "KS-2 lost base number: " + form);
             if (form == "default")
             {
-                Require(ks2.Cell("F12").GetString() == "01.01.2026", "Standard KS-2 used DS date.");
-                Require(ks3.Cell("G13").GetString() == "01.01.2026", "Standard KS-3 used DS date.");
+                Require(ks2.Cell("F12").GetDouble() == 1 && ks2.Cell("G12").GetDouble() == 1 &&
+                    ks2.Cell("H12").GetDouble() == 2026, "Standard KS-2 used DS date.");
+                Require(ks3.Cell("G13").GetDouble() == 1 && ks3.Cell("H13").GetDouble() == 1 &&
+                    ks3.Cell("I13").GetDouble() == 2026, "Standard KS-3 used DS date.");
             }
             else
             {

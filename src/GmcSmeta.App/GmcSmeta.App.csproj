@@ -21,6 +21,7 @@
     <InternalsVisibleTo Include="GmcSmeta.App.Checks" />
     <EmbeddedResource Include="Assets\templates\ks_dns_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_dns_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\ks_r4_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_r4_template.xlsx" />
+    <EmbeddedResource Include="Assets\templates\ks_standard_template.xlsx" LogicalName="GmcSmeta.App.Templates.ks_standard_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\vor_template.xlsx" LogicalName="GmcSmeta.App.Templates.vor_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\vor_dns_template.xlsx" LogicalName="GmcSmeta.App.Templates.vor_dns_template.xlsx" />
     <EmbeddedResource Include="Assets\templates\vor_r4_template.xlsx" LogicalName="GmcSmeta.App.Templates.vor_r4_template.xlsx" />

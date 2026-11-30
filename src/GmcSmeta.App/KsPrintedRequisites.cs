@@ -26,39 +26,45 @@ internal static class KsPrintedRequisites
     {
         var legal = KsLegalRequisites.ForDocument(p, act.ContractId);
         var r = p.Requisites;
-        ws.Cell("B7").Value = "Заказчик: " + Customer(p) + "\nПодрядчик: " + Contractor(legal) +
-            "\nСтройка: " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
+        var originalHeader = ws.Cell("B7").GetString();
+        PreserveCode(ws, "F7", originalHeader.Split('\n').FirstOrDefault()?.Trim() == "Заказчик: " + Customer(p));
+        PreserveCode(ws, "F8", originalHeader.Split('\n').Skip(1).FirstOrDefault()?.Trim() == "Генподрядчик: " + Contractor(legal));
+        ws.Cell("B7").Value = "Заказчик: " + Customer(p) + "\nГенподрядчик: " + Contractor(legal) +
+            "\nОбъект: " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
         ws.Cell("B7").Style.Alignment.WrapText = true;
         ws.Cell("F12").Value = legal.Number.TrimStart('№', ' ');
         Parts(ws, legal.Date, "F13", "G13", "H13");
-        SingleLine(ws, "A15:H15", string.Join("; ", KsLegalRequisites.ForActSupplements(p, act).Select(ds => ds.Label)));
-        foreach (var address in new[] { "F7", "F8" }) ws.Cell(address).Clear(XLClearOptions.Contents);
-        ws.Cell("C100").Value = r.SecondRole;
+        // The approved R4 form has a blank row 15. Keep DS metadata outside
+        // its printed rectangle instead of inserting a new field into the form.
+        ws.Cell("J15").Value = string.Join("; ", KsLegalRequisites.ForActSupplements(p, act).Select(ds => ds.Label));
+        ws.Range("A15:H15").Merge();
+        if (!string.IsNullOrWhiteSpace(r.SecondRole)) ws.Cell("C100").Value = r.SecondRole;
         ws.Cell("C102").Value = Join(r.SecondPosition, r.SecondOrganization);
         ws.Cell("E102").Value = r.SecondName;
         // This second fixed template signer has no corresponding field in the current snapshot.
         ws.Cell("C105").Clear(XLClearOptions.Contents);
         ws.Cell("E105").Clear(XLClearOptions.Contents);
-        ws.Cell("C109").Value = Join(r.CustomerPosition, r.CustomerOrganization);
-        ws.Cell("E109").Value = r.CustomerName;
-        ws.Cell("C112").Value = Join(legal.Contractor.SignerPosition, Contractor(legal));
-        ws.Cell("E112").Value = legal.Contractor.SignerName;
+        R4Text(ws.Cell("C109"), Join(r.CustomerPosition, r.CustomerOrganization));
+        R4Text(ws.Cell("E109"), r.CustomerName);
+        R4Text(ws.Cell("C112"), Join(legal.Contractor.SignerPosition, legal.Contractor.CompanyName));
+        R4Text(ws.Cell("E112"), legal.Contractor.SignerName);
     }
 
     internal static void R4Summary(IXLWorksheet ws, SqlServerKsPrintData.Package p)
     {
         var legal = KsLegalRequisites.ForSummary(p);
         var r = p.Requisites;
-        ws.Cell("A7").Value = "Заказчик (Генподрядчик) - " + Customer(p);
+        PreserveCode(ws, "G7", !string.IsNullOrWhiteSpace(Customer(p)) && ws.Cell("A7").GetString().TrimEnd().EndsWith(Customer(p), StringComparison.Ordinal));
+        PreserveCode(ws, "G8", !string.IsNullOrWhiteSpace(Contractor(legal)) && ws.Cell("A8").GetString().TrimEnd().EndsWith(Contractor(legal), StringComparison.Ordinal));
+        ws.Cell("A7").Value = "Заказчик  (Генподрядчик) - " + Customer(p);
         ws.Cell("A8").Value = "Подрядчик (Субподрядчик) - " + Contractor(legal);
-        ws.Cell("A9").Value = "Стройка - " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
+        ws.Cell("A9").Value = "Стройка- " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
         ws.Cell("G12").Value = legal.Number.TrimStart('№', ' ');
         Parts(ws, legal.Date, "G13", "H13", "I13");
-        SingleLine(ws, "A15:I15", string.Join("; ", KsLegalRequisites.ForSummarySupplements(p).Select(ds => ds.Label)));
-        ws.Cell("B35").Value = Join(r.CustomerPosition, r.CustomerOrganization) + " __________________ " + r.CustomerName;
-        ws.Cell("B39").Value = Join(legal.Contractor.SignerPosition, Contractor(legal)) + " __________________ " + legal.Contractor.SignerName;
-        // These template codes belong to its original customer, not the selected agreement.
-        foreach (var address in new[] { "G7", "G8" }) ws.Cell(address).Clear(XLClearOptions.Contents);
+        ws.Cell("J15").Value = string.Join("; ", KsLegalRequisites.ForSummarySupplements(p).Select(ds => ds.Label));
+        ws.Range("A15:I15").Merge();
+        R4Text(ws.Cell("B35"), Join(r.CustomerPosition, r.CustomerOrganization) + " ________________________  " + r.CustomerName);
+        R4Text(ws.Cell("B39"), Join(legal.Contractor.SignerPosition, legal.Contractor.CompanyName) + " ___________________________  " + legal.Contractor.SignerName);
     }
 
     private static string Customer(SqlServerKsPrintData.Package p) =>
@@ -66,6 +72,19 @@ internal static class KsPrintedRequisites
     private static string Contractor(KsLegalRequisites.Agreement legal) =>
         string.IsNullOrWhiteSpace(legal.Contractor.LegalName) ? legal.Contractor.CompanyName : legal.Contractor.LegalName;
     private static string Join(string left, string right) => (left.Trim() + " " + right.Trim()).Trim();
+    private static void R4Text(IXLCell cell, string value)
+    {
+        static string Comparable(string text) => System.Text.RegularExpressions.Regex.Replace(
+            text.Replace('«', '"').Replace('»', '"'), @"\s+", " ").Trim();
+        // Identical parties retain the approved template's quote characters,
+        // spacing and signature line. A different party always replaces it.
+        if (!string.Equals(Comparable(cell.GetString()), Comparable(value), StringComparison.Ordinal))
+            cell.Value = value;
+    }
+    private static void PreserveCode(IXLWorksheet ws, string address, bool sameParty)
+    {
+        if (!sameParty) ws.Cell(address).Clear(XLClearOptions.Contents);
+    }
 
     private static void Parts(IXLWorksheet ws, string date, string day, string month, string year)
     {

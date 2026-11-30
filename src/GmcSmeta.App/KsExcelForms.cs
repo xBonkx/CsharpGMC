@@ -40,6 +40,7 @@ public static class KsExcelForms
         }
         var groupSheet = book.Worksheets.Add(UniqueName("кс-3 №" + package.Report.Key,names));
         FillKs3(groupSheet, package, cells);
+        KsStandardFormLayout.Apply(book, cells.Select(c => c.Sheet), groupSheet.Name, package);
     }
 
     private static string UniqueName(string name, HashSet<string> names)

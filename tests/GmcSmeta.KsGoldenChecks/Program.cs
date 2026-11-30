@@ -9,7 +9,7 @@ using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
-internal static class Program
+internal static partial class Program
 {
     // Entire suite is OFFLINE: no connection string, SQL reader, or write is used.
     // These are synthetic oracle checks, NOT evidence of Python runtime or SQL Pilot parity.
@@ -60,6 +60,8 @@ internal static class Program
         Check("all acts: scoped print snapshots preserve membership and original order", CheckScopedReports);
         Check("v31: KS2/KS3 discount and fixed total formulas", CheckAdjustments);
         Check("v31: KS2 section amounts, duplicate names and remainder", CheckSectionAmounts);
+        Check("standard: original form geometry, print, signatures and unchanged money", CheckStandardForm);
+        Check("R4: tagged original form, portrait KS3 and short signatories", CheckR4Form);
         Check("DNS: XLSX formulas preserve half-kopeck round_rows", CheckDnsRoundRows);
         Check("R4: positional SMR is printed as work rows", CheckR4PositionSmr);
         Check("Dneprovsky: external customer KS/PDF template must fail closed",

@@ -329,12 +329,18 @@ public static class KsCustomerForms
                     : "ROUND(F"+row+"*G"+row+",2)";
                 (item.Work?workRefs:materialRefs).Add("H"+row);
             }
-            ws.Row(row).Height=Math.Min(409.5,Math.Max(18.75,Math.Ceiling(item.Name.Length/60d)*14.1+4));
+            ws.Row(row).Height=KsR4FormLayout.RowHeight(ws.Cell(row,4), item.Name);
         }
         // Formula subtotals retain the customer's layout but reconcile to the
         // authoritative full act totals (including special rounding modes).
-        var expectedWork=act.Smr+act.Pnr;
-        var expectedMaterials=act.Materials+act.Transport;
+        // Act.Materials includes priced positions named "Монтаж..." as well
+        // as physical materials. Classify those printed work rows without
+        // changing the full act total or its separately calculated SMR fee.
+        var namedWork=lines.Where(x=>EstimateStatistics.IsWorkName(x.Name))
+            .Sum(x=>act.RowsExact ? x.Quantity*x.Price
+                : decimal.Round(x.Quantity*x.Price,2,MidpointRounding.AwayFromZero));
+        var expectedWork=namedWork+act.Smr+act.Pnr;
+        var expectedMaterials=act.Materials-namedWork+act.Transport;
         var summedWork=items.Where(x=>x.Work && x.Qty.HasValue)
             .Sum(x=>act.RowsExact ? x.Qty!.Value*x.Price
                 : decimal.Round(x.Qty!.Value*x.Price,2,MidpointRounding.AwayFromZero));
@@ -356,7 +362,7 @@ public static class KsCustomerForms
         ws.Range(end,8,end+3,8).Style.NumberFormat.Format=MoneyFormat;
         ws.Cell(end+3,6).Value=(act.VatOnTop ? "НДС " : "в т.ч. НДС ") +
             act.VatRate.ToString("0.##",Invariant)+"%";
-        Print(ws,last+delta);
+        KsR4FormLayout.Print(ws,last+delta,"H");
         return (end+2,end+3);
     }
 
@@ -417,6 +423,6 @@ public static class KsCustomerForms
             ws.Cell(26,col).Value=(double)prior.Vat;
             ws.Cell(27,col).FormulaA1="SUM("+ws.Cell(25,col).Address.ToString()+":"+ws.Cell(26,col).Address.ToString()+")";
         }
-        Print(ws,41,"I");
+        KsR4FormLayout.Print(ws,41,"I");
     }
 }
