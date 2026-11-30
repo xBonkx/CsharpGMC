@@ -29,6 +29,7 @@ public static class SqlServerKsContractScope
         public string? Revision { get; init; }
         public long? LegalAgreementId { get; init; }
         public KsExplicitGroups ExplicitGroups { get; init; } = KsExplicitGroups.Empty;
+        public Ks3InitialCosts? InitialCosts { get; init; }
     }
 
     public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
@@ -154,13 +155,14 @@ public static class SqlServerKsContractScope
         var scope = new Scope(selectedDocumentId, agreementNumber, scopeDocs, acts, opening);
         var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
         if (legalId is not long id) return scope;
-        scope = scope with { LegalAgreementId = id };
+        var initialCosts = SqlServerKsInitialCosts.Read(conn, transaction, id, token);
+        scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts };
         var groups = SqlServerKsExplicitGroups.Read(conn, transaction, id, token);
-        if (groups.Groups is { Length: 0 } && groups.Version == 1) return scope;
+        if (groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null) return scope;
         var ownership = ReadLegalOwnership(conn, scope, token, transaction)
             ?? throw new InvalidOperationException("Нет юридической привязки КС-3.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
-        return groups.Apply(scope);
+        return groups.Groups is { Length: 0 } && groups.Version == 1 ? scope : groups.Apply(scope);
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32

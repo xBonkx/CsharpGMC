@@ -78,6 +78,11 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 $"{package.Scope.Documents.Count} документ(ов) договора. " +
                 $"Прочитано {package.Lines.Count} строк." +
                 (_selectedActIds is null ? "" : " Предварительный состав: не сохранён в базе.");
+            if (package.Scope.InitialCosts is { } initial)
+            {
+                var applied = initial.ForDate(r.Date);
+                StatusText.Text += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
+            }
             ExcelButton.IsEnabled=true;
             VorButton.IsEnabled=true;
             PdfButton.IsEnabled=true;

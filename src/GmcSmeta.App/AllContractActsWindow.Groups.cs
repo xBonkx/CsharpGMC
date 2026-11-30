@@ -144,6 +144,8 @@ public partial class AllContractActsWindow
         }
         Add("Открыть КС-3", true, () => OpenGroupKs3(key));
         Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group));
+        Add("Скорректировать начальные стоимости…", _scope?.LegalAgreementId is not null,
+            () => EditInitialCosts());
         var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
         foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))
         {

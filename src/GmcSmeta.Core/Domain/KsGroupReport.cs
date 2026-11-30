@@ -41,6 +41,9 @@ public sealed record KsGroupReport(
 
         public Prepared(SqlServerKsContractScope.Scope scope)
         {
+            scope.InitialCosts?.Validate();
+            if (scope.InitialCosts is not null && scope.Opening is not null)
+                throw new InvalidOperationException("Нельзя одновременно учитывать ручные суммы без НДС и импортированный остаток с НДС.");
             _scope = scope;
             _groups = KsWorkspaceProjection.Build(scope.Acts);
             _groupIndexes = _groups.Select((g, i) => (g.Key, Index: i))
@@ -82,14 +85,15 @@ public sealed record KsGroupReport(
             var cumulative = _scope.Opening?.Cumulative(end,
                 _groups.Take(index).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
                 acts.Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)));
+            var initial = _scope.InitialCosts?.ForDate(end) ?? (StartNet: 0m, YearNet: 0m);
             return new KsGroupReport(groupKey, _scope.AgreementNumber, end,
                 acts.Where(a => a.PeriodFrom is not null).Select(a => a.PeriodFrom)
                     .DefaultIfEmpty(null).Min(),
                 acts.Where(a => a.PeriodTo is not null).Select(a => a.PeriodTo)
                     .DefaultIfEmpty(null).Max(),
                 net, acts.Sum(a => a.Vat), acts.Sum(a => a.Total),
-                cumulative?.YearGross ?? (net + previous.Where(p => p.Date.Year == end.Year).Sum(p => p.Net)),
-                cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net)),
+                cumulative?.YearGross ?? (net + previous.Where(p => p.Date.Year == end.Year).Sum(p => p.Net) + initial.YearNet),
+                cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net) + initial.StartNet),
                 acts, previous, cumulative is not null);
         }
 
@@ -111,9 +115,10 @@ public sealed record KsGroupReport(
             var cumulative = _scope.Opening?.Cumulative(act.Date,
                 _groups.Take(groupIndex).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
                 new[] { (act.Date, act.Total) });
+            var initial = _scope.InitialCosts?.ForDate(act.Date) ?? (StartNet: 0m, YearNet: 0m);
             return new KsGroupReport(act.Number, _scope.AgreementNumber, act.Date,
                 act.PeriodFrom, act.PeriodTo, report.Period, report.Vat, report.Total,
-                cumulative?.YearGross ?? report.Year, cumulative?.SinceStartGross ?? report.Start,
+                cumulative?.YearGross ?? (report.Year + initial.YearNet), cumulative?.SinceStartGross ?? (report.Start + initial.StartNet),
                 new[] { act }, previous, cumulative is not null);
         }
     }
