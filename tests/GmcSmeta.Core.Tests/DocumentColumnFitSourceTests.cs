@@ -87,7 +87,7 @@ public sealed class DocumentColumnFitSourceTests
         Assert.Contains("DefaultDisplayPath(candidate)", fit);
         Assert.Contains("converter is MetalAreaConverter or MetalPaidTextConverter or KsActValueConverter", fit);
         Assert.Contains("item is DataRowView row", fit);
-        Assert.Contains("TableColumnMenu.RefreshDynamic(SummaryGrid", File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.xaml.cs")));
+        Assert.Contains("TableColumnMenu.RefreshDynamic(SummaryGrid", File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.SummaryPresentation.cs")));
         Assert.Contains("row.StageDisplay[index]", File.ReadAllText(Path.Combine(app, "EstimateView.ColumnLayout.cs")));
         Assert.Contains("ReferenceEquals(prior, source)", fit);
         Assert.DoesNotContain("ScrollIntoView", fit);

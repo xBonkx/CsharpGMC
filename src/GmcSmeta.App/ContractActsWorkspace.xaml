@@ -73,10 +73,17 @@
             </WrapPanel>
             <WrapPanel x:Name="SummaryBarPanel" Orientation="Horizontal"
                         VerticalAlignment="Center" Visibility="Collapsed">
+                <TextBlock x:Name="SummarySourceText" MaxWidth="240" Margin="4,0,8,0" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource UiMutedTextBrush}"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                 <CheckBox x:Name="SummaryRestOnly" Content="Только остатки" VerticalAlignment="Center"
                           Margin="0,0,10,0" Checked="SummaryRest_Changed" Unchecked="SummaryRest_Changed"
                           ToolTip="Скрыть позиции, закрытые полностью"/>
-                <Button x:Name="SummaryExportButton" Content="Сохранить сводную в Excel" ContentTemplate="{StaticResource IconLabelDownload}" Style="{StaticResource PythonToolbarButton}"
+                <ToggleButton x:Name="SummaryByActToggle" Content="По актам" ContentTemplate="{StaticResource IconLabelList}"
+                              Style="{StaticResource PythonToolToggle}" Margin="0,0,4,0"
+                              Checked="SummaryByAct_Changed" Unchecked="SummaryByAct_Changed"
+                              ToolTip="Показать отдельные столбцы КС-2. Экспорт Excel всегда содержит все акты."/>
+                <Button x:Name="SummaryExportButton" Content="Excel" ContentTemplate="{StaticResource IconLabelDownload}" Style="{StaticResource PythonToolbarButton}"
                         Click="SummaryExport_Click"
                         ToolTip="Сводная по выполнению: по позициям и актам"/>
             </WrapPanel>
@@ -125,7 +132,7 @@
             </Grid.RowDefinitions>
             <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E7F0" BorderThickness="1"
                     CornerRadius="10" Padding="1">
-                <DataGrid local:TableColumnMenu.Key="contract-acts-summary" CellStyle="{StaticResource CompactCostCell}" x:Name="SummaryGrid"
+                <DataGrid local:TableColumnMenu.Key="contract-acts-summary-compact" CellStyle="{StaticResource CompactCostCell}" x:Name="SummaryGrid"
                           AutoGenerateColumns="False" IsReadOnly="True"
                           CanUserAddRows="False" CanUserDeleteRows="False"
                           RowHeaderWidth="0" ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
@@ -145,9 +152,8 @@
                     </DataGrid.Columns>
                 </DataGrid>
             </Border>
-            <StackPanel Grid.Row="1" x:Name="ExtraBox" Margin="0,10,0,0" Visibility="Collapsed">
-                <TextBlock Text="Вне подписанной сметы" TextWrapping="Wrap" FontSize="{StaticResource UiH2Size}"
-                           FontWeight="SemiBold" Foreground="#0F172A" Margin="2,0,0,6"/>
+            <Expander Grid.Row="1" x:Name="ExtraBox" Header="Вне подписанной сметы" IsExpanded="False"
+                      Margin="0,4,0,0" Visibility="Collapsed" Padding="2">
                 <Border Background="#FFFFFF" BorderBrush="#E1E7F0" BorderThickness="1"
                         CornerRadius="10" Padding="1">
                     <DataGrid local:TableColumnMenu.Key="contract-acts-extra" CellStyle="{StaticResource CompactCostCell}" x:Name="ExtraGrid"
@@ -193,64 +199,65 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>
-            </StackPanel>
-            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
-                <Border Style="{StaticResource PythonTile}" MinWidth="170" Margin="0,0,10,0">
+            </Expander>
+            <local:EqualGapTilePanel Grid.Row="2" x:Name="SummaryTilesPanel" Columns="5" Gap="{StaticResource LayoutTotalsTileGap}"
+                                     Margin="0,4,0,0" SizeChanged="SummaryTiles_SizeChanged">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы сдано"/>
-                        <TextBlock x:Name="SumMatValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumMatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" MinWidth="170" Margin="0,0,10,0">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР сдано"/>
-                        <TextBlock x:Name="SumSmrValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumSmrValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTileAccent}" MinWidth="190" Margin="0,0,10,0">
+                <Border Style="{StaticResource PythonTileAccent}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="SumTotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Foreground="#DDE7FF" Text="Всего сдано"/>
-                        <TextBlock x:Name="SumTotalValue" Style="{StaticResource PythonTileValue}"
+                        <TextBlock x:Name="SumTotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}"
                                    Foreground="White" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" MinWidth="170" Margin="0,0,10,0">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="SumPendingCaption" Style="{StaticResource PythonTileLabel}" Text="На сдаче"/>
-                        <TextBlock x:Name="SumPendingValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumPendingValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" MinWidth="190" Margin="0,0,10,0">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Осталось сдать"/>
-                        <TextBlock x:Name="SumLeftValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumLeftValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-            </StackPanel>
-            <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,10,0,2"
-                        x:Name="ExtrasTilesPanel" Visibility="Collapsed">
-                <Border Style="{StaticResource PythonTile}" MinWidth="190" Margin="0,0,10,0">
+            </local:EqualGapTilePanel>
+            <local:EqualGapTilePanel Grid.Row="3" Columns="2" Gap="{StaticResource LayoutTotalsTileGap}" Margin="0,4,0,2"
+                                     x:Name="ExtrasTilesPanel" Visibility="Collapsed" SizeChanged="SummaryTiles_SizeChanged">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="SumExtraCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Вне сметы (подписано)"/>
-                        <TextBlock x:Name="SumExtraValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumExtraValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" MinWidth="210" Margin="0,0,10,0">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Всего с учётом вне сметы" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumAllValue" Style="{StaticResource PythonTileValue}" Text="—"
+                        <TextBlock x:Name="SumAllValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-            </StackPanel>
+            </local:EqualGapTilePanel>
         </Grid>
     </Grid>
 </UserControl>

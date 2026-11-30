@@ -71,9 +71,8 @@ public partial class ContractActsWorkspace : UserControl
 {
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
     private const string KsHintText =
-        "Нажмите «Новый акт», выделите строки или систему и нажмите «Закрыть выделенное» " +
-        "(или правой кнопкой мыши) — или впишите количество двойным щелчком в «В этом акте». " +
-        "Внизу впишите СМР за этот акт. Потом «Сохранить КС-2 и КС-3».";
+        "Выберите приложение / ДС и создайте акт. В КС-2 используйте «Закрыть объёмы» или введите количество в таблице. " +
+        "СМР, транспорт и ПНР — в итогах; документы — в меню «Экспорт».";
     private readonly KsActValueConverter _qtyConverter = new();
     private readonly EstimateUiSettings _uiSettings = EstimateUiSettings.Load();
     private string _connectionString = "";
@@ -150,6 +149,7 @@ public partial class ContractActsWorkspace : UserControl
         NewActButton.IsEnabled = false;
         ActSourceCombo.ItemsSource = null;
         ProgressMode.ToolTip = "Сводная исходного приложения / ДС: " + title;
+        SummarySourceText.Text = "Сводная: " + title;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
         EmbeddedEditor.ShowListToggle(false);
@@ -415,6 +415,7 @@ public partial class ContractActsWorkspace : UserControl
         if (SummaryGrid is not null) SummaryGrid.ItemsSource = null;
         if (ExtraGrid is not null) ExtraGrid.ItemsSource = null;
         if (ExtraBox is not null) ExtraBox.Visibility = Visibility.Collapsed;
+        ClearSummaryPresentation();
     }
 
     private async Task RefreshSummaryAsync()
@@ -528,7 +529,7 @@ public partial class ContractActsWorkspace : UserControl
         AddTextColumn("Остаток, ₽", nameof(KsSummaryVm.LeftSum), 110, right: true);
         AddTextColumn("Выдано на объект", nameof(KsSummaryVm.Issued), 110);
         _summaryColumnKeys = keys;
-        TableColumnMenu.RefreshDynamic(SummaryGrid, "contract-acts-summary", ownHeaderMenu: true);
+        ApplySummaryColumnProfile();
     }
 
     private void AddTextColumn(string header, string property, double width, bool right = false)
@@ -705,6 +706,7 @@ public partial class ContractActsWorkspace : UserControl
                 Bold = true,
             });
         }
+        ExtraBox.Header = $"Вне подписанной сметы ({extras.Count})";
         ExtraBox.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ExtraGrid.ItemsSource = rows;
     }
