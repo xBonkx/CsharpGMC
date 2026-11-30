@@ -290,3 +290,5 @@ Base 2cb53bcc. Workspace navigation, scoped metadata and object cards now carry 
 30.11.2026 — AGR-07.03: устранён показанный владельцем конфликт имён Excel при открытии КС; [причина, патч и проверки](KS_ZB2_EXPORT_20261130.md). Родитель PARTIAL без изменения.
 
 30.11: AGR-07.03 PARTIAL — Р4 без вывода ДС в КС-2/КС-3, Golden дополнен, не запущен. [Отчёт](KS_EXCEL_FORM_PARITY_20261130.md). Новые реквизиты ОКУД/ОКПО — [KS-REQ-01/02](KS_WORKSPACE_UX_TODO_20261130.md), схема пока не изменена.
+
+30.11: AGR-07.03 PARTIAL — восстановлены обе технические строки Р4 КС-2; [отчёт](KS_EXCEL_FORM_PARITY_20261130.md). Golden добавлен, не запущен.

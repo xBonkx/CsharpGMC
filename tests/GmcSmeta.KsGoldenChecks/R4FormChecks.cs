@@ -30,6 +30,17 @@ internal static partial class Program
             "R4 original print margins");
         Assert(act.Cell("B7").GetString().Contains("\nГенподрядчик:") &&
             act.Cell("B7").GetString().Contains("\nОбъект:"), "Approved R4 header roles");
+        // Locate labels after the variable-length body has shifted the footer.
+        foreach (var sheet in book.Worksheets.Take(book.Worksheets.Count - 1))
+        {
+            var technical = sheet.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Технический заказчик").Address.RowNumber;
+            var approval = sheet.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Расценки соответствуют сметному расчету").Address.RowNumber;
+            Assert(sheet.Cell(technical + 1, 3).GetString().Trim() == "Рекомендует к подписанию", "R4 approval label");
+            Assert(sheet.Cell(technical + 2, 3).GetString().Replace('«', '"').Replace('»', '"').Trim() == "Руководитель проекта ООО \"ФОРМА\"", "R4 technical project lead role");
+            Assert(sheet.Cell(technical + 2, 5).GetString().Trim() == "Цой К.А.", "R4 technical project lead name");
+            Assert(sheet.Cell(approval + 1, 3).GetString().Replace('«', '"').Replace('»', '"').Trim() == "Ведущий инженер ПТО ООО \"ФОРМА\"", "R4 estimate approval role");
+            Assert(sheet.Cell(approval + 1, 5).GetString().Trim() == "Забава З.А.", "R4 estimate approval name");
+        }
         var subcontractor = act.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Субподрядчик");
         Assert(!act.Cell(subcontractor.Address.RowNumber + 1, 3).GetString().Contains("юридический адрес"),
             "Short legal company name in the signature, full name only in header");

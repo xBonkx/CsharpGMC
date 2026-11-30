@@ -37,12 +37,14 @@ internal static class KsPrintedRequisites
         // R4 deliberately omits supplement metadata, including outside print area.
         ws.Cell("J15").Clear(XLClearOptions.Contents);
         ws.Range("A15:H15").Merge();
-        if (!string.IsNullOrWhiteSpace(r.SecondRole)) ws.Cell("C100").Value = r.SecondRole;
-        ws.Cell("C102").Value = Join(r.SecondPosition, r.SecondOrganization);
-        ws.Cell("E102").Value = r.SecondName;
-        // This second fixed template signer has no corresponding field in the current snapshot.
-        ws.Cell("C105").Clear(XLClearOptions.Contents);
-        ws.Cell("E105").Clear(XLClearOptions.Contents);
+        // The owner-approved R4 customer form has two fixed technical
+        // approval lines. They are distinct from the legal card's generic
+        // second signatory (which may be blank or represent another role).
+        R4Text(ws.Cell("C100"), "Технический заказчик");
+        R4Text(ws.Cell("C102"), "Руководитель проекта ООО \"ФОРМА\"");
+        R4Text(ws.Cell("E102"), "Цой К.А.");
+        R4Text(ws.Cell("C105"), "Ведущий инженер ПТО ООО \"ФОРМА\"");
+        R4Text(ws.Cell("E105"), "Забава З.А.");
         R4Text(ws.Cell("C109"), Join(r.CustomerPosition, r.CustomerOrganization));
         R4Text(ws.Cell("E109"), r.CustomerName);
         R4Text(ws.Cell("C112"), Join(legal.Contractor.SignerPosition, legal.Contractor.CompanyName));
