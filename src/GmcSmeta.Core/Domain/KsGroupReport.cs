@@ -61,7 +61,7 @@ public sealed record KsGroupReport(
             if (_previousGroups[index] is { } cached) return cached;
             var group = _groups[index];
             return _previousGroups[index] = new KsPreviousGroup(group.Key,
-                group.Acts[^1].Date, group.Acts.Sum(a => a.Ks3Net),
+                group.Date, group.Acts.Sum(a => a.Ks3Net),
                 group.Acts.Sum(a => a.Vat), group.Acts.Sum(a => a.Total));
         }
 
@@ -76,12 +76,12 @@ public sealed record KsGroupReport(
                 : current.Acts;
             if (acts.Count == 0)
                 throw new InvalidOperationException("В выбранном документе нет актов этой группы.");
-            var end = acts[^1].Date;
+            var end = acts[^1].ExplicitKs3Date ?? acts[^1].Date;
             var previous = Enumerable.Range(0, index).Select(PreviousGroup).ToArray();
             var net = acts.Sum(a => a.Ks3Net);
             var cumulative = _scope.Opening?.Cumulative(end,
-                _groups.Take(index).SelectMany(g => g.Acts).Select(a => (a.Date, a.Total)),
-                acts.Select(a => (a.Date, a.Total)));
+                _groups.Take(index).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
+                acts.Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)));
             return new KsGroupReport(groupKey, _scope.AgreementNumber, end,
                 acts.Where(a => a.PeriodFrom is not null).Select(a => a.PeriodFrom)
                     .DefaultIfEmpty(null).Min(),
@@ -109,7 +109,7 @@ public sealed record KsGroupReport(
             if (!_groupIndexes.TryGetValue(KsWorkspaceProjection.GroupKey(act), out var groupIndex))
                 throw new InvalidOperationException("Группа КС-3 не найдена.");
             var cumulative = _scope.Opening?.Cumulative(act.Date,
-                _groups.Take(groupIndex).SelectMany(g => g.Acts).Select(a => (a.Date, a.Total)),
+                _groups.Take(groupIndex).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
                 new[] { (act.Date, act.Total) });
             return new KsGroupReport(act.Number, _scope.AgreementNumber, act.Date,
                 act.PeriodFrom, act.PeriodTo, report.Period, report.Vat, report.Total,

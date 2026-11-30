@@ -87,6 +87,23 @@ public sealed class KsSelectedGroupPreviewTests
     }
 
     [Fact]
+    public void IndependentKs3DateDoesNotChangeActDatesAndSurvivesTransfer()
+    {
+        var source = Scope();
+        var originalDate = source.Acts[1].Date;
+        var reportDate = originalDate.AddDays(5);
+        var ledger = source.ExplicitGroups.Reassign(source, "9", "9", new long[] { 109 }, true, reportDate);
+        var scope = ledger.Apply(source);
+        Assert.Equal(reportDate, KsGroupReport.Calculate(scope, "9").Date);
+        ledger = ledger.Reassign(scope, "10", "9", new long[] { 110 }, false);
+        var report = KsGroupReport.Calculate(ledger.Apply(source), "9");
+        Assert.Equal(reportDate, report.Date);
+        Assert.All(report.Acts, a => Assert.Equal(originalDate, a.Date));
+        Assert.Throws<InvalidOperationException>(() =>
+            ledger.Reassign(ledger.Apply(source), "9", "9", new long[] { 109, 110 }, true, originalDate.AddDays(-1)));
+    }
+
+    [Fact]
     public void TransferRejectsSignedOriginAndDestination()
     {
         var source = Scope();

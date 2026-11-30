@@ -71,7 +71,7 @@ public partial class AllContractActsWindow
         var source = _groups.SingleOrDefault(g => g.Key == from);
         var target = _groups.SingleOrDefault(g => g.Key == to);
         return from != to && source is not null && target is not null &&
-            source.Acts.All(a => !a.Signed) && target.Acts.All(a => !a.Signed && a.Date.Date == act.Date.Date);
+            source.Acts.All(a => !a.Signed) && target.Acts.All(a => !a.Signed) && target.Date.Date >= act.Date.Date;
     }
 
     private void TreeDragOver(object sender, DragEventArgs e)
@@ -97,19 +97,19 @@ public partial class AllContractActsWindow
         await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, new[] { id }, false);
     }
 
-    private async Task ReassignAsync(string from, string to, long[] ids, bool rename)
+    private async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
     {
         if (_closed || _loading || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
             string.IsNullOrWhiteSpace(revision)) return;
         try
         {
-            _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename);
+            _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename, date);
             CloseGroupReport();
             _loading = true;
             UpdateSelectedButtons();
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
-                _connectionString, _contractId, ids, from, to, rename, revision));
+                _connectionString, _contractId, ids, from, to, rename, revision, date));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _selectedActId = ids[0];
         }
@@ -143,7 +143,7 @@ public partial class AllContractActsWindow
             menu.Items.Add(entry);
         }
         Add("Открыть КС-3", true, () => OpenGroupKs3(key));
-        Add("Изменить номер КС-3…", editable, () => EditGroupNumber(group));
+        Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group));
         var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
         foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))
         {
@@ -166,7 +166,9 @@ public partial class AllContractActsWindow
                 destination.Click += async (_, _) => await TransferAsync(id, to);
                 entry.Items.Add(destination);
             }
-            if (entry.Items.Count == 0) entry.IsEnabled = false;
+            var separate = new MenuItem { Header = "Исключить в отдельную КС-3…" };
+            separate.Click += (_, _) => EditGroupNumber(group, id);
+            entry.Items.Add(separate);
             edit.Items.Add(entry);
         }
         menu.Items.Add(edit);
@@ -178,23 +180,38 @@ public partial class AllContractActsWindow
         menu.IsOpen = true;
     }
 
-    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group)
+    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group, long? separateId = null)
     {
         if (_loading || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
-        var input = new TextBox { Text = group.Key, Margin = new Thickness(0, 8, 0, 12) };
+        var act = separateId is long id ? group.Acts.SingleOrDefault(a => a.Id == id) : null;
+        if (separateId is not null && act is null) return;
+        var input = new TextBox { Text = act is null ? group.Key : KsWorkspaceProjection.GroupKey(act.Number),
+            Margin = new Thickness(0, 8, 0, 12) };
+        var datePicker = new DatePicker { SelectedDate = act?.Date ?? group.Date, Margin = new Thickness(0, 8, 0, 12) };
         var panel = new StackPanel { Margin = new Thickness(18) };
         panel.Children.Add(new TextBlock { Text = "Номер КС-3 (номера КС-2 не изменятся)" });
         panel.Children.Add(input);
+        panel.Children.Add(new TextBlock { Text = "Дата КС-3" });
+        panel.Children.Add(datePicker);
         var ok = new Button { Content = "Сохранить", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
         panel.Children.Add(ok);
-        var dialog = new Window { Title = "Изменить номер КС-3", Width = 410, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Title = act is null ? "Изменить номер и дату КС-3" : "Исключить в отдельную КС-3", Width = 410, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };
         ok.Click += (_, _) => dialog.DialogResult = true;
         dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
         if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope)) return;
         var number = input.Text.Trim();
-        if (number == group.Key) return;
-        await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true);
+        if (datePicker.SelectedDate is not DateTime date) return;
+        if (act is null && number == group.Key && date.Date == group.Date.Date) return;
+        if (act is not null && _groups.Any(g => string.Equals(g.Key, number, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(Window.GetWindow(this), "Для отдельной КС-3 укажите свободный номер.",
+                "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        await ReassignAsync(group.Key, number,
+            act is null ? group.Acts.Select(a => a.Id).ToArray() : new[] { act.Id },
+            act is null, date.Date);
     }
 }

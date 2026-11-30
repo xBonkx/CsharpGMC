@@ -30,6 +30,7 @@ public static partial class SqlServerActs
         // number is never rewritten by this projection.
         public string? PreviewKs3Group { get; init; }
         public string? ExplicitKs3Group { get; init; }
+        public DateTime? ExplicitKs3Date { get; init; }
     }
 
     /// <summary>

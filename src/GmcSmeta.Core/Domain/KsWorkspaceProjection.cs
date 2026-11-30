@@ -11,6 +11,7 @@ public static class KsWorkspaceProjection
     public sealed record Ks3Group(string Key, int Count, decimal Total,
         bool Signed, IReadOnlyList<SqlServerActs.ActInfo> Acts)
     {
+        public DateTime Date => Acts.Max(a => a.ExplicitKs3Date ?? a.Date);
         public string Title => "КС-3 № " + Key;
         public string Status => Signed ? "Подписана" : "На подготовке";
     }
@@ -90,7 +91,7 @@ public static class KsWorkspaceProjection
         return source.GroupBy(GroupKey)
             .Select(g => new Ks3Group(g.Key, g.Count(), g.Sum(a => a.Total),
                 g.All(a => a.Signed), g.OrderBy(a => a.Date).ThenBy(a => a.Id).ToList()))
-            .OrderBy(g => g.Acts.Min(a => a.Date)).ThenBy(g => g.Key).ToList();
+            .OrderBy(g => g.Acts.Min(a => a.ExplicitKs3Date ?? a.Date)).ThenBy(g => g.Key).ToList();
     }
 
     public static IReadOnlyList<Ks3Group> Filter(

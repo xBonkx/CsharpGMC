@@ -56,12 +56,12 @@ public static class SqlServerKsExplicitGroups
         Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: true);
 
     public static SqlServerDatabase.SaveResult Reassign(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string from, string to, bool rename, string expectedRevision) =>
+        IReadOnlyCollection<long> selectedIds, string from, string to, bool rename, string expectedRevision, DateTime? date = null) =>
         Write(connectionString, documentId, selectedIds, to, expectedRevision,
-            dissolve: false, from: from, rename: rename);
+            dissolve: false, from: from, rename: rename, date: date);
 
     private static SqlServerDatabase.SaveResult Write(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve, string? from = null, bool rename = false)
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve, string? from = null, bool rename = false, DateTime? date = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -79,7 +79,7 @@ public static class SqlServerKsExplicitGroups
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
         var ids = selectedIds.ToArray();
-        var proposed = from is not null ? scope.ExplicitGroups.Reassign(scope, from, number, ids, rename)
+        var proposed = from is not null ? scope.ExplicitGroups.Reassign(scope, from, number, ids, rename, date)
             : dissolve ? scope.ExplicitGroups.Dissolve(scope, ids, number)
             : scope.ExplicitGroups.Merge(scope, ids, number);
         // Validate every member under the transaction, including locks and
