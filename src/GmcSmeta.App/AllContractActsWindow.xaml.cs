@@ -21,6 +21,11 @@ public sealed record Ks2RowVm(SqlServerActs.ActInfo Info)
     public int Count => Info.Lines;
     public string Amount => Money.Format(Info.Total);
     public string Status => Info.Signed ? "Подписан" : "Черновик";
+    public string Details => $"{Date} · {Amount} ₽ · {Status}";
+    public bool CanMark => !Info.Signed;
+    public bool Marked { get; set; }
+    public System.Windows.Media.Brush Fore => Info.Signed
+        ? CellRenderBrushes.Signed : CellRenderBrushes.Text;
 }
 
 public sealed record Ks3GroupVm(KsWorkspaceProjection.Ks3Group Info, IReadOnlyList<Ks2RowVm> Acts)
@@ -43,6 +48,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private readonly string _title;
     private long _selectedActId;
     private string _selectedGroupKey = "";
+    private bool _groupSelected;
+    private readonly HashSet<long> _markedIds = new();
+    private readonly Dictionary<string, bool> _expansion = new(StringComparer.Ordinal);
+    private int _selectionVersion;
+    private bool _refreshRequested;
+    private bool _mutating;
     private SqlServerKsContractScope.Scope? _scope;
     private IReadOnlyList<SqlServerActs.ActInfo> _acts = Array.Empty<SqlServerActs.ActInfo>();
     private IReadOnlyList<KsWorkspaceProjection.Ks3Group> _groups =
@@ -57,9 +68,18 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private bool _closed;
     private bool _loading;
     private readonly CancellationTokenSource _readLifetime = new();
-    public event EventHandler? BackRequested;
+    private CancellationTokenSource? _readCancellation;
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
-    internal bool IsBusy => _loading;
+    internal event EventHandler<KsGroupReportWindow>? ReportRequested;
+    internal event EventHandler? ReportInvalidated;
+    internal event EventHandler? StateChanged;
+    internal event EventHandler? MutationCompleted;
+    internal Func<bool>? CanNavigate { get; set; }
+    internal Func<bool>? CanMutate { get; set; }
+    internal bool IsBusy => _loading || _mutating;
+    internal bool IsMutating => _mutating;
+    private bool CanUseTree => !_closed && !_loading && !_mutating &&
+        _scope is not null && CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
     {
@@ -68,7 +88,16 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _title = title;
         InitializeComponent();
         _initialized = true;
-        Loaded += (_, _) => _ = RefreshActsAsync();
+        Loaded += (_, _) => RequestRefresh();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) RequestRefresh();
+            else if (!_mutating) _readCancellation?.Cancel();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (!_mutating) _readCancellation?.Cancel();
+        };
     }
 
     public void Dispose()
@@ -81,9 +110,38 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _readLifetime.Dispose();
     }
 
-    private void Back_Click(object sender, RoutedEventArgs e)
+    internal void RequestRefresh(string? revision = null)
     {
-        if (!_loading) BackRequested?.Invoke(this, EventArgs.Empty);
+        if (!_initialized || _closed || !IsLoaded || !IsVisible) return;
+        if (!string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
+        if (_loading || _mutating) { _refreshRequested = true; return; }
+        _ = RefreshActsAsync();
+    }
+
+    private bool TryBeginGroupMutation()
+    {
+        if (!CanUseTree || CanMutate?.Invoke() != true || !CanUseTree) return false;
+        CloseGroupReport();
+        _mutating = _loading = true;
+        UpdateSelectedButtons();
+        return true;
+    }
+
+    private async Task FinishGroupMutationAsync()
+    {
+        _loading = false;
+        _refreshRequested = false; // the mandatory readback supersedes earlier refresh requests
+        try { if (!_closed) await RefreshActsAsync(); }
+        finally
+        {
+            _mutating = false;
+            if (!_closed)
+            {
+                UpdateSelectedButtons();
+                MutationCompleted?.Invoke(this, EventArgs.Empty);
+                if (_refreshRequested) { _refreshRequested = false; RequestRefresh(); }
+            }
+        }
     }
 
     private async Task RefreshActsAsync()
@@ -91,7 +149,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (!_initialized || _closed || _loading) return;
         CloseGroupReport();
         var version = ++_requestVersion;
-        var token = _readLifetime.Token;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_readLifetime.Token);
+        _readCancellation = cancellation;
+        var token = cancellation.Token;
         _loading = true;
         UpdateSelectedButtons();
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
@@ -122,14 +182,17 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _visibleGroups = null;
             ScopeTitle.Text = "Договор № " + scope.AgreementNumber +
                 " · документов: " + scope.Documents.Count;
-            TotalActsText.Text = acts.Count.ToString(Ru);
-            SignedAmountText.Text = Money.Format(signed);
-            DraftAmountText.Text = Money.Format(draft);
-            ActsAmountText.Text = Money.Format(signed + draft);
+            ScopeTitle.ToolTip = $"{acts.Count} КС-2 · подписано {Money.Format(signed)} ₽ · " +
+                $"черновики {Money.Format(draft)} ₽ · всего {Money.Format(signed + draft)} ₽";
             ApplyActsFilter();
             OverviewStatus.Text = acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
                 : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            // Ordinary hidden reads are cancelled; the authoritative old tree remains
+            // until the next visible refresh. Group write readback is not cancelled.
         }
         catch (Exception ex)
         {
@@ -146,17 +209,25 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _selectedActId = 0;
                 _selectedGroupKey = "";
                 ScopeTitle.Text = "";
-                TotalActsText.Text = SignedAmountText.Text = DraftAmountText.Text = ActsAmountText.Text = "—";
+                _groupSelected = false;
+                _markedIds.Clear();
+                ScopeTitle.ToolTip = null;
                 ApplyActsFilter();
                 OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
             }
         }
         finally
         {
+            if (ReferenceEquals(_readCancellation, cancellation)) _readCancellation = null;
             if (!_closed && version == _requestVersion)
             {
                 _loading = false;
                 UpdateSelectedButtons();
+                if (!_mutating && _refreshRequested)
+                {
+                    _refreshRequested = false;
+                    RequestRefresh();
+                }
             }
         }
     }
@@ -164,7 +235,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private void ApplyActsFilter()
     {
         // SelectedIndex=0 in XAML fires SelectionChanged during InitializeComponent,
-        // before ActsTree and ActListGrid have been created.
+        // before ActsTree has been created.
         if (!_initialized || _closed || _updatingSelection) return;
         bool? signed = ActsStatusFilter.SelectedIndex switch { 1 => false, 2 => true, _ => null };
         var groups = _searchIndex.Filter(ActsSearch.Text, signed);
@@ -176,19 +247,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var rows = viewModels.SelectMany(g => g.Acts).ToList();
         _visibleRows = rows.ToDictionary(r => r.Id);
         _visibleGroups = groups;
-        var selectedIds = ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet();
-        var selected = _visibleRows.GetValueOrDefault(_selectedActId);
+        _markedIds.IntersectWith(rows.Where(r => r.CanMark).Select(r => r.Id));
+        foreach (var row in _rowViews.Values) row.Marked = _markedIds.Contains(row.Id);
+        CaptureExpansion();
         _updatingSelection = true;
-        try
-        {
-            ActsTree.ItemsSource = viewModels;
-            ActListGrid.ItemsSource = rows;
-            ActListGrid.SelectedItem = selected;
-            foreach (var row in rows.Where(row => selectedIds.Contains(row.Id)))
-                if (!ActListGrid.SelectedItems.Contains(row)) ActListGrid.SelectedItems.Add(row);
-            SetSelectedAct((ActListGrid.SelectedItem as Ks2RowVm)?.Info);
-        }
+        try { ActsTree.ItemsSource = viewModels; }
         finally { _updatingSelection = false; }
+        QueueTreeSelection(restoreExpansion: true);
         UpdateSelectedButtons();
     }
 
@@ -210,83 +275,68 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     {
         _selectedActId = act?.Id ?? 0;
         _selectedGroupKey = act is null ? "" : KsWorkspaceProjection.GroupKey(act);
+        _groupSelected = false;
+    }
+
+    private void SetSelectedGroup(string key)
+    {
+        _selectedActId = 0;
+        _selectedGroupKey = key;
+        _groupSelected = true;
     }
 
     private void ActsTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (!_initialized || _updatingSelection || _closed) return;
-        var row = e.NewValue switch
+        if (!_initialized || _updatingSelection || _closed || e.NewValue is null) return;
+        if (Mouse.LeftButton == MouseButtonState.Pressed)
         {
-            Ks2RowVm act => act,
-            Ks3GroupVm group => group.Acts.FirstOrDefault(),
-            _ => null,
-        };
-        _updatingSelection = true;
-        try
-        {
-            var visible = row is null ? null : _visibleRows.GetValueOrDefault(row.Id);
-            ActListGrid.SelectedItem = visible;
-            SetSelectedAct(visible?.Info);
+            if (_ignoreMouseSelection) { QueueTreeSelection(); return; }
+            if (_clickNode is not null) return; // distinguish click from drag on mouse-up
         }
-        finally { _updatingSelection = false; }
-        UpdateSelectedButtons();
+        _clickNode = null;
+        NavigateTreeNode(e.NewValue);
     }
 
-    private void ActListGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void NavigateTreeNode(object node)
     {
-        if (!_initialized || _updatingSelection || _closed) return;
-        SetSelectedAct((ActListGrid.SelectedItem as Ks2RowVm)?.Info);
+        ++_selectionVersion;
+        if (!CanUseTree) { QueueTreeSelection(); return; }
+        switch (node)
+        {
+            case Ks2RowVm act when _visibleRows.TryGetValue(act.Id, out var current) &&
+                ReferenceEquals(act, current):
+                if (_groupSelected || _selectedActId != act.Id) OpenSelected(act.Info);
+                break;
+            case Ks3GroupVm group:
+                if (!_groupSelected || _selectedGroupKey != group.Info.Key)
+                    OpenGroupKs3(group.Info.Key);
+                break;
+        }
         UpdateSelectedButtons();
     }
 
-    private void UpdateSelectedButtons()
+    internal void UpdateSelectedButtons()
     {
         if (!_initialized || _closed) return;
-        var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
-        MergePreviewButton.IsEnabled = !_loading && _scope is not null && selected.Length >= 2 &&
-            selected.All(r => !r.Info.Signed) && _scope.LegalAgreementId is not null;
+        var selected = MarkedActs();
+        MergePreviewButton.IsEnabled = CanUseTree && selected.Length >= 2 &&
+            selected.All(r => !r.Info.Signed) && _scope?.LegalAgreementId is not null;
         MergePreviewButton.Content = selected.Length >= 2
-            ? $"Объединить ({selected.Length}) · {Money.Format(selected.Sum(r => r.Info.Total))} ₽"
-            : "Объединить выбранные КС-2…";
-        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
-        DissolveGroupButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 &&
-            group is not null && group.Acts.All(a => !a.Signed && a.ExplicitKs3Group == group.Key);
-        OpenSelectedButton.IsEnabled = !_loading && _scope is not null && selected.Length == 1 && _selectedActId != 0 &&
-            _visibleRows.ContainsKey(_selectedActId);
-        OpenKs3Button.IsEnabled = OpenSelectedButton.IsEnabled && _scope is not null &&
-            !string.IsNullOrWhiteSpace(_selectedGroupKey) &&
-            _groups.Any(g => g.Key == _selectedGroupKey);
+            ? $"Объединить ({selected.Length})"
+            : "Объединить КС-2…";
+        TreePanel.IsEnabled = !_loading && !_mutating;
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void ActsTree_DoubleClick(object sender, MouseButtonEventArgs e)
+    private void OpenSelected(SqlServerActs.ActInfo act)
     {
-        var item = TreeItemAt(e.OriginalSource);
-        if (item?.DataContext is Ks3GroupVm group)
-        {
-            e.Handled = true;
-            OpenGroupKs3(group.Info.Key);
-        }
-        else if (item?.DataContext is Ks2RowVm)
-        {
-            CloseGroupReport();
-            OpenSelected();
-        }
-    }
-
-    private void ActListGrid_DoubleClick(object sender, MouseButtonEventArgs e) => OpenSelected();
-
-    private void OpenSelected_Click(object sender, RoutedEventArgs e) => OpenSelected();
-
-    private void OpenSelected()
-    {
-        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1) return;
-        var act = _visibleRows.GetValueOrDefault(_selectedActId)?.Info;
-        if (act is null) return;
+        if (!CanUseTree || _scope is null || !_visibleRows.ContainsKey(act.Id)) return;
         if (ActRequested is not { } open) return;
         try
         {
             if (!_scope.Documents.Any(document => document.Id == act.ContractId))
                 throw new InvalidOperationException("КС-2 больше не относится к открытому договору.");
+            SetSelectedAct(act);
             open(this, act);
         }
         catch (Exception ex)
@@ -296,26 +346,22 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private void OpenKs3_Click(object sender, RoutedEventArgs e) => OpenGroupKs3();
-
-    private void OpenGroupKs3() => OpenGroupKs3(_selectedGroupKey);
-
     private void OpenGroupKs3(string key, string? export = null)
     {
-        if (_loading || _scope is null || string.IsNullOrWhiteSpace(key) ||
-            !_groups.Any(g => g.Key == key)) return;
+        if (!CanUseTree || _scope is null || string.IsNullOrWhiteSpace(key) ||
+            !_groups.Any(g => g.Key == key) || ReportRequested is not { } open) return;
+        KsGroupReportWindow? report = null;
         try
         {
-            CloseGroupReport();
-            var report = new KsGroupReportWindow(_connectionString, _contractId, key, _scope.Revision);
-            report.CloseRequested += (_, _) => CloseGroupReport();
+            report = new KsGroupReportWindow(_connectionString, _contractId, key, _scope.Revision);
             report.InitialExport = export;
-            GroupReportHost.Content = report;
-            OverviewPanel.Visibility = Visibility.Collapsed;
-            GroupReportHost.Visibility = Visibility.Visible;
+            SetSelectedGroup(key);
+            QueueTreeSelection();
+            open(this, report);
         }
         catch (Exception ex)
         {
+            report?.Dispose();
             System.Diagnostics.Trace.TraceError("Open KS-3: {0}", ex);
             OverviewStatus.Text = "Не удалось открыть КС-3: " + ex.Message;
         }
@@ -323,27 +369,27 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private async void MergePreview_Click(object sender, RoutedEventArgs e)
     {
-        if (_loading || _scope is not { } scope) return;
-        var selected = ActListGrid.SelectedItems.OfType<Ks2RowVm>().ToArray();
+        if (!CanUseTree || _scope is not { } scope) return;
+        var selected = MarkedActs();
         if (selected.Length < 2) return;
         var ids = selected.Select(r => r.Id).ToArray();
         var owner = Window.GetWindow(this);
         var dialog = new KsSelectedGroupDialog(selected) { Owner = owner };
-        if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope) ||
-            !ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
+        if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope) ||
+            !MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
         var groupNumber = dialog.GroupNumber; // capture WPF input before entering the worker
         try
         {
             _ = scope.ExplicitGroups.Merge(scope, ids, groupNumber);
             if (string.IsNullOrWhiteSpace(scope.Revision))
                 throw new InvalidOperationException("Обновите список КС.");
-            _loading = true;
-            UpdateSelectedButtons();
+            if (!TryBeginGroupMutation()) return;
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Save(
                 _connectionString, _contractId, ids, groupNumber, scope.Revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
-            _selectedActId = ids[0];
+            _markedIds.Clear();
+            SetSelectedGroup(groupNumber);
         }
         catch (Exception ex)
         {
@@ -353,30 +399,21 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         finally
         {
-            _loading = false;
-            if (!_closed) await RefreshActsAsync();
+            if (_mutating) await FinishGroupMutationAsync();
         }
-    }
-
-    private void DissolveGroup_Click(object sender, RoutedEventArgs e)
-    {
-        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1) return;
-        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
-        if (group is not null) DissolveSelectedGroup(group);
     }
 
     private async void DissolveSelectedGroup(KsWorkspaceProjection.Ks3Group group)
     {
-        if (_loading || _scope is not { Revision: { } revision } scope ||
+        if (!CanUseTree || _scope is not { Revision: { } revision } scope ||
             group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
         var ids = group.Acts.Select(a => a.Id).ToArray();
         if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
                 "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes ||
-            !ReferenceEquals(scope, _scope) || _loading || _selectedGroupKey != group.Key) return;
+            !ReferenceEquals(scope, _scope) || !CanUseTree || _selectedGroupKey != group.Key) return;
         try
         {
-            _loading = true;
-            UpdateSelectedButtons();
+            if (!TryBeginGroupMutation()) return;
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Dissolve(
                 _connectionString, _contractId, ids, group.Key, revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
@@ -388,10 +425,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         finally
         {
-            _loading = false;
-            if (!_closed) await RefreshActsAsync();
+            if (_mutating) await FinishGroupMutationAsync();
         }
     }
 
-    private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshActsAsync();
+    private void Refresh_Click(object sender, RoutedEventArgs e) => RequestRefresh();
 }

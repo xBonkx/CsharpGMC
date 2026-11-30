@@ -37,7 +37,7 @@ public sealed class FrameOwnershipSourceTests
                 .Any(part => part is "bin" or "obj")).OrderBy(file => file, StringComparer.Ordinal).ToArray();
         Assert.NotEmpty(files);
         var unexpected = new List<string>();
-        int ksTiles = 0, sidebarGroups = 0;
+        int sidebarGroups = 0;
         foreach (var file in files)
         {
             var doc = XDocument.Load(file, LoadOptions.SetLineInfo);
@@ -46,12 +46,6 @@ public sealed class FrameOwnershipSourceTests
                 var outer = inner.Ancestors().TakeWhile(e => !Boundaries.Contains(e.Name.LocalName))
                     .FirstOrDefault(e => IsFrame(e) && OwnsInset(e));
                 if (outer is null) continue;
-                // White report surface owns the list and the row of independent
-                // colored amount cards. Their padding is not a duplicate page inset.
-                if (Path.GetFileName(file) == "AllContractActsWindow.xaml" &&
-                    inner.Parent?.Name.LocalName == "UniformGrid" &&
-                    (string?)inner.Attribute("Style") == "{StaticResource KsCard}")
-                { ksTiles++; continue; }
                 // Sidebar background owns the outside edge; the segment
                 // frame contains precisely the three navigation modes.
                 if (Path.GetFileName(file) == "MainWindow.xaml" &&
@@ -69,7 +63,6 @@ public sealed class FrameOwnershipSourceTests
             }
         }
         Assert.True(unexpected.Count == 0, "Review newly nested insets: " + string.Join("; ", unexpected));
-        Assert.Equal(4, ksTiles);
         Assert.Equal(1, sidebarGroups);
     }
 }

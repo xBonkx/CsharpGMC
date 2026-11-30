@@ -216,8 +216,8 @@ internal static class SummaryColumnFitChecks
     }
     private static void RenderingResourceChecks()
     {
-        var signed = new KsActListVm(1, "КС", "", true);
-        var draft = new KsActListVm(2, "КС", "", false);
+        var signed = new Ks2RowVm(new GmcSmeta.Core.Db.SqlServerActs.ActInfo(1, "1", DateTime.Today, null, null, true, 0, 0m));
+        var draft = new Ks2RowVm(new GmcSmeta.Core.Db.SqlServerActs.ActInfo(2, "2", DateTime.Today, null, null, false, 0, 0m));
         Require(ReferenceEquals(signed.Fore, signed.Fore) && ReferenceEquals(draft.Fore, draft.Fore),
             "Repeated row bindings must share immutable brush instances.");
         Require(signed.Fore.IsFrozen && draft.Fore.IsFrozen &&

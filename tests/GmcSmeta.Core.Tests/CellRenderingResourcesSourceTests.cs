@@ -38,7 +38,7 @@ public sealed class CellRenderingResourcesSourceTests
         Assert.Contains("Signed = Frozen(0x16, 0x65, 0x34)", palette);
         Assert.Contains("brush.Freeze();", palette);
         var acts = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("? CellRenderBrushes.Signed : CellRenderBrushes.Text", acts);
+        Assert.Contains("? CellRenderBrushes.Signed : CellRenderBrushes.Text", Source("AllContractActsWindow.xaml.cs"));
         Assert.Contains("quantity.ToString(\"0.###\", Ru)", acts);
         Assert.Contains("margin < 0m ? CellRenderBrushes.Danger : CellRenderBrushes.Text",
             Source("CostSummaryWindow.Totals.cs"));

@@ -5,26 +5,9 @@
         Background="#F4F6FA" FontFamily="{StaticResource UiFontFamily}"
         FontSize="{StaticResource UiBodySize}">
     <!-- Вкладка договора «КС-2 / КС-3» (ks_view.py): режимы «Акты (КС-2, КС-3)» и
-         «Сводная по выполнению», слева список актов документа, справа редактор акта;
+         «Сводная по выполнению», слева единое дерево договора, справа выбранная карточка;
          сводная — по позициям и актам с разделом «Вне подписанной сметы». -->
     <UserControl.Resources>
-        <Style x:Key="KsActListText" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{Binding Fore}"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <DataTemplate x:Key="KsActListTemplate">
-            <StackPanel Margin="6,8">
-                <TextBlock Text="{Binding Title}" Style="{StaticResource KsActListText}"
-                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                           ToolTip="{Binding Title}"/>
-                <TextBlock Text="{Binding Caption}" Style="{StaticResource KsActListText}"
-                           FontSize="{StaticResource UiCaptionSize}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-        </DataTemplate>
         <Style x:Key="KsSummaryRow" TargetType="DataGridRow" BasedOn="{StaticResource PythonTableRow}">
             <Setter Property="Background" Value="#FFFFFF"/>
             <Style.Triggers>
@@ -68,9 +51,6 @@
                 <Button Content="Реквизиты для КС…" ContentTemplate="{StaticResource IconLabelBuilding}" Style="{StaticResource PythonToolbarButton}"
                         Margin="12,0,0,0" Click="Requisites_Click"
                         ToolTip="Заказчик, объект, подписанты — один раз на объект"/>
-                <Button Content="Все КС договора" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource PythonToolbarButton}"
-                        Margin="7,0,0,0" Click="ContractActs_Click"
-                        ToolTip="Общий список актов всех приложений и ДС"/>
             </WrapPanel>
             <WrapPanel x:Name="SummaryBarPanel" Orientation="Horizontal"
                         VerticalAlignment="Center" Visibility="Collapsed">
@@ -97,25 +77,22 @@
 
         <Grid Grid.Row="2" x:Name="ActsPage">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="LeftColumn" Width="250"/>
+                <ColumnDefinition x:Name="LeftColumn" Width="300"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,12,0" LastChildFill="True">
                 <Button x:Name="NewActButton" IsEnabled="False" DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
                         Click="NewAct_Click" Height="32" Margin="0,0,0,6"
-                        ToolTip="Номер и период поставятся сами"/>
+                        ToolTip="Создать КС-2 в указанном ниже приложении / ДС. Номер и период поставятся сами."/>
                 <TextBlock x:Name="ActSourceText" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                            Margin="2,0,2,6" Foreground="{StaticResource UiMutedTextBrush}"/>
-                <Border Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="12">
-                    <ListBox x:Name="ActList" BorderThickness="0" Background="Transparent"
-                             ItemTemplate="{StaticResource KsActListTemplate}"
-                             SelectionChanged="ActList_SelectionChanged"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                </Border>
+                <ContentControl x:Name="AllActsHost"/>
             </DockPanel>
-            <local:ActsEditorView Grid.Column="1" x:Name="EmbeddedEditor"/>
-            <ContentControl Grid.Column="1" x:Name="EditorGroupHost" Visibility="Collapsed"/>
+            <Grid Grid.Column="1" x:Name="RightHost">
+                <local:ActsEditorView x:Name="EmbeddedEditor"/>
+                <ContentControl x:Name="EditorGroupHost" Visibility="Collapsed"/>
+            </Grid>
         </Grid>
 
         <!-- «Сводная по выполнению» + «Вне подписанной сметы» -->
@@ -255,6 +232,5 @@
                 </Border>
             </StackPanel>
         </Grid>
-        <ContentControl Grid.Row="0" Grid.RowSpan="3" x:Name="AllActsHost" Visibility="Collapsed"/>
     </Grid>
 </UserControl>

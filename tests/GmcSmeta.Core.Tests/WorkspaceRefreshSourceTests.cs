@@ -107,8 +107,9 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("if (token.IsCancellationRequested || _closed || version != _requestVersion) return;", code);
         Assert.Contains("_visibleGroups = null;", code);
         Assert.Contains("SameVisibleGroups(_visibleGroups, groups)", code);
-        Assert.Contains("_visibleRows.ContainsKey(_selectedActId)", code);
-        Assert.Contains("SetSelectedAct(visible?.Info)", code);
+        Assert.Contains("_visibleRows.ContainsKey(act.Id)", code);
+        Assert.Contains("_markedIds.IntersectWith(rows.Where(r => r.CanMark).Select(r => r.Id))", code);
+        Assert.Contains("SetSelectedAct(act)", code);
         Assert.Contains("_rowViews.Clear();", code);
     }
 

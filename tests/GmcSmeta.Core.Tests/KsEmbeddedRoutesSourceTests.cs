@@ -50,7 +50,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("GroupReportRequested += (_, report) => ShowEditorGroupReport(report)", workspace);
         Assert.Contains("Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false);", workspace);
-        Assert.Contains("if (progress) CloseEditorGroupReport(refresh: false);", workspace);
+        Assert.Contains("if (progress)", workspace);
+        Assert.Contains("CloseEditorGroupReport(refresh: false);", workspace);
         Assert.Contains("x:Name=\"EditorGroupHost\"", Source("ContractActsWorkspace.xaml"));
     }
 }

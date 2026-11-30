@@ -27,6 +27,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     public event EventHandler? CloseRequested;
     internal string? InitialExport { get; set; }
+    internal string GroupKey => _groupKey;
 
     public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
         IReadOnlyList<long>? selectedActIds = null, long? memberActId = null)

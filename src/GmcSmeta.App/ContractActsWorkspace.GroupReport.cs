@@ -8,10 +8,11 @@ public partial class ContractActsWorkspace
     // export path. The workspace owns its lifetime while it is displayed.
     private void ShowEditorGroupReport(KsGroupReportWindow report)
     {
-        if (!_bound || !IsLoaded || !IsVisible || _allActs is not null ||
-            ActsPage.Visibility != Visibility.Visible || EmbeddedEditor.HasCacheActivity)
+        if (!_bound || !IsLoaded || !IsVisible || _allActs?.IsMutating == true ||
+            ActsPage.Visibility != Visibility.Visible || !EmbeddedEditor.TryCommitWorkspaceNavigation())
         {
             report.Dispose();
+            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
             return;
         }
 
@@ -24,6 +25,7 @@ public partial class ContractActsWorkspace
         EmbeddedEditor.Visibility = Visibility.Collapsed;
         EditorGroupHost.Content = report;
         EditorGroupHost.Visibility = Visibility.Visible;
+        _allActs?.SyncGroupSelection(report.GroupKey);
     }
 
     private void CloseEditorGroupReport(bool refresh)
@@ -34,6 +36,9 @@ public partial class ContractActsWorkspace
         EditorGroupHost.Visibility = Visibility.Collapsed;
         EmbeddedEditor.Visibility = Visibility.Visible;
         if (refresh && IsLoaded && IsVisible && ActsPage.Visibility == Visibility.Visible)
+        {
+            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
             EmbeddedEditor.RefreshOnTabReturn();
+        }
     }
 }

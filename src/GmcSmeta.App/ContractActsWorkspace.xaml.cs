@@ -10,14 +10,6 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
-/// <summary>Строка списка актов слева (ks_view act_list): «КС-2 № … от …» и сумма,
-/// подписанные — зелёным.</summary>
-public sealed record KsActListVm(long Id, string Title, string Caption, bool Signed)
-{
-    public System.Windows.Media.Brush Fore => Signed
-        ? CellRenderBrushes.Signed : CellRenderBrushes.Text;
-}
-
 /// <summary>Строка сводной (acts.summary_rows): раздел или позиция с объёмами по актам.</summary>
 public sealed class KsSummaryVm
 {
@@ -91,14 +83,11 @@ public partial class ContractActsWorkspace : UserControl
     private string _summaryRevision = "";
     private CancellationTokenSource? _summaryCancellation;
     private bool _bound;
-    private bool _syncingList;
     private AllContractActsWindow? _allActs;
-    private string _modeBeforeOverview = "acts";
     internal bool HasCacheActivity => EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
     private IReadOnlyList<SqlServerActs.ExtraRow> _extras = Array.Empty<SqlServerActs.ExtraRow>();
     private ContractTotals? _totals;
-    private List<SqlServerActs.ActInfo> _acts = new();
     private List<SqlServerActs.ActInfo> _summaryActs = new();
     private SqlServerActs.SummaryData? _summary;
     private List<KsSummaryVm>? _summaryAllRows;
@@ -115,18 +104,23 @@ public partial class ContractActsWorkspace : UserControl
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
         EmbeddedEditor.ListToggleChanged += Editor_ListToggleChanged;
         EmbeddedEditor.CompactChanged += Editor_CompactChanged;
-        Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false); CloseAllActs(refresh: false); InvalidateSummary(); };
-        Loaded += (_, _) => ResumeSummaryIfNeeded();
+        Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false); InvalidateSummary(); };
+        Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); };
         IsVisibleChanged += (_, _) =>
         {
             // A cached contract tab can be collapsed without being unloaded.
             if (!IsVisible)
             {
                 CloseEditorGroupReport(refresh: false);
-                CloseAllActs(refresh: false);
+                _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
                 CancelSummaryRead();
             }
-            else ResumeSummaryIfNeeded();
+            else
+            {
+                EnsureAllActs();
+                _allActs?.RequestRefresh();
+                ResumeSummaryIfNeeded();
+            }
         };
     }
 
@@ -135,6 +129,8 @@ public partial class ContractActsWorkspace : UserControl
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
             EmbeddedEditor.RefreshOnTabReturn();
+            EnsureAllActs();
+            _allActs?.RequestRefresh();
             // The progress view may still be selected when returning from
             // another contract tab. Revalidate it independently of the editor.
             if (SummaryPage.Visibility == Visibility.Visible && IsLoaded)
@@ -142,7 +138,7 @@ public partial class ContractActsWorkspace : UserControl
             return;
         }
         CloseEditorGroupReport(refresh: false);
-        CloseAllActs(refresh: false);
+        CloseAllActs();
         InvalidateSummary();
         _bound = true;
         _connectionString = connectionString;
@@ -156,15 +152,16 @@ public partial class ContractActsWorkspace : UserControl
         EmbeddedEditor.ShowListToggle(true);
         ListToggleApply(_uiSettings.KsListOpen, save: false);
         ShowMode("acts");
+        EnsureAllActs();
     }
 
-    private void Editor_ActsChanged(object? sender, EventArgs e) => RefreshActList();
+    private void Editor_ActsChanged(object? sender, EventArgs e) => RefreshTreeFromEditor();
 
     private void Editor_ListToggleChanged(object? sender, bool open) => ListToggleApply(open);
 
     private void ListToggleApply(bool open, bool save = true)
     {
-        LeftColumn.Width = open ? new GridLength(250) : new GridLength(0);
+        LeftColumn.Width = open ? new GridLength(300) : new GridLength(0);
         LeftBox.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (save)
         {
@@ -175,7 +172,6 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Editor_CompactChanged(object? sender, bool compact)
     {
-        if (_allActs is not null) return;
         ModeBarPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden
             ? Visibility.Collapsed : Visibility.Visible;
@@ -199,43 +195,27 @@ public partial class ContractActsWorkspace : UserControl
     }
 
 
-    // ------------------------------------------------------------------ список актов
+    // ------------------------------------------------------------------ дерево актов
 
-    private void RefreshActList()
+    private void RefreshTreeFromEditor()
     {
         if (!_bound) return;
-        // The editor and list use exactly the same snapshot and selected ID.
-        // No second synchronous SQL read while handling a selection event.
-        NewActButton.IsEnabled = EmbeddedEditor.CanCreateAct;
-        _acts = EmbeddedEditor.ActsSnapshot.ToList();
-        var selectedId = EmbeddedEditor.SelectedActId;
-        var items = _acts.Select(a => new KsActListVm(a.Id,
-                $"КС-2 № {a.Number}" + (a.Date == default ? "" : $" от {a.Date:dd.MM.yyyy}"),
-                $"{Money.Format(a.Total)} ₽" + (a.Signed ? "   ✓ подписан" : ""),
-                a.Signed)).ToList();
-        _syncingList = true;
-        try
-        {
-            if (ActList.ItemsSource is not List<KsActListVm> existing || !existing.SequenceEqual(items))
-                ActList.ItemsSource = items;
-            ActList.SelectedItem = (ActList.ItemsSource as List<KsActListVm>)
-                ?.FirstOrDefault(item => item.Id == selectedId);
-        }
-        finally { _syncingList = false; }
+        UpdateTreeCommandState();
+        if (EditorGroupHost.Content is null)
+            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+        _allActs?.UpdateSelectedButtons();
+        _allActs?.RequestRefresh(EmbeddedEditor.ActsSnapshotRevision);
     }
 
-    private void ActList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void UpdateTreeCommandState()
     {
-        if (_syncingList) return;
-        if (ActList.SelectedItem is KsActListVm item && item.Id != EmbeddedEditor.SelectedActId)
-        {
-            CloseEditorGroupReport(refresh: false);
-            EmbeddedEditor.SelectAct(item.Id);
-        }
+        NewActButton.IsEnabled = EmbeddedEditor.CanCreateAct && _allActs?.IsBusy != true;
+        RightHost.IsEnabled = _allActs?.IsMutating != true;
     }
 
     private void NewAct_Click(object sender, RoutedEventArgs e)
     {
+        if (_allActs?.IsBusy == true || !EmbeddedEditor.CanCreateAct) return;
         CloseEditorGroupReport(refresh: false);
         EmbeddedEditor.CreateAct();
     }
@@ -249,55 +229,68 @@ public partial class ContractActsWorkspace : UserControl
         dlg.ShowDialog();
     }
 
-    private void ContractActs_Click(object sender, RoutedEventArgs e)
+    private void EnsureAllActs()
     {
-        if (!_bound || _allActs is not null) return;
-        if (EmbeddedEditor.HasCacheActivity)
-        {
-            MessageBox.Show("Завершите редактирование или сохранение акта.", "Все КС договора");
-            return;
-        }
-        CloseEditorGroupReport(refresh: false);
-        _modeBeforeOverview = SummaryPage.Visibility == Visibility.Visible ? "progress" : "acts";
-        CancelSummaryRead();
+        if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
-        overview.BackRequested += (_, _) => CloseAllActs(refresh: true);
+        overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
+            ActsPage.IsVisible && EmbeddedEditor.CanNavigateWorkspace;
+        overview.CanMutate = EmbeddedEditor.TryCommitWorkspaceNavigation;
         overview.ActRequested += (_, act) =>
         {
-            if (!ReferenceEquals(_allActs, overview) || !IsVisible || EmbeddedEditor.HasCacheActivity)
+            if (!ReferenceEquals(_allActs, overview) || !IsVisible || !EmbeddedEditor.CanNavigateWorkspace)
+            {
+                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
                 return;
+            }
             var sourceId = checked((int)act.ContractId);
-            // The overview uses legal agreement scope; the editor must use the
-            // actual source document, not the original tab's document ID.
             if (!EmbeddedEditor.TryBindOverviewAct(_connectionString, sourceId, act.SourceName, act.Id))
+            {
+                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
                 return;
+            }
+            CloseEditorGroupReport(refresh: false);
             ActSourceText.Text = act.SourceName;
             NewActButton.IsEnabled = false;
-            _syncingList = true;
-            try { ActList.ItemsSource = null; }
-            finally { _syncingList = false; }
-            CloseAllActs(refresh: false);
-            ActsMode.IsChecked = true;
-            ShowMode("acts");
+        };
+        overview.ReportRequested += (_, group) => ShowEditorGroupReport(group);
+        overview.ReportInvalidated += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview) && EditorGroupHost.Content is not null)
+            {
+                CloseEditorGroupReport(refresh: false);
+                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+            }
+        };
+        overview.StateChanged += (_, _) =>
+        {
+            if (ReferenceEquals(_allActs, overview)) UpdateTreeCommandState();
+        };
+        overview.MutationCompleted += (_, _) =>
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ReferenceEquals(_allActs, overview) && IsVisible &&
+                    EditorGroupHost.Content is null && ActsPage.IsVisible)
+                {
+                    overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+                    EmbeddedEditor.RefreshOnTabReturn();
+                }
+            }));
         };
         _allActs = overview;
-        ActsPage.Visibility = SummaryPage.Visibility = ModeBarPanel.Visibility = HintBar.Visibility = Visibility.Collapsed;
+        overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
         AllActsHost.Content = overview;
-        AllActsHost.Visibility = Visibility.Visible;
+        UpdateTreeCommandState();
     }
 
-    private void CloseAllActs(bool refresh)
+    private void CloseAllActs()
     {
         if (_allActs is not { } overview) return;
         _allActs = null;
         overview.Dispose();
         AllActsHost.Content = null;
-        AllActsHost.Visibility = Visibility.Collapsed;
-        var compact = EmbeddedEditor.CompactToggle.IsChecked == true;
-        ModeBarPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        HintBar.Visibility = compact || _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
-        ShowMode(_modeBeforeOverview);
-        if (refresh) EmbeddedEditor.RefreshFromServer();
+        UpdateTreeCommandState();
     }
 
     // ------------------------------------------------------------------ режимы
@@ -317,12 +310,21 @@ public partial class ContractActsWorkspace : UserControl
     private void ShowMode(string mode)
     {
         var progress = mode == "progress";
-        if (progress) CloseEditorGroupReport(refresh: false);
+        if (progress)
+        {
+            CloseEditorGroupReport(refresh: false);
+            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+        }
         ActsPage.Visibility = progress ? Visibility.Collapsed : Visibility.Visible;
         SummaryPage.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         SummaryBarPanel.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         if (progress && _bound && IsLoaded) _ = RefreshSummaryAsync();
-        else if (!progress) CancelSummaryRead();
+        else if (!progress)
+        {
+            CancelSummaryRead();
+            EnsureAllActs();
+            _allActs?.RequestRefresh();
+        }
     }
 
     // ------------------------------------------------------------------ сводная

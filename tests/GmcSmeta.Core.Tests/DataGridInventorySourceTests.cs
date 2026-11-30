@@ -31,7 +31,6 @@ public sealed class DataGridInventorySourceTests
         {
             "ActsEditorView.xaml:ActGrid",
             "AgreementCardView.xaml:SourceGrid",
-            "AllContractActsWindow.xaml:ActListGrid",
             "CompareDialog.xaml:CompareGrid",
             "ContractActsWorkspace.xaml:SummaryGrid",
             "ContractActsWorkspace.xaml:ExtraGrid",

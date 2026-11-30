@@ -24,7 +24,6 @@ public sealed class DocumentColumnFitSourceTests
     [InlineData("EstimateTotalsPanel.xaml", 4)]
     [InlineData("Ks3ReportWindow.xaml", 1)]
     [InlineData("KsGroupReportWindow.xaml", 9)]
-    [InlineData("AllContractActsWindow.xaml", 4)]
     [InlineData("CompareDialog.xaml", 6)]
     [InlineData("StageSystemsMoneyDialog.xaml", 1)]
     [InlineData("TrashWindow.xaml", 3)]

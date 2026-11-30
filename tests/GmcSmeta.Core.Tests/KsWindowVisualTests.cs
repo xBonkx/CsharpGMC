@@ -15,7 +15,6 @@ public sealed class KsWindowVisualTests
 
     [Theory]
     [InlineData("ActsEditorView.xaml", "ActGrid")]
-    [InlineData("AllContractActsWindow.xaml", "ActListGrid")]
     [InlineData("ContractActsWorkspace.xaml", "SummaryGrid")]
     [InlineData("ContractActsWorkspace.xaml", "ExtraGrid")]
     [InlineData("Ks3ReportWindow.xaml", "PreviousGrid")]
@@ -31,30 +30,30 @@ public sealed class KsWindowVisualTests
     }
 
     [Fact]
-    public void AllActsIsEmbeddedAndSupportsExactMultiRowSelection()
+    public void AllActsTreeIsEmbeddedAndSupportsExactMarkedSelection()
     {
         var overview = XDocument.Parse(Source("AllContractActsWindow.xaml"));
         Assert.Equal("UserControl", overview.Root!.Name.LocalName);
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var grid = overview.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "ActListGrid");
-        Assert.Equal("Extended", (string?)grid.Attribute("SelectionMode"));
-        Assert.Equal("FullRow", (string?)grid.Attribute("SelectionUnit"));
+        Assert.DoesNotContain(overview.Descendants(), e => e.Name.LocalName == "DataGrid");
         var tree = overview.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "ActsTree");
         Assert.Equal("Disabled", (string?)tree.Attribute("ScrollViewer.HorizontalScrollBarVisibility"));
-        Assert.All(grid.Descendants().Where(e => e.Name.LocalName == "DataGridTextColumn"),
-            c => Assert.EndsWith("*", (string?)c.Attribute("Width")));
+        Assert.Equal("True", (string?)tree.Attribute("AllowDrop"));
+        Assert.Contains(overview.Descendants(), e => e.Name.LocalName == "CheckBox" &&
+            (string?)e.Attribute("Checked") == "Mark_Changed");
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("AllActsHost.Content = overview;", workspace);
         Assert.Contains("overview.Dispose();", workspace);
-        Assert.Contains("overview.BackRequested +=", workspace);
         Assert.Contains("overview.ActRequested +=", workspace);
+        Assert.Contains("overview.ReportRequested +=", workspace);
+        Assert.DoesNotContain("CloseAllActs(refresh:", workspace);
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("SqlServerKsExplicitGroups.Save(", code);
         Assert.Contains("var groupNumber = dialog.GroupNumber;", code);
         Assert.Contains("ids, groupNumber, scope.Revision", code);
         Assert.DoesNotContain("ids, dialog.GroupNumber, scope.Revision", code);
         Assert.Contains("SqlServerKsExplicitGroups.Dissolve(", code);
-        Assert.Contains("SetEquals(ids)", code);
+        Assert.Contains("MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids)", code);
     }
 
     [Fact]
@@ -74,8 +73,8 @@ public sealed class KsWindowVisualTests
     [Fact]
     public void WorkspaceSelectionAndRequisitesRemainReadable()
     {
-        Assert.Contains("KsActListText", Source("ContractActsWorkspace.xaml"));
-        Assert.Contains("SystemColors.HighlightTextBrushKey", Source("ContractActsWorkspace.xaml"));
+        Assert.Contains("KsTreeText", Source("AllContractActsWindow.xaml"));
+        Assert.Contains("SystemColors.HighlightTextBrushKey", Source("AllContractActsWindow.xaml"));
         Assert.Contains("VerticalScrollBarVisibility=\"Auto\"", Source("KsRequisitesWindow.xaml"));
         Assert.Contains("Click=\"Save_Click\"", Source("KsRequisitesWindow.xaml"));
     }

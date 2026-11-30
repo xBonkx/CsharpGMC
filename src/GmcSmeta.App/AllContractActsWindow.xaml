@@ -4,21 +4,35 @@
         xmlns:local="clr-namespace:GmcSmeta.App"
         Background="#F4F6FA"
         FontFamily="{StaticResource UiFontFamily}" FontSize="{StaticResource UiBodySize}" Foreground="#0F172A" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
-    <!-- «Все КС договора» (ks_view.b_contract_acts): общий список актов всех
-         приложений и ДС договора с группами КС-3 (ks3_key). -->
+    <!-- Постоянное дерево КС-3 / КС-2 юридического договора. -->
     <UserControl.Resources>
-        <Style x:Key="KsCard" TargetType="Border" BasedOn="{StaticResource PythonTile}">
-            <Setter Property="Margin" Value="0,0,10,0"/>
+        <Style x:Key="KsTreeText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{Binding Fore}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="KsGroupText" TargetType="TextBlock" BasedOn="{StaticResource KsTreeText}">
+            <Setter Property="Foreground" Value="#264875"/>
         </Style>
         <HierarchicalDataTemplate DataType="{x:Type local:Ks3GroupVm}" ItemsSource="{Binding Acts}">
-            <DockPanel MinHeight="24" LastChildFill="True" ToolTip="{Binding Caption}">
-                <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Foreground="#475569" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                <TextBlock Text="{Binding Title}" FontWeight="Bold" Foreground="#264875" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption}">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Style="{StaticResource KsGroupText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding Title}" FontWeight="Bold" Style="{StaticResource KsGroupText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </HierarchicalDataTemplate>
         <DataTemplate DataType="{x:Type local:Ks2RowVm}">
-            <TextBlock Text="{Binding TreeLabel}" MinHeight="23" VerticalAlignment="Center"
-                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Caption}" Foreground="#0F172A"/>
+            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption}">
+                <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
+                          Focusable="False" VerticalAlignment="Center" Margin="0,0,4,0"
+                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения"/>
+                <StackPanel>
+                    <TextBlock Text="{Binding TreeLabel}" Style="{StaticResource KsTreeText}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Details}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+            </DockPanel>
         </DataTemplate>
         <Style TargetType="TreeViewItem">
             <Setter Property="IsExpanded" Value="True"/>
@@ -32,25 +46,13 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
-            <Button Content="← К актам документа" Style="{StaticResource PythonToolbarButton}" Click="Back_Click" Margin="0,0,8,0"/>
+        <DockPanel Grid.Row="0" Margin="0,0,0,4">
+            <Button DockPanel.Dock="Right" Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click"/>
             <TextBlock x:Name="ScopeTitle" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center"
-                       Margin="0,0,14,0" TextTrimming="CharacterEllipsis"
-                       MaxWidth="420" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-            <Button Content="Открыть выбранную КС-2" ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarMain}"
-                    x:Name="OpenSelectedButton" Click="OpenSelected_Click" IsEnabled="False" Margin="0,0,7,0"/>
-            <Button Content="Общая КС-3 / Excel…" ContentTemplate="{StaticResource IconLabelDownload}" Style="{StaticResource PythonToolbarButton}"
-                    x:Name="OpenKs3Button" Click="OpenKs3_Click" IsEnabled="False" Margin="0,0,7,0"/>
-            <Button Content="Объединить выбранные КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
-                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,0,7,0"
-                    ToolTip="Сохранить общую КС-3 из нескольких черновиков; Ctrl или Shift для выбора. Номера КС-2 сохраняются."/>
-            <Button Content="Разъединить КС-3" x:Name="DissolveGroupButton" IsEnabled="False"
-                    Style="{StaticResource PythonToolbarButton}" Click="DissolveGroup_Click" Margin="0,0,7,0"
-                    ToolTip="Вернуть черновики к прежней группировке по номерам"/>
-            <Button Content="Обновить" ContentTemplate="{StaticResource IconLabelRefresh}" Style="{StaticResource PythonToolbarButton}" Click="Refresh_Click"/>
-        </WrapPanel>
-        <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,9">
-            <Grid Width="260" MinHeight="{StaticResource LayoutFieldMinHeight}">
+                       TextTrimming="CharacterEllipsis" Margin="0,0,4,0"/>
+        </DockPanel>
+        <StackPanel Grid.Row="1" Margin="0,0,0,5">
+            <Grid MinHeight="{StaticResource LayoutFieldMinHeight}">
                 <TextBox x:Name="ActsSearch" Style="{StaticResource PythonSearch}" Padding="32,5,32,5"
                          VerticalContentAlignment="Center" TextChanged="ActsSearch_Changed"
                          AutomationProperties.Name="Найти акт или приложение" ToolTip="Найти акт или приложение…"/>
@@ -85,87 +87,29 @@
                             </Button.Style>
                         </Button>
             </Grid>
-            <ComboBox x:Name="ActsStatusFilter" Margin="8,0,0,0" MinWidth="150"
+            <ComboBox x:Name="ActsStatusFilter" Margin="0,4,0,0"
                       SelectionChanged="ActsStatusFilter_Changed" SelectedIndex="0">
                 <ComboBoxItem Content="Все статусы" Tag="all"/>
                 <ComboBoxItem Content="Черновики" Tag="draft"/>
                 <ComboBoxItem Content="Подписанные" Tag="signed"/>
             </ComboBox>
-            <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="14,0,0,0"
+            <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
+                    ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,4,0,0"
+                    ToolTip="Отметьте несколько черновиков в дереве. Номера КС-2 сохраняются."/>
+            <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,4,0,0"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-        </WrapPanel>
-        <Grid Grid.Row="2">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1*" MinWidth="215" MaxWidth="310"/>
-                <ColumnDefinition Width="3*"/>
-            </Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="White" BorderBrush="#E4E8EF"
-                    BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,6,0">
-                <TreeView x:Name="ActsTree" BorderThickness="0" Background="Transparent"
-                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                          HorizontalContentAlignment="Stretch"
-                          SelectedItemChanged="ActsTree_SelectedItemChanged"
-                          MouseDoubleClick="ActsTree_DoubleClick"
-                          PreviewMouseLeftButtonDown="TreeDragStart"
-                          PreviewMouseMove="TreeDragMove" AllowDrop="True"
-                          DragOver="TreeDragOver" Drop="TreeDrop"
-                          PreviewMouseRightButtonUp="TreeContextMenu"/>
-            </Border>
-            <Grid Grid.Column="1">
-            <Border x:Name="OverviewPanel" Background="#FFFFFF" BorderBrush="#E4E8EF"
-                    BorderThickness="1" CornerRadius="8" Padding="8">
-                <DockPanel>
-                    <UniformGrid DockPanel.Dock="Top" Columns="4" Margin="0,0,0,6">
-                        <Border Style="{StaticResource KsCard}" Background="#F0F5FE">
-                            <StackPanel>
-                                <TextBlock Text="Всего КС-2" Foreground="#476A98" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="TotalActsText" Text="—" Style="{StaticResource PythonTileValue}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource KsCard}" Background="#F0FBF5">
-                            <StackPanel>
-                                <TextBlock Text="Подписано, ₽" Foreground="#166534" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="SignedAmountText" Text="—" Style="{StaticResource PythonTileValue}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource KsCard}" Background="#FFF9EE">
-                            <StackPanel>
-                                <TextBlock Text="На подготовке, ₽" Foreground="#92400E" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="DraftAmountText" Text="—" Style="{StaticResource PythonTileValue}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource KsCard}" Background="#F4EFFD">
-                            <StackPanel>
-                                <TextBlock Text="Всего по актам, ₽" Foreground="#6941C6" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="ActsAmountText" Text="—" Style="{StaticResource PythonTileValue}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-                    </UniformGrid>
-                    <DataGrid local:TableColumnMenu.Key="all-contract-acts" CellStyle="{StaticResource CompactCostCell}" x:Name="ActListGrid" RowStyle="{StaticResource KsReportRow}" AlternationCount="0"
-                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended" SelectionUnit="FullRow"
-                              CanUserAddRows="False" CanUserDeleteRows="False"
-                              RowHeaderWidth="0" ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
-                              MinRowHeight="27" EnableRowVirtualization="True"
-                              GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF"
-                              SelectionChanged="ActListGrid_SelectionChanged"
-                              MouseDoubleClick="ActListGrid_DoubleClick"
-                              ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                              EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Акт" Binding="{Binding Title}" Width="1.1*" MinWidth="90" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                            <DataGridTextColumn Header="Приложение / ДС" Binding="{Binding Source}" Width="1.5*" MinWidth="100" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Date" Header="Дата" Binding="{Binding Date}" Width="0.9*" MinWidth="84" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Period" Header="Период" Binding="{Binding Period}" Width="1.9*" MinWidth="172" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Count" Header="Строки" Binding="{Binding Count}" Width="0.55*" MinWidth="52" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма, ₽" Binding="{Binding Amount}"
-                                                Width="1.2*" MinWidth="112" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
-                            <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="0.95*" MinWidth="92" HeaderStyle="{StaticResource KsQuantityHeader}" ElementStyle="{StaticResource CompactCostCenter}"/>
-                        </DataGrid.Columns>
-                    </DataGrid>
-                </DockPanel>
-            </Border>
-            <ContentControl x:Name="GroupReportHost" Visibility="Collapsed"/>
-            </Grid>
-        </Grid>
+        </StackPanel>
+        <Border Grid.Row="2" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
+                BorderThickness="1" CornerRadius="8" Padding="4">
+            <TreeView x:Name="ActsTree" BorderThickness="0" Background="Transparent"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      HorizontalContentAlignment="Stretch"
+                      SelectedItemChanged="ActsTree_SelectedItemChanged"
+                      PreviewMouseLeftButtonDown="TreeDragStart"
+                      PreviewMouseLeftButtonUp="TreeClickUp"
+                      PreviewMouseMove="TreeDragMove" AllowDrop="True"
+                      DragOver="TreeDragOver" Drop="TreeDrop"
+                      PreviewMouseRightButtonUp="TreeContextMenu"/>
+        </Border>
     </Grid>
 </UserControl>

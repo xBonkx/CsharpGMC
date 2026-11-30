@@ -61,6 +61,7 @@ public partial class ActsEditorView : UserControl
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
         (ActGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+    internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
     public event EventHandler? ActsChanged;
@@ -73,6 +74,7 @@ public partial class ActsEditorView : UserControl
 
     public long SelectedActId => _resumeActId ?? (_loadingAct ? _activeReadActId : _actId);
     public IReadOnlyList<SqlServerActs.ActInfo> ActsSnapshot => _acts;
+    internal string ActsSnapshotRevision => _actsRevision;
     public bool HasActs => _acts.Count > 0;
     internal bool CanCreateAct => IsLoaded && !_building && !_loadingAct && !_loadFailed &&
         !_actLoadRequired && !ActWritePending && !_contractLocked && _contractId > 0 &&
@@ -102,8 +104,18 @@ public partial class ActsEditorView : UserControl
     {
         if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
+        if (!TryCommitWorkspaceNavigation()) return false;
         BindDocument(connectionString, contractId, title, actId, exactAct: true);
         return true;
+    }
+
+    internal bool TryCommitWorkspaceNavigation()
+    {
+        if (!CanNavigateWorkspace) return false;
+        if (_sheet is not null &&
+            (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+             !ActGrid.CommitEdit(DataGridEditingUnit.Row, true))) return false;
+        return CanNavigateWorkspace;
     }
 
     private void BindDocument(string connectionString, int contractId, string title,

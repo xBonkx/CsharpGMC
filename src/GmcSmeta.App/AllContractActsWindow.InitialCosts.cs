@@ -18,7 +18,7 @@ public partial class AllContractActsWindow
 
     private async void EditInitialCosts()
     {
-        if (_closed || _loading || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
+        if (!CanUseTree || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
             string.IsNullOrWhiteSpace(revision) || _groups.FirstOrDefault() is not { } first) return;
         var owner = Window.GetWindow(this);
         if (scope.Opening is not null || scope.Acts.Any(a => a.Signed))
@@ -105,22 +105,20 @@ public partial class AllContractActsWindow
         save.Click += (_, _) => { if (ValidateInput()) dialog.DialogResult = true; };
         dialog.Loaded += (_, _) => { start.Focus(); start.SelectAll(); };
         ValidateInput();
-        if (dialog.ShowDialog() != true || _closed || _loading || !ReferenceEquals(scope, _scope)) return;
+        if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         // Capture plain values on the dispatcher. Do not access any WPF
         // control or dialog property from Task.Run.
         var firstKey = first.Key;
         var startValue = targetStart;
         var yearValue = targetYear;
-        CloseGroupReport();
-        _loading = true;
-        UpdateSelectedButtons();
+        if (!TryBeginGroupMutation()) return;
         OverviewStatus.Text = "Сохраняю начальные стоимости КС-3…";
         try
         {
             var result = await Task.Run(() => SqlServerKsInitialCosts.Save(
                 _connectionString, _contractId, firstKey, startValue, yearValue, revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
-            _selectedActId = first.Acts[0].Id;
+            SetSelectedGroup(firstKey);
         }
         catch (Exception ex)
         {
@@ -129,8 +127,7 @@ public partial class AllContractActsWindow
         }
         finally
         {
-            _loading = false;
-            if (!_closed) await RefreshActsAsync();
+            if (_mutating) await FinishGroupMutationAsync();
         }
         if (!_closed && !_loading && _scope?.InitialCosts is { } saved && saved.StartNet == startValue - decimal.Round(baseline.SinceStartNet, 2)
             && saved.YearNet == yearValue - decimal.Round(baseline.YearNet, 2))

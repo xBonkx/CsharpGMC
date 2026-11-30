@@ -11,14 +11,13 @@ public partial class AllContractActsWindow
 {
     private Point _dragStart;
     private long _dragActId;
+    private TreeViewItem? _clickNode;
+    private bool _ignoreMouseSelection;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
 
     private void CloseGroupReport()
     {
-        if (GroupReportHost.Content is KsGroupReportWindow report) report.Dispose();
-        GroupReportHost.Content = null;
-        GroupReportHost.Visibility = Visibility.Collapsed;
-        OverviewPanel.Visibility = Visibility.Visible;
+        ReportInvalidated?.Invoke(this, EventArgs.Empty);
     }
 
     private static TreeViewItem? TreeItemAt(object? source)
@@ -35,9 +34,10 @@ public partial class AllContractActsWindow
     private void TreeDragStart(object sender, MouseButtonEventArgs e)
     {
         _dragStart = e.GetPosition(ActsTree);
-        _dragActId = !_loading && _scope?.LegalAgreementId is not null &&
-            TreeItemAt(e.OriginalSource)?.DataContext is Ks2RowVm row && !row.Info.Signed
-            ? row.Id : 0;
+        _ignoreMouseSelection = IsMarkInput(e.OriginalSource);
+        _clickNode = _ignoreMouseSelection ? null : TreeItemAt(e.OriginalSource);
+        _dragActId = CanUseTree && _scope?.LegalAgreementId is not null &&
+            _clickNode?.DataContext is Ks2RowVm row && !row.Info.Signed ? row.Id : 0;
     }
 
     private void TreeDragMove(object sender, MouseEventArgs e)
@@ -52,7 +52,20 @@ public partial class AllContractActsWindow
             Math.Abs(now.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         var id = _dragActId;
         _dragActId = 0;
-        DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, id), DragDropEffects.Move);
+        _clickNode = null;
+        try { DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, id), DragDropEffects.Move); }
+        finally { QueueTreeSelection(); }
+    }
+
+    private void TreeClickUp(object sender, MouseButtonEventArgs e)
+    {
+        var node = _clickNode;
+        _ignoreMouseSelection = false;
+        _clickNode = null;
+        _dragActId = 0;
+        if (node is not null && ReferenceEquals(node, TreeItemAt(e.OriginalSource)) &&
+            !IsMarkInput(e.OriginalSource) && node.DataContext is { } data)
+            NavigateTreeNode(data);
     }
 
     private string? TargetKey(object? source) => TreeItemAt(source)?.DataContext switch
@@ -64,7 +77,7 @@ public partial class AllContractActsWindow
 
     private bool CanTransfer(long id, string to)
     {
-        if (_closed || _loading || _scope?.LegalAgreementId is null) return false;
+        if (!CanUseTree || _scope?.LegalAgreementId is null) return false;
         var act = _acts.SingleOrDefault(a => a.Id == id);
         if (act is null || act.Signed) return false;
         var from = KsWorkspaceProjection.GroupKey(act);
@@ -99,19 +112,17 @@ public partial class AllContractActsWindow
 
     private async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
     {
-        if (_closed || _loading || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
+        if (!CanUseTree || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
             string.IsNullOrWhiteSpace(revision)) return;
         try
         {
             _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename, date);
-            CloseGroupReport();
-            _loading = true;
-            UpdateSelectedButtons();
+            if (!TryBeginGroupMutation()) return;
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
                 _connectionString, _contractId, ids, from, to, rename, revision, date));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
-            _selectedActId = ids[0];
+            SetSelectedGroup(to);
         }
         catch (Exception ex)
         {
@@ -121,14 +132,13 @@ public partial class AllContractActsWindow
         }
         finally
         {
-            _loading = false;
-            if (!_closed) await RefreshActsAsync();
+            if (_mutating) await FinishGroupMutationAsync();
         }
     }
 
     private void TreeContextMenu(object sender, MouseButtonEventArgs e)
     {
-        if (_loading || TreeItemAt(e.OriginalSource) is not { } item ||
+        if (!CanUseTree || TreeItemAt(e.OriginalSource) is not { } item ||
             item.DataContext is not Ks3GroupVm vm) return;
         var group = _groups.SingleOrDefault(g => g.Key == vm.Info.Key);
         if (group is null) return;
@@ -184,7 +194,7 @@ public partial class AllContractActsWindow
 
     private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group, long? separateId = null)
     {
-        if (_loading || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
+        if (!CanUseTree || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
         var act = separateId is long id ? group.Acts.SingleOrDefault(a => a.Id == id) : null;
         if (separateId is not null && act is null) return;
         var input = new TextBox { Text = act is null ? group.Key : KsWorkspaceProjection.GroupKey(act.Number),
@@ -202,7 +212,7 @@ public partial class AllContractActsWindow
             Content = panel };
         ok.Click += (_, _) => dialog.DialogResult = true;
         dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
-        if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope)) return;
+        if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         var number = input.Text.Trim();
         if (datePicker.SelectedDate is not DateTime date) return;
         if (act is null && number == group.Key && date.Date == group.Date.Date) return;
