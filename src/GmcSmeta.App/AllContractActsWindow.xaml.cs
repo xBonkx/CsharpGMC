@@ -336,16 +336,17 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var dialog = new KsSelectedGroupDialog(selected) { Owner = owner };
         if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope) ||
             !ActListGrid.SelectedItems.OfType<Ks2RowVm>().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
+        var groupNumber = dialog.GroupNumber; // capture WPF input before entering the worker
         try
         {
-            _ = scope.ExplicitGroups.Merge(scope, ids, dialog.GroupNumber);
+            _ = scope.ExplicitGroups.Merge(scope, ids, groupNumber);
             if (string.IsNullOrWhiteSpace(scope.Revision))
                 throw new InvalidOperationException("Обновите список КС.");
             _loading = true;
             UpdateSelectedButtons();
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Save(
-                _connectionString, _contractId, ids, dialog.GroupNumber, scope.Revision));
+                _connectionString, _contractId, ids, groupNumber, scope.Revision));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _selectedActId = ids[0];
         }
