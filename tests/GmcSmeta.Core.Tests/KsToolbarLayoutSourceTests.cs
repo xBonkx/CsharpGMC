@@ -83,12 +83,17 @@ public sealed class KsToolbarLayoutSourceTests
             Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
         Assert.DoesNotContain("SignedProgress", Source("ActsEditorView.xaml"));
         Assert.DoesNotContain("DoneCaption", Source("ActsEditorView.xaml"));
-        Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "FooterDetailsToggle"));
-        foreach (var name in new[] { "SmrHint", "TrHint", "PnrHint" })
+        Assert.DoesNotContain("FooterDetailsToggle", Source("ActsEditorView.xaml"));
+        foreach (var prefix in new[] { "Smr", "Tr", "Pnr" })
         {
-            var hint = Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
-            Assert.Contains("ElementName=FooterDetailsToggle", (string?)hint.Attribute("Visibility") ?? "");
+            var hint = Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == prefix + "Hint"));
+            Assert.Equal("Collapsed", (string?)hint.Attribute("Visibility"));
+            var input = Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == prefix + "Input"));
+            Assert.Contains("ElementName=" + prefix + "Hint", (string?)input.Attribute("ToolTip") ?? "");
+            Assert.Equal("True", (string?)input.Attribute("ToolTipService.ShowOnDisabled"));
         }
+        var tax = Assert.Single(panel.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TotalTaxLine"));
+        Assert.Equal("Wrap", (string?)tax.Attribute("TextWrapping"));
     }
 
     [Fact]
