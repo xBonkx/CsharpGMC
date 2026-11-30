@@ -23,8 +23,8 @@
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 29 | 0 | 19 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 57 | 17 | 0 | 40 | 0 | 0 |
-| **Всего** | 380 | 320 | 0 | 59 | 1 | 0 |
+| Функциональные дефекты | 57 | 16 | 0 | 41 | 0 | 0 |
+| **Всего** | 380 | 319 | 0 | 60 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -423,7 +423,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F44](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L476) | P0 | восстановление архива писем могло удалить восстановленные файлы после фиксации SQL | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | [restoredSql-механизм в LettersArchive + SQL-only restore в Letters.SqlChecks 11/11; не хватает поведенческого теста RestoreBackup и инъекции](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F45](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L477) | P0 | восстановление архива ПТО удаляло файлы при неопределённом COMMIT | Windows/SQL Pilot: приёмка по источнику | CODE READY | [PtoArchiveLifecycle 5/5 + PtoBackupScope 8/8 (Restore валидирует scope до записи); не хватает живого Restore на копии с инъекцией ack COMMIT](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F46](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L478) | P1 | настройки теряли резервную копию после повторного запуска и пропускали некорректные значения | Windows и xUnit: приёмка по источнику | DONE | [xUnit 6/6 + 19/19; живой WPF: испорченные настройки → карантин + .bak не потерялся, два перезапуска стабильны (скриншоты в gmc_delegate_shots)](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
-| [BUG-F47](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L479) | P2 | SqlConnection не освобождается детерминированно при ошибке Open() | Windows build/xUnit и повторные сбои подключения на Pilot; не запускались | CODE READY | — |
+| [BUG-F47](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L479) | P2 | SqlConnection не освобождается детерминированно при ошибке Open() | Windows build/xUnit и повторные сбои подключения на Pilot; не запускались | DONE | [SQL: повторные ошибки Open/scheme, пул 1 и recovery](ACCEPTANCE_BUGF47_20261130.md) |
 | [BUG-F48](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L480) | P1 | гонки фоновых загрузок каталога/истории и устаревшая revision при редактировании | Windows build/xUnit, задержанные A→B→A, закрытие, конфликт SQL Pilot; не запускались | CODE READY | — |
 | [BUG-F49](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L481) | P1 | устаревший выбор из каталога и вставка по чужой ревизии | Windows build/xUnit, задержки, выбор по страницам, stale revision, SQL Pilot; не запускались | CODE READY | — |
 | [BUG-F50](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L482) | P1 | несогласованный снимок карточек объекта и поздние ответы | Windows build/xUnit, GUI F5/A→B→A, параллельные изменения SQL Pilot; не запускались | CODE READY | — |
