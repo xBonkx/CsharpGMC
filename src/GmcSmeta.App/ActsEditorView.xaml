@@ -8,7 +8,6 @@
     <!-- Right side of the KS tab (ks_view.py): header row, action bar, the act
          grid with «В этом акте», footer line and the summary tiles. -->
     <UserControl.Resources>
-        <local:NonBlankToolTipConverter x:Key="NonBlankToolTip"/>
         <Style x:Key="KsToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource PythonToolToggle}"/>
         <Style x:Key="KsTileInput" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>

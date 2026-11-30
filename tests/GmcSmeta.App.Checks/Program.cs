@@ -18,6 +18,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--ks-resource-check")
+            {
+                var ksResourceApp = CreateApplication();
+                LazyContractActsChecks.Run();
+                ksResourceApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--background-agreement-check")
             {
                 var background = CreateApplication();

@@ -8,6 +8,8 @@ internal static class LazyContractActsChecks
 {
     internal static void Run()
     {
+        if (Application.Current.TryFindResource("NonBlankToolTip") is not NonBlankToolTipConverter)
+            throw new Exception("KS tooltip converter must resolve from application resources before creating any KS view.");
         // Check the actual XAML, not a second hand-written copy of the page.
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.xaml")))
@@ -33,6 +35,11 @@ internal static class LazyContractActsChecks
         var second = EstimateView.EnsureContractActsWorkspace(host);
         if (!ReferenceEquals(first, second) || !ReferenceEquals(host.Child, first))
             throw new Exception("Returning to KS must retain the same editor instance.");
-        Console.WriteLine("Lazy KS workspace construction and reuse OK (no SQL).");
+        // Construct the KS-3 card independently: a child editor's resources cannot
+        // supply its StaticResource references. Do not attach it (Loaded reads SQL).
+        using var group = new KsGroupReportWindow("", 0, "resource-check");
+        if (group.FindName("ActGrid") is not DataGrid)
+            throw new Exception("KS-3 card did not initialize independently.");
+        Console.WriteLine("Lazy KS workspace construction/reuse and independent KS-3 card OK (no SQL).");
     }
 }
