@@ -1892,8 +1892,6 @@ public partial class ActsEditorView : UserControl
 
     private void HeaderMore_Click(object sender, RoutedEventArgs e) => OpenMenu(sender);
 
-    private void BarMore_Click(object sender, RoutedEventArgs e) => OpenMenu(sender);
-
     private static void OpenMenu(object sender)
     {
         if (sender is Button button && button.ContextMenu is not null)

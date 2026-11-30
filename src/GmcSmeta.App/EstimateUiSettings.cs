@@ -18,6 +18,7 @@ internal sealed class EstimateUiSettings
     // Python HintBar("ks") и состояние вкладки «КС-2 / КС-3» (ks_view settings).
     public bool KsHintHidden { get; set; } = false;
     public bool KsListOpen { get; set; } = true;
+    public double KsTreeWidth { get; set; } = 300;
     public bool KsTilesHidden { get; set; } = false;
     // null = automatic; older true/false JSON values retain the explicit choice.
     public bool? PurchaseVisible { get; set; }
@@ -109,6 +110,8 @@ internal sealed class EstimateUiSettings
             settings.FontScale = 1.0;
         settings.TableZoom = double.IsFinite(settings.TableZoom)
             ? Math.Clamp(settings.TableZoom, 0.8, 1.8) : 1.0;
+        settings.KsTreeWidth = double.IsFinite(settings.KsTreeWidth)
+            ? Math.Clamp(settings.KsTreeWidth, 180, 600) : 300;
         settings.StageModeKp ??= new List<int>();
         settings.ColumnWidths = (settings.ColumnWidths ?? new Dictionary<string, double>())
             .Where(pair => !string.IsNullOrWhiteSpace(pair.Key) &&

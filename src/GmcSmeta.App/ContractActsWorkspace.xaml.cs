@@ -83,6 +83,7 @@ public partial class ContractActsWorkspace : UserControl
     private string _summaryRevision = "";
     private CancellationTokenSource? _summaryCancellation;
     private bool _bound;
+    private bool _applyingTreeLayout;
     private AllContractActsWindow? _allActs;
     internal bool HasCacheActivity => EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
@@ -157,17 +158,37 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Editor_ActsChanged(object? sender, EventArgs e) => RefreshTreeFromEditor();
 
-    private void Editor_ListToggleChanged(object? sender, bool open) => ListToggleApply(open);
+    private void Editor_ListToggleChanged(object? sender, bool open)
+    {
+        if (!_applyingTreeLayout) ListToggleApply(open);
+    }
 
     private void ListToggleApply(bool open, bool save = true)
     {
-        LeftColumn.Width = open ? new GridLength(300) : new GridLength(0);
-        LeftBox.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        _applyingTreeLayout = true;
+        try
+        {
+            LeftColumn.MinWidth = open ? 180 : 0;
+            LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);
+            LeftBox.Visibility = TreeSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            EmbeddedEditor.ListToggle.IsChecked = open;
+        }
+        finally { _applyingTreeLayout = false; }
         if (save)
         {
             _uiSettings.KsListOpen = open;
             _uiSettings.Save();
         }
+    }
+
+    private void TreeSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (e.Canceled || !_uiSettings.KsListOpen || !LeftBox.IsVisible) return;
+        var width = LeftColumn.Width.Value;
+        if (!double.IsFinite(width)) return;
+        _uiSettings.KsTreeWidth = Math.Clamp(width, 180, 600);
+        LeftColumn.Width = new GridLength(_uiSettings.KsTreeWidth);
+        _uiSettings.Save();
     }
 
     private void Editor_CompactChanged(object? sender, bool compact)

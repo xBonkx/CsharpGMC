@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ActMenuSourceTests
 {
     [Fact]
-    public void BothMoreMenusKeepHandlersAndSharedIcons()
+    public void SingleMoreMenuKeepsHandlersAndSharedIcons()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ActsEditorView.xaml")))
@@ -41,8 +41,12 @@ public sealed class ActMenuSourceTests
         Assert.Contains("DeleteActMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
         Assert.Contains("IssuedMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
-        Assert.Equal(2, document.Descendants(wpf + "ContextMenu")
+        Assert.Equal(1, document.Descendants(wpf + "ContextMenu")
             .Count(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened"));
+        var menu = Assert.Single(document.Descendants(wpf + "ContextMenu")
+            .Where(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened"));
+        Assert.Equal(expected.Length, menu.Elements(wpf + "MenuItem").Count());
+        Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = CaptureActCommand() is not null && current is not null && _sheet is not null;", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);

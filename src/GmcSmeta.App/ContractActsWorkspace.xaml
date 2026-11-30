@@ -77,10 +77,11 @@
 
         <Grid Grid.Row="2" x:Name="ActsPage">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="LeftColumn" Width="300"/>
+                <ColumnDefinition x:Name="LeftColumn" Width="300" MaxWidth="600"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,12,0" LastChildFill="True">
+            <DockPanel Grid.Column="0" x:Name="LeftBox" Margin="0,0,3,0" LastChildFill="True">
                 <Button x:Name="NewActButton" IsEnabled="False" DockPanel.Dock="Top" Content="Новый акт" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarPrimary}"
                         Click="NewAct_Click" Height="32" Margin="0,0,0,6"
                         ToolTip="Создать КС-2 в указанном ниже приложении / ДС. Номер и период поставятся сами."/>
@@ -89,7 +90,13 @@
                            Margin="2,0,2,6" Foreground="{StaticResource UiMutedTextBrush}"/>
                 <ContentControl x:Name="AllActsHost"/>
             </DockPanel>
-            <Grid Grid.Column="1" x:Name="RightHost">
+            <GridSplitter Grid.Column="1" x:Name="TreeSplitter" Width="6"
+                          HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                          ShowsPreview="True" Background="Transparent"
+                          AutomationProperties.Name="Ширина дерева КС"
+                          DragCompleted="TreeSplitter_DragCompleted"/>
+            <Grid Grid.Column="2" x:Name="RightHost" Margin="3,0,0,0">
                 <local:ActsEditorView x:Name="EmbeddedEditor"/>
                 <ContentControl x:Name="EditorGroupHost" Visibility="Collapsed"/>
             </Grid>

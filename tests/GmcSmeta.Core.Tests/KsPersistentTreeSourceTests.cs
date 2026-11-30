@@ -30,6 +30,26 @@ public sealed class KsPersistentTreeSourceTests
     }
 
     [Fact]
+    public void TreeSplitterAndLocalWidthPreferenceUseExistingWorkspace()
+    {
+        var markup = System.Xml.Linq.XDocument.Parse(Source("ContractActsWorkspace.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var splitter = Assert.Single(markup.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "TreeSplitter"));
+        Assert.Equal("GridSplitter", splitter.Name.LocalName);
+        Assert.Equal("PreviousAndNext", (string?)splitter.Attribute("ResizeBehavior"));
+        Assert.Equal("TreeSplitter_DragCompleted", (string?)splitter.Attribute("DragCompleted"));
+        var code = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);", code);
+        Assert.Contains("LeftBox.Visibility = TreeSplitter.Visibility", code);
+        Assert.Contains("EmbeddedEditor.ListToggle.IsChecked = open;", code);
+        Assert.Contains("if (!_applyingTreeLayout) ListToggleApply(open);", code);
+        Assert.Contains("_uiSettings.KsTreeWidth = Math.Clamp(width, 180, 600);", code);
+        var settings = Source("EstimateUiSettings.cs");
+        Assert.Contains("public double KsTreeWidth { get; set; } = 300;", settings);
+        Assert.Contains("Math.Clamp(settings.KsTreeWidth, 180, 600)", settings);
+    }
+
+    [Fact]
     public void MarkedActsAndNavigationHaveIndependentState()
     {
         var selection = Source("AllContractActsWindow.Selection.cs");
