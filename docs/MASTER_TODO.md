@@ -1,3 +1,5 @@
+30.11: KS-V2-08/09 PARTIAL — устранение лишнего refresh при раскрытии дерева, общий стиль сетки и навигация в compact. [Профильный TODO](KS_WORKSPACE_V2_TODO.md).
+
 30.11: KS-V2-08 PARTIAL — кеш источника, revision hit дерева, viewport КС-2; замеры и приёмка открыты. [Профильный TODO](KS_WORKSPACE_V2_TODO.md).
 
 30.11: KS-V2-07 PARTIAL — профиль применяется также при reuse неизменного набора столбцов. [Профильный TODO](KS_WORKSPACE_V2_TODO.md).

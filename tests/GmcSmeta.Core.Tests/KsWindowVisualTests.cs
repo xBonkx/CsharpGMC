@@ -13,6 +13,29 @@ public sealed class KsWindowVisualTests
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
+    [Fact]
+    public void KsTablesUseSharedGridBrushesAndCompactModeKeepsNavigation()
+    {
+        foreach (var file in new[] { "ActsEditorView.xaml", "ContractActsWorkspace.xaml",
+            "KsGroupReportWindow.xaml", "Ks3ReportWindow.xaml" })
+        {
+            var doc = XDocument.Parse(Source(file));
+            foreach (var grid in doc.Descendants().Where(e => e.Name.LocalName == "DataGrid"))
+            {
+                Assert.Null(grid.Attribute("HorizontalGridLinesBrush"));
+                Assert.Null(grid.Attribute("VerticalGridLinesBrush"));
+                Assert.Equal("All", (string?)grid.Attribute("GridLinesVisibility"));
+            }
+        }
+        var workspace = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("ModeOptionsPanel.Visibility = Visibility.Visible;", workspace);
+        Assert.Contains("SettingsButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;", workspace);
+        Assert.Contains("CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;", workspace);
+        var tree = Source("AllContractActsWindow.xaml");
+        Assert.DoesNotContain("ToolTip=\"{Binding Caption}\"", tree);
+        Assert.Contains("Converter={StaticResource NonBlankToolTip}", tree);
+    }
+
     [Theory]
     [InlineData("ActsEditorView.xaml", "ActGrid")]
     [InlineData("ContractActsWorkspace.xaml", "SummaryGrid")]

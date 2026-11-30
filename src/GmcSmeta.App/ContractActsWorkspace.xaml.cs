@@ -198,10 +198,12 @@ public partial class ContractActsWorkspace : UserControl
 
     private void ApplyModeBarLayout()
     {
-        if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || EditorGroupHost is null) return;
+        if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || CreateActPanel is null || EditorGroupHost is null) return;
         var acts = ActsPage.Visibility == Visibility.Visible;
         var compact = acts && EditorGroupHost.Content is null && EmbeddedEditor.CompactToggle.IsChecked == true;
-        ModeOptionsPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        // Compact mode hides the hint and secondary metadata, not navigation.
+        ModeOptionsPanel.Visibility = Visibility.Visible;
+        SettingsButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden

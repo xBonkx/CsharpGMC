@@ -9,7 +9,8 @@ public partial class ActsEditorView
     private readonly record struct ViewportKey(string Connection, int Document, long Act);
     private readonly record struct RowKey(bool Section, long Id);
     private sealed record CellKey(RowKey Row, DataGridColumn Column);
-    private sealed record ActViewport(double Vertical, double Horizontal, CellKey? Current, CellKey[] Selected);
+    private sealed record ActViewport(double Vertical, double Horizontal, CellKey? Current, CellKey[] Selected,
+        string Search, bool OnlyAct, bool OnlyRest);
     private readonly Dictionary<ViewportKey, ActViewport> _actViewports = new();
     private const int ViewportCapacity = 8;
     private const int SelectionCapacity = 4096;
@@ -42,13 +43,17 @@ public partial class ActsEditorView
         if (_actViewports.Count >= ViewportCapacity)
             _actViewports.Remove(_actViewports.Keys.First());
         _actViewports[key] = new ActViewport(scroll?.VerticalOffset ?? 0,
-            scroll?.HorizontalOffset ?? 0, current, selected);
+            scroll?.HorizontalOffset ?? 0, current, selected, SearchBox.Text,
+            OnlyActToggle.IsChecked == true, OnlyRestToggle.IsChecked == true);
     }
 
     private void RestoreActViewport(long generation)
     {
         var key = new ViewportKey(_connectionString, _contractId, _actId);
         if (_rows is not { } source || !_actViewports.TryGetValue(key, out var saved)) return;
+        bool SameFilter() => SearchBox.Text == saved.Search && (OnlyActToggle.IsChecked == true) == saved.OnlyAct &&
+            (OnlyRestToggle.IsChecked == true) == saved.OnlyRest;
+        if (!SameFilter()) return;
         // Restore only unique, still-visible identities. No selection is
         // inherited by a different act or a different position after deletion.
         var candidates = new Dictionary<RowKey, object>();
@@ -73,7 +78,7 @@ public partial class ActsEditorView
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            if (generation != _actLoadGeneration || !IsLoaded || !ActGrid.IsVisible ||
+            if (generation != _actLoadGeneration || !IsLoaded || !ActGrid.IsVisible || !SameFilter() ||
                 _connectionString != key.Connection || _contractId != key.Document || _actId != key.Act ||
                 !ReferenceEquals(ActGrid.ItemsSource, source) || ActScroll() is not { } scroll) return;
             scroll.ScrollToHorizontalOffset(saved.Horizontal);

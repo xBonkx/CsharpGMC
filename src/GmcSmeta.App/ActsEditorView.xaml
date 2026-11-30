@@ -213,7 +213,7 @@
                       MinRowHeight="27"
                       AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                       HeadersVisibility="Column" GridLinesVisibility="All"
-                      HorizontalGridLinesBrush="#E4E8EF" RowHeaderWidth="0"
+                      RowHeaderWidth="0"
                       Background="#FFFFFF" BorderBrush="#E4E8EF" BorderThickness="1"
                       SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" AlternationCount="2"
                       EnableRowVirtualization="True" EnableColumnVirtualization="True"

@@ -137,8 +137,8 @@
                           CanUserAddRows="False" CanUserDeleteRows="False"
                           RowHeaderWidth="0" ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
                           MinRowHeight="27" EnableRowVirtualization="True"
-                          GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF"
-                          VerticalGridLinesBrush="#E4E8EF" RowStyle="{StaticResource KsSummaryRow}" AlternationCount="2"
+                          GridLinesVisibility="All" 
+                          RowStyle="{StaticResource KsSummaryRow}" AlternationCount="2"
                           ScrollViewer.HorizontalScrollBarVisibility="Auto"
                           ScrollViewer.VerticalScrollBarVisibility="Auto"
                           EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
@@ -163,8 +163,8 @@
                               MinRowHeight="27" MinHeight="90" MaxHeight="240"
                               EnableRowVirtualization="True" EnableColumnVirtualization="True"
                               VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
-                              GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF"
-                              VerticalGridLinesBrush="#E4E8EF"
+                              GridLinesVisibility="All" 
+                              
                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                               ScrollViewer.VerticalScrollBarVisibility="Auto" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
                         <DataGrid.RowStyle>

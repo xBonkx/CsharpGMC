@@ -69,7 +69,7 @@
                 <DataGrid local:TableColumnMenu.Key="ks3-previous" local:TableColumnMenu.Protect="Акт КС-2" CellStyle="{StaticResource CompactCostCell}" x:Name="PreviousGrid" IsReadOnly="True" AutoGenerateColumns="False"
                           CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0"
                           ColumnHeaderStyle="{StaticResource KsQuantityHeader}" MinRowHeight="27"
-                          GridLinesVisibility="All" HorizontalGridLinesBrush="#E4E8EF"
+                          GridLinesVisibility="All" 
                           EnableRowVirtualization="True" EnableColumnVirtualization="True"
                           RowStyle="{StaticResource KsReportRow}" AlternationCount="2" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" CanUserResizeRows="False" SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader">
                     <DataGrid.Columns>

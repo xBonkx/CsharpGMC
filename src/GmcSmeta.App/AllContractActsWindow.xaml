@@ -18,13 +18,13 @@
             <Setter Property="Foreground" Value="#264875"/>
         </Style>
         <HierarchicalDataTemplate DataType="{x:Type local:Ks3GroupVm}" ItemsSource="{Binding Acts}">
-            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption}">
+            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Style="{StaticResource KsGroupText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
                 <TextBlock Text="{Binding Title}" FontWeight="Bold" Style="{StaticResource KsGroupText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </HierarchicalDataTemplate>
         <DataTemplate DataType="{x:Type local:Ks2RowVm}">
-            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption}">
+            <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
                 <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
                           Focusable="False" VerticalAlignment="Center" Margin="0,0,4,0"
                           Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения или пакетного переноса из одной группы"/>
@@ -97,7 +97,7 @@
                     ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,4,0,0"
                     ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
             <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,4,0,0"
-                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </StackPanel>
         <Border Grid.Row="2" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="8" Padding="4">

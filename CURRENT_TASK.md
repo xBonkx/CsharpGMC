@@ -1,3 +1,5 @@
+- 30.11.2026 — KS-V2-08/09 PARTIAL: сохранение force refresh, раскрытие дерева без лишнего чтения, guard фильтров viewport, общие кисти сеток и непустые tooltip, compact сохраняет навигацию; сборка/WPF/Pilot не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
+
 - 30.11.2026 — KS-V2-08 PARTIAL: повторное использование контекста источника, проверка ревизии дерева без пересоздания VM, viewport КС-2; source guards добавлены, сборка/WPF/Pilot/замеры не выполнены. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).
 
 - 30.11.2026 — KS-V2-07 PARTIAL: устранён пропуск выбора профиля при повторном использовании столбцов; source guard уточнён. [Профильный TODO](docs/KS_WORKSPACE_V2_TODO.md).

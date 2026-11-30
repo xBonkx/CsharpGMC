@@ -53,6 +53,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private readonly Dictionary<string, bool> _expansion = new(StringComparer.Ordinal);
     private int _selectionVersion;
     private bool _refreshRequested;
+    private bool _forceRefreshRequested;
     private bool _mutating;
     private SqlServerKsContractScope.Scope? _scope;
     private IReadOnlyList<SqlServerActs.ActInfo> _acts = Array.Empty<SqlServerActs.ActInfo>();
@@ -99,7 +100,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             if (IsVisible)
             {
                 QueueTreeSelection(restoreExpansion: true);
-                RequestRefresh();
+                // The workspace owns refresh on tab/mode return, even while the
+                // tree is collapsed. Expanding it alone needs no new SQL read.
+                if (CanReadOverview is null || _scope is null || _readCancellation?.IsCancellationRequested == true)
+                    RequestRefresh();
             }
             else if (!CanRead) CancelOverviewRead();
         };
@@ -134,8 +138,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             // An active, uncancelled read already covers a plain refresh.
             if (force || !string.IsNullOrEmpty(revision) || _readCancellation?.IsCancellationRequested == true)
                 _refreshRequested = true;
+            _forceRefreshRequested |= force;
             return;
         }
+        force |= _forceRefreshRequested;
+        _forceRefreshRequested = false;
+        _refreshRequested = false;
         _ = RefreshActsAsync(allowRevisionHit: !force);
     }
 
@@ -152,6 +160,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     {
         _loading = false;
         _refreshRequested = false; // the mandatory readback supersedes earlier refresh requests
+        _forceRefreshRequested = false;
         try { if (!_closed) await RefreshActsAsync(allowRevisionHit: false); }
         finally
         {
@@ -160,9 +169,16 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             {
                 UpdateSelectedButtons();
                 MutationCompleted?.Invoke(this, EventArgs.Empty);
-                if (_refreshRequested) { _refreshRequested = false; RequestRefresh(); }
+                if (_refreshRequested) ReplayRefreshRequest();
             }
         }
+    }
+
+    private void ReplayRefreshRequest()
+    {
+        // If the host is hidden, retain the force flag until its next refresh.
+        _refreshRequested = false;
+        RequestRefresh(force: _forceRefreshRequested);
     }
 
     private async Task RefreshActsAsync(bool allowRevisionHit = true)
@@ -269,8 +285,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 UpdateSelectedButtons();
                 if (!_mutating && _refreshRequested)
                 {
-                    _refreshRequested = false;
-                    RequestRefresh();
+                    ReplayRefreshRequest();
                 }
                 else if (completed is bool success)
                     OverviewReadCompleted?.Invoke(this, success);

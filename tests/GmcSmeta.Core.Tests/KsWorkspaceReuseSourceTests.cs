@@ -31,6 +31,10 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("allowRevisionHit: !force", tree);
         Assert.Contains("await RefreshActsAsync(allowRevisionHit: false)", tree);
         Assert.Contains("RequestRefresh(force: true)", tree);
+        Assert.Contains("_forceRefreshRequested |= force;", tree);
+        Assert.Contains("force |= _forceRefreshRequested;", tree);
+        Assert.Contains("RequestRefresh(force: _forceRefreshRequested);", tree);
+        Assert.Contains("if (CanReadOverview is null || _scope is null || _readCancellation?.IsCancellationRequested == true)", tree);
         Assert.Contains("KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed)", tree);
         var hit = tree.IndexOf("if (ReferenceEquals(scope, cachedScope) && groups is null)", StringComparison.Ordinal);
         var replace = tree.IndexOf("_scope = scope;", hit, StringComparison.Ordinal);
@@ -56,5 +60,7 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("!ReferenceEquals(ActGrid.ItemsSource, source)", view);
         Assert.Contains("ActGrid.SelectedCells.Count <= SelectionCapacity", view);
         Assert.Contains("ViewportCapacity = 8", view);
+        Assert.Contains("if (!SameFilter()) return;", view);
+        Assert.Contains("!ActGrid.IsVisible || !SameFilter()", view);
     }
 }
