@@ -14,7 +14,7 @@ public partial class ContractActsWorkspace
     {
         var documents = overview.SourceDocuments;
         var selectedId = (ActSourceCombo.SelectedItem as SqlServerKsContractScope.Document)?.Id ?? _contractId;
-        ActSourceCombo.ItemsSource = documents;
+        if (!ReferenceEquals(ActSourceCombo.ItemsSource, documents)) ActSourceCombo.ItemsSource = documents;
         ActSourceCombo.SelectedValue = documents.Any(d => d.Id == selectedId) ? selectedId : (long)_contractId;
         if (ActSourceCombo.SelectedIndex < 0 && documents.Count > 0)
             ActSourceCombo.SelectedIndex = 0;

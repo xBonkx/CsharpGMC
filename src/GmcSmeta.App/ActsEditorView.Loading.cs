@@ -155,6 +155,7 @@ public partial class ActsEditorView
     {
         if (_contractId == 0 || ActWritePending || _actLoadRequired) return;
         var requested = requestedActId ?? SelectedActId;
+        RememberActViewport();
         _actExportCancellation?.Cancel();
         if (!requiredReadback && IsLoaded && !IsVisible)
         {
@@ -207,6 +208,7 @@ public partial class ActsEditorView
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
             EndActLoadingPresentation();
+            RestoreActViewport(generation);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {

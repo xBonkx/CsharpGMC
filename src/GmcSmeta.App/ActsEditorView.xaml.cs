@@ -126,8 +126,11 @@ public partial class ActsEditorView : UserControl
         long? selectedActId, bool exactAct)
     {
         if (ActWritePending || _actLoadRequired) return Task.CompletedTask;
+        RememberActViewport();
+        var sameDocument = _contractId == contractId && _connectionString == connectionString;
+        if (_connectionString != connectionString) ClearActViewports();
         _exactOverviewActId = exactAct ? selectedActId : null;
-        if (_contractId != contractId || _connectionString != connectionString)
+        if (!sameDocument)
         {
             _actExportCancellation?.Cancel();
             _actLoadCancellation?.Cancel();
@@ -146,7 +149,7 @@ public partial class ActsEditorView : UserControl
         _title = title;
         _contractLocked = true;
         _revision = "";
-        return ReloadAsync(selectedActId, reuseList: false, requiredReadback: false);
+        return ReloadAsync(selectedActId, reuseList: sameDocument, requiredReadback: false);
     }
 
     public void SelectAct(long actId)

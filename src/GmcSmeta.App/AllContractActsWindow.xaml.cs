@@ -124,12 +124,19 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (!_mutating) _readCancellation?.Cancel();
     }
 
-    internal void RequestRefresh(string? revision = null)
+    internal void RequestRefresh(string? revision = null, bool force = false)
     {
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
-        if (!string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
-        if (_loading || _mutating) { _refreshRequested = true; return; }
-        _ = RefreshActsAsync();
+        if (!force && !string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
+        if (_loading || _mutating)
+        {
+            // Loaded/visibility notifications can arrive in the same dispatch.
+            // An active, uncancelled read already covers a plain refresh.
+            if (force || !string.IsNullOrEmpty(revision) || _readCancellation?.IsCancellationRequested == true)
+                _refreshRequested = true;
+            return;
+        }
+        _ = RefreshActsAsync(allowRevisionHit: !force);
     }
 
     private bool TryBeginGroupMutation()
@@ -145,7 +152,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     {
         _loading = false;
         _refreshRequested = false; // the mandatory readback supersedes earlier refresh requests
-        try { if (!_closed) await RefreshActsAsync(); }
+        try { if (!_closed) await RefreshActsAsync(allowRevisionHit: false); }
         finally
         {
             _mutating = false;
@@ -158,7 +165,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private async Task RefreshActsAsync()
+    private async Task RefreshActsAsync(bool allowRevisionHit = true)
     {
         if (!_initialized || _closed || _loading) return;
         var version = ++_requestVersion;
@@ -166,6 +173,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _readCancellation = cancellation;
         var token = cancellation.Token;
         _loading = true;
+        var cachedScope = allowRevisionHit && !_mutating ? _scope : null;
         ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
         UpdateSelectedButtons();
         bool? completed = null;
@@ -174,6 +182,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         {
             var (scope, groups, search, views, signed, draft) = await Task.Run(() =>
             {
+                if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
+                {
+                    using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
+                    var observed = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                    token.ThrowIfCancellationRequested();
+                    if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
+                        return (cachedScope, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)null,
+                            (KsOverviewSearchIndex?)null, (Dictionary<long, Ks2RowVm>?)null, 0m, 0m);
+                }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
                 var index = new KsOverviewSearchIndex(grouped);
@@ -185,15 +202,25 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     if (act.Signed) signedAmount += act.Total;
                     else draftAmount += act.Total;
                 }
-                return (snapshot, grouped, index, rows, signedAmount, draftAmount);
+                return (snapshot, (IReadOnlyList<KsWorkspaceProjection.Ks3Group>?)grouped,
+                    (KsOverviewSearchIndex?)index, (Dictionary<long, Ks2RowVm>?)rows, signedAmount, draftAmount);
             }, token);
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            if (ReferenceEquals(scope, cachedScope) && groups is null)
+            {
+                // The exact scoped snapshot and all existing view models remain valid.
+                OverviewStatus.Text = _acts.Count == 0 ? "Актов по договору и ДС пока нет."
+                    : $"{_acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
+                StartupTrace.Mark("ks_tree_revision_hit");
+                completed = true;
+                return;
+            }
             _scope = scope;
             var acts = scope.Acts;
             _acts = acts;
-            _groups = groups;
-            _searchIndex = search;
-            _rowViews = views;
+            _groups = groups!;
+            _searchIndex = search!;
+            _rowViews = views!;
             _visibleGroups = null;
             ScopeTitle.Text = "Договор № " + scope.AgreementNumber +
                 " · документов: " + scope.Documents.Count;
@@ -451,5 +478,5 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private void Refresh_Click(object sender, RoutedEventArgs e) => RequestRefresh();
+    private void Refresh_Click(object sender, RoutedEventArgs e) => RequestRefresh(force: true);
 }

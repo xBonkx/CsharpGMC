@@ -1,0 +1,60 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsWorkspaceReuseSourceTests
+{
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.App", name);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, path));
+    }
+
+    [Fact]
+    public void SameDocumentReusesReadContextButStillChecksRevisionAndAccess()
+    {
+        var editor = Source("ActsEditorView.xaml.cs");
+        var load = Source("ActsEditorView.Loading.cs");
+        Assert.Contains("var sameDocument = _contractId == contractId && _connectionString == connectionString;", editor);
+        Assert.Contains("reuseList: sameDocument, requiredReadback: false", editor);
+        Assert.Contains("KsReadRevisionPolicy.IsStable(cachedRevision, before)", load);
+        Assert.Contains("ReadContractWriteAccess(conn, contractId, token)", load);
+        Assert.Contains("if (exactRequested && !acts.Any(a => a.Id == requestedId))", load);
+        Assert.Contains("cachedActs = null;", load);
+    }
+
+    [Fact]
+    public void TreeRevisionHitPreservesModelsAndMandatoryReadbackBypassesCache()
+    {
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("allowRevisionHit: !force", tree);
+        Assert.Contains("await RefreshActsAsync(allowRevisionHit: false)", tree);
+        Assert.Contains("RequestRefresh(force: true)", tree);
+        Assert.Contains("KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed)", tree);
+        var hit = tree.IndexOf("if (ReferenceEquals(scope, cachedScope) && groups is null)", StringComparison.Ordinal);
+        var replace = tree.IndexOf("_scope = scope;", hit, StringComparison.Ordinal);
+        Assert.True(hit >= 0 && replace > hit);
+        Assert.Contains("completed = true;", tree[hit..replace]);
+        Assert.Contains("return;", tree[hit..replace]);
+        Assert.Contains("token.IsCancellationRequested || _closed || version != _requestVersion", tree);
+    }
+
+    [Fact]
+    public void ViewportRestoresOnlyExactActAndSurvivingUniqueRows()
+    {
+        var editor = Source("ActsEditorView.xaml.cs");
+        var load = Source("ActsEditorView.Loading.cs");
+        var view = Source("ActsEditorView.Viewport.cs");
+        Assert.Contains("RememberActViewport();", editor);
+        Assert.Contains("if (_connectionString != connectionString) ClearActViewports();", editor);
+        Assert.Contains("RestoreActViewport(generation);", load);
+        Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
+        Assert.Contains("foreach (var row in duplicates) candidates.Remove(row);", view);
+        Assert.Contains("ActGrid.Columns.Contains(cell.Column)", view);
+        Assert.Contains("generation != _actLoadGeneration", view);
+        Assert.Contains("!ReferenceEquals(ActGrid.ItemsSource, source)", view);
+        Assert.Contains("ActGrid.SelectedCells.Count <= SelectionCapacity", view);
+        Assert.Contains("ViewportCapacity = 8", view);
+    }
+}
