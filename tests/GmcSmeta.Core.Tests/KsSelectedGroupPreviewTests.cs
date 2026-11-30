@@ -69,6 +69,34 @@ public sealed class KsSelectedGroupPreviewTests
     }
 
     [Fact]
+    public void TransferOneActAtATimeAndRenameSingletonWithoutChangingKs2()
+    {
+        var source = Scope();
+        var ledger = source.ExplicitGroups.Reassign(source, "10", "9", new long[] { 110 }, false);
+        var first = ledger.Apply(source);
+        ledger = ledger.Reassign(first, "11", "9", new long[] { 111 }, false);
+        var combined = ledger.Apply(source);
+        Assert.Equal(8501009m, KsGroupReport.Calculate(combined, "9").PeriodGross);
+        ledger = ledger.Reassign(combined, "9", "15", new long[] { 110 }, false);
+        var split = ledger.Apply(source);
+        Assert.Equal(new long[] { 109, 111 }, KsGroupReport.Calculate(split, "9").Acts.Select(a => a.Id));
+        Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(split, "15").Acts).Number);
+        ledger = ledger.Reassign(split, "15", "16", new long[] { 110 }, true);
+        Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(ledger.Apply(source), "16").Acts).Number);
+        Assert.Equal(source.Acts.Sum(a => a.Total), ledger.Apply(source).Acts.Sum(a => a.Total));
+    }
+
+    [Fact]
+    public void TransferRejectsSignedOriginAndDestination()
+    {
+        var source = Scope();
+        Assert.Throws<InvalidOperationException>(() =>
+            source.ExplicitGroups.Reassign(source, "1", "9", new long[] { 101 }, false));
+        Assert.Throws<InvalidOperationException>(() =>
+            source.ExplicitGroups.Reassign(source, "9", "1", new long[] { 109 }, false));
+    }
+
+    [Fact]
     public void RegroupCannotChangePreviousGroupsOfAlreadySignedReport()
     {
         var original = Scope();

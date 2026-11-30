@@ -55,8 +55,13 @@ public static class SqlServerKsExplicitGroups
         IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
         Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: true);
 
+    public static SqlServerDatabase.SaveResult Reassign(string connectionString, long documentId,
+        IReadOnlyCollection<long> selectedIds, string from, string to, bool rename, string expectedRevision) =>
+        Write(connectionString, documentId, selectedIds, to, expectedRevision,
+            dissolve: false, from: from, rename: rename);
+
     private static SqlServerDatabase.SaveResult Write(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve)
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve, string? from = null, bool rename = false)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -74,11 +79,14 @@ public static class SqlServerKsExplicitGroups
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
         var ids = selectedIds.ToArray();
-        var proposed = dissolve ? scope.ExplicitGroups.Dissolve(scope, ids, number)
+        var proposed = from is not null ? scope.ExplicitGroups.Reassign(scope, from, number, ids, rename)
+            : dissolve ? scope.ExplicitGroups.Dissolve(scope, ids, number)
             : scope.ExplicitGroups.Merge(scope, ids, number);
         // Validate every member under the transaction, including locks and
         // archived objects. The global revision serializes other C# writes.
-        var selected = scope.Acts.Where(a => ids.Contains(a.Id)).ToArray();
+        var selected = scope.Acts.Where(a => ids.Contains(a.Id) ||
+            (from is not null && (KsWorkspaceProjection.GroupKey(a) == from ||
+                KsWorkspaceProjection.GroupKey(a) == number))).ToArray();
         foreach (var act in selected)
         {
             using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
@@ -109,7 +117,7 @@ public static class SqlServerKsExplicitGroups
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             log.Parameters.AddWithValue("@id", selected[0].Id);
             log.Parameters.AddWithValue("@doc", documentId);
-            log.Parameters.AddWithValue("@details", $"{(dissolve ? "Разъединение" : "Объединение")} КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
+            log.Parameters.AddWithValue("@details", $"{(from is not null ? $"Перенос/переименование из КС-3 № {from}" : dissolve ? "Разъединение" : "Объединение")} КС-3 № {number}: КС-2 ID {string.Join(", ", ids)}; договор ID {agreementId}");
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);

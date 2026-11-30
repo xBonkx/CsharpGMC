@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Threading;
 using System.IO;
 using System.Diagnostics;
@@ -11,7 +12,7 @@ using GmcSmeta.Core.Domain;
 namespace GmcSmeta.App;
 
 /// <summary>Actual full amount from every KS-2 in selected KS-3 group.</summary>
-public partial class KsGroupReportWindow : Window
+public partial class KsGroupReportWindow : UserControl, IDisposable
 {
     private readonly string _connectionString;
     private readonly long _contractId;
@@ -24,6 +25,8 @@ public partial class KsGroupReportWindow : Window
     private bool _exportInProgress;
     private bool _closed;
     private readonly CancellationTokenSource _lifetime = new();
+    public event EventHandler? CloseRequested;
+    internal string? InitialExport { get; set; }
 
     public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
         IReadOnlyList<long>? selectedActIds = null, long? memberActId = null)
@@ -78,6 +81,9 @@ public partial class KsGroupReportWindow : Window
             ExcelButton.IsEnabled=true;
             VorButton.IsEnabled=true;
             PdfButton.IsEnabled=true;
+            if (InitialExport == "excel") Excel_Click(this, new RoutedEventArgs());
+            else if (InitialExport == "pdf") Pdf_Click(this, new RoutedEventArgs());
+            InitialExport = null;
         }
         catch(Exception ex)
         {
@@ -147,7 +153,8 @@ public partial class KsGroupReportWindow : Window
                 Filter = pdf ? "PDF (*.pdf)|*.pdf" : "Excel (*.xlsx)|*.xlsx",
                 FileName = string.Concat(name.Select(c => invalid.Contains(c) ? (pdf ? '_' : ' ') : c)).Trim()
             };
-            if (dialog.ShowDialog(this) != true || _closed) return;
+            var owner = Window.GetWindow(this);
+            if ((owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) != true || _closed) return;
             var destination = Path.GetFullPath(dialog.FileName);
             StatusText.Text = "Формирование файла…";
             var timer = Stopwatch.StartNew();
@@ -183,13 +190,13 @@ public partial class KsGroupReportWindow : Window
         }
     }
 
-    protected override void OnClosed(EventArgs e)
+    public void Dispose()
     {
+        if (_closed) return;
         _closed = true;
         _lifetime.Cancel();
         _lifetime.Dispose();
-        base.OnClosed(e);
     }
 
-    private void Close_Click(object sender,RoutedEventArgs e)=>Close();
+    private void Close_Click(object sender,RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
 }

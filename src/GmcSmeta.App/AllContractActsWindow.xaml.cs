@@ -74,6 +74,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     public void Dispose()
     {
         if (_closed) return;
+        CloseGroupReport();
         _closed = true;
         _requestVersion++;
         _readLifetime.Cancel();
@@ -88,6 +89,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private async Task RefreshActsAsync()
     {
         if (!_initialized || _closed || _loading) return;
+        CloseGroupReport();
         var version = ++_requestVersion;
         var token = _readLifetime.Token;
         _loading = true;
@@ -256,7 +258,20 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _groups.Any(g => g.Key == _selectedGroupKey);
     }
 
-    private void ActsTree_DoubleClick(object sender, MouseButtonEventArgs e) => OpenSelected();
+    private void ActsTree_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        var item = TreeItemAt(e.OriginalSource);
+        if (item?.DataContext is Ks3GroupVm group)
+        {
+            e.Handled = true;
+            OpenGroupKs3(group.Info.Key);
+        }
+        else if (item?.DataContext is Ks2RowVm)
+        {
+            CloseGroupReport();
+            OpenSelected();
+        }
+    }
 
     private void ActListGrid_DoubleClick(object sender, MouseButtonEventArgs e) => OpenSelected();
 
@@ -288,15 +303,21 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private void OpenKs3_Click(object sender, RoutedEventArgs e) => OpenGroupKs3();
 
-    private void OpenGroupKs3()
+    private void OpenGroupKs3() => OpenGroupKs3(_selectedGroupKey);
+
+    private void OpenGroupKs3(string key, string? export = null)
     {
-        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1 || string.IsNullOrWhiteSpace(_selectedGroupKey) ||
-            !_groups.Any(g => g.Key == _selectedGroupKey)) return;
+        if (_loading || _scope is null || string.IsNullOrWhiteSpace(key) ||
+            !_groups.Any(g => g.Key == key)) return;
         try
         {
-            var report = new KsGroupReportWindow(_connectionString, _contractId, _selectedGroupKey, _scope.Revision)
-            { Owner = Window.GetWindow(this) };
-            report.ShowDialog();
+            CloseGroupReport();
+            var report = new KsGroupReportWindow(_connectionString, _contractId, key, _scope.Revision);
+            report.CloseRequested += (_, _) => CloseGroupReport();
+            report.InitialExport = export;
+            GroupReportHost.Content = report;
+            OverviewPanel.Visibility = Visibility.Collapsed;
+            GroupReportHost.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
@@ -341,12 +362,17 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private async void DissolveGroup_Click(object sender, RoutedEventArgs e)
+    private void DissolveGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _scope is null || ActListGrid.SelectedItems.Count != 1) return;
+        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
+        if (group is not null) DissolveSelectedGroup(group);
+    }
+
+    private async void DissolveSelectedGroup(KsWorkspaceProjection.Ks3Group group)
     {
         if (_loading || _scope is not { Revision: { } revision } scope ||
-            ActListGrid.SelectedItems.Count != 1) return;
-        var group = _groups.SingleOrDefault(g => g.Key == _selectedGroupKey);
-        if (group is null || group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
+            group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
         var ids = group.Acts.Select(a => a.Id).ToArray();
         if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
                 "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes ||

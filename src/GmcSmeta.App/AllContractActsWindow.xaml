@@ -105,9 +105,14 @@
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                           HorizontalContentAlignment="Stretch"
                           SelectedItemChanged="ActsTree_SelectedItemChanged"
-                          MouseDoubleClick="ActsTree_DoubleClick"/>
+                          MouseDoubleClick="ActsTree_DoubleClick"
+                          PreviewMouseLeftButtonDown="TreeDragStart"
+                          PreviewMouseMove="TreeDragMove" AllowDrop="True"
+                          DragOver="TreeDragOver" Drop="TreeDrop"
+                          PreviewMouseRightButtonUp="TreeContextMenu"/>
             </Border>
-            <Border Grid.Column="1" Background="#FFFFFF" BorderBrush="#E4E8EF"
+            <Grid Grid.Column="1">
+            <Border x:Name="OverviewPanel" Background="#FFFFFF" BorderBrush="#E4E8EF"
                     BorderThickness="1" CornerRadius="8" Padding="8">
                 <DockPanel>
                     <UniformGrid DockPanel.Dock="Top" Columns="4" Margin="0,0,0,6">
@@ -159,6 +164,8 @@
                     </DataGrid>
                 </DockPanel>
             </Border>
+            <ContentControl x:Name="GroupReportHost" Visibility="Collapsed"/>
+            </Grid>
         </Grid>
     </Grid>
 </UserControl>

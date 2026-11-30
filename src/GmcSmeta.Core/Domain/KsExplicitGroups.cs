@@ -21,7 +21,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
             if (group is null || string.IsNullOrWhiteSpace(group.Number) ||
                 group.Number.Length > 40 || KsWorkspaceProjection.GroupKey(group.Number) != group.Number ||
                 !keys.Add(group.Number) || group.Members is null ||
-                group.Members.Length is < 2 or > 500)
+                group.Members.Length is < 1 or > 500)
                 throw new InvalidOperationException("Повреждён состав сохранённой КС-3.");
             foreach (var member in group.Members)
                 if (member is null || member.ActId <= 0 || member.ContractId <= 0 ||
@@ -57,6 +57,50 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         var result = new KsExplicitGroups(1, Groups.Where(g => !g.Members.Any(m => selected.Contains(m.ActId)))
             .Append(new KsExplicitGroup(number, source.Acts.Where(a => selected.Contains(a.Id))
                 .Select(a => new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray())).ToArray());
+        var unassigned = source with { Acts = source.Acts.Select(a => a with
+            { ExplicitKs3Group = null, PreviewKs3Group = null }).ToArray() };
+        var proposed = result.Apply(unassigned);
+        RequireSignedHistoryUnchanged(source, proposed);
+        return result;
+    }
+
+    /// <summary>Move selected draft acts between complete group snapshots, or rename
+    /// a complete group. Residual groups and singleton groups remain explicit.
+    /// The original KS-2 numbers and dates are never rewritten.</summary>
+    public KsExplicitGroups Reassign(SqlServerKsContractScope.Scope source, string from,
+        string to, IReadOnlyCollection<long> ids, bool rename)
+    {
+        if (string.IsNullOrWhiteSpace(to) || to.Length > 40 ||
+            KsWorkspaceProjection.GroupKey(to) != to || to == "Без номера" ||
+            string.Equals(from, to, StringComparison.OrdinalIgnoreCase) ||
+            ids.Count == 0 || ids.Count != ids.Distinct().Count())
+            throw new InvalidOperationException("Укажите другой корректный номер КС-3 без точки.");
+        var groups = KsWorkspaceProjection.Build(source.Acts);
+        var origin = groups.SingleOrDefault(g => g.Key == from)
+            ?? throw new InvalidOperationException("Исходная КС-3 не найдена.");
+        var target = groups.SingleOrDefault(g => string.Equals(g.Key, to, StringComparison.OrdinalIgnoreCase));
+        if (target is not null && (rename || target.Key != to))
+            throw new InvalidOperationException("Номер КС-3 уже занят.");
+        var selected = ids.ToHashSet();
+        if (origin.Acts.Count(a => selected.Contains(a.Id)) != ids.Count ||
+            (rename && origin.Acts.Count != ids.Count))
+            throw new InvalidOperationException("Состав исходной КС-3 изменился.");
+        var affected = origin.Acts.Concat(target?.Acts ?? Array.Empty<SqlServerActs.ActInfo>()).ToArray();
+        if (affected.Any(a => a.Signed))
+            throw new InvalidOperationException("Нельзя менять состав или номер КС-3, содержащей подписанные акты.");
+        var remainder = origin.Acts.Where(a => !selected.Contains(a.Id)).ToArray();
+        var destination = affected.Where(a => selected.Contains(a.Id) ||
+            (target is not null && KsWorkspaceProjection.GroupKey(a) == target.Key)).ToArray();
+        if (destination.Length > 500 || destination.Select(a => a.Date.Date).Distinct().Count() != 1 ||
+            remainder.Select(a => a.Date.Date).Distinct().Count() > 1)
+            throw new InvalidOperationException("Пока объединять можно только КС-2 одной даты.");
+        var affectedIds = affected.Select(a => a.Id).ToHashSet();
+        var ledger = Groups.Where(g => !g.Members.Any(m => affectedIds.Contains(m.ActId))).ToList();
+        KsExplicitGroup Entry(string key, IEnumerable<SqlServerActs.ActInfo> acts) =>
+            new(key, acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray());
+        if (remainder.Length != 0) ledger.Add(Entry(from, remainder));
+        ledger.Add(Entry(to, destination));
+        var result = new KsExplicitGroups(1, ledger.ToArray());
         var unassigned = source with { Acts = source.Acts.Select(a => a with
             { ExplicitKs3Group = null, PreviewKs3Group = null }).ToArray() };
         var proposed = result.Apply(unassigned);

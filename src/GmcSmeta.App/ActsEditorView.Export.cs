@@ -185,11 +185,16 @@ public partial class ActsEditorView
     {
         try
         {
-            var report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId)
+            var report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId);
+            var host = new Window
             {
-                Owner = Window.GetWindow(this)
+                Title = "Общая КС-3 и комплект КС-2", Width = 1070, Height = 730,
+                MinWidth = 850, MinHeight = 510, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = Window.GetWindow(this), Content = report
             };
-            report.ShowDialog();
+            report.CloseRequested += (_, _) => host.Close();
+            host.Closed += (_, _) => report.Dispose();
+            host.ShowDialog();
         }
         catch (Exception ex)
         {

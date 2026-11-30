@@ -1,0 +1,200 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class AllContractActsWindow
+{
+    private Point _dragStart;
+    private long _dragActId;
+    private const string DragFormat = "GmcSmeta.Ks2.Tree";
+
+    private void CloseGroupReport()
+    {
+        if (GroupReportHost.Content is KsGroupReportWindow report) report.Dispose();
+        GroupReportHost.Content = null;
+        GroupReportHost.Visibility = Visibility.Collapsed;
+        OverviewPanel.Visibility = Visibility.Visible;
+    }
+
+    private static TreeViewItem? TreeItemAt(object? source)
+    {
+        for (var node = source as DependencyObject; node is not null;)
+        {
+            if (node is TreeViewItem item) return item;
+            node = node is Visual || node is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+        }
+        return null;
+    }
+
+    private void TreeDragStart(object sender, MouseButtonEventArgs e)
+    {
+        _dragStart = e.GetPosition(ActsTree);
+        _dragActId = !_loading && _scope?.LegalAgreementId is not null &&
+            TreeItemAt(e.OriginalSource)?.DataContext is Ks2RowVm row && !row.Info.Signed
+            ? row.Id : 0;
+    }
+
+    private void TreeDragMove(object sender, MouseEventArgs e)
+    {
+        if (_dragActId == 0 || _loading || e.LeftButton != MouseButtonState.Pressed)
+        {
+            _dragActId = 0;
+            return;
+        }
+        var now = e.GetPosition(ActsTree);
+        if (Math.Abs(now.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(now.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        var id = _dragActId;
+        _dragActId = 0;
+        DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, id), DragDropEffects.Move);
+    }
+
+    private string? TargetKey(object? source) => TreeItemAt(source)?.DataContext switch
+    {
+        Ks3GroupVm group => group.Info.Key,
+        Ks2RowVm row => KsWorkspaceProjection.GroupKey(row.Info),
+        _ => null
+    };
+
+    private bool CanTransfer(long id, string to)
+    {
+        if (_closed || _loading || _scope?.LegalAgreementId is null) return false;
+        var act = _acts.SingleOrDefault(a => a.Id == id);
+        if (act is null || act.Signed) return false;
+        var from = KsWorkspaceProjection.GroupKey(act);
+        var source = _groups.SingleOrDefault(g => g.Key == from);
+        var target = _groups.SingleOrDefault(g => g.Key == to);
+        return from != to && source is not null && target is not null &&
+            source.Acts.All(a => !a.Signed) && target.Acts.All(a => !a.Signed && a.Date.Date == act.Date.Date);
+    }
+
+    private void TreeDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DragFormat) && e.Data.GetData(DragFormat) is long id &&
+            TargetKey(e.OriginalSource) is string key && CanTransfer(id, key)
+            ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void TreeDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (!e.Data.GetDataPresent(DragFormat) || e.Data.GetData(DragFormat) is not long id ||
+            TargetKey(e.OriginalSource) is not string key || !CanTransfer(id, key)) return;
+        await TransferAsync(id, key);
+    }
+
+    private async Task TransferAsync(long id, string to)
+    {
+        if (!CanTransfer(id, to)) return;
+        var act = _acts.Single(a => a.Id == id);
+        await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, new[] { id }, false);
+    }
+
+    private async Task ReassignAsync(string from, string to, long[] ids, bool rename)
+    {
+        if (_closed || _loading || _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
+            string.IsNullOrWhiteSpace(revision)) return;
+        try
+        {
+            _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename);
+            CloseGroupReport();
+            _loading = true;
+            UpdateSelectedButtons();
+            OverviewStatus.Text = "Сохраняю состав КС-3…";
+            var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
+                _connectionString, _contractId, ids, from, to, rename, revision));
+            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            _selectedActId = ids[0];
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) MessageBox.Show(Window.GetWindow(this),
+                "Изменение не подтверждено. Будет выполнена сверка без повтора.\n" + ex.Message,
+                "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _loading = false;
+            if (!_closed) await RefreshActsAsync();
+        }
+    }
+
+    private void TreeContextMenu(object sender, MouseButtonEventArgs e)
+    {
+        if (_loading || TreeItemAt(e.OriginalSource) is not { } item ||
+            item.DataContext is not Ks3GroupVm vm) return;
+        var group = _groups.SingleOrDefault(g => g.Key == vm.Info.Key);
+        if (group is null) return;
+        e.Handled = true;
+        var key = group.Key;
+        var editable = _scope?.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
+        var menu = new ContextMenu { PlacementTarget = item };
+        void Add(string title, bool enabled, Action action)
+        {
+            var entry = new MenuItem { Header = title, IsEnabled = enabled };
+            entry.Click += (_, _) => action();
+            menu.Items.Add(entry);
+        }
+        Add("Открыть КС-3", true, () => OpenGroupKs3(key));
+        Add("Изменить номер КС-3…", editable, () => EditGroupNumber(group));
+        var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
+        foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))
+        {
+            var id = act.Id;
+            var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
+            entry.Click += async (_, _) => await TransferAsync(id, key);
+            add.Items.Add(entry);
+        }
+        if (add.Items.Count == 0) add.IsEnabled = false;
+        menu.Items.Add(add);
+        var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
+        foreach (var act in group.Acts)
+        {
+            var id = act.Id;
+            var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
+            foreach (var target in _groups.Where(g => CanTransfer(id, g.Key)))
+            {
+                var to = target.Key;
+                var destination = new MenuItem { Header = "КС-3 № " + to };
+                destination.Click += async (_, _) => await TransferAsync(id, to);
+                entry.Items.Add(destination);
+            }
+            if (entry.Items.Count == 0) entry.IsEnabled = false;
+            edit.Items.Add(entry);
+        }
+        menu.Items.Add(edit);
+        Add("Разъединить КС-3", editable && group.Acts.All(a => a.ExplicitKs3Group == key),
+            () => { if (_groups.Any(g => g.Key == key)) { SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group); } });
+        menu.Items.Add(new Separator());
+        Add("Сохранить комплект в Excel…", true, () => OpenGroupKs3(key, "excel"));
+        Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
+        menu.IsOpen = true;
+    }
+
+    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group)
+    {
+        if (_loading || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
+        var input = new TextBox { Text = group.Key, Margin = new Thickness(0, 8, 0, 12) };
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock { Text = "Номер КС-3 (номера КС-2 не изменятся)" });
+        panel.Children.Add(input);
+        var ok = new Button { Content = "Сохранить", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
+        panel.Children.Add(ok);
+        var dialog = new Window { Title = "Изменить номер КС-3", Width = 410, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = panel };
+        ok.Click += (_, _) => dialog.DialogResult = true;
+        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+        if (dialog.ShowDialog() != true || !ReferenceEquals(scope, _scope)) return;
+        var number = input.Text.Trim();
+        if (number == group.Key) return;
+        await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true);
+    }
+}
