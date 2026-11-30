@@ -331,6 +331,7 @@ internal static class Program
         GridEditingChecks.Run();
         GridSelectionScopeChecks.Run();
         VisualAuditChecks.RunLayoutChecks();
+        NavigationSearchRestoreChecks.Run();
         CheckProcurementUnchangedDisplay();
         CheckShipmentTabReuse();
         CheckSignedActTabReuse();

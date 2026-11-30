@@ -21,10 +21,10 @@
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
-| Производительность | 48 | 29 | 0 | 19 | 0 | 0 |
+| Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 57 | 16 | 0 | 41 | 0 | 0 |
-| **Всего** | 380 | 319 | 0 | 60 | 1 | 0 |
+| **Всего** | 380 | 318 | 0 | 61 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -325,7 +325,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [PERF-036](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L350) | P1 | В том же SELECT четыре коррелированные SUM для out/back/in/back_supplier; фильтрация parent/out_of_kp и work в C#. | живая сверка плиток директора с Python-эталоном (SQL 10/50/200 parity/IO/планы OK) | CODE READY | 29.11.2026 perfacc-A: частичная приёмка на c8392843 — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
 | [PERF-037](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L351) | P1 | FinanceReader.ReadAll и Totals.ReadOne: проверить scope, избыточные чтения архивов/стадий/договоров; кэш агрегатов лишь с валидной ревизией и корректной инвалидизацией. | Windows/xUnit, SQL Pilot parity/actual plans and timing, Python comparison; not run | CODE READY | — |
 | [PERF-038](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L352) | P1 | MainWindow.RefreshNavigation/DocumentNode (188–243): Items.Clear и рекурсивное создание всех TreeViewItem до показа окна. | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
-| [PERF-039](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L353) | P1 | MainWindow.ObjectSearch_TextChanged/ApplyNavigationFilter (158+, 248+): debounce 150–200 мс, поиск по модели/индексу, не обходить многократно полный visual tree. | живое восстановление раскрытий после очистки поиска (debounce/индекс замерены) | CODE READY | 29.11.2026 perfacc-A: частичная приёмка на c8392843 — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
+| [PERF-039](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L353) | P1 | MainWindow.ObjectSearch_TextChanged/ApplyNavigationFilter (158+, 248+): debounce 150–200 мс, поиск по модели/индексу, не обходить многократно полный visual tree. | Остаток приёмки выполнен | DONE | [WPF: debounce, lazy-match и восстановление раскрытий](ACCEPTANCE_PERF039_20261130.md) |
 | [PERF-040](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L354) | P1 | EstimateView.EstimateSearch_TextChanged (427), ApplyFilter (480–555): projection, словари SortKey/section names, пересчёт DisplayNum/Indent всех строк, новый ItemsSource при каждом символе. | живой поиск в смете на реальных данных (projection/25000-тесты зелёные) | CODE READY | 29.11.2026 perfacc-A: частичная приёмка на c8392843 — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
 | [PERF-041](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L355) | P1 | SetDocument, editable row constructors, projection/formatting, totals, ItemsSource: измерить CPU/allocations/Dispatcher time отдельно. | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
 | [PERF-043](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L357) | P2 | MainWindow.xaml DocumentCards (WrapPanel:631): все карточки потенциально материализуются. | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
