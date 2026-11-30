@@ -51,6 +51,31 @@ public partial class AllContractActsWindow
         QueueTreeSelection();
     }
 
+    internal sealed record GroupSelection(string Key, long SourceDocumentId, long? MemberActId,
+        long? LegalAgreementId, long[] ActIds);
+
+    internal GroupSelection? CaptureGroupSelection(KsGroupReportWindow report)
+    {
+        if (!report.IsSavedGroup || _scope is not { } scope ||
+            !scope.Documents.Any(d => d.Id == report.SourceDocumentId) ||
+            _groups.FirstOrDefault(g => g.Key == report.GroupKey) is not { } group) return null;
+        return new GroupSelection(group.Key, report.SourceDocumentId, report.MemberActId,
+            scope.LegalAgreementId, group.Acts.Select(a => a.Id).ToArray());
+    }
+
+    internal bool TryRestoreGroup(GroupSelection selection)
+    {
+        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
+            scope.LegalAgreementId != selection.LegalAgreementId ||
+            !scope.Documents.Any(d => d.Id == selection.SourceDocumentId) ||
+            _groups.FirstOrDefault(g => g.Key == selection.Key) is not { } group ||
+            !group.Acts.Any(a => selection.ActIds.Contains(a.Id))) return false;
+        if (selection.MemberActId is long member &&
+            !group.Acts.Any(a => a.Id == member && a.ContractId == selection.SourceDocumentId)) return false;
+        return OpenGroupKs3(selection.Key, sourceDocumentId: selection.SourceDocumentId,
+            memberActId: selection.MemberActId);
+    }
+
     private void CaptureExpansion()
     {
         foreach (var item in ActsTree.Items.OfType<Ks3GroupVm>())

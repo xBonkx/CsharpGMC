@@ -41,8 +41,10 @@ public sealed class KsPersistentTreeSourceTests
         var code = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);", code);
         Assert.Contains("LeftBox.Visibility = TreeSplitter.Visibility", code);
-        Assert.Contains("EmbeddedEditor.ListToggle.IsChecked = open;", code);
-        Assert.Contains("if (!_applyingTreeLayout) ListToggleApply(open);", code);
+        Assert.Contains("WorkspaceTreeToggle.IsChecked = open;", code);
+        Assert.Contains("EmbeddedEditor.ShowListToggle(false);", code);
+        Assert.Contains("if (!_applyingTreeLayout && LeftColumn is not null)", code);
+        Assert.Contains("WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;", code);
         Assert.Contains("_uiSettings.KsTreeWidth = Math.Clamp(width, 180, 600);", code);
         var settings = Source("EstimateUiSettings.cs");
         Assert.Contains("public double KsTreeWidth { get; set; } = 300;", settings);

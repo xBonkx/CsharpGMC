@@ -28,6 +28,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     public event EventHandler? CloseRequested;
     internal string? InitialExport { get; set; }
     internal string GroupKey => _groupKey;
+    internal bool IsSavedGroup => _selectedActIds is null;
+    internal long SourceDocumentId => _contractId;
+    internal long? MemberActId => _memberActId;
 
     public KsGroupReportWindow(string connectionString, long contractId, string groupKey, string? expectedRevision = null,
         IReadOnlyList<long>? selectedActIds = null, long? memberActId = null)

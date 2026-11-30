@@ -103,17 +103,16 @@ public partial class ContractActsWorkspace : UserControl
         HintBar.Visibility = _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
-        EmbeddedEditor.ListToggleChanged += Editor_ListToggleChanged;
         EmbeddedEditor.CompactChanged += Editor_CompactChanged;
-        Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false); InvalidateSummary(); };
+        Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); };
         Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); };
         IsVisibleChanged += (_, _) =>
         {
             // A cached contract tab can be collapsed without being unloaded.
             if (!IsVisible)
             {
-                CloseEditorGroupReport(refresh: false);
-                _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+                SuspendEditorGroupReport();
+                _allActs?.CancelOverviewRead();
                 CancelSummaryRead();
             }
             else
@@ -129,7 +128,8 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
-            EmbeddedEditor.RefreshOnTabReturn();
+            if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
+                EmbeddedEditor.RefreshOnTabReturn();
             EnsureAllActs();
             _allActs?.RequestRefresh();
             // The progress view may still be selected when returning from
@@ -138,6 +138,7 @@ public partial class ContractActsWorkspace : UserControl
                 _ = RefreshSummaryAsync();
             return;
         }
+        ClearPendingGroup();
         CloseEditorGroupReport(refresh: false);
         CloseAllActs();
         InvalidateSummary();
@@ -150,7 +151,7 @@ public partial class ContractActsWorkspace : UserControl
         ProgressMode.ToolTip = "Сводная исходного приложения / ДС: " + title;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
-        EmbeddedEditor.ShowListToggle(true);
+        EmbeddedEditor.ShowListToggle(false);
         ListToggleApply(_uiSettings.KsListOpen, save: false);
         ShowMode("acts");
         EnsureAllActs();
@@ -158,9 +159,10 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Editor_ActsChanged(object? sender, EventArgs e) => RefreshTreeFromEditor();
 
-    private void Editor_ListToggleChanged(object? sender, bool open)
+    private void WorkspaceTreeToggle_Changed(object sender, RoutedEventArgs e)
     {
-        if (!_applyingTreeLayout) ListToggleApply(open);
+        if (!_applyingTreeLayout && LeftColumn is not null)
+            ListToggleApply(WorkspaceTreeToggle.IsChecked == true);
     }
 
     private void ListToggleApply(bool open, bool save = true)
@@ -171,7 +173,7 @@ public partial class ContractActsWorkspace : UserControl
             LeftColumn.MinWidth = open ? 180 : 0;
             LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);
             LeftBox.Visibility = TreeSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            EmbeddedEditor.ListToggle.IsChecked = open;
+            WorkspaceTreeToggle.IsChecked = open;
         }
         finally { _applyingTreeLayout = false; }
         if (save)
@@ -191,9 +193,15 @@ public partial class ContractActsWorkspace : UserControl
         _uiSettings.Save();
     }
 
-    private void Editor_CompactChanged(object? sender, bool compact)
+    private void Editor_CompactChanged(object? sender, bool compact) => ApplyModeBarLayout();
+
+    private void ApplyModeBarLayout()
     {
-        ModeBarPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || EditorGroupHost is null) return;
+        var acts = ActsPage.Visibility == Visibility.Visible;
+        var compact = acts && EditorGroupHost.Content is null && EmbeddedEditor.CompactToggle.IsChecked == true;
+        ModeOptionsPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         HintBar.Visibility = compact || _uiSettings.KsHintHidden
             ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -222,10 +230,11 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound) return;
         UpdateTreeCommandState();
-        if (EditorGroupHost.Content is null)
+        if (EditorGroupHost.Content is null && _pendingGroupSelection is null)
             _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
         _allActs?.UpdateSelectedButtons();
         _allActs?.RequestRefresh(EmbeddedEditor.ActsSnapshotRevision);
+        TryRestorePendingGroup();
     }
 
     private void UpdateTreeCommandState()
@@ -237,6 +246,7 @@ public partial class ContractActsWorkspace : UserControl
     private void NewAct_Click(object sender, RoutedEventArgs e)
     {
         if (_allActs?.IsBusy == true || !EmbeddedEditor.CanCreateAct) return;
+        ClearPendingGroup();
         CloseEditorGroupReport(refresh: false);
         EmbeddedEditor.CreateAct();
     }
@@ -254,6 +264,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
+        overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
             ActsPage.IsVisible && EmbeddedEditor.CanNavigateWorkspace;
         overview.CanMutate = EmbeddedEditor.TryCommitWorkspaceNavigation;
@@ -261,27 +272,40 @@ public partial class ContractActsWorkspace : UserControl
         {
             if (!ReferenceEquals(_allActs, overview) || !IsVisible || !EmbeddedEditor.CanNavigateWorkspace)
             {
-                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+                SyncVisibleDocumentSelection(overview);
                 return;
             }
             var sourceId = checked((int)act.ContractId);
             if (!EmbeddedEditor.TryBindOverviewAct(_connectionString, sourceId, act.SourceName, act.Id))
             {
-                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+                SyncVisibleDocumentSelection(overview);
                 return;
             }
+            ClearPendingGroup();
             CloseEditorGroupReport(refresh: false);
             ActSourceText.Text = act.SourceName;
             NewActButton.IsEnabled = false;
         };
         overview.ReportRequested += (_, group) => ShowEditorGroupReport(group);
+        overview.ReportRefreshStarting += (_, _) =>
+        {
+            if (!ReferenceEquals(_allActs, overview)) return;
+            _pendingGroupSnapshotReady = false;
+            SuspendEditorGroupReport();
+        };
+        overview.OverviewReadCompleted += (_, success) =>
+        {
+            if (!ReferenceEquals(_allActs, overview) || _pendingGroupSelection is null) return;
+            if (!success) { AbandonPendingGroup(); return; }
+            _pendingGroupSnapshotReady = true;
+            TryRestorePendingGroup();
+        };
         overview.ReportInvalidated += (_, _) =>
         {
-            if (ReferenceEquals(_allActs, overview) && EditorGroupHost.Content is not null)
-            {
-                CloseEditorGroupReport(refresh: false);
-                overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
-            }
+            if (!ReferenceEquals(_allActs, overview)) return;
+            ClearPendingGroup();
+            CloseEditorGroupReport(refresh: false);
+            overview.SyncEditorSelection(EmbeddedEditor.SelectedActId);
         };
         overview.StateChanged += (_, _) =>
         {
@@ -333,12 +357,13 @@ public partial class ContractActsWorkspace : UserControl
         var progress = mode == "progress";
         if (progress)
         {
-            CloseEditorGroupReport(refresh: false);
-            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+            SuspendEditorGroupReport();
+            _allActs?.CancelOverviewRead();
         }
         ActsPage.Visibility = progress ? Visibility.Collapsed : Visibility.Visible;
         SummaryPage.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         SummaryBarPanel.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
+        ApplyModeBarLayout();
         if (progress && _bound && IsLoaded) _ = RefreshSummaryAsync();
         else if (!progress)
         {

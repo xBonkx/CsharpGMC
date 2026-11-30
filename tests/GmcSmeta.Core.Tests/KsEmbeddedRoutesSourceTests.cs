@@ -49,9 +49,32 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("EmbeddedEditor.RefreshOnTabReturn();", host);
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("GroupReportRequested += (_, report) => ShowEditorGroupReport(report)", workspace);
-        Assert.Contains("Unloaded += (_, _) => { CloseEditorGroupReport(refresh: false);", workspace);
+        Assert.Contains("Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead();", workspace);
         Assert.Contains("if (progress)", workspace);
         Assert.Contains("CloseEditorGroupReport(refresh: false);", workspace);
         Assert.Contains("x:Name=\"EditorGroupHost\"", Source("ContractActsWorkspace.xaml"));
+    }
+
+    [Fact]
+    public void SavedGroupRestoresOnlyAfterFreshScopedReadWithoutReplayingExport()
+    {
+        var host = Source("ContractActsWorkspace.GroupReport.cs");
+        var workspace = Source("ContractActsWorkspace.xaml.cs");
+        var selection = Source("AllContractActsWindow.Selection.cs");
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        Assert.Contains("_pendingGroupSelection = _allActs?.CaptureGroupSelection(report);", host);
+        Assert.Contains("CloseEditorGroupReport(refresh: false);", host);
+        Assert.Contains("!_pendingGroupSnapshotReady", host);
+        Assert.Contains("!EmbeddedEditor.CanNavigateWorkspace", host);
+        Assert.Contains("overview.OverviewReadCompleted +=", workspace);
+        Assert.Contains("if (!success) { AbandonPendingGroup(); return; }", workspace);
+        Assert.Contains("scope.LegalAgreementId != selection.LegalAgreementId", selection);
+        Assert.Contains("!group.Acts.Any(a => selection.ActIds.Contains(a.Id))", selection);
+        Assert.Contains("a.Id == member && a.ContractId == selection.SourceDocumentId", selection);
+        Assert.Contains("!report.IsSavedGroup", selection);
+        Assert.Contains("return OpenGroupKs3(selection.Key, sourceDocumentId: selection.SourceDocumentId,", selection);
+        Assert.Contains("OverviewReadCompleted?.Invoke(this, success);", tree);
+        Assert.Contains("!IsLoaded || !CanRead", tree);
+        Assert.Contains("overview.CanReadOverview = () =>", workspace);
     }
 }

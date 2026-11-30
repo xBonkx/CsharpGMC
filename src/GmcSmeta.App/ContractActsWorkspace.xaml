@@ -42,7 +42,11 @@
 
         <!-- режимы вкладки + кнопки; справа — фильтры сводной -->
         <WrapPanel Grid.Row="0" x:Name="ModeBarPanel" Margin="0,0,0,6">
-            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <ToggleButton x:Name="WorkspaceTreeToggle" Content="Акты" ContentTemplate="{StaticResource IconLabelList}"
+                          Style="{StaticResource PythonToolToggle}" Margin="0,0,6,0"
+                          Checked="WorkspaceTreeToggle_Changed" Unchecked="WorkspaceTreeToggle_Changed"
+                          ToolTip="Показать / скрыть дерево КС-2 и КС-3"/>
+            <WrapPanel x:Name="ModeOptionsPanel" Orientation="Horizontal" VerticalAlignment="Center">
                 <RadioButton x:Name="ActsMode" GroupName="KsWorkspaceMode" Content="Акты (КС-2, КС-3)"
                              Style="{StaticResource ObjectSubTab}" IsChecked="True"
                              Checked="ActsMode_Checked"/>

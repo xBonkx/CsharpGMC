@@ -72,8 +72,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
     internal event EventHandler<KsGroupReportWindow>? ReportRequested;
     internal event EventHandler? ReportInvalidated;
+    internal event EventHandler? ReportRefreshStarting;
+    internal event EventHandler<bool>? OverviewReadCompleted;
     internal event EventHandler? StateChanged;
     internal event EventHandler? MutationCompleted;
+    internal Func<bool>? CanReadOverview { get; set; }
+    private bool CanRead => CanReadOverview?.Invoke() ?? IsVisible;
     internal Func<bool>? CanNavigate { get; set; }
     internal Func<bool>? CanMutate { get; set; }
     internal bool IsBusy => _loading || _mutating;
@@ -91,8 +95,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         Loaded += (_, _) => RequestRefresh();
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) RequestRefresh();
-            else if (!_mutating) _readCancellation?.Cancel();
+            if (IsVisible)
+            {
+                QueueTreeSelection(restoreExpansion: true);
+                RequestRefresh();
+            }
+            else if (!CanRead) CancelOverviewRead();
         };
         Unloaded += (_, _) =>
         {
@@ -110,9 +118,14 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _readLifetime.Dispose();
     }
 
+    internal void CancelOverviewRead()
+    {
+        if (!_mutating) _readCancellation?.Cancel();
+    }
+
     internal void RequestRefresh(string? revision = null)
     {
-        if (!_initialized || _closed || !IsLoaded || !IsVisible) return;
+        if (!_initialized || _closed || !IsLoaded || !CanRead) return;
         if (!string.IsNullOrEmpty(revision) && _scope?.Revision == revision) return;
         if (_loading || _mutating) { _refreshRequested = true; return; }
         _ = RefreshActsAsync();
@@ -147,13 +160,14 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private async Task RefreshActsAsync()
     {
         if (!_initialized || _closed || _loading) return;
-        CloseGroupReport();
         var version = ++_requestVersion;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_readLifetime.Token);
         _readCancellation = cancellation;
         var token = cancellation.Token;
         _loading = true;
+        ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
         UpdateSelectedButtons();
+        bool? completed = null;
         OverviewStatus.Text = "Загружаю акты из SQL Server…";
         try
         {
@@ -188,6 +202,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             OverviewStatus.Text = acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
                 : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
+            completed = true;
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -214,6 +229,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 ScopeTitle.ToolTip = null;
                 ApplyActsFilter();
                 OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
+                completed = false;
             }
         }
         finally
@@ -228,6 +244,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     _refreshRequested = false;
                     RequestRefresh();
                 }
+                else if (completed is bool success)
+                    OverviewReadCompleted?.Invoke(this, success);
             }
         }
     }
@@ -346,24 +364,27 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private void OpenGroupKs3(string key, string? export = null)
+    private bool OpenGroupKs3(string key, string? export = null, long? sourceDocumentId = null, long? memberActId = null)
     {
         if (!CanUseTree || _scope is null || string.IsNullOrWhiteSpace(key) ||
-            !_groups.Any(g => g.Key == key) || ReportRequested is not { } open) return;
+            !_groups.Any(g => g.Key == key) || ReportRequested is not { } open) return false;
         KsGroupReportWindow? report = null;
         try
         {
-            report = new KsGroupReportWindow(_connectionString, _contractId, key, _scope.Revision);
+            report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
+                memberActId: memberActId);
             report.InitialExport = export;
             SetSelectedGroup(key);
             QueueTreeSelection();
             open(this, report);
+            return true;
         }
         catch (Exception ex)
         {
             report?.Dispose();
             System.Diagnostics.Trace.TraceError("Open KS-3: {0}", ex);
             OverviewStatus.Text = "Не удалось открыть КС-3: " + ex.Message;
+            return false;
         }
     }
 
