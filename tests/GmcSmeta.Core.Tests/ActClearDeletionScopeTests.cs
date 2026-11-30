@@ -19,7 +19,7 @@ public sealed class ActClearDeletionScopeTests
         var end = source.IndexOf("private async void FillIssued_Click", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var target = CaptureActCommand();", method);
+        Assert.Contains("var target = CaptureMoreCommand(sender, selectionRequired: true);", method);
         Assert.Contains("SequenceEqual(selection)", method);
         Assert.Contains("ReferenceEquals(sheet, _sheet)", method);
         Assert.Contains("extras > 0 && !Confirm", method);

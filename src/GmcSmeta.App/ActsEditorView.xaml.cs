@@ -397,8 +397,8 @@ public partial class ActsEditorView : UserControl
             if (_dsPerAct && !string.IsNullOrEmpty(current.DsNo))
                 bits.Add($"ДС № {current.DsNo}" + (string.IsNullOrEmpty(current.DsDate) ? "" : $" от {current.DsDate}"));
             ActSub.Text = string.Join("   ·   ", bits);
-            ActSub.Visibility = bits.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            ActCaption.ToolTip = bits.Count > 0 ? string.Join("   ·   ", bits) : "Двойной щелчок — свойства акта";
+            ActSub.Visibility = bits.Count > 0 && CompactToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+            ActCaption.ToolTip = ActCaption.Text + (bits.Count > 0 ? "\n" + ActSub.Text : "") + "\nДвойной щелчок — свойства акта";
 
             // подписанный акт (или заблокированный договор) запрещает правки
             SignedCheck.IsChecked = _signed;
@@ -406,6 +406,7 @@ public partial class ActsEditorView : UserControl
             PropsButton.IsEnabled = !_signed && !_contractLocked;
             ExtraMenuItem.IsEnabled = !_signed && !_contractLocked;
             DeleteActMenuItem.IsEnabled = !_signed && !_contractLocked;
+            CloseVolumesButton.IsEnabled = !_signed && !_contractLocked;
             FillRestButton.IsEnabled = !_signed && !_contractLocked;
             ClearButton.IsEnabled = !_signed && !_contractLocked;
             IssuedMenuItem.IsEnabled = !_signed && !_contractLocked;
@@ -555,6 +556,19 @@ public partial class ActsEditorView : UserControl
             (!onlyAct || r.InAct) &&
             (!rest || r.InAct || r.RestRaw > 0.000001m);
         UpdateSelectionQty();
+    }
+
+    private void AllPositions_Click(object sender, RoutedEventArgs e)
+    {
+        var building = _building;
+        _building = true;
+        try
+        {
+            OnlyActToggle.IsChecked = false;
+            OnlyRestToggle.IsChecked = false;
+        }
+        finally { _building = building; }
+        if (!building) FilterRows();
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
@@ -1085,7 +1099,7 @@ public partial class ActsEditorView : UserControl
     private async void FillRest_Click(object sender, RoutedEventArgs e)
     {
         var current = Current;
-        var target = CaptureActCommand();
+        var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
         var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
         if (current is null || current.Signed || target is null || sheet is null || _contractLocked) return;
@@ -1120,7 +1134,7 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Убрать выделенное» (acts.clear): удалить выделенные строки из акта.</summary>
     private async void ClearSelected_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureActCommand();
+        var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
         var current = Current;
         var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
@@ -1219,7 +1233,7 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Закрыть разделы…» — галочки по системам, весь остаток раздела в акт.</summary>
     private async void CloseSections_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureActCommand();
+        var target = CaptureMoreCommand(sender);
         var current = Current;
         var sheet = _sheet;
         if (target is null || current is null || current.Signed || _contractLocked || sheet is null) return;
@@ -1817,6 +1831,10 @@ public partial class ActsEditorView : UserControl
 
     private void InitializeActMenuIcons()
     {
+        ContextMenuIcons.Set(ExportActMenuItem, "Download");
+        ContextMenuIcons.Set(FillRestButton, "Check");
+        ContextMenuIcons.Set(CloseSectionsMenuItem, "Layers");
+        ContextMenuIcons.Set(ClearButton, "X");
         ContextMenuIcons.Set(PreSignMenuItem, "Alert");
         ContextMenuIcons.Set(VorMenuItem, "Download");
         ContextMenuIcons.Set(ExportAllMenuItem, "Download");
@@ -1845,10 +1863,12 @@ public partial class ActsEditorView : UserControl
         var editable = unsigned && !_contractLocked;
         var manualSections = !string.IsNullOrEmpty(_details?.SectionAmountsJson);
         PreSignMenuItem.IsEnabled = ready;
-        ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;
+        ExportActMenuItem.IsEnabled = ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = ready && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
+        CloseSectionsMenuItem.IsEnabled = editable;
+        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable;
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
             _details?.SupportsAdjustment == true;

@@ -37,8 +37,10 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("IsPreviewDatabase", source[access..empty]);
         Assert.Contains("private bool _contractLocked = true", source);
         Assert.Contains("!ActWritePending && !_contractLocked && _contractId > 0", source);
-        Assert.Contains("if (!CanCreateAct)", source);
-        Assert.Contains("NewActButton.IsEnabled = EmbeddedEditor.CanCreateAct", Source("ContractActsWorkspace.xaml.cs"));
+        var create = Source("ActsEditorView.CreateAct.cs");
+        Assert.Contains("if (!CanCreateAct || !IsVisible || !stillCurrent() || _revision != expectedRevision)", create);
+        Assert.Contains("documentId == _contractId ? CanCreateAct : CanNavigateWorkspace", create);
+        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id)", Source("ContractActsWorkspace.xaml.cs"));
         Assert.Contains("x:Name=\"NewActButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
     }
 
@@ -59,8 +61,10 @@ public sealed class KsMutationAccessSourceTests
     public void CreateAndBatchWritesUseFrozenTarget()
     {
         var source = Source("ActsEditorView.xaml.cs");
-        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision)", source);
-        Assert.DoesNotContain("SqlServerActs.Create(\n                _connectionString, _contractId, ServerRevision())", source);
+        var create = Source("ActsEditorView.CreateAct.cs");
+        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision)", create);
+        Assert.DoesNotContain("SqlServerActs.Create(", source);
+        Assert.DoesNotContain("SqlServerActs.Create(\n                _connectionString, _contractId, ServerRevision())", create);
         Assert.Contains("string doneMessage, ActCommandTarget target)", source);
         Assert.Contains("var revision = target.Revision;", source);
         Assert.Contains("var contractId = target.ContractId;", source);

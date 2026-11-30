@@ -101,73 +101,76 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- шапка в одну строку: «Акты», «КС-2 № … от …», «Свойства акта…», «Компактно» ·
-                 «Подписан (не менять)», «Сохранить КС-2 и КС-3», «Ещё» -->
+            <!-- Identity and document actions; the embedded host owns tree navigation. -->
             <WrapPanel Grid.Row="0">
                 <ToggleButton x:Name="ListToggle" Content="Акты" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
-                                  IsChecked="True" Checked="ListToggle_Changed" Unchecked="ListToggle_Changed"
-                                  ToolTip="Показать / скрыть список актов слева"/>
-                    <ComboBox x:Name="ActCombo" Width="240" Margin="10,0,0,0" Visibility="Collapsed"
-                              SelectionChanged="Act_Changed" ToolTip="Акт документа"/>
-                    <TextBlock x:Name="ActCaption" Margin="10,0,0,0" VerticalAlignment="Center" MaxWidth="420" TextWrapping="Wrap"
+                              IsChecked="True" Checked="ListToggle_Changed" Unchecked="ListToggle_Changed"
+                              ToolTip="Показать / скрыть список актов слева"/>
+                <ComboBox x:Name="ActCombo" Width="240" Margin="4,0,4,0" Visibility="Collapsed"
+                          SelectionChanged="Act_Changed" ToolTip="Акт документа"/>
+                <StackPanel MaxWidth="340" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <TextBlock x:Name="ActCaption" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                FontSize="{StaticResource UiH2Size}" FontWeight="Bold" Foreground="#0F172A"
                                Cursor="Hand" MouseLeftButtonDown="ActCaption_Click"
                                ToolTip="Двойной щелчок — свойства акта"/>
-                    <Button x:Name="PropsButton" Content="Свойства акта…" ContentTemplate="{StaticResource IconLabelEdit}" Style="{StaticResource PythonToolbarButton}"
-                            Margin="8,0,0,0" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
-                    <ToggleButton x:Name="CompactToggle" Content="Компактно" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
-                                  Margin="6,0,0,0" Checked="Compact_Changed" Unchecked="Compact_Changed"
-                                  ToolTip="Свернуть шапку и освободить место для таблицы"/>
-                
-                <CheckBox x:Name="SignedCheck" Content="Подписан (не менять)" Margin="0,0,10,0"
-                              VerticalAlignment="Center" Checked="Signed_Changed" Unchecked="Signed_Changed"
-                              ToolTip="Перед подписанием выполняется проверка объёмов, цен, позиций вне КП и выдачи"/>
-                    <Button x:Name="SaveButton" Content="Сохранить КС-2 и КС-3" ContentTemplate="{StaticResource IconLabelDownload}" Style="{StaticResource PythonToolbarPrimary}"
-                            Click="ExportAct_Click" ToolTip="Excel (с листом КС-3) или PDF этого акта"/>
-                    <Button x:Name="MoreButton" Content="Ещё" ContentTemplate="{StaticResource IconOnlyMore}" Style="{StaticResource PythonToolbarButton}"
-                            ToolTip="Ещё" AutomationProperties.Name="Ещё" Margin="6,0,0,0" Click="HeaderMore_Click">
-                        <Button.ContextMenu>
-                            <ContextMenu Opened="ActMoreMenu_Opened">
-                                <MenuItem x:Name="PreSignMenuItem" Header="Проверить КС-2 перед подписанием…" Click="PreSignCheck_Click"
-                                          ToolTip="Объёмы сверх КП, цены, строки вне сметы и выдача материалов"/>
-                                <Separator/>
-                                <MenuItem x:Name="VorMenuItem" Header="Ведомость объёмов работ (ВОР) по этому акту…" Click="ExportVor_Click"/>
-                                <MenuItem x:Name="ExportAllMenuItem" Header="Сохранить все акты в один Excel…" Click="ExportAll_Click"/>
-                                <MenuItem x:Name="ExportGroupMenuItem" Header="Общая КС-3 на несколько КС-2 (№1.1 + №1.2 → КС-3 №1)…" Click="ExportGroup_Click"/>
-                                <Separator/>
-                                <MenuItem x:Name="ActDiscountMenuItem" Header="Корректировка итога КС…" Click="ActDiscount_Click" Visibility="Collapsed"/>
-                                <MenuItem x:Name="SectionAmountsMenuItem" Header="СМР и транспорт по разделам…" Click="SectionAmounts_Click" Visibility="Collapsed"/>
-                                <MenuItem x:Name="IssuedMenuItem" Header="Сдать то, что выдано на объект (из «Закупок»)"
-                                          Click="FillIssued_Click"/>
-                                <MenuItem x:Name="RestAllMenuItem"
-                                          Header="Сдать весь остаток по договору (закрыть на 100 %)…"
-                                          Click="FillAllRest_Click"/>
-                                <Separator/>
-                                <MenuItem x:Name="ExtraMenuItem" Header="Добавить позицию вне сметы…" Click="AddExtra_Click"/>
-                                <Separator/>
-                                <MenuItem x:Name="DeleteActMenuItem" Header="Удалить акт…" Click="DeleteAct_Click"/>
-                            </ContextMenu>
-                        </Button.ContextMenu>
-                    </Button>
-                
+                    <TextBlock x:Name="ActSub" Foreground="{StaticResource UiMutedTextBrush}"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                </StackPanel>
+                <Button x:Name="PropsButton" Content="Свойства…" ContentTemplate="{StaticResource IconLabelEdit}" Style="{StaticResource PythonToolbarButton}"
+                        Margin="0,0,4,0" Click="Props_Click" ToolTip="Номер, дата, период, доп. соглашение"/>
+                <CheckBox x:Name="SignedCheck" Content="Подписан" Margin="4,0,6,0"
+                          VerticalAlignment="Center" Checked="Signed_Changed" Unchecked="Signed_Changed"
+                          ToolTip="Подписанный акт защищён от изменений. Перед подписанием проверяются объёмы, цены, позиции вне КП и выдача"/>
+                <Button x:Name="SaveButton" Content="Экспорт" ContentTemplate="{StaticResource IconLabelDownload}" Style="{StaticResource PythonToolbarPrimary}"
+                        Margin="0,0,4,0" Click="HeaderMore_Click" ToolTip="КС-2/КС-3, ВОР, все акты">
+                    <Button.ContextMenu>
+                        <ContextMenu Opened="ActMoreMenu_Opened">
+                            <MenuItem x:Name="ExportActMenuItem" Header="КС-2 и КС-3 (Excel или PDF)…" Click="ExportAct_Click"/>
+                            <MenuItem x:Name="VorMenuItem" Header="Ведомость объёмов работ (ВОР) по этому акту…" Click="ExportVor_Click"/>
+                            <MenuItem x:Name="ExportAllMenuItem" Header="Все акты этого приложения в один Excel…" Click="ExportAll_Click"/>
+                            <MenuItem x:Name="ExportGroupMenuItem" Header="Общая КС-3 (открыть карточку)…" Click="ExportGroup_Click"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+                <Button x:Name="MoreButton" Content="Ещё" ContentTemplate="{StaticResource IconOnlyMore}" Style="{StaticResource PythonToolbarButton}"
+                        ToolTip="Проверка, корректировки, доппозиции и удаление" AutomationProperties.Name="Ещё" Margin="0,0,4,0" Click="HeaderMore_Click">
+                    <Button.ContextMenu>
+                        <ContextMenu Opened="ActMoreMenu_Opened">
+                            <MenuItem x:Name="PreSignMenuItem" Header="Проверить КС-2 перед подписанием…" Click="PreSignCheck_Click"
+                                      ToolTip="Объёмы сверх КП, цены, строки вне сметы и выдача материалов"/>
+                            <Separator/>
+                            <MenuItem x:Name="ActDiscountMenuItem" Header="Корректировка итога КС…" Click="ActDiscount_Click" Visibility="Collapsed"/>
+                            <MenuItem x:Name="SectionAmountsMenuItem" Header="СМР и транспорт по разделам…" Click="SectionAmounts_Click" Visibility="Collapsed"/>
+                            <MenuItem x:Name="ExtraMenuItem" Header="Добавить позицию вне сметы…" Click="AddExtra_Click"/>
+                            <Separator/>
+                            <MenuItem x:Name="DeleteActMenuItem" Header="Удалить акт…" Click="DeleteAct_Click"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+                <ToggleButton x:Name="CompactToggle" Content="Компактно" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
+                              Checked="Compact_Changed" Unchecked="Compact_Changed"
+                              ToolTip="Свернуть шапку и освободить место для таблицы"/>
             </WrapPanel>
 
-            <!-- период и ДС под шапкой -->
-            <TextBlock Grid.Row="1" x:Name="ActSub" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,5,0,0"
-                       TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-
-            <!-- панель над таблицей: закрыть/разделы/убрать, справа фильтры и поиск -->
-            <WrapPanel Grid.Row="2" Margin="0,5,0,0">
-                <Button x:Name="FillRestButton" Content="Закрыть выделенное" ContentTemplate="{StaticResource IconLabelCheck}" Style="{StaticResource PythonToolbarMain}"
-                            Margin="0,0,2,0" Click="FillRest_Click"
-                            ToolTip="Вписать в акт весь остаток по смете для выделенных строк (можно выделить систему)"/>
-                    <Button Content="Закрыть разделы…" ContentTemplate="{StaticResource IconLabelLayers}" Style="{StaticResource PythonToolbarButton}" Margin="0,0,2,0"
-                            Click="CloseSections_Click"
-                            ToolTip="Отметить разделы (системы) и вписать в акт весь их остаток — 100 %"/>
-                    <Button x:Name="ClearButton" Content="Убрать выделенное" ContentTemplate="{StaticResource IconLabelX}" Style="{StaticResource PythonToolbarButton}"
-                            Margin="0,0,2,0" Click="ClearSelected_Click" ToolTip="Убрать выделенные строки из этого акта"/>
-
-                
+            <!-- Volume commands and independent position filters. -->
+            <WrapPanel Grid.Row="2" Margin="0,3,0,0">
+                <Button x:Name="CloseVolumesButton" Content="Закрыть объёмы" ContentTemplate="{StaticResource IconLabelCheck}" Style="{StaticResource PythonToolbarMain}"
+                        Margin="0,0,6,0" Click="HeaderMore_Click" ToolTip="Закрытие и удаление объёмов из акта">
+                    <Button.ContextMenu>
+                        <ContextMenu Opened="ActMoreMenu_Opened">
+                            <MenuItem x:Name="FillRestButton" Header="Закрыть выделенное" Click="FillRest_Click"
+                                      ToolTip="Вписать весь остаток выделенных строк или системы"/>
+                            <MenuItem x:Name="CloseSectionsMenuItem" Header="Закрыть разделы…" Click="CloseSections_Click"/>
+                            <MenuItem x:Name="IssuedMenuItem" Header="Сдать выданное на объект (из «Закупок»)" Click="FillIssued_Click"/>
+                            <MenuItem x:Name="RestAllMenuItem" Header="Сдать весь остаток по договору (100 %)…" Click="FillAllRest_Click"/>
+                            <Separator/>
+                            <MenuItem x:Name="ClearButton" Header="Убрать выделенное из акта" Click="ClearSelected_Click"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+                <Button x:Name="AllPositionsButton" Content="Все" Style="{StaticResource PythonToolbarButton}"
+                        Margin="0,0,2,0" Click="AllPositions_Click" ToolTip="Сбросить фильтры «В акте» и «Остатки», сохранив поиск"/>
                 <ToggleButton x:Name="OnlyActToggle" Content="В акте" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource KsToolToggle}"
                                   Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
                                   ToolTip="Показать только строки этого акта"/>
@@ -177,7 +180,7 @@
                     <ToggleButton x:Name="TilesToggle" Content="Итоги" ContentTemplate="{StaticResource IconLabelLayers}" Style="{StaticResource KsToolToggle}"
                                   IsChecked="True" Margin="0,0,2,0" Checked="Tiles_Changed" Unchecked="Tiles_Changed"
                                   ToolTip="Показать / свернуть плашки итогов внизу"/>
-                    <Grid Width="200">
+                    <Grid Width="176">
                         <TextBox x:Name="SearchBox" Style="{StaticResource PythonSearch}" VerticalContentAlignment="Center" Padding="32,5,32,5" AutomationProperties.Name="Найти позицию"
                                  TextChanged="Search_Changed"/>
                         <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
@@ -267,77 +270,82 @@
             </DataGrid>
 
             <!-- итоги одной строкой (когда плитки свернуты) + объём выделенного -->
-            <Grid Grid.Row="4" Margin="2,6,0,0">
-                <TextBlock x:Name="TotLine" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="NoWrap"
-                           TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
-                <TextBlock x:Name="SelectionQty" Foreground="{StaticResource UiMutedTextBrush}" HorizontalAlignment="Right"
-                           TextTrimming="CharacterEllipsis"/>
+            <Grid Grid.Row="4" Margin="2,3,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto" MaxWidth="240"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TotLine" Grid.Column="0" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="NoWrap"
+                           TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+                <TextBlock x:Name="SelectionQty" Grid.Column="1" Foreground="{StaticResource UiMutedTextBrush}" HorizontalAlignment="Right"
+                           Margin="6,0,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
             </Grid>
 
             <!-- плитки итогов акта (SizePolicy.Ignored в Python: сжимаются, не уводят окно) -->
-            <local:EqualGapTilePanel Gap="{StaticResource LayoutTotalsTileGap}" Grid.Row="5" x:Name="TilesPanel" Columns="4" Margin="0,5,0,8"
+            <local:EqualGapTilePanel Gap="{StaticResource LayoutTotalsTileGap}" Grid.Row="5" x:Name="TilesPanel" Columns="4" Margin="0,3,0,3"
                          SizeChanged="TilesPanel_SizeChanged">
-                <Border Style="{StaticResource PythonTile}">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы в акте"
                                    TextWrapping="Wrap" ToolTip="Материалы в акте"/>
-                        <TextBlock x:Name="MatValue" Style="{StaticResource PythonTileValue}" Text="0,00"
+                        <TextBlock x:Name="MatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="0,00"
                                    Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" x:Name="SmrTile">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0" x:Name="SmrTile">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                        <TextBox x:Name="SmrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
                                  LostFocus="SmrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="SmrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   TextWrapping="Wrap" Margin="0,2,0,0"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,4,0,0"
+                        <CheckBox x:Name="SmrBySystemCheck" Content="СМР по системам" Margin="0,2,0,0"
                                   Checked="SmrBySystem_Changed" Unchecked="SmrBySystem_Changed"
                                   ToolTip="В КС-2 строка «СМР:» под каждой системой (как в актах по Анне)"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" x:Name="TrTile"
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0" x:Name="TrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Транспорт в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="TrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                        <TextBox x:Name="TrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
                                  LostFocus="TrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="TrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   TextWrapping="Wrap" Margin="0,2,0,0"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}" x:Name="PnrTile"
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0" x:Name="PnrTile"
                         Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Пусконаладка в акте, ₽" TextWrapping="Wrap"/>
-                        <TextBox x:Name="PnrInput" Style="{StaticResource KsTileInput}" Margin="0,3,0,0"
+                        <TextBox x:Name="PnrInput" Style="{StaticResource KsTileInput}" Margin="0,1,0,0"
                                  LostFocus="PnrInput_Commit" KeyDown="TileInput_KeyDown"/>
                         <TextBlock x:Name="PnrHint" Style="{StaticResource PythonTileLabel}" FontWeight="Normal"
-                                   TextWrapping="Wrap" Margin="0,2,0,0"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTileAccent}">
+                <Border Style="{StaticResource PythonTileAccent}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="TotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Foreground="#DDE7FF" Text="ИТОГО по акту с НДС"
                                    TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" Foreground="White"
+                        <TextBlock x:Name="TotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Foreground="White"
                                    Text="0,00" Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource PythonTile}">
+                <Border Style="{StaticResource PythonTile}" Padding="8,4" MinHeight="0">
                     <StackPanel>
                         <TextBlock x:Name="DoneCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Сдано по договору (подписано)" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-                        <TextBlock x:Name="DoneValue" Style="{StaticResource PythonTileValue}" Text="0%"
+                        <TextBlock x:Name="DoneValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="0%"
                                    Margin="0,2,0,0" TextWrapping="Wrap"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>

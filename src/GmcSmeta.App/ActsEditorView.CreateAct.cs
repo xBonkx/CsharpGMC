@@ -5,6 +5,9 @@ namespace GmcSmeta.App;
 
 public partial class ActsEditorView
 {
+    internal bool CanOfferCreateActFor(long documentId) => documentId > 0 &&
+        (documentId == _contractId ? CanCreateAct : CanNavigateWorkspace);
+
     // Navigate the existing editor to the selected source. Its normal load
     // verifies access and the current database revision, including empty documents.
     internal async Task CreateWorkspaceActAsync(string connectionString, int contractId, string title,

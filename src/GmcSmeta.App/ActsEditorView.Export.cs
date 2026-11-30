@@ -31,7 +31,7 @@ public partial class ActsEditorView
     /// <summary>«Сохранить КС-2 и КС-3» — Excel (форма заказчика) или PDF этого акта.</summary>
     private async void ExportAct_Click(object sender, RoutedEventArgs e)
     {
-        var target = CaptureActCommand();
+        var target = CaptureMoreCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
         var dlg = new Microsoft.Win32.SaveFileDialog

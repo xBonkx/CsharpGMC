@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ActMenuSourceTests
 {
     [Fact]
-    public void SingleMoreMenuKeepsHandlersAndSharedIcons()
+    public void ThreePurposeMenusKeepAllHandlersAndSharedIcons()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ActsEditorView.xaml")))
@@ -18,6 +18,10 @@ public sealed class ActMenuSourceTests
         var code = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
         var expected = new (string Click, string Name, string Glyph)[]
         {
+            ("ExportAct_Click", "ExportActMenuItem", "Download"),
+            ("FillRest_Click", "FillRestButton", "Check"),
+            ("CloseSections_Click", "CloseSectionsMenuItem", "Layers"),
+            ("ClearSelected_Click", "ClearButton", "X"),
             ("PreSignCheck_Click", "PreSignMenuItem", "Alert"),
             ("ExportVor_Click", "VorMenuItem", "Download"),
             ("ExportAll_Click", "ExportAllMenuItem", "Download"),
@@ -41,16 +45,30 @@ public sealed class ActMenuSourceTests
         Assert.Contains("DeleteActMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
         Assert.Contains("IssuedMenuItem.IsEnabled = !_signed && !_contractLocked;", code);
-        Assert.Equal(1, document.Descendants(wpf + "ContextMenu")
-            .Count(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened"));
-        var menu = Assert.Single(document.Descendants(wpf + "ContextMenu")
-            .Where(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened"));
-        Assert.Equal(expected.Length, menu.Elements(wpf + "MenuItem").Count());
+        var menus = document.Descendants(wpf + "ContextMenu")
+            .Where(e => (string?)e.Attribute("Opened") == "ActMoreMenu_Opened").ToArray();
+        Assert.Equal(3, menus.Length);
+        Assert.Equal(expected.Length, menus.SelectMany(m => m.Elements(wpf + "MenuItem")).Count());
+        void AssertMenu(string button, params string[] handlers)
+        {
+            var owner = Assert.Single(document.Descendants(wpf + "Button")
+                .Where(e => (string?)e.Attribute(xaml + "Name") == button));
+            var menu = Assert.Single(owner.Descendants(wpf + "ContextMenu"));
+            Assert.Equal(handlers, menu.Elements(wpf + "MenuItem").Select(e => (string?)e.Attribute("Click")));
+            Assert.Equal("HeaderMore_Click", (string?)owner.Attribute("Click"));
+        }
+        AssertMenu("CloseVolumesButton", "FillRest_Click", "CloseSections_Click", "FillIssued_Click",
+            "FillAllRest_Click", "ClearSelected_Click");
+        AssertMenu("SaveButton", "ExportAct_Click", "ExportVor_Click", "ExportAll_Click", "ExportGroup_Click");
+        AssertMenu("MoreButton", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
+            "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = CaptureActCommand() is not null && current is not null && _sheet is not null;", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;", code);
+        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable;", code);
+        Assert.Contains("ExportActMenuItem.IsEnabled = ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;", code);
     }
     [Fact]
     public void MoreCommandsCaptureSnapshotAndNeverWriteInsideAddDialog()
@@ -75,6 +93,14 @@ public sealed class ActMenuSourceTests
         Assert.Contains("!ReferenceEquals(sheet, _sheet)", code);
         var export = Read("GmcSmeta.App/ActsEditorView.Export.cs");
         Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id)", export);
+        Assert.Contains("var target = CaptureMoreCommand(sender);", export);
+        foreach (var handler in new[] { "FillRest_Click", "ClearSelected_Click", "CloseSections_Click" })
+        {
+            var start = code.IndexOf("private async void " + handler, StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var next = code.IndexOf("var target = CaptureMoreCommand(sender", start, StringComparison.Ordinal);
+            Assert.InRange(next - start, 1, 200);
+        }
         Assert.Contains("audit.Revision != target.Revision", Read("GmcSmeta.App/ActsEditorView.PreSign.cs"));
         Assert.Contains("before != expectedRevision", Read("GmcSmeta.Core/Db/SqlServerKsPrintData.cs"));
     }
