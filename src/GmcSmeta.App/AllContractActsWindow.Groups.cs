@@ -122,6 +122,7 @@ public partial class AllContractActsWindow
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
                 _connectionString, _contractId, ids, from, to, rename, revision, date));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
+            _markedIds.ExceptWith(ids);
             SetSelectedGroup(to);
         }
         catch (Exception ex)
@@ -152,7 +153,7 @@ public partial class AllContractActsWindow
         if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
             !_groups.Any(g => ReferenceEquals(g, group))) return;
         var key = group.Key;
-        bool StillCurrent() => CanUseTree && ReferenceEquals(scope, _scope) &&
+        bool StillCurrent() => anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
             _groups.Any(g => ReferenceEquals(g, group));
         var editable = scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
         var menu = new ContextMenu { PlacementTarget = anchor,
@@ -177,6 +178,7 @@ public partial class AllContractActsWindow
         }
         if (add.Items.Count == 0) add.IsEnabled = false;
         menu.Items.Add(add);
+        AddMarkedTransferCommands(menu, group, StillCurrent);
         var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
         foreach (var act in group.Acts)
         {
@@ -204,6 +206,55 @@ public partial class AllContractActsWindow
             Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
         }
         menu.IsOpen = true;
+    }
+
+    private void AddMarkedTransferCommands(ContextMenu menu, KsWorkspaceProjection.Ks3Group group,
+        Func<bool> stillCurrent)
+    {
+        var marked = MarkedActs();
+        if (marked.Length < 2) return;
+        var ids = marked.Select(r => r.Id).ToArray();
+        var origins = marked.Select(r => KsWorkspaceProjection.GroupKey(r.Info)).Distinct().ToArray();
+        if (origins.Length != 1)
+        {
+            menu.Items.Add(new MenuItem { Header = "Пакетный перенос: отметьте КС-2 из одной исходной КС-3",
+                IsEnabled = false });
+            return;
+        }
+        var from = origins[0];
+        bool CanMove(string to) => stillCurrent() && MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids) &&
+            ids.All(id => CanTransfer(id, to));
+        async Task Move(string to)
+        {
+            if (!CanMove(to)) return;
+            if (MessageBox.Show(Window.GetWindow(this),
+                    $"Перенести {ids.Length} отмеченных КС-2 из КС-3 № {from} в КС-3 № {to}? Номера КС-2 сохранятся.",
+                    "Пакетный перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes || !CanMove(to)) return;
+            // Reassign already accepts multiple IDs from the same origin and
+            // validates the complete destination atomically. Never loop writes.
+            await ReassignAsync(from, to, ids, false);
+        }
+
+        if (from != group.Key)
+        {
+            var addMarked = new MenuItem { Header = $"Добавить отмеченные КС-2 ({ids.Length})",
+                IsEnabled = CanMove(group.Key) };
+            addMarked.Click += async (_, _) => await Move(group.Key);
+            menu.Items.Add(addMarked);
+            return;
+        }
+
+        var moveMarked = new MenuItem { Header = $"Перенести отмеченные КС-2 ({ids.Length})" };
+        foreach (var target in _groups.Where(g => g.Key != from && ids.All(id => CanTransfer(id, g.Key))))
+        {
+            var to = target.Key;
+            var destination = new MenuItem { Header = "КС-3 № " + to };
+            destination.Click += async (_, _) => await Move(to);
+            moveMarked.Items.Add(destination);
+        }
+        moveMarked.IsEnabled = moveMarked.Items.Count > 0;
+        menu.Items.Add(moveMarked);
     }
 
     private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group, long? separateId = null)

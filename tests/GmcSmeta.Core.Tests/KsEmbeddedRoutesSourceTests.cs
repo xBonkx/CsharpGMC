@@ -70,6 +70,26 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ReferenceEquals(scope, _scope)", groups);
         Assert.Contains("if (StillCurrent()) await TransferAsync", groups);
         Assert.Contains("if (StillCurrent()) EditGroupNumber", groups);
+        Assert.Contains("anchor.IsLoaded && anchor.IsVisible", groups);
+    }
+
+    [Fact]
+    public void MarkedTransferUsesOneExistingAtomicReassignAndRejectsMixedOrigins()
+    {
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        var start = groups.IndexOf("private void AddMarkedTransferCommands(", StringComparison.Ordinal);
+        var end = groups.IndexOf("private async void EditGroupNumber(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var batch = groups[start..end];
+        Assert.Contains("origins.Length != 1", batch);
+        Assert.Contains("SetEquals(ids)", batch);
+        Assert.Contains("ids.All(id => CanTransfer(id, to))", batch);
+        Assert.Contains("MessageBoxResult.No", batch);
+        Assert.Contains("|| !CanMove(to)", batch);
+        Assert.Contains("await ReassignAsync(from, to, ids, false);", batch);
+        Assert.DoesNotContain("TransferAsync(id,", batch);
+        Assert.DoesNotContain("SqlServerKsExplicitGroups.", batch);
+        Assert.Contains("_markedIds.ExceptWith(ids);", groups);
     }
 
     [Fact]

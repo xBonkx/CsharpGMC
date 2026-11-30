@@ -198,9 +198,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void History_Changed(object sender, RoutedEventArgs e)
     {
-        if (HistoryRow is null || HistoryExpander is null) return;
+        if (HistoryRow is null || HistoryExpander?.Parent is not Grid grid) return;
         HistoryRow.Height = HistoryExpander.IsExpanded ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        var grid = (Grid)HistoryExpander.Parent;
         grid.RowDefinitions[0].Height = new GridLength(2, GridUnitType.Star);
     }
 

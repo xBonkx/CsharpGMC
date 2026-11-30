@@ -27,7 +27,7 @@
             <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption}">
                 <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
                           Focusable="False" VerticalAlignment="Center" Margin="0,0,4,0"
-                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения"/>
+                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 для объединения или пакетного переноса из одной группы"/>
                 <StackPanel>
                     <TextBlock Text="{Binding TreeLabel}" Style="{StaticResource KsTreeText}" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Text="{Binding Details}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis"/>
@@ -95,7 +95,7 @@
             </ComboBox>
             <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False"
                     ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,4,0,0"
-                    ToolTip="Отметьте несколько черновиков в дереве. Номера КС-2 сохраняются."/>
+                    ToolTip="Отметьте несколько черновиков для объединения. Для переноса используйте ПКМ исходной или целевой КС-3. Номера КС-2 сохраняются."/>
             <TextBlock x:Name="OverviewStatus" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,4,0,0"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </StackPanel>
