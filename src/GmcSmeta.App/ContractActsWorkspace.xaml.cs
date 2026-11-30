@@ -171,8 +171,7 @@ public partial class ContractActsWorkspace : UserControl
         _applyingTreeLayout = true;
         try
         {
-            LeftColumn.MinWidth = open ? 180 : 0;
-            LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);
+            ApplyTreeViewportWidth(open);
             LeftBox.Visibility = TreeSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             WorkspaceTreeToggle.IsChecked = open;
         }
@@ -190,7 +189,7 @@ public partial class ContractActsWorkspace : UserControl
         var width = LeftColumn.Width.Value;
         if (!double.IsFinite(width)) return;
         _uiSettings.KsTreeWidth = Math.Clamp(width, 180, 600);
-        LeftColumn.Width = new GridLength(_uiSettings.KsTreeWidth);
+        ApplyTreeViewportWidth(open: true);
         _uiSettings.Save();
     }
 

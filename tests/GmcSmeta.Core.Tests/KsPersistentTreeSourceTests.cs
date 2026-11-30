@@ -39,7 +39,10 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Equal("PreviousAndNext", (string?)splitter.Attribute("ResizeBehavior"));
         Assert.Equal("TreeSplitter_DragCompleted", (string?)splitter.Attribute("DragCompleted"));
         var code = Source("ContractActsWorkspace.xaml.cs");
-        Assert.Contains("LeftColumn.Width = new GridLength(open ? _uiSettings.KsTreeWidth : 0);", code);
+        var layout = Source("ContractActsWorkspace.TreeLayout.cs");
+        Assert.Contains("ApplyTreeViewportWidth(open);", code);
+        Assert.Contains("LeftColumn.Width = new GridLength(effective);", layout);
+        Assert.Contains("Math.Min(_uiSettings.KsTreeWidth, cap)", layout);
         Assert.Contains("LeftBox.Visibility = TreeSplitter.Visibility", code);
         Assert.Contains("WorkspaceTreeToggle.IsChecked = open;", code);
         Assert.Contains("EmbeddedEditor.ShowListToggle(false);", code);

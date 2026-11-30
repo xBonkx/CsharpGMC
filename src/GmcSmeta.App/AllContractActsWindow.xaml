@@ -19,7 +19,17 @@
         </Style>
         <HierarchicalDataTemplate DataType="{x:Type local:Ks3GroupVm}" ItemsSource="{Binding Acts}">
             <DockPanel MinHeight="27" LastChildFill="True" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
-                <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Style="{StaticResource KsGroupText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Margin="6,0,0,0" VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource KsGroupText}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CompactRows, RelativeSource={RelativeSource AncestorType={x:Type local:AllContractActsWindow}}}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
                 <TextBlock Text="{Binding Title}" FontWeight="Bold" Style="{StaticResource KsGroupText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </HierarchicalDataTemplate>

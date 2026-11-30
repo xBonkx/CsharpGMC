@@ -18,6 +18,7 @@ public sealed class KsCompactLayoutSourceTests
     [InlineData("ActsEditorView.xaml", "ActGrid", 10, 826)]
     [InlineData("KsGroupReportWindow.xaml", "ActGrid", 6, 628)]
     [InlineData("KsGroupReportWindow.xaml", "PreviousGrid", 5, 520)]
+    [InlineData("ContractActsWorkspace.xaml", "ExtraGrid", 8, 808)]
     public void DefaultWidthsAreCompactWithoutHidingColumns(string file, string gridName, int count, double limit)
     {
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
@@ -32,6 +33,18 @@ public sealed class KsCompactLayoutSourceTests
         Assert.True(width <= limit, $"{gridName}: {width}");
         Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
         Assert.Equal("Auto", (string?)grid.Attribute("ScrollViewer.HorizontalScrollBarVisibility"));
+    }
+
+    [Fact]
+    public void TreeViewportCapDoesNotPersistAutomaticResize()
+    {
+        var layout = Source("ContractActsWorkspace.TreeLayout.cs");
+        Assert.Contains("Math.Clamp(viewport - EditorWidthBudget, 180, 600)", layout);
+        Assert.Contains("Math.Min(_uiSettings.KsTreeWidth, cap)", layout);
+        Assert.Contains("LeftColumn.MaxWidth = open ? cap : 600;", layout);
+        Assert.DoesNotContain("_uiSettings.Save()", layout);
+        Assert.DoesNotContain("_uiSettings.KsTreeWidth =", layout);
+        Assert.Contains("SizeChanged=\"ActsPage_SizeChanged\"", Source("ContractActsWorkspace.xaml"));
     }
 
     [Fact]

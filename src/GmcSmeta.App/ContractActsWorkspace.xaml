@@ -101,7 +101,7 @@
             </DockPanel>
         </Border>
 
-        <Grid Grid.Row="2" x:Name="ActsPage">
+        <Grid Grid.Row="2" x:Name="ActsPage" SizeChanged="ActsPage_SizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="LeftColumn" Width="300" MaxWidth="600"/>
                 <ColumnDefinition Width="Auto"/>
@@ -182,19 +182,19 @@
                             </Style>
                         </DataGrid.RowStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Система" Binding="{Binding System}" Width="160" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                            <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="50"
+                            <DataGridTextColumn Header="Система" Binding="{Binding System}" Width="124" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
+                            <DataGridTextColumn Header="Наименование" Binding="{Binding Name}" Width="*" MinWidth="150" HeaderStyle="{StaticResource KsTextHeader}" ElementStyle="{StaticResource CompactCostText}"/>
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="42"
                                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                            <DataGridTextColumn Header="Подписано" Binding="{Binding SignedQty}" Width="90"
+                            <DataGridTextColumn Header="Подписано" Binding="{Binding SignedQty}" Width="72"
                                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                            <DataGridTextColumn Header="Черновики" Binding="{Binding DraftQty}" Width="90"
+                            <DataGridTextColumn Header="Черновики" Binding="{Binding DraftQty}" Width="76"
                                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Price" Header="Цена" Binding="{Binding Price}" Width="110"
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Price" Header="Цена" Binding="{Binding Price}" Width="88"
                                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
-                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма" Binding="{Binding Amount}" Width="120"
+                            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма" Binding="{Binding Amount}" Width="108"
                                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
-                            <DataGridTextColumn Header="Акт / статус" Binding="{Binding ActStatus}" Width="190"
+                            <DataGridTextColumn Header="Акт / статус" Binding="{Binding ActStatus}" Width="148"
                                                 ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                         </DataGrid.Columns>
                     </DataGrid>
