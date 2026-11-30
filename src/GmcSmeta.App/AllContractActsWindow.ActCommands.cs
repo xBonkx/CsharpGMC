@@ -66,10 +66,12 @@ public partial class AllContractActsWindow
         menu.IsOpen = true;
     }
 
-    internal bool CanEditInitialCosts => CanUseTree && _scope?.LegalAgreementId is not null;
+    internal SqlServerKsContractScope.Scope? CaptureInitialCostsScope() =>
+        CanUseTree && _scope is { LegalAgreementId: not null } scope &&
+        !string.IsNullOrWhiteSpace(scope.Revision) ? scope : null;
 
-    internal void RequestInitialCosts()
+    internal void RequestInitialCosts(SqlServerKsContractScope.Scope scope)
     {
-        if (CanEditInitialCosts) EditInitialCosts();
+        if (ReferenceEquals(scope, CaptureInitialCostsScope())) EditInitialCosts();
     }
 }

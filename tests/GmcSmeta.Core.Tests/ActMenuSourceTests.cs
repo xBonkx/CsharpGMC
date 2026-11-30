@@ -63,11 +63,13 @@ public sealed class ActMenuSourceTests
         AssertMenu("MoreButton", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
             "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
-        Assert.Contains("var ready = CaptureActCommand() is not null && current is not null && _sheet is not null;", code);
+        Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);
+        Assert.Contains("var menuTarget = CaptureActCommand();", code);
+        Assert.Contains("IsVisible && IsCurrentActCommand(menuTarget)", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;", code);
-        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable;", code);
+        Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection;", code);
         Assert.Contains("ExportActMenuItem.IsEnabled = ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;", code);
     }
     [Fact]

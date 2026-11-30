@@ -112,6 +112,23 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
+    public void SettingsMenuCapturesHostAndInitialCostScopeForAllOpeningRoutes()
+    {
+        var markup = Source("ContractActsWorkspace.xaml");
+        var commands = Source("ContractActsWorkspace.Commands.cs");
+        var host = Source("ContractActsWorkspace.xaml.cs");
+        var tree = Source("AllContractActsWindow.ActCommands.cs");
+        Assert.Contains("Opened=\"Settings_Opened\"", markup);
+        Assert.Contains("RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;", commands);
+        Assert.Contains("target.Connection == _connectionString && target.Document == _contractId", commands);
+        Assert.Contains("ReferenceEquals(target.Overview, _allActs)", commands);
+        Assert.Contains("overview.RequestInitialCosts(scope);", commands);
+        Assert.Contains("ReferenceEquals(scope, CaptureInitialCostsScope())", tree);
+        Assert.Contains("CurrentSettingsTarget(sender) is null", host);
+        Assert.Contains("new KsRequisitesWindow(target.Connection, target.Document)", host);
+    }
+
+    [Fact]
     public void GroupMutationOpensConfirmedDestinationFromFreshReadback()
     {
         var route = Source("AllContractActsWindow.MutationNavigation.cs");

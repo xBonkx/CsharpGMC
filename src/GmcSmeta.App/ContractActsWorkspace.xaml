@@ -55,8 +55,8 @@
                 <Button x:Name="SettingsButton" Content="Настройки КС" ContentTemplate="{StaticResource IconLabelBuilding}"
                         Style="{StaticResource PythonToolbarButton}" Margin="6,0,4,0" Click="Settings_Click">
                     <Button.ContextMenu>
-                        <ContextMenu>
-                            <MenuItem Header="Реквизиты для КС…" Click="Requisites_Click"/>
+                        <ContextMenu Opened="Settings_Opened">
+                            <MenuItem x:Name="RequisitesMenuItem" Header="Реквизиты для КС…" Click="Requisites_Click"/>
                             <MenuItem x:Name="InitialCostsMenuItem" Header="Скорректировать начальные стоимости…" Click="InitialCosts_Click"/>
                         </ContextMenu>
                     </Button.ContextMenu>

@@ -1027,13 +1027,15 @@ public partial class ActsEditorView : UserControl
             return;
         }
         var menu = new ContextMenu();
+        var menuTarget = CaptureActCommand();
+        if (menuTarget is null || !IsVisible) { e.Handled = true; return; }
         var menuActId = _actId;
         var menuContractId = _contractId;
         var menuConnection = _connectionString;
         var menuSheet = _sheet;
         var menuRevision = _revision;
         var menuRows = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
-        bool CanRead() => IsLoaded && !_loadingAct && !_loadFailed &&
+        bool CanRead() => IsVisible && IsCurrentActCommand(menuTarget) && IsLoaded && !_loadingAct && !_loadFailed &&
             !_building && !ActWritePending && _actId == menuActId &&
             _contractId == menuContractId && _connectionString == menuConnection &&
             ReferenceEquals(_sheet, menuSheet) &&
@@ -1864,14 +1866,13 @@ public partial class ActsEditorView : UserControl
     private void ActMoreMenu_Opened(object sender, RoutedEventArgs e)
     {
         var current = Current;
-        var ready = CaptureActCommand() is not null && current is not null && _sheet is not null;
+        var target = CaptureActCommand();
+        var ready = IsVisible && target is not null && current is not null && _sheet is not null;
+        var snapshot = ready && target is not null && _sheet is not null
+            ? new ActMoreSnapshot(target, _sheet, GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray()) : null;
         if (sender is ContextMenu menu)
-        {
-            var target = ready ? CaptureActCommand() : null;
-            var snapshot = target is not null && _sheet is not null
-                ? new ActMoreSnapshot(target, _sheet, GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray()) : null;
             foreach (var item in menu.Items.OfType<MenuItem>()) item.Tag = snapshot;
-        }
+        var hasSelection = snapshot is { Selection.Length: > 0 };
         var unsigned = ready && current is { Signed: false };
         var editable = unsigned && !_contractLocked;
         var manualSections = !string.IsNullOrEmpty(_details?.SectionAmountsJson);
@@ -1881,7 +1882,7 @@ public partial class ActsEditorView : UserControl
         DeleteActMenuItem.IsEnabled = editable;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
         CloseSectionsMenuItem.IsEnabled = editable;
-        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable;
+        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection;
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
             _details?.SupportsAdjustment == true;

@@ -251,13 +251,14 @@ public partial class ContractActsWorkspace : UserControl
         NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem is SqlServerKsContractScope.Document source &&
             EmbeddedEditor.CanOfferCreateActFor(source.Id) && _allActs?.CaptureCreationTarget(source.Id) is not null;
         RightHost.IsEnabled = !_creatingAct && !_treeCommandPending && _allActs?.IsMutating != true;
-        if (SettingsButton is not null) SettingsButton.IsEnabled = _bound && !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true;
+        if (SettingsButton is not null) SettingsButton.IsEnabled = CanOpenSettings;
     }
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
     {
-        if (!_bound || _creatingAct || _treeCommandPending || _allActs?.IsBusy == true) return;
-        var dlg = new KsRequisitesWindow(_connectionString, _contractId);
+        if (CurrentSettingsTarget(sender) is not { } target || !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
+        if (CurrentSettingsTarget(sender) is null) return;
+        var dlg = new KsRequisitesWindow(target.Connection, target.Document);
         var owner = Window.GetWindow(this);
         if (owner is not null) dlg.Owner = owner;
         dlg.ShowDialog();

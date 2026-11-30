@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -46,18 +47,40 @@ public partial class ContractActsWorkspace
         }
     }
 
+    private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
+        SqlServerKsContractScope.Scope? InitialCostsScope);
+
+    private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
+        !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
+        EmbeddedEditor.CanNavigateWorkspace;
+
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        if (!_bound || _creatingAct || _treeCommandPending || SettingsButton.ContextMenu is not { } menu) return;
-        InitialCostsMenuItem.IsEnabled = ActsPage.IsVisible && _allActs?.CanEditInitialCosts == true;
+        if (!CanOpenSettings || SettingsButton.ContextMenu is not { } menu) return;
         menu.PlacementTarget = SettingsButton;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
     }
 
+    private void Settings_Opened(object sender, RoutedEventArgs e)
+    {
+        // Native right click/keyboard opening must capture the same target as
+        // the explicit toolbar click. Never resolve a new document at Click.
+        var target = CanOpenSettings ? new SettingsTarget(_connectionString, _contractId,
+            _allActs, ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null) : null;
+        RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;
+        RequisitesMenuItem.IsEnabled = target is not null;
+        InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null;
+    }
+
+    private SettingsTarget? CurrentSettingsTarget(object sender) =>
+        sender is MenuItem { Tag: SettingsTarget target, IsEnabled: true } && CanOpenSettings &&
+        target.Connection == _connectionString && target.Document == _contractId &&
+        ReferenceEquals(target.Overview, _allActs) ? target : null;
+
     private void InitialCosts_Click(object sender, RoutedEventArgs e)
     {
-        if (!_creatingAct && !_treeCommandPending && ActsPage.IsVisible)
-            _allActs?.RequestInitialCosts();
+        if (ActsPage.IsVisible && CurrentSettingsTarget(sender) is { InitialCostsScope: { } scope, Overview: { } overview })
+            overview.RequestInitialCosts(scope);
     }
 }
