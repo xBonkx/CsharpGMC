@@ -5,7 +5,7 @@ public sealed class PrimaryWorkspacePolishSourceTests
     [Theory]
     [InlineData("AgreementCardView.xaml", "Content=\"К карточке договора\"")]
     [InlineData("AllContractActsWindow.xaml", "Padding=\"32,5,32,5\"")]
-    [InlineData("ActsEditorView.xaml", "x:Name=\"ActCaption\" Margin=\"10,0,0,0\" VerticalAlignment=\"Center\" MaxWidth=\"420\" TextWrapping=\"Wrap\"")]
+    [InlineData("ActsEditorView.xaml", "x:Name=\"ActCaption\" TextWrapping=\"NoWrap\" TextTrimming=\"CharacterEllipsis\"")]
     [InlineData("ContractActsWorkspace.xaml", "Text=\"Всего с учётом вне сметы\" TextWrapping=\"Wrap\"")]
     [InlineData("ContractDialog.xaml", "ContentTemplate=\"{StaticResource IconLabelExcel}\" Click=\"ImportExcel_Click\"")]
     [InlineData("CostSummaryPane.xaml", "Content=\"Экспорт СМР Excel\" ContentTemplate=\"{StaticResource IconLabelDownload}\"")]

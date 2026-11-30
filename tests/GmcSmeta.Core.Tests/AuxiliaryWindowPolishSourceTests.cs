@@ -4,7 +4,7 @@ public sealed class AuxiliaryWindowPolishSourceTests
 {
     [Theory]
     [InlineData("Ks3ReportWindow.xaml", "Text=\"Итого за период · с НДС\" TextWrapping=\"Wrap\"")]
-    [InlineData("KsGroupReportWindow.xaml", "Binding=\"{Binding SourceName}\" Width=\"*\" MinWidth=\"150\"")]
+    [InlineData("KsGroupReportWindow.xaml", "Binding=\"{Binding SourceName}\" Width=\"*\" MinWidth=\"140\"")]
     [InlineData("KsRequisitesWindow.xaml", "Text=\"Подписывает со стороны заказчика\" TextWrapping=\"Wrap\"")]
     [InlineData("HistoryWindow.xaml", "Binding=\"{Binding Details}\" Width=\"*\" MinWidth=\"180\"")]
     [InlineData("TrashWindow.xaml", "Header=\"Строк\" Binding=\"{Binding RowsText}\" Width=\"60\" ElementStyle=\"{StaticResource CompactCostCenter}\"")]

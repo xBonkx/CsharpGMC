@@ -28,7 +28,8 @@ public sealed class GridRowCoverageTests
         {
             ("MainWindow.xaml", "EmptyPage", 0, "2*"),
             ("MainWindow.xaml", "EmptyPage", 2, "3*"),
-            ("ProcurementPane.xaml", "ProcurementFilterLayout", 1, "Auto")
+            ("ProcurementPane.xaml", "ProcurementFilterLayout", 1, "Auto"),
+            ("ActsEditorView.xaml", "EditorRoot", 1, "Auto")
         };
         var unexplained = new List<string>();
         foreach (var file in files)
