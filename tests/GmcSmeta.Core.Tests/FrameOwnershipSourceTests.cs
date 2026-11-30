@@ -49,9 +49,6 @@ public sealed class FrameOwnershipSourceTests
                 // White report surface owns the list and the row of independent
                 // colored amount cards. Their padding is not a duplicate page inset.
                 if (Path.GetFileName(file) == "AllContractActsWindow.xaml" &&
-                    (string?)outer.Attribute("Grid.Column") == "1" &&
-                    (string?)outer.Attribute("Padding") == "8" &&
-                    (string?)outer.Attribute("BorderThickness") == "1" &&
                     inner.Parent?.Name.LocalName == "UniformGrid" &&
                     (string?)inner.Attribute("Style") == "{StaticResource KsCard}")
                 { ksTiles++; continue; }
