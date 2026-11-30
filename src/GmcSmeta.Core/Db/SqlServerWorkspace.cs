@@ -894,6 +894,7 @@ public static partial class SqlServerWorkspace
         using (var update = new SqlCommand(
             "UPDATE dbo.objects SET archived=@archived, archived_on=@on WHERE id=@id", conn, tx))
         {
+            update.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
             update.Parameters.Add("@archived", SqlDbType.Bit).Value = archived;
             update.Parameters.Add("@on", SqlDbType.Date).Value =
                 archived ? DateTime.Today.Date : DBNull.Value;
@@ -933,6 +934,7 @@ public static partial class SqlServerWorkspace
         using (var update = new SqlCommand(
             "UPDATE dbo.objects SET archived_on=@on WHERE id=@id", conn, tx))
         {
+            update.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
             update.Parameters.Add("@on", SqlDbType.Date).Value = target.ToDateTime(TimeOnly.MinValue);
             if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Объект был удалён.");
         }

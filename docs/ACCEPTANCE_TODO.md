@@ -23,8 +23,8 @@
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 29 | 0 | 19 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 57 | 22 | 0 | 35 | 0 | 0 |
-| **Всего** | 380 | 325 | 0 | 54 | 1 | 0 |
+| Функциональные дефекты | 57 | 20 | 0 | 37 | 0 | 0 |
+| **Всего** | 380 | 323 | 0 | 56 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -403,8 +403,8 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L456) | P1 | Ctrl+C/V/D теряет формулы и цену СМР по позиции | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Живая приёмка: build/test/E2E/App.Checks, дефект SetProc исправлен](ACCEPTANCE_BUGF01_F25_20261129.md) |
 | [BUG-F25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L457) | P1 | неверный OUTPUT пакетной вставки | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Живая приёмка: build/test/E2E/App.Checks, дефект SetProc исправлен](ACCEPTANCE_BUGF01_F25_20261129.md) |
 | [BUG-F26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L458) | P1 | повтор Excel safe-update проверял COMMIT и Undo разными соединениями | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
-| [BUG-F27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L459) | P1 | изменение реквизитов допускает некорректные связи ДС | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
-| [BUG-F28](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L460) | P1 | серверные команды меняют архивный объект и его этапы | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
+| [BUG-F27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L459) | P1 | изменение реквизитов допускает некорректные связи ДС | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Приёмка SQL/WPF, исправлены два отсутствующих @id](ACCEPTANCE_BUGF27_F28_20261130.md) |
+| [BUG-F28](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L460) | P1 | серверные команды меняют архивный объект и его этапы | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Приёмка SQL/WPF, исправлены два отсутствующих @id](ACCEPTANCE_BUGF27_F28_20261130.md) |
 | [BUG-F29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L461) | P0 | отмена выдачи удаляет несогласованные движения | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Source guard 3/3 + живой SQL-цикл 30/30 на одноразовой копии Agreement: issue, идемпотентный Fix, Unfix удаляет несогласованные движения, чужая позиция/стейл-ревизия/повреждённый ledger — отказы, журнал/rev](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L462) | P1 | экспорт ведомости смешивает ревизии и пропускает чужие строки | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Живой fence экспорта: свежий снимок ок, stale и второй клиент (SetQty во время диалога) — отказ; фильтр чужих строк и полнота — source guard; захват ревизии до диалога — source-контракт ShipmentsPane](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L463) | P1 | склад металла читает WPF-контрол из worker и допускает устаревший снимок записи | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |

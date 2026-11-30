@@ -12,6 +12,12 @@ internal static class PilotCases
     public static void RunAll(PilotRunner p)
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
+        if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "bugf27-28")
+        {
+            p.RunCase("bugf27-ds-links-and-signed-acts", () => PilotDocumentSafetyAcceptance.Links(p));
+            p.RunCase("bugf28-archive-stage-and-revision", () => PilotDocumentSafetyAcceptance.Archive(p));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "ks-estimate-lock")
         {
             p.RunCase("ks-independent-of-estimate-signature", () => PilotKsEstimateLockCases.Run(p));
