@@ -182,6 +182,38 @@ public static class EstimateMovePreview
         return next is not null ? new PositionsArrowStep(destination, next) : null;
     }
 
+    // Explicit drag anchors use the same immutable commands as arrows.
+    // For now queued placements only reorder inside their original owner.
+    public static ArrowStep? TryPlanPositionPlacement(EstimateDocument source,
+        IReadOnlyList<long> roots, long targetSystem, long? after)
+    {
+        if (roots.Count == 0 || roots.Count > EstimateDragPlan.MaxPositions ||
+            roots.Distinct().Count() != roots.Count || roots.Contains(after ?? 0)) return null;
+        var ids = roots.ToHashSet();
+        var rows = source.PositionsInOrder.Where(r => ids.Contains(r.Id)).ToArray();
+        if (rows.Length != roots.Count || rows.Any(r => r.IsSub || r.IsAreaSummary ||
+            r.ParentPositionId is not null || r.SystemId != targetSystem || r.Id <= 0)) return null;
+        var next = TryCreate(source, roots, targetSystem, after);
+        return next is not null && !source.Rows.SequenceEqual(next.Rows)
+            ? new PositionsArrowStep(new(targetSystem, roots.ToArray(), after), next) : null;
+    }
+
+    public static ArrowStep? TryPlanSectionPlacement(EstimateDocument source,
+        long sectionId, long? parent, long? after)
+    {
+        var row = source.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == sectionId);
+        if (row is null || row.ParentSystemId != parent || sectionId <= 0 || after == sectionId)
+            return null;
+        // A root anchor must be a root; a subsection anchor must have the
+        // same parent. Do not silently normalize a foreign anchor.
+        if (after is long anchor && !source.Rows.Any(r => r.IsSystem &&
+            r.SystemId == anchor && r.ParentSystemId == parent)) return null;
+        var next = TryCreateSection(source, sectionId, parent, after,
+            allowReparent: false, out var moneyPending);
+        return next is not null && !moneyPending && !source.Rows.SequenceEqual(next.Rows)
+            ? new SectionArrowStep(new(sectionId, parent, after), next) : null;
+    }
+
     private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)
     {
         return !(headers.Length != source.Systems || positions.Length != source.Positions ||

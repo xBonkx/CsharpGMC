@@ -52,7 +52,7 @@ public partial class EstimateView
 
     private bool TryQueueMoveStep(int direction)
     {
-        if (!_moveSequenceAccepting || !MoveSequenceContextCurrent() ||
+        if (_dragMoving || !CanQueueMovePlacement ||
             _movePreview is not { } current || _movePreviewIndex is null) return false;
         // Match live preview row references, not the pre-move _rows list.
         // The pure planner checks one sibling group per command; selection
@@ -62,16 +62,25 @@ public partial class EstimateView
             selected.Any(r => r.IsVirtual || r.IsAreaSummary ||
                 !ReferenceEquals(r.IsSystem ? _movePreviewIndex.FindSection(r.Source.SystemId)
                     : _movePreviewIndex.ByPositionId.GetValueOrDefault(r.Id), r))) return false;
-        if (_queuedMoveSteps.Count >= MaxQueuedMoveSteps)
-        {
-            SetStatus("Очередь перемещений заполнена. Дождитесь сохранения.", true);
-            return true;
-        }
         var step = EstimateMovePreview.TryPlanArrowStep(current,
             selected.Select(r => r.Source).ToArray(), direction);
         if (step is null)
         {
             SetStatus("Перенос за границу группы недоступен · сохранение…", false);
+            return true;
+        }
+        return QueueMovePlacement(current, step);
+    }
+
+    private bool CanQueueMovePlacement => _moveSequenceAccepting && !_moveMoneyPending &&
+        _movePreview is not null && _movePreviewIndex is not null && MoveSequenceContextCurrent();
+
+    private bool QueueMovePlacement(EstimateDocument current, EstimateMovePreview.ArrowStep step)
+    {
+        if (!CanQueueMovePlacement || !ReferenceEquals(current, _movePreview)) return false;
+        if (_queuedMoveSteps.Count >= MaxQueuedMoveSteps)
+        {
+            SetStatus("Очередь перемещений заполнена. Дождитесь сохранения.", true);
             return true;
         }
         try
@@ -277,8 +286,22 @@ public partial class EstimateView
             confirmedPreview = preview;
             // Do not release the gate between accepted steps. A foreign edit
             // still conflicts at SQL meta.rev; never rebase an accepted move.
-            while (_queuedMoveSteps.TryPeek(out _))
+            while (true)
             {
+                // SQL may confirm the preceding command while the next mouse
+                // gesture is still over the grid. Keep its exact preview alive
+                // until DoDragDrop returns (drop or cancellation), not a timer.
+                if (!_queuedMoveSteps.TryPeek(out _))
+                {
+                    if (_moveSequenceAccepting && _queuedDragCompletion is { } gesture &&
+                        _activeDragPayload?.Preview is { } draggedPreview &&
+                        ReferenceEquals(draggedPreview, _movePreview))
+                    {
+                        await gesture.Task;
+                        continue;
+                    }
+                    break;
+                }
                 attempted = false;
                 if (!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent() ||
                     revision != _publishedEstimateRevision)

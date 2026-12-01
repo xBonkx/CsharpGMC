@@ -20,7 +20,7 @@ public partial class EstimateView
 {
     private enum DragKind { Rows, RootSystem, Subsection }
     private sealed record DragPayload(int ContractId, string Revision,
-        DragKind Kind, long[] Ids);
+        DragKind Kind, long[] Ids, EstimateDocument? Preview);
     private sealed record DragDestination(long SystemId, long? AfterId, string Description);
     private const string DragFormat = "GMC-Smeta-EstimateDrag/v1";
 
@@ -33,6 +33,7 @@ public partial class EstimateView
     private Point? _dragPointer;
     private bool _dragScrollQueued;
     private bool _dragMoving;
+    private TaskCompletionSource<bool>? _queuedDragCompletion;
 
     // Modal position placement also works for main/dop documents. The mouse
     // drag gesture itself stays KP-only to preserve existing navigation.
@@ -52,7 +53,34 @@ public partial class EstimateView
 
     private bool CanPlaceEstimateRows => CanReorderEstimateRows && !_inlineStagesOn && IsDragPilot();
 
-    private bool CanDragEstimate => _isKp && CanReorderEstimateRows && IsDragPilot();
+    private bool CanDragEstimate => _isKp && IsDragPilot() &&
+        (CanReorderEstimateRows || CanQueueMovePlacement);
+
+    private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
+
+    private bool IsLiveDragRow(EditableEstimateRow row) =>
+        !row.IsVirtual && !row.IsAreaSummary && row.Source.SystemId > 0 &&
+        (row.IsSystem || row.Id > 0) &&
+        (_movePreviewIndex is { } index
+            ? ReferenceEquals(row.IsSystem ? index.FindSection(row.Source.SystemId)
+                : index.ByPositionId.GetValueOrDefault(row.Id), row)
+            : IsRealCommandRow(row));
+
+    private bool DragSelectionReal(IReadOnlyList<EditableEstimateRow> rows) =>
+        _movePreviewIndex is null ? IsRealCommandSelection(rows) :
+            rows.Count > 0 && rows.All(IsLiveDragRow);
+
+    private bool DragSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
+        DragSelectionReal(rows) && EstimateGrid.SelectedItems.Count == rows.Count &&
+        EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
+            .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
+
+    private bool DragPayloadCurrent(DragPayload data) =>
+        data.ContractId == _contractId && data.Ids.Length > 0 &&
+        (data.Preview is null
+            ? CanReorderEstimateRows && data.Revision == _serverRevision
+            : CanQueueMovePlacement && ReferenceEquals(data.Preview, _movePreview) &&
+                data.Revision == _publishedEstimateRevision);
 
     private bool IsDragPilot()
     {
@@ -87,7 +115,7 @@ public partial class EstimateView
             return;
         var cell = VisualAncestor<DataGridCell>(hit);
         var row = VisualAncestor<DataGridRow>(hit);
-        if (row?.Item is not EditableEstimateRow item || item.IsVirtual ||
+        if (row?.Item is not EditableEstimateRow item || !IsLiveDragRow(item) ||
             cell?.Column?.Header?.ToString() != "№") return;
         _dragStart = e.GetPosition(EstimateGrid);
         _dragStartRow = item;
@@ -97,7 +125,7 @@ public partial class EstimateView
         if (Keyboard.Modifiers == ModifierKeys.None && EstimateGrid.SelectedItems.Contains(item))
         {
             var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            if (picked.Length > 1 && CommandSelectionCurrent(picked) && picked.All(r => !r.IsSystem))
+            if (picked.Length > 1 && DragSelectionCurrent(picked) && picked.All(r => !r.IsSystem))
                 _dragStartSelection = picked;
         }
     }
@@ -125,7 +153,7 @@ public partial class EstimateView
         var captured = _dragStartSelection;
         _dragStartSelection = null;
         if (captured is not null && captured.Contains(selected) &&
-            IsRealCommandSelection(captured) && captured.All(r => EstimateGrid.Items.Contains(r)))
+            DragSelectionReal(captured) && captured.All(r => EstimateGrid.Items.Contains(r)))
         {
             EstimateGrid.SelectedItems.Clear();
             foreach (var member in captured) EstimateGrid.SelectedItems.Add(member);
@@ -133,15 +161,17 @@ public partial class EstimateView
         var selection = EstimateGrid.SelectedItems
             .OfType<EditableEstimateRow>().ToList();
         if (!selection.Contains(selected)) selection = new List<EditableEstimateRow> { selected };
-        if (!CommandSelectionCurrent(selection)) return;
+        if (!DragSelectionCurrent(selection)) return;
+        var preview = CanQueueMovePlacement ? _movePreview : null;
+        var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
         DragPayload? payload = null;
         if (selected.IsSystem)
         {
             if (selection.Count == 1)
             {
-                payload = new DragPayload(_contractId, _serverRevision,
+                payload = new DragPayload(_contractId, dragRevision,
                     selected.ParentSystemId is null ? DragKind.RootSystem : DragKind.Subsection,
-                    new long[] { selected.Source.SystemId });
+                    new long[] { selected.Source.SystemId }, preview);
             }
         }
         else if (selection.All(x => !x.IsSystem && !x.IsVirtual))
@@ -149,11 +179,11 @@ public partial class EstimateView
             // Normalize selected components to their roots before sorting;
             // this preserves the original block order even for mixed roots/subs.
             var rootIds = selection.Select(x => x.Source.ParentPositionId ?? x.Id).ToHashSet();
-            var ids = _rows.Where(x => !x.IsSystem && !x.IsSub && rootIds.Contains(x.Id))
+            var ids = DragRows.Where(x => !x.IsSystem && !x.IsSub && rootIds.Contains(x.Id))
                 .Select(x => (long)x.Id).ToArray();
             if (ids.Length != rootIds.Count || ids.Length > EstimateDragPlan.MaxPositions) return;
             if (ids.Length > 0) payload = new DragPayload(
-                _contractId, _serverRevision, DragKind.Rows, ids);
+                _contractId, dragRevision, DragKind.Rows, ids, preview);
         }
         if (payload is null)
         {
@@ -165,6 +195,8 @@ public partial class EstimateView
         {
             _dragMoving = true;
             _activeDragPayload = payload;
+            if (payload.Preview is not null)
+                _queuedDragCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var dragData = new DataObject(DragFormat, payload);
             DragDrop.DoDragDrop(EstimateGrid, dragData, DragDropEffects.Move);
         }
@@ -172,6 +204,9 @@ public partial class EstimateView
         {
             _dragMoving = false;
             _activeDragPayload = null;
+            var completion = _queuedDragCompletion;
+            _queuedDragCompletion = null;
+            completion?.TrySetResult(true);
             _dragPointer = null;
             ClearDragMarker();
         }
@@ -197,15 +232,15 @@ public partial class EstimateView
         rowVisual = null;
         before = false;
         if (!CanDragEstimate || !ReferenceEquals(data, _activeDragPayload) ||
-            data.ContractId != _contractId || data.Revision != _serverRevision ||
-            data.Ids.Length == 0 || EstimateGrid.InputHitTest(point) is not DependencyObject hit)
+            !DragPayloadCurrent(data) || EstimateGrid.InputHitTest(point) is not DependencyObject hit)
             return false;
         rowVisual = VisualAncestor<DataGridRow>(hit);
         if (rowVisual?.Item is not EditableEstimateRow on ||
-            on.IsVirtual || on.Id < 0) return false;
+            !IsLiveDragRow(on)) return false;
         before = EstimateGrid.TranslatePoint(point, rowVisual).Y < rowVisual.ActualHeight / 2;
 
-        var sectionById = _rows.Where(x => x.IsSystem)
+        var rows = DragRows;
+        var sectionById = rows.Where(x => x.IsSystem)
             .ToDictionary(x => (long)x.Source.SystemId);
         if (!sectionById.TryGetValue(on.Source.SystemId, out var section))
             return false;
@@ -214,7 +249,7 @@ public partial class EstimateView
 
         if (data.Kind == DragKind.RootSystem)
         {
-            var all = _rows.Where(x => x.IsSystem && x.ParentSystemId is null)
+            var all = rows.Where(x => x.IsSystem && x.ParentSystemId is null)
                 .Select(x => (long)x.Source.SystemId).ToArray();
             var at = Array.IndexOf(all, (long)rootSystemId);
             if (at < 0) return false;
@@ -229,12 +264,13 @@ public partial class EstimateView
 
         if (data.Kind == DragKind.Subsection)
         {
-            if (_inlineStagesOn && sectionById[draggingId].ParentSystemId != rootSystemId)
+            if (!sectionById.TryGetValue(draggingId, out var movingSection) ||
+                ((_inlineStagesOn || data.Preview is not null) && movingSection.ParentSystemId != rootSystemId))
                 return false;
             long? after = null;
             if (section.ParentSystemId is not null)
             {
-                var siblings = _rows.Where(x => x.IsSystem &&
+                var siblings = rows.Where(x => x.IsSystem &&
                     x.ParentSystemId == rootSystemId)
                     .Select(x => (long)x.Source.SystemId).ToArray();
                 var at = Array.IndexOf(siblings, (long)section.Source.SystemId);
@@ -252,9 +288,15 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
-        if (_inlineStagesOn && data.Ids.Any(id =>
-            !_rows.Any(r => !r.IsSystem && r.Id == id && r.Source.SystemId == targetSystem)))
-            return false;
+        if (_inlineStagesOn || data.Preview is not null)
+        {
+            // A large selected block must not scan the whole estimate per ID
+            // on every DragOver. Use the existing snapshot index.
+            var index = _movePreviewIndex ?? RowViewIndex;
+            if (data.Ids.Any(id => id <= 0 || id > int.MaxValue ||
+                !index.ByPositionId.TryGetValue((int)id, out var r) || r.Source.SystemId != targetSystem))
+                return false;
+        }
         long? anchor = null;
         if (!on.IsSystem)
         {
@@ -262,7 +304,7 @@ public partial class EstimateView
             if (data.Ids.Contains(root)) return false;
             if (before)
             {
-                var roots = _rows.Where(x => !x.IsSystem && !x.IsSub &&
+                var roots = rows.Where(x => !x.IsSystem && !x.IsSub &&
                     x.Source.SystemId == on.Source.SystemId)
                     .Select(x => (long)x.Id).ToArray();
                 var at = Array.IndexOf(roots, (long)root);
@@ -351,8 +393,13 @@ public partial class EstimateView
         _dragPointer = null;
         ClearDragMarker();
         e.Handled = true;
-        if (!valid || _estimate is not { } snapshot ||
-            !CommandWriteCurrent(snapshot, source.Revision)) return;
+        if (!valid || _estimate is not { } snapshot) return;
+        if (source.Preview is { } preview)
+        {
+            QueueDragPlacement(preview, source, destination);
+            return;
+        }
+        if (!CommandWriteCurrent(snapshot, source.Revision)) return;
         if (source.Kind == DragKind.Rows)
         {
             var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
@@ -360,7 +407,8 @@ public partial class EstimateView
                 !picked.Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).ToHashSet().SetEquals(source.Ids))
                 return;
             await MovePositionBlockAsync(snapshot, source.Revision, source.Ids,
-                destination.SystemId, destination.AfterId, picked, destination.Description);
+                destination.SystemId, destination.AfterId, picked, destination.Description,
+                allowFollowupSteps: true);
             return;
         }
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
@@ -369,6 +417,31 @@ public partial class EstimateView
         if (source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
         await MoveSectionWithPreviewAsync(snapshot, source.Revision, selected[0],
             source.Kind == DragKind.Subsection ? destination.SystemId : null,
-            destination.AfterId, destination.Description);
+            destination.AfterId, destination.Description, allowFollowupSteps: true);
+    }
+
+    private void QueueDragPlacement(EstimateDocument preview, DragPayload source, DragDestination destination)
+    {
+        if (!DragPayloadCurrent(source) || !ReferenceEquals(preview, _movePreview)) return;
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (!DragSelectionCurrent(selected)) return;
+        EstimateMovePreview.ArrowStep? step;
+        if (source.Kind == DragKind.Rows)
+        {
+            if (selected.Any(r => r.IsSystem) ||
+                !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
+            step = EstimateMovePreview.TryPlanPositionPlacement(preview, source.Ids,
+                destination.SystemId, destination.AfterId);
+        }
+        else
+        {
+            if (selected.Length != 1 || !selected[0].IsSystem || source.Ids.Length != 1 ||
+                selected[0].Source.SystemId != source.Ids[0] ||
+                source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
+            step = EstimateMovePreview.TryPlanSectionPlacement(preview, source.Ids[0],
+                source.Kind == DragKind.Subsection ? destination.SystemId : null, destination.AfterId);
+        }
+        if (step is not null) QueueMovePlacement(preview, step);
+        else SetStatus("Положение не изменилось или перенос недоступен · сохранение…", false);
     }
 }

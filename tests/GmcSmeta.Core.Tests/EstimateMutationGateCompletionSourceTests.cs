@@ -92,7 +92,18 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("EstimateMovePreview.TryPlanArrowStep(current,", move);
         Assert.Contains("PublishMovePreview(step.Preview, false, 0)", move);
         Assert.Contains("_queuedMoveSteps.Enqueue(step)", move);
-        Assert.Contains("while (_queuedMoveSteps.TryPeek(out _))", move);
+        Assert.Contains("if (!_queuedMoveSteps.TryPeek(out _))", move);
+        Assert.Contains("await gesture.Task;", move);
+        Assert.Contains("ReferenceEquals(draggedPreview, _movePreview)", move);
+        Assert.Contains("QueueDragPlacement(preview, source, destination)", drag);
+        Assert.Contains("ReferenceEquals(data.Preview, _movePreview)", drag);
+        Assert.Contains("data.Revision == _publishedEstimateRevision", drag);
+        Assert.Contains("completion?.TrySetResult(true);", drag);
+        Assert.Contains("var rows = DragRows;", drag);
+        Assert.Contains("EstimateMovePreview.TryPlanPositionPlacement(preview, source.Ids,", drag);
+        Assert.Contains("EstimateMovePreview.TryPlanSectionPlacement(preview, source.Ids[0],", drag);
+        Assert.Contains("QueueMovePlacement(preview, step)", drag);
+        Assert.Contains("allowFollowupSteps: true", drag);
         Assert.True(move.IndexOf("!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent()", StringComparison.Ordinal) <
             move.IndexOf("var pending = _queuedMoveSteps.Dequeue();", StringComparison.Ordinal));
         Assert.Contains("var expectedRevision = _serverRevision;", move);
