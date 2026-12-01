@@ -63,8 +63,20 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("!targetCurrent()", queue);
         var drag = Source("EstimateView.DragDrop.cs");
         Assert.Contains("!CommandWriteCurrent(snapshot, source.Revision)", drag);
-        Assert.Contains("AttachSaveCloseGuard();", drag);
-        Assert.Contains("_saveError = \"Перенос не подтверждён: \"", drag);
+        Assert.Contains("await MoveSectionWithPreviewAsync(snapshot, source.Revision", drag);
+        Assert.Contains("selected[0].Source.SystemId != source.Ids[0]", drag);
+        var sections = Source("EstimateView.SectionOrder.cs");
+        Assert.Contains("CommandSelectionCurrent(new[] { row })", sections);
+        Assert.Contains("EstimateMovePreview.TryCreateSection(snapshot, sectionId, targetParent, after", sections);
+        Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, moneyPending,", sections);
+        Assert.Contains("sectionId, parent, after, revision", sections);
+        Assert.Contains("sectionId, after, revision", sections);
+        var move = Source("EstimateView.BatchMove.cs");
+        Assert.Contains("AttachSaveCloseGuard();", move);
+        Assert.Contains("revision != _serverRevision || revision != _publishedEstimateRevision", move);
+        Assert.Contains("failure = attempted ? \"Перенос не подтверждён: \"", move);
+        Assert.Contains("if (!attempted)", move);
+        Assert.Contains("await ReloadDocumentAsync();", move);
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
     }
 }

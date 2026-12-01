@@ -95,6 +95,93 @@ public sealed class EstimateMovePreviewTests
             new[] { "2", "4", "5", "", "6" }, preview.PositionsInOrder.Select(r => r.Num));
     }
 
+    private static EstimateDocument SectionDocument(bool manual, bool lastIsSubsection = false)
+    {
+        var doc = Document(manual);
+        var nested = doc.Rows.Select(r => r.SystemId != 8 ? r : r.IsSystem
+            ? r with { ParentSystemId = 7, Level = 1 }
+            : r with { Level = 2 }).ToList();
+        var last = nested.First(r => r.IsSystem) with
+        {
+            SystemId = 9, SortKey = nested.Count, Name = "П9",
+            Num = manual ? "manual-9" : "7",
+            ParentSystemId = lastIsSubsection ? 7 : null,
+            Level = lastIsSubsection ? 1 : 0
+        };
+        nested.Add(last);
+        return doc with { Systems = 3, Rows = nested,
+            PositionsInOrder = nested.Where(r => !r.IsSystem).ToArray() };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WholeSystemMovesWithSubsectionsAndAllPositionIds(bool manual)
+    {
+        var doc = SectionDocument(manual);
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreateSection(
+            doc, 7, null, 9, allowReparent: false, out var moneyPending));
+        Assert.False(moneyPending);
+        Assert.Equal(new[] { 9, 7, 8 }, preview.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(new[] { 7, 8, 9 }, doc.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(7, preview.Rows.Single(r => r.IsSystem && r.SystemId == 8).ParentSystemId);
+        Assert.Equal(doc.PositionsInOrder.Select(r => r.Id), preview.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(Enumerable.Range(0, doc.Rows.Count), preview.Rows.Select(r => r.SortKey));
+        Assert.Equal(manual ? new[] { "manual-9", "X0", "X1", "X2", "X20", "X3", "X0", "X4" } :
+            new[] { "1", "2", "3", "4", "", "5", "6", "7" }, preview.Rows.Select(r => r.Num));
+        Assert.Same(doc.Totals, preview.Totals);
+    }
+
+    [Fact]
+    public void SiblingSubsectionReorderDoesNotChangeMoney()
+    {
+        var doc = SectionDocument(false, lastIsSubsection: true);
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreateSection(
+            doc, 8, 7, 9, allowReparent: false, out var moneyPending));
+        Assert.False(moneyPending);
+        Assert.Equal(new[] { 7, 9, 8 }, preview.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(7, preview.Rows.Single(r => r.IsSystem && r.SystemId == 8).ParentSystemId);
+        Assert.Equal(8, preview.PositionsInOrder.Single(r => r.Id == 4).SystemId);
+        Assert.Same(doc.Totals, preview.Totals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SubsectionReparentKeepsPositionOwnershipAndRequiresMoneyReadback(bool manual)
+    {
+        var doc = SectionDocument(manual);
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreateSection(
+            doc, 8, 9, null, allowReparent: true, out var moneyPending));
+        Assert.True(moneyPending);
+        Assert.Equal(new[] { 7, 9, 8 }, preview.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        var moved = preview.Rows.Single(r => r.IsSystem && r.SystemId == 8);
+        Assert.Equal(9, moved.ParentSystemId);
+        Assert.Equal(1, moved.Level);
+        Assert.Equal(7, doc.Rows.Single(r => r.IsSystem && r.SystemId == 8).ParentSystemId);
+        var position = preview.PositionsInOrder.Single(r => r.Id == 4);
+        Assert.Equal(8, position.SystemId);
+        Assert.Equal(2, position.Level);
+        Assert.Equal("qty=2+3", position.Formulas);
+        Assert.Same(doc.Totals, preview.Totals);
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc, 8, 9, null, false, out moneyPending));
+        Assert.False(moneyPending);
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc with { MoneyFromStages = true },
+            8, 9, null, true, out moneyPending));
+        Assert.False(moneyPending);
+    }
+
+    [Fact]
+    public void SectionPreviewRejectsInvalidTargetAndIncompleteSnapshot()
+    {
+        var doc = SectionDocument(false);
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc, 8, 999, null, true, out _));
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc, 8, null, null, true, out _));
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc, 7, 9, null, true, out _));
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc, 7, null, 7, true, out _));
+        Assert.Null(EstimateMovePreview.TryCreateSection(doc with { Systems = 99 }, 7, null, 9, true, out _));
+    }
+
     [Fact]
     public void CrossSystemMoneyFromStagesAndInvalidSnapshotRemainAuthoritativeOnly()
     {

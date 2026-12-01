@@ -561,6 +561,11 @@ public partial class EstimateView
             await MoveSelectedBlockAsync(selection, direction);
             return;
         }
+        if (row.IsSystem)
+        {
+            await MoveSelectedSystemAsync(row, direction);
+            return;
+        }
         var revision = _publishedEstimateRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision)) return;
         _reloadTimer.Stop();
@@ -574,10 +579,8 @@ public partial class EstimateView
             if (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(row) ||
                 EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, row))
                 throw new InvalidOperationException("Смета или выделение изменились.");
-            var result = row.IsSystem
-                ? await MoveSelectedSystemAsync(row, direction)
-                : await Task.Run(() => SqlServerDatabase.MovePosition(
-                    _sqlConnectionString, _contractId, row.Source.SystemId, row.Id, direction, revision));
+            var result = await Task.Run(() => SqlServerDatabase.MovePosition(
+                _sqlConnectionString, _contractId, row.Source.SystemId, row.Id, direction, revision));
             if (!result.Saved)
             {
                 _serverConflict = true;
@@ -585,8 +588,7 @@ public partial class EstimateView
             }
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
-            if (row.IsSystem) _focusSystemAfterReload = row.Source.SystemId;
-            else _focusAfterReload = row.Id;
+            _focusAfterReload = row.Id;
         }
         catch (Exception ex)
         {

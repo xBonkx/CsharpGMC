@@ -363,60 +363,12 @@ public partial class EstimateView
                 destination.SystemId, destination.AfterId, picked, destination.Description);
             return;
         }
-        _reloadTimer.Stop();
-        AttachSaveCloseGuard();
-        Interlocked.Increment(ref _pendingWrites);
-        InvalidateSparseReadback(); // структурная правка: только полный reload
-        SetStatus(destination.Description + " — сохранение…", false);
-        await _writeLock.WaitAsync();
-        try
-        {
-            if (!CommandWriteCurrent(snapshot, source.Revision))
-            {
-                SetStatus("Смета изменилась во время перетаскивания. Обнови её.", true);
-                return;
-            }
-            var response = await Task.Run(() => source.Kind switch
-            {
-                DragKind.RootSystem => SqlServerDatabase.DragSystem(
-                    _sqlConnectionString, _contractId, source.Ids[0],
-                    destination.AfterId, source.Revision),
-                DragKind.Subsection => SqlServerDatabase.DragSubsection(
-                    _sqlConnectionString, _contractId, source.Ids[0],
-                    destination.SystemId, destination.AfterId, source.Revision),
-                _ => SqlServerDatabase.DragPositions(
-                    _sqlConnectionString, _contractId, source.Ids,
-                    destination.SystemId, destination.AfterId, source.Revision),
-            });
-            if (!response.Saved)
-            {
-                _saveError = "Перенос не выполнен: " + response.Error;
-                SetStatus(_saveError, true);
-                if (response.Revision != _serverRevision) _serverConflict = true;
-                return;
-            }
-            _serverRevision = response.Revision;
-            _saveAwaitingReadback = true;
-            if (source.Kind == DragKind.Rows)
-                _focusAfterReload = checked((int)source.Ids[0]);
-            else
-                _focusSystemAfterReload = checked((int)source.Ids[0]);
-            SetStatus(destination.Description + " ✓", false);
-        }
-        catch (Exception ex)
-        {
-            _serverConflict = true;
-            _saveAwaitingReadback = true;
-            _saveError = "Перенос не подтверждён: " + ex.Message;
-            SetStatus(_saveError, true);
-            return;
-        }
-        finally
-        {
-            _writeLock.Release();
-            if (Interlocked.Decrement(ref _pendingWrites) == 0)
-                _reloadTimer.Start();
-        }
-        await ReloadDocumentAsync();
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selected.Length != 1 || !selected[0].IsSystem || source.Ids.Length != 1 ||
+            selected[0].Source.SystemId != source.Ids[0] || !CommandSelectionCurrent(selected)) return;
+        if (source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
+        await MoveSectionWithPreviewAsync(snapshot, source.Revision, selected[0],
+            source.Kind == DragKind.Subsection ? destination.SystemId : null,
+            destination.AfterId, destination.Description);
     }
 }

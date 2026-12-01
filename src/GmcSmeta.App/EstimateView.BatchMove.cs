@@ -69,7 +69,7 @@ public partial class EstimateView
             SmrEdit.Text = TransportEdit.Text = PnrEdit.Text = "…";
             TotalCaption.Text = "ИТОГО · СВЕРКА";
             DiscountTotalText.Visibility = SourceCheckChip.Visibility = System.Windows.Visibility.Collapsed;
-            TotalsSummary.Text = "Позиции перемещены предварительно. Итоги уточняются в SQL Server…";
+            TotalsSummary.Text = "Порядок предварительный. Итоги уточняются в SQL Server…";
         }
         if (_inlineStagesOn)
         {
@@ -110,6 +110,17 @@ public partial class EstimateView
         var preview = !HasNestedCacheActivity
             ? EstimateMovePreview.TryCreate(snapshot, roots, targetSystem, after,
                 allowCrossSystem: !_inlineStagesOn && !_doc.IsStage, out moneyPending) : null;
+        await RunMovePreviewAsync(snapshot, revision, preview, moneyPending, targetSystem, caption,
+            () => SqlServerDatabase.DragPositions(
+                _sqlConnectionString, _contractId, roots, targetSystem, after, revision));
+    }
+
+    // All move types share one write/rollback/readback lifecycle. The caller
+    // must validate the current selection and document before entering.
+    private async Task RunMovePreviewAsync(EstimateDocument snapshot, string revision,
+        EstimateDocument? preview, bool moneyPending, long targetSystem, string caption,
+        Func<SqlServerDatabase.SaveResult> write)
+    {
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
@@ -134,8 +145,7 @@ public partial class EstimateView
                 Volatile.Read(ref _pendingWrites) != 1 || _cellSaveQueue.PendingCount != 0)
                 throw new InvalidOperationException("Смета изменилась. Перенос не отправлен.");
             attempted = true;
-            var result = await Task.Run(() => SqlServerDatabase.DragPositions(
-                _sqlConnectionString, _contractId, roots, targetSystem, after, revision));
+            var result = await Task.Run(write);
             if (!result.Saved)
             {
                 attempted = false; // a definitive refusal, not an unknown COMMIT

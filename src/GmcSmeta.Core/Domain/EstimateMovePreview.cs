@@ -15,13 +15,7 @@ public static class EstimateMovePreview
         moneyPending = false;
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
-        if (headers.Length != source.Systems || positions.Length != source.Positions ||
-            positions.Length != source.Totals.Positions || positions.Length > EstimateDragPlan.MaxPositions ||
-            headers.Select(r => r.SystemId).Distinct().Count() != headers.Length ||
-            positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
-            !positions.SequenceEqual(source.PositionsInOrder) ||
-            !source.Rows.Select(r => r.SortKey).SequenceEqual(Enumerable.Range(0, source.Rows.Count)))
-            return null;
+        if (!CompleteSnapshot(source, headers, positions)) return null;
         try
         {
             var sections = headers.Select(r => new EstimateDragPlan.Section(r.SystemId,
@@ -38,24 +32,10 @@ public static class EstimateMovePreview
                 return null;
             var byId = positions.ToDictionary(r => (long)r.Id);
             var assignments = plan.Assignments.ToLookup(r => r.SystemId);
-            // Validate automatic numbering against the exact reader convention.
-            // Manual form numbers are never rewritten, including duplicate/blank labels.
-            int number = 1;
-            string Number(EstimateRow row) => source.PrintManualNumbering ? row.Num :
-                row.IsSystem ? (row.Name == "Без системы" ? "" : (number++).ToString()) :
-                row.IsSub || row.OutOfKp ? "" : (number++).ToString();
-            if (!source.Rows.All(r => r.Num == Number(r))) return null;
-            number = 1;
             var next = new List<EstimateRow>(source.Rows.Count);
-            void Append(EstimateRow row)
-            {
-                var num = Number(row);
-                next.Add(row.SortKey == next.Count && row.Num == num
-                    ? row : row with { SortKey = next.Count, Num = num });
-            }
             foreach (var header in headers)
             {
-                Append(header);
+                next.Add(header);
                 foreach (var assignment in assignments[header.SystemId])
                 {
                     var row = byId[assignment.Id];
@@ -66,14 +46,82 @@ public static class EstimateMovePreview
                             Level = header.Level + (row.IsSub ? 2 : 1),
                             ParentSystemId = null
                         };
-                    Append(row);
+                    next.Add(row);
                 }
             }
-            if (next.Count != source.Rows.Count) return null;
-            moneyPending = changesSystems;
-            return source with { Rows = next, PositionsInOrder = next.Where(r => !r.IsSystem).ToArray() };
+            var result = Renumber(source, next);
+            moneyPending = result is not null && changesSystems;
+            return result;
         }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>Reorder a whole system (including its subsections) or move a
+    /// subsection. Position ownership stays unchanged; only the subsection's
+    /// parent and display order may change.</summary>
+    public static EstimateDocument? TryCreateSection(EstimateDocument source, long sectionId,
+        long? targetParent, long? after, bool allowReparent, out bool moneyPending)
+    {
+        moneyPending = false;
+        var headers = source.Rows.Where(r => r.IsSystem).ToArray();
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        if (!CompleteSnapshot(source, headers, positions)) return null;
+        try
+        {
+            var sections = headers.Select(r => new EstimateDragPlan.Section(r.SystemId,
+                r.ParentSystemId, r.SortKey, r.Name)).ToArray();
+            var moving = sections.SingleOrDefault(r => r.Id == sectionId);
+            if (moving is null || (moving.ParentId is null) != (targetParent is null)) return null;
+            var plan = targetParent is long parent
+                ? EstimateDragPlan.PlaceSubsection(sections, sectionId, parent, after)
+                : EstimateDragPlan.PlaceGroup(sections, sectionId, after);
+            var reparent = EstimateDragPlan.ReparentsSection(sections, plan, sectionId);
+            if (reparent && (!allowReparent || source.MoneyFromStages)) return null;
+            var byId = headers.ToDictionary(r => (long)r.SystemId);
+            var bySection = positions.ToLookup(r => (long)r.SystemId);
+            var next = new List<EstimateRow>(source.Rows.Count);
+            foreach (var assignment in plan.Assignments)
+            {
+                var header = byId[assignment.Id];
+                var parentId = assignment.ParentId is long id ? checked((int)id) : (int?)null;
+                next.Add(header.ParentSystemId == parentId ? header : header with { ParentSystemId = parentId });
+                next.AddRange(bySection[assignment.Id]);
+            }
+            var result = Renumber(source, next);
+            moneyPending = result is not null && reparent;
+            return result;
+        }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)
+    {
+        return !(headers.Length != source.Systems || positions.Length != source.Positions ||
+            positions.Length != source.Totals.Positions || positions.Length > EstimateDragPlan.MaxPositions ||
+            headers.Select(r => r.SystemId).Distinct().Count() != headers.Length ||
+            positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
+            !positions.SequenceEqual(source.PositionsInOrder) ||
+            !source.Rows.Select(r => r.SortKey).SequenceEqual(Enumerable.Range(0, source.Rows.Count)) );
+    }
+
+    private static EstimateDocument? Renumber(EstimateDocument source, List<EstimateRow> next)
+    {
+        if (next.Count != source.Rows.Count) return null;
+        // Exact reader convention; manual labels are never rewritten.
+        int number = 1;
+        string Number(EstimateRow row) => source.PrintManualNumbering ? row.Num :
+            row.IsSystem ? (row.Name == "Без системы" ? "" : (number++).ToString()) :
+            row.IsSub || row.OutOfKp ? "" : (number++).ToString();
+        if (!source.Rows.All(r => r.Num == Number(r))) return null;
+        number = 1;
+        for (var i = 0; i < next.Count; i++)
+        {
+            var row = next[i];
+            var num = Number(row);
+            if (row.SortKey != i || row.Num != num) next[i] = row with { SortKey = i, Num = num };
+        }
+        return source with { Rows = next, PositionsInOrder = next.Where(r => !r.IsSystem).ToArray() };
     }
 }
