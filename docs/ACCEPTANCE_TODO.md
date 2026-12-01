@@ -23,8 +23,8 @@
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 57 | 16 | 0 | 41 | 0 | 0 |
-| **Всего** | 380 | 318 | 0 | 61 | 1 | 0 |
+| Функциональные дефекты | 57 | 15 | 0 | 42 | 0 | 0 |
+| **Всего** | 380 | 317 | 0 | 62 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -408,7 +408,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L461) | P0 | отмена выдачи удаляет несогласованные движения | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Source guard 3/3 + живой SQL-цикл 30/30 на одноразовой копии Agreement: issue, идемпотентный Fix, Unfix удаляет несогласованные движения, чужая позиция/стейл-ревизия/повреждённый ledger — отказы, журнал/rev](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L462) | P1 | экспорт ведомости смешивает ревизии и пропускает чужие строки | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Живой fence экспорта: свежий снимок ок, stale и второй клиент (SetQty во время диалога) — отказ; фильтр чужих строк и полнота — source guard; захват ревизии до диалога — source-контракт ShipmentsPane](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L463) | P1 | склад металла читает WPF-контрол из worker и допускает устаревший снимок записи | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
-| [BUG-F32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L464) | P1 | отчёт склада смешивает остатки и журнал разных ревизий | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
+| [BUG-F32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L464) | P1 | отчёт склада смешивает остатки и журнал разных ревизий | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: 1508/1510 движений, семь листов, два клиента, late revision и файловый отказ](ACCEPTANCE_BUGF32_20261201.md) |
 | [BUG-F33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L465) | P1 | заполнение СМР из справочника сбрасывает историю отмены и меняет revision без фактических правок | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
 | [BUG-F34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L466) | P1 | перенос СМР по системам округлял каждую строку вместо итога | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |
 | [BUG-F35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L467) | P1 | массовая наценка/очистка СМР молча пропускала чужие ID и не различала NULL/0 | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |

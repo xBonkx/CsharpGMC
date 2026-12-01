@@ -46,8 +46,10 @@ public sealed class AgreementCreationSourceTests
         Assert.Contains("_annexCompany.SelectedIndex = -1;", preview);
         var editor = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
         Assert.Contains("EstimateVisualPolicy.HeaderText(est.Title, est.AnnexDisplayTitle,", editor);
-        Assert.Contains("TitleText.Text = header.Title;", editor);
-        Assert.Contains("TitleText.ToolTip = $\"{header.FullTitle}", editor);
+        Assert.Contains("TitleText.Text = metadata.IsStage", editor);
+        Assert.Contains("? StageMutationPolicy.DisplayTitle(metadata, stageParent)", editor);
+        Assert.Contains(": header.Title;", editor);
+        Assert.Contains("TitleText.ToolTip = $\"{(metadata.IsStage ? TitleText.Text : header.FullTitle)}", editor);
         var ks = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.xaml.cs"));
         Assert.Contains("SumTotalCaption.Text = \"Сдано по смете\";", ks);
         Assert.Contains("Totals.ReadOneWithRules(conn, contractId, token)", ks);

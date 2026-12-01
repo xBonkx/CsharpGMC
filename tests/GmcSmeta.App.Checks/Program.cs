@@ -10,6 +10,7 @@ using GmcSmeta.Core.Db;
 /// <summary>
 /// SQL Server-only WPF smoke checks. Read-only; never calls SaveCell/DeletePosition.
 /// Requires GMC_SMETA_SQL_CONNECTION pointing to a synthetic pilot database.
+/// Explicit --metal-report-acceptance creates and drops its own local synthetic database.
 /// </summary>
 internal static class Program
 {
@@ -18,6 +19,11 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 2 && args[0] == "--metal-report-acceptance")
+            {
+                MetalReportAcceptanceChecks.Run(args[1]);
+                return 0;
+            }
             if (args.Length == 1 && args[0] is "--rate-transfer-check" or "--rate-transfer-loaded-check")
             {
                 var rateApp = CreateApplication();
