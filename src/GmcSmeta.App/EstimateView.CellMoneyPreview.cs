@@ -112,6 +112,11 @@ public partial class EstimateView
         TotalCaption.Text = "ИТОГО · СВЕРКА";
         DiscountTotalText.Visibility = SourceCheckChip.Visibility = Visibility.Collapsed;
         TotalsSummary.Text = "Правки приняты в очередь · итоги уточняются…";
+        if (_inlineStagesOn)
+        {
+            InlineStagesCards.IsEnabled = false;
+            InlineStagesSummary.Text = "Распределение до правки · ожидается сверка с SQL Server…";
+        }
     }
 
     private void ResetCellMoneyPreview()
