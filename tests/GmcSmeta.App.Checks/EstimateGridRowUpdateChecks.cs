@@ -233,6 +233,23 @@ internal static class EstimateGridRowUpdateChecks
             !drafts[1].IsSub || drafts[2].Source.ParentPositionId is not null)
             throw new Exception("Invalid provisional batch identity, hierarchy or financial presentation.");
 
+        // SQL identity allocation order need not match source order, and names
+        // can be identical. Only the exact receipt ordinals identify drafts.
+        var mapping = EstimateView.MapBulkInsertIds(drafts, new long[] { 105, 101, 103 });
+        if (mapping is null || mapping[drafts[0].Id] != 105 ||
+            mapping[drafts[1].Id] != 101 || mapping[drafts[2].Id] != 103)
+            throw new Exception("Batch identity receipt did not map source ordinals.");
+        foreach (var bad in new long[][]
+        {
+            new long[] { 105, 101 }, new long[] { 105, 105, 103 },
+            new long[] { 105, -1, 103 }, new long[] { 105, (long)int.MaxValue + 1, 103 }
+        })
+            if (EstimateView.MapBulkInsertIds(drafts, bad) is not null)
+                throw new Exception("Invalid batch identity receipt accepted.");
+        if (EstimateView.MapBulkInsertIds(new[] { drafts[0], drafts[0], drafts[2] },
+            new long[] { 105, 101, 103 }) is not null)
+            throw new Exception("Duplicate local identity accepted.");
+
         var savedId = id;
         var invalid = new[] { rows[0] with { Name = "" } };
         if (EstimateView.BuildBulkInsertRows(heading, invalid, ref id) is not null || id != savedId)
