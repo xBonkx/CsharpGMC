@@ -47,6 +47,21 @@ public static class StageMutationPolicy
             ? stageName[prefix.Length..] : stageName;
     }
 
+    // Presentation only: never guess a prefix by splitting on a dash.
+    public static string DisplayName(DocRow document, DocRow? parent)
+    {
+        if (!document.IsStage) return document.Name;
+        if (document.StageRest) return "Остаток";
+        if (parent is null || parent.Id != document.StageOf || parent.ObjectId != document.ObjectId)
+            return document.Name;
+        return EditableName(parent.Name, document.Name);
+    }
+
+    public static string DisplayTitle(DocRow document, DocRow? parent) =>
+        document.IsStage
+            ? Documents.ContractTitleText(document.Kind, document.Number, document.Date, DisplayName(document, parent))
+            : document.Title;
+
     public static bool ChangesQuantity(decimal oldQuantity, decimal newQuantity) =>
         Math.Abs(oldQuantity - newQuantity) > 0.000001m;
 }

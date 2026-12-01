@@ -217,7 +217,7 @@ public partial class EstimateView : UserControl
         _ = ReloadDocumentAsync();
     }
 
-    private void SetDocument(EstimateDocument est)
+    private void SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent)
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         ResetCellMoneyPreview();
@@ -303,7 +303,9 @@ public partial class EstimateView : UserControl
         // Keep the full legal title in the tooltip; use the current snapshot, not the cached navigation row.
         var header = EstimateVisualPolicy.HeaderText(est.Title, est.AnnexDisplayTitle,
             est.ObjectName, est.KindTitle, est.Company);
-        TitleText.Text = header.Title;
+        TitleText.Text = metadata.IsStage
+            ? StageMutationPolicy.DisplayTitle(metadata, stageParent)
+            : header.Title;
         SubtitleText.Text = header.Object;
         DocumentKindText.Text = header.Kind;
         CompanyText.Text = header.Company;
@@ -311,7 +313,7 @@ public partial class EstimateView : UserControl
         LockChip.Visibility = est.Locked ? Visibility.Visible : Visibility.Collapsed;
         // Python has no separate counter row in the header. Keep the full
         // title and counts available without expanding or crowding the toolbar.
-        TitleText.ToolTip = $"{header.FullTitle}\n" +
+        TitleText.ToolTip = $"{(metadata.IsStage ? TitleText.Text : header.FullTitle)}\n" +
             $"{est.Positions} {CountForm(est.Positions, "позиция", "позиции", "позиций")} · " +
             $"{est.Systems} {CountForm(est.Systems, "система", "системы", "систем")}";
         EditTitleButton.IsEnabled = !est.Locked && !_doc.StageRest;
@@ -984,7 +986,7 @@ public partial class EstimateView : UserControl
                             if (EstimateReloadGate.CanReusePublishedRevision(
                                 reusableRevision, localRevisionAtStart, before, needUndoCheckpoint))
                                 return (Estimate: (EstimateDocument?)null, Revision: before,
-                                    Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null);
+                                    Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null, StageParent: (DocRow?)null);
                             // PERF-014 sparse readback: only confirmed single-cell
                             // edits take the narrow path; the drain happens once per
                             // read so a retry never builds on a partially stale base.
@@ -1013,6 +1015,9 @@ public partial class EstimateView : UserControl
                             using (StartupTrace.Measure("estimate_metadata_read"))
                                 metadata = Workspace.ReadDocumentMetadata(read, _contractId, token)
                                     ?? throw new InvalidOperationException("Документ удалён. Обновите список.");
+                            var stageParent = metadata.StageOf is int parentId
+                                ? Workspace.ReadDocumentMetadata(read, parentId, token)
+                                : null;
                             SpecRevisionHead? specHead;
                             using (StartupTrace.Measure("estimate_spec_head_read"))
                                 specHead = SqlServerSpecUpdate.LatestRevision(read, null, _contractId, token);
@@ -1038,7 +1043,7 @@ public partial class EstimateView : UserControl
                             token.ThrowIfCancellationRequested();
                             if (before == after)
                                 return (Estimate: (EstimateDocument?)document, Revision: after,
-                                    Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata);
+                                    Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata, StageParent: stageParent);
                         }
                         throw new InvalidOperationException(
                             "Смета изменилась во время чтения. Повтори обновление.");
@@ -1106,7 +1111,7 @@ public partial class EstimateView : UserControl
                 var firstLoad = _estimate is null;
                 _publishedEstimateRevision = "";
                 StartupTrace.Mark("estimate_publish_begin");
-                using (StartupTrace.Measure("estimate_ui_publish")) SetDocument(loaded.Estimate);
+                using (StartupTrace.Measure("estimate_ui_publish")) SetDocument(loaded.Estimate, metadata, loaded.StageParent);
                 StartupTrace.Mark("estimate_publish_end");
                 // A confirmed readback replaces any optimistic, unconfirmed cells.
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.

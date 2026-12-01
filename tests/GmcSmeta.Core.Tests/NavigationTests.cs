@@ -118,6 +118,24 @@ public class NavigationTests
     }
 
     [Fact]
+    public void StageCaptionsHideOnlyVerifiedParentPrefix()
+    {
+        var parent = Doc(1, 1, "kp") with { Name = "2 Родительское КП (100%)" };
+        var child = Doc(2, 1, "kp") with
+        {
+            StageOf = 1, Name = "2 Родительское КП (100%) — ДС — 2",
+            Date = "30.10.2026"
+        };
+        var header = new NavigationDocumentHeader(child, true, false) { StageParent = parent };
+        Assert.Equal("ДС — 2", header.DisplayName);
+        Assert.Equal("КП от 30.10.2026 — ДС — 2", StageMutationPolicy.DisplayTitle(child, parent));
+        Assert.Equal("Остаток", StageMutationPolicy.DisplayName(child with { StageRest = true }, parent));
+        Assert.Equal(child.Name, StageMutationPolicy.DisplayName(child, parent with { ObjectId = 9 }));
+        Assert.Equal(child.Name, StageMutationPolicy.DisplayName(child, null));
+        Assert.Equal("2 Родительское КП (100%) — ДС — 2", child.Name);
+    }
+
+    [Fact]
     public void Search_MatchesVisibleDocumentsButKeepsWholeObject()
     {
         var docs = new[] { Docs[0] with { Title = "КП № ABC — Дымоудаление" }, Docs[1] };

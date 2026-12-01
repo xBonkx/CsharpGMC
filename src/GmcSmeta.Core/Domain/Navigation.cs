@@ -15,7 +15,10 @@ public sealed record NavigationDocumentHeader(DocRow Document, bool IsNested, bo
         : (HasChildren ? "Parent" : "File");
     public bool IsItalic => IsNested && Document.StageRest;
     public bool ShortAgreementTitle { get; init; }
-    public string DisplayName => AgreementPresentation.NavigationName(Document, ShortAgreementTitle);
+    public DocRow? StageParent { get; init; }
+    public string DisplayName => Document.IsStage && Document.Kind == "kp"
+        ? StageMutationPolicy.DisplayName(Document, StageParent)
+        : AgreementPresentation.NavigationName(Document, ShortAgreementTitle);
 }
 
 /// <summary>Списки боковой панели как MainWindow._object_lists / _docs_for_mode в Python.</summary>

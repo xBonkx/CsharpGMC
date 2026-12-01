@@ -213,10 +213,10 @@ public partial class MainWindow
         foreach (var child in children) node.Items.Add(child);
     }
 
-    private TreeViewItem DocumentNode(NavigationDocument entry, HashSet<string>? opened, HashSet<string>? known, int depth, bool shortTitle = false)
+    private TreeViewItem DocumentNode(NavigationDocument entry, HashSet<string>? opened, HashSet<string>? known, int depth, bool shortTitle = false, DocRow? stageParent = null)
     {
         var header = new NavigationDocumentHeader(entry.Document, depth > 2, entry.Children.Count > 0)
-            { ShortAgreementTitle = shortTitle };
+            { ShortAgreementTitle = shortTitle, StageParent = stageParent };
         var node = new TreeViewItem
         {
             Header = header, Tag = entry.Document,
@@ -231,7 +231,7 @@ public partial class MainWindow
         // A collapsed object's documents may first be created by search.
         // Capture their initial state before any search-time user expansion.
         _searchExpansionSnapshot?.TryAdd(node, node.IsExpanded);
-        foreach (var child in entry.Children) node.Items.Add(DocumentNode(child, opened, known, depth + 1, shortTitle));
+        foreach (var child in entry.Children) node.Items.Add(DocumentNode(child, opened, known, depth + 1, shortTitle, entry.Document));
         return node;
     }
 
