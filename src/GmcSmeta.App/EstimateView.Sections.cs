@@ -273,6 +273,7 @@ public partial class EstimateView
             // Publish a local draft before any SQL/undo wait; it is NOT in the
             // authoritative document or in the SQL row index.
             preview = TryShowPendingInsert(selected, component);
+            RequestInsertMoneyPreview(preview is not null);
             await previousInsert;
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
@@ -311,6 +312,7 @@ public partial class EstimateView
             // Retain the original diagnostic instead of replacing it with a
             // generic stale-document message from that subsequent insert.
             _saveError ??= "Добавление не подтверждено: " + ex.Message;
+            InvalidateCellMoneyPreview();
             if (preview is not null)
             {
                 preview.Failed = true;
