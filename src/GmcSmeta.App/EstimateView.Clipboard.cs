@@ -198,6 +198,7 @@ public partial class EstimateView
             RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
+            await WaitForDraftDeleteConfirmationAsync();
             if (_bulkInsertPreview is not null
                 ? !BulkInsertWriteCurrent(snapshot, revision, sectionId, afterId)
                 : (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
@@ -282,6 +283,7 @@ public partial class EstimateView
             RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
+            await WaitForDraftDeleteConfirmationAsync();
             if (_bulkInsertPreview is not null
                 ? !BulkInsertWriteCurrent(snapshot, revision, sectionId, afterId)
                 : (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected)))
