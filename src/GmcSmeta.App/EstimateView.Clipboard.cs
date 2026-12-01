@@ -191,12 +191,17 @@ public partial class EstimateView
         var writeDispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
-            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
                 EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, target))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(sectionId, afterId, copied);
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
+            if (_bulkInsertPreview is not null
+                ? !BulkInsertWriteCurrent(snapshot, revision, sectionId, afterId)
+                : (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
+                    EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, target)))
+                throw new InvalidOperationException("Смета или цель вставки изменились до записи.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, sectionId, afterId, copied, revision));
@@ -267,11 +272,15 @@ public partial class EstimateView
         var writeDispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
-            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(sectionId, afterId, picked);
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
+            if (_bulkInsertPreview is not null
+                ? !BulkInsertWriteCurrent(snapshot, revision, sectionId, afterId)
+                : (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected)))
+                throw new InvalidOperationException("Смета или цель копирования изменились до записи.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, sectionId, afterId, picked, revision));

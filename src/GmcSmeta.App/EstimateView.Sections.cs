@@ -403,11 +403,15 @@ public partial class EstimateView
         var writeDispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
-            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Серверная смета устарела, обнови её.");
             TryPublishBulkInsertPreview(systemId, afterId, rows);
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
+            if (_bulkInsertPreview is not null
+                ? !BulkInsertWriteCurrent(snapshot, revision, systemId, afterId)
+                : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
+                throw new InvalidOperationException("Смета или цель вставки из справочника изменились.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
                 _sqlConnectionString, _contractId, systemId, afterId, rows, revision));
@@ -973,12 +977,16 @@ public partial class EstimateView
         var writeDispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
-            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(section, after, parsed.Select(r => new CopiedRow(
                 r.Name, r.Unit, r.Qty, r.Price, r.PurchasePrice, r.Note, "", null)).ToList());
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
+            if (_bulkInsertPreview is not null
+                ? !BulkInsertWriteCurrent(snapshot, revision, section, after)
+                : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
+                throw new InvalidOperationException("Смета или цель вставки Excel изменились до записи.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.PastePositions(
                 _sqlConnectionString, _contractId, section, after, parsed, revision));

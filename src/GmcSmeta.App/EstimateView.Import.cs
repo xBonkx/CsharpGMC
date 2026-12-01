@@ -125,17 +125,22 @@ public partial class EstimateView
         var writeDispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
-            writeLockHeld = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Смета или выделение изменились до записи импорта.");
+            var systemId = selected.Source.SystemId;
             var afterId = selected.IsSystem ? (long?)null : selected.Source.ParentPositionId ?? selected.Id;
             var copied = parsed.Select(r => new CopiedRow(r.Name, r.Unit, r.Qty, r.Price,
                 r.PurchasePrice, r.Note, "", null)).ToList();
-            TryPublishBulkInsertPreview(selected.Source.SystemId, afterId, copied);
+            TryPublishBulkInsertPreview(systemId, afterId, copied);
+            await _writeLock.WaitAsync();
+            writeLockHeld = true;
+            if (_bulkInsertPreview is not null
+                ? !BulkInsertWriteCurrent(snapshot, revision, systemId, afterId)
+                : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
+                throw new InvalidOperationException("Смета или цель импорта изменились до записи.");
             writeDispatched = true;
             var saved = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, selected.Source.SystemId, afterId, copied, revision));
+                _sqlConnectionString, _contractId, systemId, afterId, copied, revision));
             if (!saved.Saved)
             {
                 _saveError = saved.Error ?? "Импорт не выполнен";

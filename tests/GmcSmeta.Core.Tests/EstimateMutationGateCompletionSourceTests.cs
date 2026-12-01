@@ -55,6 +55,31 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void BulkInsertPreviewPrecedesGateAndUsesFrozenTarget()
+    {
+        var preview = Source("EstimateView.BulkInsertPreview.cs");
+        Assert.Contains("batch.SystemId != systemId || batch.AfterRootId != afterId", preview);
+        Assert.Contains("revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != 1", preview);
+        Assert.Contains("index.ByPositionId.TryGetValue((int)afterId.Value", preview);
+        Assert.Contains("anchor.Source.SystemId == systemId", preview);
+        Assert.DoesNotContain("EstimateGrid.SelectedItem", preview[..preview.IndexOf("private void TryPublishBulkInsertPreview", StringComparison.Ordinal)]);
+        foreach (var (name, count) in new[] {
+            ("EstimateView.Clipboard.cs", 2), ("EstimateView.Import.cs", 1), ("EstimateView.Sections.cs", 2) })
+        {
+            var code = Source(name);
+            var calls = code.Split("TryPublishBulkInsertPreview(");
+            Assert.Equal(count + 1, calls.Length);
+            foreach (var tail in calls.Skip(1))
+            {
+                var wait = tail.IndexOf("await _writeLock.WaitAsync();", StringComparison.Ordinal);
+                var guard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
+                var send = tail.IndexOf("writeDispatched = true;", StringComparison.Ordinal);
+                Assert.True(wait >= 0 && guard > wait && send > guard);
+            }
+        }
+    }
+
+    [Fact]
     public void SuccessfulMoveRetainsReservationThroughInterruptibleReadback()
     {
         var move = Source("EstimateView.BatchMove.cs");

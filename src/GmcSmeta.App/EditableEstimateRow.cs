@@ -90,7 +90,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             PurchaseText = row.IsSystem || row.IsSub ? "" : EstimateVisualPolicy.Money(row.PurchasePrice);
         if ((_dirtyText & DirtyText.Work) != 0)
             WorkText = row.IsSystem || row.IsSub ? "" : EstimateVisualPolicy.Money(row.WorkPrice);
+        var workBeforeReset = DisplayWorkAmount;
         _dirtyText = DirtyText.None;
+        if (DisplayWorkAmount != workBeforeReset)
+        {
+            OnPropertyChanged(nameof(DisplayWorkAmount));
+            OnPropertyChanged(nameof(DisplayWorkAmountText));
+        }
         Note = row.Note;
         Basis = row.Basis;
         return true;
@@ -166,6 +172,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             if (!ChangeNumeric(ref _qty, value, DirtyText.Qty)) return;
             OnPropertyChanged(nameof(DisplayAmount));
             OnPropertyChanged(nameof(DisplayAmountText));
+            OnPropertyChanged(nameof(DisplayWorkAmount));
+            OnPropertyChanged(nameof(DisplayWorkAmountText));
         }
     }
     public string PriceText
@@ -190,6 +198,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             {
                 OnPropertyChanged(nameof(WorkDisplayText));
                 OnPropertyChanged(nameof(HasNoWorkPrice));
+                OnPropertyChanged(nameof(DisplayWorkAmount));
+                OnPropertyChanged(nameof(DisplayWorkAmountText));
             }
         }
     }
@@ -203,9 +213,25 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     public bool AreaWarning => _areaWarning;
     public bool AreaManualFlag => _areaManualFlag;
     public bool IsAreaSummary => Source.IsAreaSummary;
-    public decimal? DisplayWorkAmount =>
-        IsSystem || IsSub || IsVirtual || Source.WorkPrice is not decimal work || work == 0m ? null :
-        Source.Qty * work;
+    public decimal? DisplayWorkAmount
+    {
+        get
+        {
+            if (IsSystem || IsSub || IsVirtual) return null;
+            // Keep the exact SQL decimals for fields the user did not edit.
+            // Rounded display text must not change an authoritative amount.
+            decimal? confirmed = Source.WorkPrice is decimal prior && prior != 0m
+                ? Source.Qty * prior : null;
+            var qty = (_dirtyText & DirtyText.Qty) != 0 ? _parsedQty.Get(_qty) : Source.Qty;
+            var work = (_dirtyText & DirtyText.Work) != 0
+                ? (string.IsNullOrWhiteSpace(_work) ? 0m : _parsedWork.Get(_work))
+                : Source.WorkPrice;
+            if (work == 0m || work is null && (_dirtyText & DirtyText.Work) == 0) return null;
+            if (qty is null || work is null) return confirmed;
+            try { return qty.Value * work.Value; }
+            catch (OverflowException) { return confirmed; }
+        }
+    }
 
     public void FillArea()
     {

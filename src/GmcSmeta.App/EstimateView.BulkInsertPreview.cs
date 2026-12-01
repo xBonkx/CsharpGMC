@@ -46,6 +46,29 @@ public partial class EstimateView
         return drafts;
     }
 
+    // The target and original revision are frozen before publication. The
+    // projection can replace section header instances and the user may move
+    // selection while the gate is waiting; neither may retarget this command.
+    private bool BulkInsertWriteCurrent(EstimateDocument snapshot, string revision,
+        int systemId, long? afterId)
+    {
+        if (_bulkInsertPreview is not { } batch ||
+            batch.SystemId != systemId || batch.AfterRootId != afterId ||
+            _deletePreview is not null || _moveReadbackPending ||
+            !ActiveEstimateDeleteWriter() || _visibleEstimateMode != "estimate" ||
+            _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
+            !ReferenceEquals(snapshot, _estimate) || snapshot.Locked ||
+            string.IsNullOrWhiteSpace(revision) || revision != _serverRevision ||
+            revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != 1 ||
+            _cellSaveQueue.PendingCount != 0 || HasNestedCacheActivity ||
+            _pendingEstimateInserts.Count != 0 || !IsDragPilot()) return false;
+        var index = RowViewIndex;
+        if (index.FindSection(systemId) is null) return false;
+        return afterId is null || (afterId is > 0 and <= int.MaxValue &&
+            index.ByPositionId.TryGetValue((int)afterId.Value, out var anchor) &&
+            !anchor.IsSub && anchor.Source.ParentPositionId is null && anchor.Source.SystemId == systemId);
+    }
+
     private void TryPublishBulkInsertPreview(int systemId, long? afterId, IReadOnlyList<CopiedRow> rows)
     {
         // Start with the unfiltered ordinary grid. Stage/group/fold money and
@@ -55,7 +78,12 @@ public partial class EstimateView
             HasNestedCacheActivity || !CanShowPendingInsert || _ordinaryComponentsCollapsed ||
             !IsDragPilot() || Volatile.Read(ref _pendingWrites) != 1)
             return;
-        var section = RowViewIndex.FindSection(systemId);
+        var index = RowViewIndex;
+        if (afterId is long anchorId && (anchorId <= 0 || anchorId > int.MaxValue ||
+            !index.ByPositionId.TryGetValue((int)anchorId, out var anchorRow) ||
+            anchorRow.IsSub || anchorRow.Source.ParentPositionId is not null ||
+            anchorRow.Source.SystemId != systemId)) return;
+        var section = index.FindSection(systemId);
         if (section is null || section.IsCollapsed ||
             EstimateGrid.ItemsSource is not IEnumerable<EditableEstimateRow> visible)
             return;
@@ -98,7 +126,8 @@ public partial class EstimateView
                 visible[i] = new EditableEstimateRow(row.Source)
                 {
                     IsCollapsed = _collapsedSectionIds.Contains(row.Source.SystemId), IsAmountPending = true,
-                    DisplayNum = row.DisplayNum, DisplayIndentLevel = row.DisplayIndentLevel
+                    DisplayNum = row.DisplayNum, DisplayIndentLevel = row.DisplayIndentLevel,
+                    Note = string.IsNullOrEmpty(row.Source.Note) ? "" : "СМР · сверка…"
                 };
         }
     }

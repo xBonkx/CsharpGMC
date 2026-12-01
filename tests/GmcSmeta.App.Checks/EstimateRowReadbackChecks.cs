@@ -75,11 +75,50 @@ internal static class EstimateRowReadbackChecks
         first.FillArea();
         if (changed.Count != 0) throw new Exception("Repeated clean readback emitted notifications.");
         CheckMissingWorkPrice(first.Source);
+        CheckOptimisticWorkAmount(first.Source);
         CheckMissingGroupPrices(first.Source);
         CheckNameIndent(first.Source);
         CheckStagePresentation(rows);
         CheckParsedNumericText(first.Source);
         Console.WriteLine("Estimate formatted readback and area notifications OK (25000 rows).");
+    }
+
+    private static void CheckOptimisticWorkAmount(EstimateRow source)
+    {
+        var exact = source with { Qty = 2.123456m, WorkPrice = 12.345678m };
+        var row = new EditableEstimateRow(exact);
+        var original = exact.Qty * exact.WorkPrice!.Value;
+        if (row.DisplayWorkAmount != original)
+            throw new Exception("Clean SMR amount lost SQL precision.");
+        var changes = new HashSet<string>();
+        row.PropertyChanged += (_, e) => changes.Add(e.PropertyName ?? "");
+        row.QtyText = "3";
+        if (row.DisplayWorkAmount != 3m * exact.WorkPrice.Value ||
+            !changes.Contains(nameof(row.DisplayWorkAmountText)))
+            throw new Exception("Quantity edit did not update SMR amount.");
+        changes.Clear();
+        row.WorkText = "=4+5";
+        if (row.DisplayWorkAmount != 27m || !changes.Contains(nameof(row.DisplayWorkAmountText)))
+            throw new Exception("Work price formula did not update SMR amount.");
+        row.WorkText = "";
+        if (row.DisplayWorkAmount is not null)
+            throw new Exception("Cleared work price retained an old amount.");
+        row.WorkText = "invalid";
+        if (row.DisplayWorkAmount != original)
+            throw new Exception("Invalid work input did not retain the last confirmed amount.");
+        row.WorkText = "79228162514264337593543950335";
+        if (row.DisplayWorkAmount != original)
+            throw new Exception("Overflowing optimistic work amount did not fall back.");
+        if (!row.TryReuseAuthoritative(exact) || row.DisplayWorkAmount != original)
+            throw new Exception("Authoritative readback did not restore exact work amount.");
+        var unpriced = new EditableEstimateRow(exact with { WorkPrice = null });
+        unpriced.WorkText = "10";
+        if (unpriced.DisplayWorkAmount != exact.Qty * 10m)
+            throw new Exception("New work price did not calculate immediately.");
+        var child = new EditableEstimateRow(exact with { IsSub = true });
+        child.WorkText = "10";
+        if (child.DisplayWorkAmount is not null)
+            throw new Exception("Component unexpectedly gained a work amount.");
     }
 
     private static void CheckMissingGroupPrices(EstimateRow source)
