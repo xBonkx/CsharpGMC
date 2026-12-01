@@ -340,8 +340,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(DisplayAmountText));
     }
 
-    public string DisplayAmountText => IsSub ? "" : IsAmountPending || _editAmountPending ? "…" :
-        N2(IsGroup || IsSystem ? _editSectionAmount ?? Source.Amount : OptimisticAmount());
+    public string DisplayAmountText => IsSub ? "" : _editAmountPending ? "…" :
+        _editSectionAmount is decimal projected ? N2(projected) : IsAmountPending ? "…" :
+        N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&
