@@ -475,6 +475,25 @@ internal static class Program
                 persisted.ColumnWidths["Цена"] != 147 || !persisted.ColumnOrder.SequenceEqual(firstLayout.ColumnOrder) ||
                 !persisted.HiddenColumns.SequenceEqual(firstLayout.HiddenColumns) || !persisted.AreaUnitVisible)
                 throw new Exception("Stale settings instance overwrote column choices or automatic purchase mode.");
+            var stageLayoutA = EstimateUiSettings.LoadFromPath(path);
+            var stageLayoutB = EstimateUiSettings.LoadFromPath(path);
+            stageLayoutA.StageColumnOrders[101] = ["stage:0", "Цена", "stage:41", "№"];
+            stageLayoutA.SaveToPath(path);
+            stageLayoutB.StageColumnOrders[102] = ["№", "stage:42", "Цена", "stage:0"];
+            stageLayoutB.SaveToPath(path);
+            stageLayoutA.SaveToPath(path);
+            var stageLayouts = EstimateUiSettings.LoadFromPath(path);
+            if (!stageLayouts.StageColumnOrders[101].SequenceEqual(stageLayoutA.StageColumnOrders[101]) ||
+                !stageLayouts.StageColumnOrders[102].SequenceEqual(stageLayoutB.StageColumnOrders[102]))
+                throw new Exception("Separate KP stage layouts must survive saves by cached views.");
+            stageLayoutA.StageColumnOrders[101] = [];
+            stageLayoutA.SaveToPath(path);
+            stageLayoutB.SaveToPath(path);
+            stageLayouts = EstimateUiSettings.LoadFromPath(path);
+            if (stageLayouts.StageColumnOrders[101].Count != 0 ||
+                !stageLayouts.StageColumnOrders[102].SequenceEqual(stageLayoutB.StageColumnOrders[102]))
+                throw new Exception("Resetting one stage layout must not reset or restore another KP layout.");
+
             File.WriteAllText(path, "{invalid-json");
             var fallback = EstimateUiSettings.LoadFromPath(path);
             if (fallback.FontScale != 1.0 || File.Exists(path) ||
