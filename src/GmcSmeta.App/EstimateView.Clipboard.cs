@@ -195,6 +195,7 @@ public partial class EstimateView
                 EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, target))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(sectionId, afterId, copied);
+            RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             if (_bulkInsertPreview is not null
@@ -222,6 +223,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             RecordUnsentBulkEdits(ex.Message);
+            InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -277,6 +279,7 @@ public partial class EstimateView
             if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected))
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(sectionId, afterId, picked);
+            RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             if (_bulkInsertPreview is not null
@@ -303,6 +306,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             RecordUnsentBulkEdits(ex.Message);
+            InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
