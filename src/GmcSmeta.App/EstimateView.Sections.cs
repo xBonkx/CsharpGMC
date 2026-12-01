@@ -293,15 +293,7 @@ public partial class EstimateView
                 preview.ServerId = id;
                 // Earlier typed values belong to this insertion. Flush them
                 // under its reservation, before any subsequent structural command.
-                var buffered = preview.BufferedEdits.ToArray();
-                preview.BufferedEdits.Clear();
-                foreach (var edit in buffered)
-                {
-                    var receipt = await Task.Run(() => WriteCellUnderLock(
-                        new ContractCellSaveQueue.Edit(id, edit.Key, edit.Value)));
-                    if (!receipt.Saved)
-                        throw new InvalidOperationException(receipt.Error ?? "Правка новой позиции не подтверждена.");
-                }
+                await FlushDraftEditsUnderLockAsync(preview.BufferedEdits, _ => id);
             }
             else
             {
@@ -319,7 +311,11 @@ public partial class EstimateView
             // Retain the original diagnostic instead of replacing it with a
             // generic stale-document message from that subsequent insert.
             _saveError ??= "Добавление не подтверждено: " + ex.Message;
-            if (preview is not null) preview.Failed = true;
+            if (preview is not null)
+            {
+                preview.Failed = true;
+                RecordUnsentDraftEdits(preview.BufferedEdits, _ => preview.ServerId, _saveError);
+            }
         }
         finally
         {
