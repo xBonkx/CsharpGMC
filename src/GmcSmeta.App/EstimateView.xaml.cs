@@ -133,9 +133,9 @@ public partial class EstimateView : UserControl
             EnsureUndoBaselineAsync);
         _cellSaveQueue = new ContractCellSaveQueue(WriteCellOnBackgroundAsync);
         using (StartupTrace.Measure("estimate_shell_initialize")) InitializeComponent();
-        // Python kp_table: «Обоснование» — последний столбец сметы.
+        // Python kp_table: «Обоснование» is last by default, not fixed.
         BasisColumn.DisplayIndex = EstimateGrid.Columns.Count - 1;
-        BasisColumn.CanUserReorder = false;
+        BasisColumn.CanUserReorder = true;
         _defaultEstimateWidths = EstimateGrid.Columns.ToDictionary(column => column, column => column.Width);
         _defaultEstimateColumns = EstimateGrid.Columns.ToList();
         _defaultDisplayIndexes = EstimateGrid.Columns.Select(column => column.DisplayIndex).ToArray();
@@ -1356,8 +1356,7 @@ public partial class EstimateView : UserControl
         resetOrder.Click += (_, _) =>
         {
             if (HasActiveEstimateEdit()) return;
-            _uiSettings.ColumnOrder = new();
-            ApplyEstimateOrder(Array.Empty<string>());
+            ResetEstimateOrder();
             SaveEstimateUiSettings();
         };
         menu.Items.Add(resetOrder);
@@ -1449,7 +1448,7 @@ public partial class EstimateView : UserControl
             else if (_defaultEstimateWidths.TryGetValue(column, out var defaultWidth))
                 column.Width = defaultWidth;
         }
-        ApplyEstimateOrder(_uiSettings.ColumnOrder ?? new List<string>());
+        RestoreEstimateOrder();
         var hidden = (_uiSettings.HiddenColumns ?? new List<string>())
             .ToHashSet(StringComparer.Ordinal);
         foreach (var column in columns)

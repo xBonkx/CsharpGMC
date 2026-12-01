@@ -53,6 +53,7 @@ internal sealed class EstimateUiSettings
     public List<int> StageModeKp { get; set; } = new();
     public Dictionary<string, double> ColumnWidths { get; set; } = new();
     public List<string> ColumnOrder { get; set; } = new();
+    public Dictionary<int, List<string>> StageColumnOrders { get; set; } = new();
     public List<string> HiddenColumns { get; set; } = new();
 
     private static string FilePath => Path.Combine(
@@ -119,6 +120,10 @@ internal sealed class EstimateUiSettings
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         settings.ColumnOrder = (settings.ColumnOrder ?? new List<string>())
             .Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
+        settings.StageColumnOrders = (settings.StageColumnOrders ?? new Dictionary<int, List<string>>())
+            .Where(pair => pair.Value is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value
+                .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).ToList());
         settings.HiddenColumns = (settings.HiddenColumns ?? new List<string>())
             .Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
         return settings;
@@ -135,6 +140,7 @@ internal sealed class EstimateUiSettings
         var latest = LoadFromPath(FilePath);
         ColumnWidths = latest.ColumnWidths;
         ColumnOrder = latest.ColumnOrder;
+        StageColumnOrders = latest.StageColumnOrders;
         HiddenColumns = latest.HiddenColumns;
         AreaUnitVisible = latest.AreaUnitVisible;
         AreaTotalVisible = latest.AreaTotalVisible;
@@ -144,7 +150,7 @@ internal sealed class EstimateUiSettings
         if (_localBaseline is not null)
         {
             var refreshed = Snapshot(this);
-            foreach (var name in new[] { nameof(ColumnWidths), nameof(ColumnOrder), nameof(HiddenColumns),
+            foreach (var name in new[] { nameof(ColumnWidths), nameof(ColumnOrder), nameof(StageColumnOrders), nameof(HiddenColumns),
                 nameof(AreaUnitVisible), nameof(AreaTotalVisible), nameof(BasisVisible), nameof(TableZoom) })
                 _localBaseline[name] = refreshed[name]?.DeepClone();
         }
@@ -171,6 +177,18 @@ internal sealed class EstimateUiSettings
                 var merged = Snapshot(latest);
                 foreach (var (name, value) in local)
                 {
+                    if (name == nameof(StageColumnOrders))
+                    {
+                        // Cached KP views may save different layouts. Merge only
+                        // changed document entries, not the whole stale map.
+                        var orders = merged[name] as JsonObject ?? new JsonObject();
+                        if (value is JsonObject localOrders)
+                            foreach (var (key, order) in localOrders)
+                                if (!JsonNode.DeepEquals((_localBaseline?[name] as JsonObject)?[key], order))
+                                    orders[key] = order?.DeepClone();
+                        if (merged[name] is null) merged[name] = orders;
+                        continue;
+                    }
                     if (name == nameof(PurchaseVisible) && _purchaseChoiceChanged ||
                         _localBaseline is null || !JsonNode.DeepEquals(_localBaseline[name], value))
                         merged[name] = value?.DeepClone();

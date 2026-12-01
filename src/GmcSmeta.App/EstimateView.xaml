@@ -350,7 +350,7 @@
                         </DockPanel>
                     </StackPanel>
                 </Border>
-                <DataGrid x:Name="EstimateGrid" local:AdaptiveGridRowHeight.Enabled="True" MinColumnWidth="36" BorderThickness="0" Background="White"
+                <DataGrid x:Name="EstimateGrid" CanUserReorderColumns="True" local:AdaptiveGridRowHeight.Enabled="True" MinColumnWidth="36" BorderThickness="0" Background="White"
                           ContextMenuOpening="EstimateGrid_ContextMenuOpening" Sorting="EstimateGrid_Sorting"
                        AllowDrop="True"
                        PreviewMouseLeftButtonDown="EstimateGrid_DragMouseDown"
@@ -382,7 +382,7 @@
                     <Style TargetType="TextBox" BasedOn="{StaticResource EstimateGridEditor}"/>
                 </DataGrid.Resources>
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn x:Name="NumberColumn" Header="№" SortMemberPath="number" HeaderStyle="{StaticResource EstimateCenteredHeader}" Width="64" MinWidth="48" IsReadOnly="True" CanUserReorder="False">
+                    <DataGridTemplateColumn x:Name="NumberColumn" Header="№" SortMemberPath="number" HeaderStyle="{StaticResource EstimateCenteredHeader}" Width="64" MinWidth="48" IsReadOnly="True" CanUserReorder="True">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Grid ClipToBounds="True">

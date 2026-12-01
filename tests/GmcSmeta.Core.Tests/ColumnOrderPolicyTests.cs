@@ -31,6 +31,19 @@ public sealed class ColumnOrderPolicyTests
     }
 
     [Fact]
+    public void StageColumnsCanMoveAcrossBaseColumnsAndSurviveRebuild()
+    {
+        string[] defaults = ["number", "name", "qty", "price", "basis", "stage:41", "stage:0"];
+        string[] chosen = ["stage:0", "price", "stage:41", "number", "name", "qty", "basis"];
+        var movable = new HashSet<string>();
+        Assert.Equal(chosen, ColumnOrderPolicy.Normalize(defaults, chosen, movable));
+        Assert.Equal(new[] { "stage:0", "price", "number", "name", "qty", "basis", "stage:42" },
+            ColumnOrderPolicy.Normalize(
+                ["number", "name", "qty", "price", "basis", "stage:42", "stage:0"], chosen, movable));
+        Assert.Equal(defaults, ColumnOrderPolicy.Normalize(defaults, [], movable));
+    }
+
+    [Fact]
     public void DuplicateDefaultIdsAreRejected()
     {
         Assert.Throws<ArgumentException>(() => ColumnOrderPolicy.Normalize(["a", "a"], [], new HashSet<string>()));

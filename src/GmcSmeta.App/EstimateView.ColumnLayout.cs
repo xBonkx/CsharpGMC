@@ -35,10 +35,13 @@ public partial class EstimateView
         EstimateGrid.ColumnReordered += (_, _) =>
         {
             if (_applyingEstimateOrder) return;
-            ApplyEstimateOrder(_defaultEstimateColumns.OrderBy(c => c.DisplayIndex)
-                .Select(ColumnPreferenceKey).ToArray());
-            _uiSettings.ColumnOrder = _defaultEstimateColumns.OrderBy(c => c.DisplayIndex)
+            // DisplayIndex is visual only: keep the stage list in snapshot/binding order.
+            var order = EstimateGrid.Columns.OrderBy(c => c.DisplayIndex)
                 .Select(ColumnPreferenceKey).ToList();
+            if (_inlineStageColumns.Count > 0)
+                _uiSettings.StageColumnOrders[_contractId] = order;
+            else
+                _uiSettings.ColumnOrder = order;
             SaveEstimateUiSettings();
         };
         EstimateGrid.Loaded += (_, _) => RequestEstimateColumnFit();
@@ -243,28 +246,42 @@ public partial class EstimateView
     {
         var defaults = _defaultEstimateColumns
             .Select((column, index) => (Column: column, Index: _defaultDisplayIndexes[index]))
-            .OrderBy(x => x.Index).Select(x => x.Column).ToArray();
+            .OrderBy(x => x.Index).Select(x => x.Column).Concat(_inlineStageColumns).ToArray();
         var byId = defaults.ToDictionary(ColumnPreferenceKey, StringComparer.Ordinal);
-        var fixedIds = defaults.Where(c => !c.CanUserReorder || c == NumberColumn || c == BasisColumn)
+        var fixedIds = defaults.Where(c => !c.CanUserReorder)
             .Select(ColumnPreferenceKey).ToHashSet(StringComparer.Ordinal);
         var ordered = ColumnOrderPolicy.Normalize(defaults.Select(ColumnPreferenceKey).ToArray(), preferred, fixedIds);
         _applyingEstimateOrder = true;
         try
         {
-            // Base columns stay before the temporary stage block. The basis is
-            // always the last base column, independent of form-specific header.
+            // Apply one permutation across base and stage columns; never reorder
+            // the underlying collection that supplies StageDisplay[i].
             for (int i = 0; i < ordered.Length; i++)
                 if (byId[ordered[i]].DisplayIndex != i) byId[ordered[i]].DisplayIndex = i;
-            for (int i = 0; i < _inlineStageColumns.Count; i++)
-                if (_inlineStageColumns[i].DisplayIndex != ordered.Length + i)
-                    _inlineStageColumns[i].DisplayIndex = ordered.Length + i;
         }
         finally { _applyingEstimateOrder = false; }
     }
 
-    // Keep the form-specific basis header from creating a second preference key.
+    private void RestoreEstimateOrder() =>
+        ApplyEstimateOrder(_inlineStageColumns.Count > 0 &&
+            _uiSettings.StageColumnOrders.TryGetValue(_contractId, out var stageOrder)
+            ? stageOrder : _uiSettings.ColumnOrder);
+
+    private void ResetEstimateOrder()
+    {
+        if (_inlineStageColumns.Count > 0)
+            _uiSettings.StageColumnOrders[_contractId] = new();
+        else
+            _uiSettings.ColumnOrder = new();
+        RestoreEstimateOrder();
+    }
+
+    // Stable stage identity survives renames, duplicate titles and snapshot rebuilds.
+    // Zero is reserved for the computed remainder.
     private string ColumnPreferenceKey(DataGridColumn column) =>
-        column == BasisColumn ? "Обоснование" : column.Header?.ToString() ?? "";
+        _inlineStageIds.TryGetValue(column, out var id)
+            ? "stage:" + id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : column == BasisColumn ? "Обоснование" : column.Header?.ToString() ?? "";
 
     private bool IsEstimateHeaderThumb(object? source) =>
         source is DependencyObject hit && VisualAncestor<Thumb>(hit) is not null &&

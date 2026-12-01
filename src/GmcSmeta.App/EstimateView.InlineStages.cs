@@ -124,6 +124,7 @@ public partial class EstimateView
         _hiddenInlineStageIds.Clear();
         _inlineStageColumnKeys = Array.Empty<StageColumnKey>();
         _blankStageLabels = Array.Empty<string>();
+        RestoreEstimateOrder();
         RefreshInlineStagesSelectionButtons();
         InlineStagesCards.Children.Clear();
         foreach (var row in _rows)
@@ -326,7 +327,7 @@ public partial class EstimateView
                 Width = new DataGridLength(Math.Clamp(90 + title.Length * 5, 90, 170)),
                 IsReadOnly = rest || keys[i].Locked,
                 CanUserSort = false,
-                CanUserReorder = false,
+                CanUserReorder = true,
                 HeaderStyle = CreateInlineStageHeaderStyle(i, rest),
                 HeaderTemplate = CreateInlineStageHeaderTemplate()
             };
@@ -338,6 +339,7 @@ public partial class EstimateView
             EstimateGrid.Columns.Add(column);
             column.DisplayIndex = EstimateGrid.Columns.Count - 1;
         }
+        RestoreEstimateOrder();
         RequestEstimateColumnFit();
     }
 
