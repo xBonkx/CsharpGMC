@@ -5,17 +5,40 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateNestedVisibilityTests
 {
     [Theory]
-    [InlineData(false, false, false, false, true, true)]
-    [InlineData(false, false, true, false, true, false)]
-    [InlineData(false, false, true, true, true, true)]
-    [InlineData(true, false, false, false, true, false)]
-    [InlineData(true, false, true, false, true, false)]
-    [InlineData(true, true, true, false, true, true)]
-    [InlineData(true, false, true, true, true, true)]
-    [InlineData(true, false, false, false, false, true)]
-    public void FoldsOrdinaryAndAreaComponentsWithoutHidingFilteredMatches(
-        bool area, bool expanded, bool collapse, bool reveal, bool honorArea, bool expected) =>
-        Assert.Equal(expected, EstimateNestedVisibility.ShowComponents(area, expanded, collapse, reveal, honorArea));
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, true)]
+    public void ComponentVisibilityDependsOnlyOnExplicitFoldState(
+        bool area, bool expanded, bool collapse, bool expected) =>
+        Assert.Equal(expected, EstimateNestedVisibility.ShowComponents(area, expanded, collapse));
+
+    [Fact]
+    public void AreaSummaryCanBeCollapsedAndExpandedDuringSearch()
+    {
+        // Matching a section returns its descendants in the search index,
+        // but the view must still respect the parent position's fold.
+        var section = new EstimateRow(RowKind.System, 0, 1, 1, false,
+            "", "П7", "", 0m, 0m, 0m, null, false, "");
+        var area = new EstimateRow(RowKind.Position, 1, 2, 10, false,
+            "", "Воздуховоды", "м2", 10m, 100m, 1000m, null, false, "")
+            { SystemId = 1, IsAreaSummary = true };
+        var component = new EstimateRow(RowKind.Position, 2, 3, 11, true,
+            "", "Отвод", "шт", 2m, 0m, 0m, null, false, "")
+            { SystemId = 1, ParentPositionId = 10 };
+        var index = new EstimateSearchIndex(new[] { section, area, component });
+        var matches = index.Match("П7");
+        Assert.Equal(3, matches.Count);
+        Assert.False(EstimateNestedVisibility.ShowComponents(area.IsAreaSummary, false, false));
+        Assert.True(EstimateNestedVisibility.ShowComponents(area.IsAreaSummary, true, false));
+        Assert.False(EstimateNestedVisibility.ShowComponents(area.IsAreaSummary, false, false));
+        // A direct child match still exposes its parent as a search result.
+        Assert.Contains(area, index.Match("Отвод"));
+        Assert.Contains(component, index.Match("Отвод"));
+    }
 
     [Fact]
     public void BothEstimateProjectionsUseSharedPolicyAndViewCommandsDoNotWriteSql()
@@ -34,8 +57,14 @@ public sealed class EstimateNestedVisibilityTests
         Assert.Contains("Как сортировать", view);
         Assert.Contains("Сортировка — один раз, как в Excel", view);
         Assert.DoesNotContain("SqlServer", view);
-        Assert.Contains("EstimateNestedVisibility.ShowComponents", Read("EstimateView.xaml.cs"));
-        Assert.Contains("EstimateNestedVisibility.ShowComponents", Read("EstimateView.Groups.cs"));
+        var normal = Read("EstimateView.xaml.cs");
+        var grouped = Read("EstimateView.Groups.cs");
+        Assert.Contains("_expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed))", normal);
+        Assert.Contains("_expandedAreaSummaries.Contains(only.Id), _ordinaryComponentsCollapsed))", grouped);
+        Assert.Contains("_expandedAreaSummaries.Contains(member.Id), _ordinaryComponentsCollapsed))", grouped);
+        Assert.Contains("if (!_expandedAreaSummaries.Add(section.Id))", normal);
+        Assert.DoesNotContain("honorAreaFold", normal);
+        Assert.DoesNotContain("revealNested", grouped);
         var materials = Read("EstimateView.Materials.cs");
         Assert.Contains("StyleBlue(view.MaterialsGroupingButton, _materialsMode != \"kp\")", materials);
         Assert.Contains("MaterialsGrid is { } grid && HasGridEdit(grid)", materials);
