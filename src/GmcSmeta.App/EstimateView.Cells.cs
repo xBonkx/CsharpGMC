@@ -60,7 +60,10 @@ public partial class EstimateView
     {
         // Even a cancelled edit can leave transient TwoWay binding values.
         // Require a full reconciliation before taking the tab cache shortcut.
-        _publishedEstimateRevision = "";
+        // Owned virtual drafts already require a full structural readback.
+        // Invalidating the frozen revision here would reject their own insert.
+        if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true })
+            _publishedEstimateRevision = "";
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
         GridEditInteraction.FocusTextEditor(EstimateGrid, e);
