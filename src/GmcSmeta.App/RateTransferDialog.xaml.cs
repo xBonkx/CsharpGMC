@@ -117,7 +117,7 @@ public partial class RateTransferDialog : Window
         SourceCombo.Items.Add(new ComboItem(null, "Выберите КП-источник"));
         foreach (var (id, objId, title) in _docs)
         {
-            if ((!AllObjects.IsChecked == true || objId == _targetObject) && MatchesWords(words, title))
+            if ((AllObjects.IsChecked == true || objId == _targetObject) && MatchesWords(words, title))
                 SourceCombo.Items.Add(new ComboItem(id, title));
         }
         var index = SourceCombo.Items.OfType<ComboItem>().ToList()
@@ -148,11 +148,20 @@ public partial class RateTransferDialog : Window
 
     private void Source_Changed(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded) return;
-        FillSources();
+        // Selection changes invalidate the preview only. Rebuilding this ComboBox
+        // here re-enters SelectionChanged on Clear/SelectedIndex until stack overflow.
+        if (IsInitialized) Invalidate();
     }
 
-    private void Search_Changed(object sender, TextChangedEventArgs e) => FillSources();
+    private void SourceFilter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (IsInitialized) FillSources();
+    }
+
+    private void Search_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (IsInitialized) FillSources();
+    }
 
     private void Invalidate_Changed(object sender, RoutedEventArgs e)
     {

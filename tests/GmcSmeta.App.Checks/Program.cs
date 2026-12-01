@@ -18,6 +18,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] is "--rate-transfer-check" or "--rate-transfer-loaded-check")
+            {
+                var rateApp = CreateApplication();
+                RateTransferDialogChecks.Run(args[0] == "--rate-transfer-loaded-check");
+                rateApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--ks-resource-check")
             {
                 var ksResourceApp = CreateApplication();
@@ -332,6 +339,7 @@ internal static class Program
         GridSelectionScopeChecks.Run();
         VisualAuditChecks.RunLayoutChecks();
         NavigationSearchRestoreChecks.Run();
+        RateTransferDialogChecks.Run();
         CheckProcurementUnchangedDisplay();
         CheckShipmentTabReuse();
         CheckSignedActTabReuse();
