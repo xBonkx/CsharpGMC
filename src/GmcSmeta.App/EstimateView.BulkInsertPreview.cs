@@ -141,30 +141,6 @@ public partial class EstimateView
         }
     }
 
-    private void ReconcileBulkInsert(EstimateDocument document)
-    {
-        if (_bulkInsertPreview is not { ServerIds: { } map } batch) return;
-        var positions = document.PositionsInOrder.ToDictionary(r => r.Id);
-        foreach (var draft in batch.Rows)
-        {
-            var id = map[draft.Id];
-            var parent = draft.Source.ParentPositionId is int localParent
-                ? (int?)map[localParent] : null;
-            if (!positions.TryGetValue(id, out var actual) || actual.SystemId != batch.SystemId ||
-                actual.ParentPositionId != parent)
-            {
-                _saveError ??= "Одна или несколько новых позиций изменились до подтверждённой сверки.";
-                continue;
-            }
-            if (ReferenceEquals(EstimateGrid.SelectedItem, draft))
-            {
-                _focusAfterReload = id;
-                _focusSystemAfterReload = null;
-                _editAfterReload = false;
-            }
-        }
-    }
-
     internal static List<EditableEstimateRow>? BuildBulkInsertRows(
         EditableEstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId)
     {
@@ -283,6 +259,31 @@ public partial class EstimateView
                     DisplayNum = row.DisplayNum, DisplayIndentLevel = row.DisplayIndentLevel,
                     Note = string.IsNullOrEmpty(row.Source.Note) ? "" : "СМР · сверка…"
                 };
+        }
+    }
+
+    private void ReconcileBulkInsert(EstimateDocument document)
+    {
+        RecordUnsentBulkEdits(_saveError ?? "Правка черновика не отправлена до сверки.");
+        if (_bulkInsertPreview is not { ServerIds: { } map } batch) return;
+        var positions = document.PositionsInOrder.ToDictionary(r => r.Id);
+        foreach (var draft in batch.Rows)
+        {
+            var id = map[draft.Id];
+            var parent = draft.Source.ParentPositionId is int localParent
+                ? (int?)map[localParent] : null;
+            if (!positions.TryGetValue(id, out var actual) || actual.SystemId != batch.SystemId ||
+                actual.ParentPositionId != parent)
+            {
+                _saveError ??= "Одна или несколько новых позиций изменились до подтверждённой сверки.";
+                continue;
+            }
+            if (ReferenceEquals(EstimateGrid.SelectedItem, draft))
+            {
+                _focusAfterReload = id;
+                _focusSystemAfterReload = null;
+                _editAfterReload = false;
+            }
         }
     }
 
