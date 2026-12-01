@@ -7,6 +7,26 @@ namespace GmcSmeta.Core.Tests;
 /// <summary>Pure SQL Server-only checks. No connection to any database is made.</summary>
 public sealed class SqlServerWorkspaceTests
 {
+    [Fact]
+    public void ContractCopyBindsSectionNameAndOrderAndReturnsInsertedPositionIdentity()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var start = source.IndexOf("private static void CopyStructure(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static ContractInfo ReadContract(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var code = source[start..end];
+        Assert.Contains("(contract_id,parent_id,name,[order],smr_amount,heading,source_num)", code);
+        Assert.Contains("VALUES (@contract,@parent,@name,@order,@smrAmount,@heading,@sourceNum)", code);
+        Assert.Contains("made[p.Id] = SqlInteger.RequireInt64(insert.ExecuteScalar());", code);
+        Assert.Equal(2, code.Split("OUTPUT INSERTED.id").Length - 1);
+        Assert.DoesNotContain("SCOPE_IDENTITY()", code);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(false, 12)]
