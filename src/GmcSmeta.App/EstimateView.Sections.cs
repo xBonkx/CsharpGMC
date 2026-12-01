@@ -592,6 +592,11 @@ public partial class EstimateView
         // Delete and the context-menu command operate on the SAME Extended selection.
         // Never silently delete just SelectedItem when several rows are highlighted.
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selected.Any(row => row.IsPendingInsert))
+        {
+            await DeletePendingDraftsAsync(selected);
+            return;
+        }
         if (!CommandSelectionCurrent(selected) || selected.Any(row => row.IsSystem))
         {
             ShowPositionDeleteError("Выдели только обычные позиции или комплектующие, без разделов и групп.");
