@@ -44,7 +44,8 @@ public partial class EstimateView
         {
             var edit = entry.Edit;
             report.AppendLine();
-            report.AppendLine($"#{edit.Sequence} · ID: {string.Join(", ", edit.PositionIds)} · {edit.Label}");
+            var identity = edit.IsDraft ? "Локальный черновик (не ID SQL)" : "ID SQL";
+            report.AppendLine($"#{edit.Sequence} · {identity}: {string.Join(", ", edit.PositionIds)} · {edit.Label}");
             report.AppendLine($"Поле: {PendingFieldLabel(edit.Field)} ({edit.Field})");
             report.AppendLine(entry.UnknownCommit ? "Исход записи неизвестен." : "Правка отклонена или не отправлена.");
             if (!string.IsNullOrEmpty(entry.Error)) report.AppendLine(entry.Error);
