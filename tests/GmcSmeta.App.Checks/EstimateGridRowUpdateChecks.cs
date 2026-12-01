@@ -233,6 +233,20 @@ internal static class EstimateGridRowUpdateChecks
             !drafts[1].IsSub || drafts[2].Source.ParentPositionId is not null)
             throw new Exception("Invalid provisional batch identity, hierarchy or financial presentation.");
 
+        drafts[0].SetEditAmountPreview(false, 60m);
+        if (drafts[0].DisplayAmountText != EstimateVisualPolicy.Money(60m) ||
+            drafts[0].Source.Amount != 0m || drafts[1].DisplayAmountText != "")
+            throw new Exception("Priced draft projection overwrote confirmed source or exposed child money.");
+        drafts[0].SetEditAmountPreview(true);
+        if (drafts[0].DisplayAmountText != "…")
+            throw new Exception("New draft edit did not invalidate its previous predicted amount.");
+        drafts[0].SetEditAmountPreview(false, 80m);
+        if (drafts[0].DisplayAmountText != EstimateVisualPolicy.Money(80m))
+            throw new Exception("New predicted draft amount was not published.");
+        drafts[0].SetEditAmountPreview(false);
+        if (drafts[0].DisplayAmountText != "…")
+            throw new Exception("Cleared draft projection lost its pending marker.");
+
         // SQL identity allocation order need not match source order, and names
         // can be identical. Only the exact receipt ordinals identify drafts.
         var mapping = EstimateView.MapBulkInsertIds(drafts, new long[] { 105, 101, 103 });
