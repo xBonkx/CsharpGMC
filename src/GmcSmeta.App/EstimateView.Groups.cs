@@ -46,8 +46,6 @@ public partial class EstimateView
         var projected = new List<EditableEstimateRow>(_rows.Count);
         var virtualKey = -1;
         var showPositionNumbers = EstimateViewProjection.SortField(_temporarySort) == EstimateViewProjection.ByNumber;
-        var revealNested = !string.IsNullOrWhiteSpace(EstimateSearch.Text) ||
-            (_inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All);
         var typeMode = _temporaryGroupMode == EstimateGroups.Type;
 
         void ShowPosition(EstimateRow source, int depth)
@@ -90,7 +88,7 @@ public partial class EstimateView
                     var only = group.Members[0];
                     ShowPosition(only, depth);
                     if (EstimateNestedVisibility.ShowComponents(only.IsAreaSummary,
-                        _expandedAreaSummaries.Contains(only.Id), _ordinaryComponentsCollapsed, revealNested, honorAreaFold: true))
+                        _expandedAreaSummaries.Contains(only.Id), _ordinaryComponentsCollapsed))
                         foreach (var child in group.Components)
                             ShowPosition(child, depth + 1);
                     continue;
@@ -132,7 +130,7 @@ public partial class EstimateView
                 {
                     ShowPosition(member, depth + 1);
                     if (EstimateNestedVisibility.ShowComponents(member.IsAreaSummary,
-                        _expandedAreaSummaries.Contains(member.Id), _ordinaryComponentsCollapsed, revealNested, honorAreaFold: true))
+                        _expandedAreaSummaries.Contains(member.Id), _ordinaryComponentsCollapsed))
                         foreach (var child in components?[member.Id] ?? Enumerable.Empty<EstimateRow>())
                             ShowPosition(child, depth + 2);
                 }

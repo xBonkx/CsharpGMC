@@ -1,10 +1,10 @@
 namespace GmcSmeta.Core.Domain;
 
-/// <summary>Presentation only: search and stage filters reveal matching nested rows;
-/// an explicitly expanded m² summary remains reachable after collapse all.</summary>
+/// <summary>Presentation only. Search may reveal section ancestors, but
+/// never overrides the user's component folds. Area summaries can be
+/// individually expanded even after collapse all.</summary>
 public static class EstimateNestedVisibility
 {
     public static bool ShowComponents(bool isAreaSummary, bool expandedArea,
-        bool collapseOrdinary, bool revealNested, bool honorAreaFold) =>
-        revealNested || (isAreaSummary ? !honorAreaFold || expandedArea : !collapseOrdinary);
+        bool collapseOrdinary) => isAreaSummary ? expandedArea : !collapseOrdinary;
 }
