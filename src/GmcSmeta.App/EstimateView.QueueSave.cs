@@ -73,8 +73,12 @@ public partial class EstimateView
     private void QueueSave(int rowId, string field, string input) =>
         _ = QueueSaveAsync(rowId, field, input);
 
+    // A mapped draft still has a negative presentation identity until readback.
+    private void QueueSave(int rowId, string field, string input, int previewRowId) =>
+        _ = QueueSaveAsync(rowId, field, input, previewRowId);
+
     /// <summary>Returns the SQL receipt so multi-cell paste cannot claim success early.</summary>
-    private async Task<bool> QueueSaveAsync(int rowId, string field, string input)
+    private async Task<bool> QueueSaveAsync(int rowId, string field, string input, int? previewRowId = null)
     {
         // Temporary UI rows must never reach SQL, even via a bulk/paste shortcut.
         if (rowId <= 0)
@@ -89,7 +93,7 @@ public partial class EstimateView
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
         SetStatus($"Не сохранено: {count} правок в очереди…", false);
-        TrackCellMoneyEdit(rowId, field, input);
+        TrackCellMoneyEdit(previewRowId ?? rowId, field, input);
         try
         {
             // Reserve synchronously before the queue's first-edit debounce.
