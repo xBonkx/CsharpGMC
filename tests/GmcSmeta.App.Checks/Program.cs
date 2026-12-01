@@ -345,6 +345,7 @@ internal static class Program
         GridSelectionScopeChecks.Run();
         VisualAuditChecks.RunLayoutChecks();
         NavigationSearchRestoreChecks.Run();
+        DeferredWorkspaceModulesChecks.Run();
         RateTransferDialogChecks.Run();
         CheckProcurementUnchangedDisplay();
         CheckShipmentTabReuse();

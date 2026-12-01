@@ -6,13 +6,16 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
-    private void ObjectPassports_Click(object sender, RoutedEventArgs e) =>
+    private void ObjectPassports_Click(object sender, RoutedEventArgs e)
+    {
+        if (!WorkspaceModules.PassportsAvailable) return;
         OpenObjectTool("Паспорта вентиляции", (connection, obj) =>
             new PassportsWindow(connection, obj.Id, obj.Name, obj.Address));
+    }
 
     private void ObjectPto_Click(object sender, RoutedEventArgs e)
     {
-        if (PtoUserSettings.Enabled)
+        if (WorkspaceModules.PtoAvailable && PtoUserSettings.Enabled)
             OpenObjectTool("Исполнительная документация", (connection, obj) => new PtoWindow(connection, obj.Id));
     }
 

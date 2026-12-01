@@ -1,3 +1,5 @@
+01.12.2026 — Область активного TODO: АОСР/ПТО, его сертификаты/реестры, паспорта, склад и учёт/реестр металла отложены по прямому решению владельца. Их отдельные задачи сняты с активных списков; из смешанных критериев исключены эти механики. Не брать их в работу и не возвращать до отдельного запроса. Прежние статусы и критерии: [архив области](DEFERRED_PTO_METAL_20261201.md). Исторические упоминания ниже не являются новым поручением.
+
 29.11.2026 ChatGPT/main — SPACE-15/SPACE-18 CODE READY (+2); SPACE-19 further implementation. Design 248/253 CODE READY, 3 PARTIAL, 2 BLOCKED. Current Windows build/tests/visual acceptance not executed. [Отчёт](DESIGN_PASS_20261129_MONITOR_SPACING.md).
 
 28.11.2026 ChatGPT/main — GRID-19 and SUM-VIS-01 CODE READY (+2), QA-09/QA-19 BLOCKED on actual Windows captures. Width coverage now includes common scalar roles and 108 explicit display annotations across 17 XAML files, dynamic stage and KS matrices, approved metal/KS converters, inline stage manual/default reset, weak source/font/collection invalidation; active summary route and pixel-safe anchor. No original checkboxes closed, no actual build/xUnit/WPF/Pilot/capture; no finance, DB, SQL or release changes by this design pass. Design 246/253 CODE READY, 5 PARTIAL, 2 BLOCKED. Remaining implementation IDs GRID-28, HOME-03, SPACE-15/18/19. [Отчёт](DESIGN_PASS_20261128_WIDTHS_SUMMARY_CLOSURE.md).
@@ -991,14 +993,9 @@ KsRequisitesWindow: 22+16+10=48 до текста поля; LetterEditorWindow �
 - [ ] Рабочая область КС — ContractActsWorkspace
 - [ ] Отчёты КС — Ks3ReportWindow, KsGroupReportWindow
 - [ ] Реквизиты КС — KsRequisitesWindow
-- [ ] АОСР — PtoWindow, PtoEditorWindow
-- [ ] Сертификаты/ВОР — PtoCertificatesWindow, PtoVorWindow
 - [ ] Письма — LettersWindow, LetterEditorWindow
-- [ ] Паспорта — PassportsWindow
 - [ ] Допуски — PeopleWindow
 - [ ] Приказы — OrdersWindow
-- [ ] Склад металла — MetalWarehouseWindow
-- [ ] Учёт металла — MetalRegisterWindow
 - [ ] Справочники — WorkspaceReferenceWindows, CatalogPickerWindow
 - [ ] Импорт Excel — ExcelImportPreviewWindow
 - [ ] Обновление сметы — ExcelExistingUpdatePreviewWindow

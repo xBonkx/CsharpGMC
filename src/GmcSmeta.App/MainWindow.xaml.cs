@@ -546,7 +546,7 @@ public partial class MainWindow : Window
         var import = ContextMenuIcons.Create("Загрузить КП / смету из Excel…", "Upload", SqlWritesEnabled && !obj.Archived);
         import.Click += (_, _) => Run(current => _ = ImportExcelForObjectAsync(current.Id));
         menu.Items.Add(import);
-        if (mode != NavigationMode.Contracts)
+        if (WorkspaceModules.PassportsAvailable && mode != NavigationMode.Contracts)
         {
             var passports = ContextMenuIcons.Create("Паспорта вентиляционных систем…", "File", SqlWritesEnabled);
             passports.Click += (_, _) => Run(current => OpenObjectTool(current, "Паспорта вентиляции",
@@ -805,7 +805,7 @@ public partial class MainWindow : Window
             // Use the already applied local UI mode for menu presentation; a
             // redirected profile can make a settings-file read block the dispatcher.
             // OpenContractDocuments still rechecks the persisted mode at execution.
-            if (PtoModeVisibility == Visibility.Visible)
+            if (WorkspaceModules.PtoAvailable && PtoModeVisibility == Visibility.Visible)
             {
                 var pto = new MenuItem { Header = "АОСР документа…", IsEnabled = writableFiles };
                 pto.Click += (_, _) => { if (ValidTarget()) OpenContractDocuments(doc, true); };
@@ -817,7 +817,7 @@ public partial class MainWindow : Window
     private void OpenContractDocuments(DocRow target, bool pto)
     {
         if (!SqlWritesEnabled || _sqlConnectionString is not { } connection ||
-            (pto && !PtoUserSettings.Enabled)) return;
+            (pto && (!WorkspaceModules.PtoAvailable || !PtoUserSettings.Enabled))) return;
         var doc = _docs.FirstOrDefault(d => d.Id == target.Id && d.ObjectId == target.ObjectId &&
             d.Kind == target.Kind && (d.Kind is "main" or "dop"));
         if (doc is null || !CanOpenContractWorkspace(doc) ||

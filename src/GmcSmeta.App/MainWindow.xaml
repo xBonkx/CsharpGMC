@@ -483,10 +483,10 @@
                                         </Viewbox>
                                     </MenuItem.Header>
                                     <MenuItem x:Name="LettersMenuItem" Header="Письма" Click="Letters_Click"/>
-                                    <MenuItem x:Name="MetalRegisterMenuItem" Header="Учёт металла" Click="MetalRegister_Click"/>
-                                    <MenuItem x:Name="MetalWarehouseMenuItem" Header="Склад металла" Click="MetalWarehouse_Click"/>
+                                    <MenuItem x:Name="MetalRegisterMenuItem" Header="Учёт металла" Click="MetalRegister_Click" Visibility="{x:Static local:WorkspaceModules.MetalVisibility}"/>
+                                    <MenuItem x:Name="MetalWarehouseMenuItem" Header="Склад металла" Click="MetalWarehouse_Click" Visibility="{x:Static local:WorkspaceModules.MetalVisibility}"/>
                                     <Separator/>
-                                    <MenuItem x:Name="PtoModeToggle" Header="Режим ПТО (локальная настройка)" IsCheckable="True" Click="PtoMode_Click"/>
+                                    <MenuItem x:Name="PtoModeToggle" Header="Режим ПТО (локальная настройка)" IsCheckable="True" Click="PtoMode_Click" Visibility="{x:Static local:WorkspaceModules.PtoVisibility}"/>
                                     <MenuItem x:Name="PtoMenuItem" Header="Исполнительная документация (АОСР / ПТО)" Click="Pto_Click" Visibility="Collapsed"/>
                                 </MenuItem>
                             </Menu>
@@ -726,7 +726,7 @@
                                         <Button Content="Письма" Style="{StaticResource PythonToolbarButton}" Click="ObjectLetters_Click" Margin="0,0,8,3"/>
                                         <Button Content="Допуск" Style="{StaticResource PythonToolbarButton}" Click="ObjectAccess_Click" Margin="0,0,8,3"/>
                                         <Button Content="Приказы" Style="{StaticResource PythonToolbarButton}" Click="ObjectOrders_Click" Margin="0,0,8,3"/>
-                                        <Button Content="Паспорта" Style="{StaticResource PythonToolbarButton}" Click="ObjectPassports_Click" Margin="0,0,0,3"
+                                        <Button Content="Паспорта" Style="{StaticResource PythonToolbarButton}" Click="ObjectPassports_Click" Margin="0,0,0,3" Visibility="{x:Static local:WorkspaceModules.PassportsVisibility}"
                                                 ToolTip="Паспорта вентиляционных систем объекта"/>
                                     </WrapPanel>
                                 </StackPanel>

@@ -40,7 +40,7 @@ public sealed class ContextMenuOpeningIoSourceTests
     }
 
     [Fact]
-    public void DocumentFileMenuUsesAppliedPtoModeButExecutionRechecksPersistedMode()
+    public void DocumentFileMenuUsesAppliedModeAndDeferredPtoGateBeforePersistedMode()
     {
         var code = Source("MainWindow.xaml.cs");
         var start = code.IndexOf("private void AddDocumentFileMenu(", StringComparison.Ordinal);
@@ -49,15 +49,16 @@ public sealed class ContextMenuOpeningIoSourceTests
         Assert.True(start >= 0 && end > start && actionEnd > end);
         var menu = code[start..end];
         var action = code[end..actionEnd];
-        Assert.Contains("if (PtoModeVisibility == Visibility.Visible)", menu);
+        Assert.Contains("if (WorkspaceModules.PtoAvailable && PtoModeVisibility == Visibility.Visible)", menu);
         Assert.DoesNotContain("PtoUserSettings.Enabled", menu);
         Assert.DoesNotContain("File.Exists(", menu);
         Assert.DoesNotContain("Directory.Exists(", menu);
         Assert.Contains("if (ValidTarget()) OpenContractDocuments(doc, true)", menu);
-        Assert.Contains("(pto && !PtoUserSettings.Enabled)", action);
+        Assert.Contains("(pto && (!WorkspaceModules.PtoAvailable || !PtoUserSettings.Enabled))", action);
         Assert.Contains("CanOpenContractWorkspace(doc)", action);
         var pto = Source("MainWindow.Pto.cs");
-        Assert.Contains("var enabled=PtoUserSettings.Enabled", pto);
+        Assert.Contains("var enabled=WorkspaceModules.PtoAvailable && PtoUserSettings.Enabled", pto);
+        Assert.Contains("if(!WorkspaceModules.PtoAvailable) { InitializePtoMenu(); return; }", pto);
         Assert.Contains("PtoUserSettings.Enabled=PtoModeToggle.IsChecked", pto);
         Assert.Contains("PtoModeVisibility=PtoMenuItem.Visibility=", pto);
     }

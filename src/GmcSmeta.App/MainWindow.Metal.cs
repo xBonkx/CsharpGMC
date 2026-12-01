@@ -12,6 +12,7 @@ public partial class MainWindow
 
     private void OpenMetalWindow(bool register)
     {
+        if (!WorkspaceModules.MetalAvailable) return;
         try
         {
             if (_sqlConnectionString is null || !SqlWritesEnabled)

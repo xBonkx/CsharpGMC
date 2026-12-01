@@ -1,3 +1,5 @@
+01.12.2026 — `src/GmcSmeta.App/WorkspaceModules.cs`: единая доступность отложенных АОСР/ПТО, паспортов и металла; MainWindow скрывает команды и проверяет запуск независимо от старых настроек. `tests/GmcSmeta.App.Checks/DeferredWorkspaceModulesChecks.cs`: реальная WPF-проверка без SQL/Show. [Архив области](DEFERRED_PTO_METAL_20261201.md).
+
 01.12.2026: `tests/GmcSmeta.App.Checks/MetalReportAcceptanceChecks.cs` — отдельная синтетическая SQL/Excel-приёмка экспорта склада (`--metal-report-acceptance`), два клиента и защита существующего файла. [Доказательства](ACCEPTANCE_BUGF32_20261201.md).
 
 30.11.2026: `KsCreateActDialog.cs` — дата/период до создания КС; `Domain/KsCreationPeriod.cs` — проверка периода; `SqlServerActs.Create` принимает его в существующий INSERT. [Проверки и права КС](KS_UI_LOCK_FIX_20261130.md).

@@ -1,3 +1,5 @@
+01.12.2026 — Область активного TODO: АОСР/ПТО, его сертификаты/реестры, паспорта, склад и учёт/реестр металла отложены по прямому решению владельца. Их отдельные задачи сняты с активных списков; из смешанных критериев исключены эти механики. Не брать их в работу и не возвращать до отдельного запроса. Прежние статусы и критерии: [архив области](DEFERRED_PTO_METAL_20261201.md). Исторические упоминания ниже не являются новым поручением.
+
 - 29.11.2026 — PERF-053.02 CODE READY: [WPF document-open evidence](PERF_05302_WPF_DOCUMENT_20261129.md), merged PR #39 (`bee92caa`); real navigation render/ready checkpoints, cold/warm view-cache campaign and five mock tests authored, not run. Actual Windows/Pilot measurements remain acceptance.
 
 - 29.11.2026 — PERF-056.01 CODE READY: [integrated delayed WPF publication harness](PERF_05601_DELAYED_WPF_20261129.md), merged PR #34 (`ecec1e4c`); existing controlled SQL and HTTP faults retained. No build, Windows or SQL execution; acceptance .02/.03 open.

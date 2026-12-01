@@ -1,3 +1,7 @@
+# НЕАКТИВНО: механика отложена владельцем 01.12.2026
+
+01.12.2026 — Область активного TODO: АОСР/ПТО, его сертификаты/реестры, паспорта, склад и учёт/реестр металла отложены по прямому решению владельца. Их отдельные задачи сняты с активных списков; из смешанных критериев исключены эти механики. Не брать их в работу и не возвращать до отдельного запроса. Прежние статусы и критерии: [архив области](DEFERRED_PTO_METAL_20261201.md). Исторические упоминания ниже не являются новым поручением.
+
 # GMC-Смета №14 — перенос исполнительной документации / ПТО
 
 28.11.2026 ChatGPT/main (base 48b9071) — AGR-08/11 PARTIAL: new PTO packages read active explicit same-object agreement number/date and parties on schema 32; selected annex/DS ID remains the source of quantities, its own number retained in label. Missing/archived/cross-object mapping blocks new package; incomplete legal fields remain blank for manual review, not copied from legacy annex or object profile. Object-only and legacy paths retained; no existing snapshots rewritten, no planned work dates inserted as actual dates. Picker identity revalidated and object/requisites/positions read within one revision fence. Five domain cases and one source guard added, not run; static review only. Remaining: real schema 28/32 SQL, two clients, PTO preview/print and archived snapshots. No DB/schema/financial calculations/icons/release changes.

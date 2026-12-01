@@ -20,18 +20,21 @@ public partial class MainWindow
 
     private void InitializePtoMenu()
     {
-        var enabled=PtoUserSettings.Enabled;
+        var enabled=WorkspaceModules.PtoAvailable && PtoUserSettings.Enabled;
+        PtoModeToggle.Visibility=WorkspaceModules.PtoVisibility;
         PtoModeToggle.IsChecked=enabled;
         PtoModeVisibility=PtoMenuItem.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
     }
     private void PtoMode_Click(object sender,RoutedEventArgs e)
     {
+        if(!WorkspaceModules.PtoAvailable) { InitializePtoMenu(); return; }
         PtoUserSettings.Enabled=PtoModeToggle.IsChecked;
         PtoModeVisibility=PtoMenuItem.Visibility=PtoModeToggle.IsChecked?
             Visibility.Visible:Visibility.Collapsed;
     }
     private void Pto_Click(object sender,RoutedEventArgs e)
     {
+        if(!WorkspaceModules.PtoAvailable)return;
         try
         {
             if(!PtoUserSettings.Enabled || _sqlConnectionString is null || !SqlWritesEnabled)
