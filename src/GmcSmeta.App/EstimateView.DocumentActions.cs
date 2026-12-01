@@ -70,7 +70,8 @@ public partial class EstimateView
 
         Group("Документ");
         Add("Обновить из SQL Server", RefreshNow_Click, "Refresh", Current);
-        Add("Свойства: номер, дата, организация, НДС…", EditTitle_Click, "Edit", () => ordinary && Write(false));
+        Add("Свойства: номер, дата, организация, НДС…", EditTitle_Click, "Edit", () => ordinary && Write(false), ordinary);
+        Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Write(true));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
