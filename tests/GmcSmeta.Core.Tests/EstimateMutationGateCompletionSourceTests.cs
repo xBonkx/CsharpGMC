@@ -86,7 +86,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
     {
         var preview = Source("EstimateView.BulkInsertPreview.cs");
         Assert.Contains("batch.SystemId != systemId || batch.AfterRootId != afterId", preview);
-        Assert.Contains("revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != 1", preview);
+        Assert.Contains("revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != (_draftDeleteRunning ? 2 : 1)", preview);
         Assert.Contains("index.ByPositionId.TryGetValue((int)afterId.Value", preview);
         Assert.Contains("anchor.Source.SystemId == systemId", preview);
         Assert.DoesNotContain("EstimateGrid.SelectedItem", preview[..preview.IndexOf("private void TryPublishBulkInsertPreview", StringComparison.Ordinal)]);
@@ -148,7 +148,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var bulk = Source("EstimateView.BulkInsertPreview.cs");
         var single = Source("EstimateView.PendingInsert.cs");
         Assert.Contains("draftModels.Select(row => row.Source).ToArray()", money);
-        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits))", money);
+        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds))", money);
         Assert.Contains("if (generation != _cellMoneyGeneration) continue;", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
         Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
