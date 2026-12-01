@@ -81,8 +81,8 @@ public static class RateTransfer
     private static bool IdentityCompatible(RateRow source, RateRow target) =>
         source.Basis.Length == 0 || target.Basis.Length == 0 || source.Basis == target.Basis;
 
-    private static (string[] System, string? ParentKey, string Key) SystemKey(RateRow row) =>
-        (row.System.Select(Norm).ToArray(), row.ParentKey, row.Key);
+    private static (string System, string? ParentKey, string Key) SystemKey(RateRow row) =>
+        (JsonSerializer.Serialize(row.System.Select(Norm)), row.ParentKey, row.Key);
 
     /// <summary>Есть ли переносимая цена: у комплектующей только закупка; «Монтаж …» не переносит материалы; цена ≠ 0.</summary>
     private static bool HasRate(RateRow row, int field)
@@ -122,7 +122,7 @@ public static class RateTransfer
         var source = data.Source;
         var target = data.Target;
         var byId = target.Rows.ToDictionary(r => r.Id);
-        var bySystem = new Dictionary<(string[], string?, string), List<RateRow>>();
+        var bySystem = new Dictionary<(string, string?, string), List<RateRow>>();
         var byName = new Dictionary<string, List<RateRow>>();
         var byLineage = new Dictionary<int, List<RateRow>>();
         foreach (var row in target.Rows)
@@ -131,7 +131,7 @@ public static class RateTransfer
             Add(byName, row.Key, row);
             Add(byLineage, row.Lineage, row);
         }
-        var sourceSystems = new Dictionary<(string[], string?, string), List<RateRow>>();
+        var sourceSystems = new Dictionary<(string, string?, string), List<RateRow>>();
         foreach (var row in source.Rows)
             Add(sourceSystems, SystemKey(row), row);
         var sameRoot = source.Root == target.Root;
@@ -157,7 +157,7 @@ public static class RateTransfer
                     continue;
                 }
             }
-            var lineage = sameRoot ? byLineage.GetValueOrDefault(row.Lineage) : new List<RateRow>();
+            var lineage = sameRoot ? byLineage.GetValueOrDefault(row.Lineage) ?? new List<RateRow>() : new List<RateRow>();
             if (lineage.Count > 0)
             {
                 if (lineage.Count == sourceLineages.GetValueOrDefault(row.Lineage) &&
