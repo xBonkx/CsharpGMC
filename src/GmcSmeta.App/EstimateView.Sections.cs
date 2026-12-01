@@ -788,12 +788,8 @@ public partial class EstimateView
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites ||
             EstimateGrid.SelectedItems.Count != 1 || !_rows.Contains(selected)) return;
         var sectionId = selected.Source.SystemId;
-        if (MessageBox.Show(Window.GetWindow(this),
-            $"Удалить раздел «{selected.Name}»?\n\n" +
-            "Будут удалены все его позиции и комплектующие, а для корневого раздела — и подразделы. " +
-            "Если есть КС-2 или проведённые выдачи, удаление будет запрещено.\n\nЭто действие нельзя отменить.",
-            "Удаление раздела", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
-            != MessageBoxResult.Yes) return;
+        var dialog = new DeletePositionsDialog(selected.Name) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true) return;
         if (!CanAppendImport(revision) || HasUnsettledCacheWrites ||
             !ReferenceEquals(EstimateGrid.SelectedItem, selected) ||
             EstimateGrid.SelectedItems.Count != 1 || !_rows.Contains(selected)) return;
