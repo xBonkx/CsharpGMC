@@ -78,6 +78,7 @@ public partial class EstimateView
         var index = PendingInsertIndex(visible, pending.Row.Source.SystemId, pending.AfterRootId);
         if (index < 0) return null;
         _pendingEstimateInserts.Add(pending);
+        draft.SetEditAmountPreview(true);
         if (_inlineStagesOn) FillInlineStageCells(draft);
         // One collection Add, not ItemsSource reassignment: keep the scroll,
         // realized rows and column layout intact.
@@ -151,9 +152,12 @@ public partial class EstimateView
             return true;
         pending.LastCommitted[field] = input;
         if (pending.ServerId is null)
+        {
             pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
+            TrackCellMoneyEdit(row.Id, field, input);
+        }
         else
-            QueueSave(pending.ServerId.Value, field, input);
+            QueueSave(pending.ServerId.Value, field, input, row.Id);
         return true;
     }
 
