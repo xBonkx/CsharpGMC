@@ -132,14 +132,17 @@ public partial class EstimateView
     }
 
     private bool CanEditPendingInsert(EditableEstimateRow row, string? field) =>
-        FindPendingInsert(row.Id) is { Failed: false } pending &&
-        ReferenceEquals(pending.Row, row) && !_serverConflict && _estimate?.Locked == false &&
+        ((FindPendingInsert(row.Id) is { Failed: false } pending && ReferenceEquals(pending.Row, row)) ||
+            OwnsBulkDraft(row)) && !_detached && ActiveEstimateDeleteWriter() &&
+        !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null && _estimate?.Locked == false &&
         (field is "name" or "unit" or "qty" or "note" ||
             !row.IsSub && (field is "price" or "purchase_price" ||
                 field == "work_price" && _estimate.SmrMode == "pos"));
 
     private bool CommitPendingInsertCell(EditableEstimateRow row, string field, string input)
     {
+        if (!CanEditPendingInsert(row, field)) return false;
+        if (OwnsBulkDraft(row)) return CommitBulkDraftCell(row, field, input);
         if (FindPendingInsert(row.Id) is not { } pending || !ReferenceEquals(pending.Row, row))
             return false;
         if (field is ("qty" or "price" or "purchase_price" or "work_price") &&
