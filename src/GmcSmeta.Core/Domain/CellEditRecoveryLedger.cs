@@ -5,7 +5,10 @@ namespace GmcSmeta.Core.Domain;
 public sealed class CellEditRecoveryLedger
 {
     public sealed record Attempt(long Sequence, IReadOnlyList<long> PositionIds,
-        string Field, string Input, string Label);
+        string Field, string Input, string Label)
+    {
+        public bool IsDraft { get; init; }
+    }
     public sealed record Failure(Attempt Edit, bool UnknownCommit, string Error);
     private long _sequence;
     private readonly SortedDictionary<long, Failure> _failures = new();
@@ -18,6 +21,20 @@ public sealed class CellEditRecoveryLedger
         if (ids.Count == 0 || ids.Any(id => id <= 0))
             throw new ArgumentException("Recovery requires real position IDs.", nameof(ids));
         return new(checked(++_sequence), Array.AsReadOnly(ids.ToArray()), field, input, label);
+    }
+
+    // Draft IDs are report-only and must never be treated as SQL targets.
+    public Attempt BeginDraft(int draftId, string field, string input, string label)
+    {
+        if (draftId >= 0) throw new ArgumentException("Expected a negative local draft ID.", nameof(draftId));
+        return new(checked(++_sequence), Array.AsReadOnly(new long[] { draftId }), field, input, label)
+            { IsDraft = true };
+    }
+
+    public static Attempt ResolveDraft(Attempt edit, int serverId)
+    {
+        if (!edit.IsDraft || serverId <= 0) throw new ArgumentException("Expected a draft and confirmed server ID.");
+        return edit with { PositionIds = Array.AsReadOnly(new long[] { serverId }), IsDraft = false };
     }
 
     public void RecordFailure(Attempt edit, bool unknownCommit, string? error)

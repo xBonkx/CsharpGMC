@@ -516,22 +516,29 @@ internal static class PilotCases
         var stage = SqlServerStages.CreateStage(cs, full, p.Revision());
         PilotRunner.Check(SqlServerStages.SetStageQty(cs, stage, anchor, 1, p.Revision()).Saved,
             "Could not allocate stage position");
-        var names = Enumerable.Range(1, 8).Select(i => $"Вентиляция — QA {i}").ToArray();
+        var names = Enumerable.Range(1, 8).Select(i => $"Вентиляция — QA {(i + 1) / 2}").ToArray();
         var rows = PastedPositions.Parse(string.Join("\r\n", names));
         var revision = p.Revision();
         var result = SqlServerDatabase.PastePositions(cs, full, system, anchor, rows, revision);
         PilotRunner.Check(result.Saved, "Parent KP clipboard paste failed: " + result.Error);
         using var conn = p.Conn();
         var actual = new List<string>();
+        var actualIds = new List<long>();
         using (var cmd = new SqlCommand(
-            "SELECT name FROM dbo.positions WHERE system_id=@system ORDER BY [order],id", conn))
+            "SELECT name,id FROM dbo.positions WHERE system_id=@system ORDER BY [order],id", conn))
         {
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
             using var reader = cmd.ExecuteReader();
-            while (reader.Read()) actual.Add(reader.GetString(0));
+            while (reader.Read())
+            {
+                actual.Add(reader.GetString(0));
+                actualIds.Add(reader.GetInt64(1));
+            }
         }
         PilotRunner.Check(actual.SequenceEqual(new[] { "Исходная позиция" }.Concat(names)),
             "Parent KP clipboard order or count is incorrect");
+        PilotRunner.Check(result.InsertedPositionIds.SequenceEqual(actualIds.Skip(1)),
+            "Excel receipt did not identify duplicate-named rows by source order");
         var allocated = Convert.ToDecimal(PilotRunner.Scalar(conn, """
             SELECT p.qty FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
             WHERE s.contract_id=@stage AND p.stage_src=@anchor
@@ -542,8 +549,8 @@ internal static class PilotCases
             WHERE s.contract_id=@stage
             """, ("@stage", stage)) == 1, "Paste unexpectedly inserted positions into the stage");
         var stale = SqlServerDatabase.PastePositions(cs, full, system, anchor, rows, revision);
-        PilotRunner.Check(!stale.Saved && p.Revision() == result.Revision,
-            "Stale clipboard retry changed revision");
+        PilotRunner.Check(!stale.Saved && stale.InsertedPositionIds.Count == 0 && p.Revision() == result.Revision,
+            "Stale clipboard retry changed revision or returned identities");
         PilotRunner.Check(PilotRunner.Long(conn,
             "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@system",
             ("@system", system)) == 9, "Stale clipboard retry duplicated rows");

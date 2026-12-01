@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -5,11 +6,140 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // Display-only batch, distinct from editable single-row drafts. The SQL
-    // receipt/readback, not a local ID or name match, owns its lifetime.
+    // The SQL receipt/readback, not a local ID or name match, owns the
+    // batch lifetime. Edits before the receipt are buffered in input order.
     private sealed record BulkInsertPreview(int SystemId, int? AfterRootId,
-        IReadOnlyList<EditableEstimateRow> Rows);
+        IReadOnlyList<EditableEstimateRow> Rows)
+    {
+        public Dictionary<int, EditableEstimateRow> ById { get; } = Rows.ToDictionary(r => r.Id);
+        public Dictionary<(int Id, string Field), string> LastCommitted { get; } = new();
+        public Queue<CellEditRecoveryLedger.Attempt> Buffered { get; } = new();
+        public IReadOnlyDictionary<int, int>? ServerIds { get; set; }
+    }
     private BulkInsertPreview? _bulkInsertPreview;
+
+    private bool OwnsBulkDraft(EditableEstimateRow row) =>
+        _bulkInsertPreview is { } batch && row.IsPendingInsert && row.Id < 0 &&
+        ReferenceEquals(batch.ById.GetValueOrDefault(row.Id), row);
+
+    internal static Dictionary<int, int>? MapBulkInsertIds(
+        IReadOnlyList<EditableEstimateRow> drafts, IReadOnlyList<long> insertedIds)
+    {
+        if (drafts.Count == 0 || drafts.Count != insertedIds.Count) return null;
+        var mapping = new Dictionary<int, int>(drafts.Count);
+        var unique = new HashSet<long>();
+        for (var i = 0; i < drafts.Count; i++)
+        {
+            var row = drafts[i];
+            var serverId = insertedIds[i];
+            if (!row.IsPendingInsert || row.Id >= 0 || serverId is <= 0 or > int.MaxValue ||
+                !unique.Add(serverId) || !mapping.TryAdd(row.Id, (int)serverId))
+                return null;
+        }
+        return mapping;
+    }
+
+    private static string InitialBulkDraftText(EditableEstimateRow row, string field) => field switch
+    {
+        "name" => row.Source.Name,
+        "unit" => row.Source.Unit,
+        "qty" => EstimateVisualPolicy.Quantity(row.Source.Qty),
+        "price" => EstimateVisualPolicy.Money(row.Source.Price),
+        "purchase_price" => EstimateVisualPolicy.Money(row.Source.PurchasePrice),
+        "work_price" => EstimateVisualPolicy.Money(row.Source.WorkPrice),
+        "note" => row.Source.Note,
+        _ => ""
+    };
+
+    private bool CommitBulkDraftCell(EditableEstimateRow row, string field, string input)
+    {
+        if (_bulkInsertPreview is not { } batch || !OwnsBulkDraft(row) ||
+            !ValidateDraftCellInput(field, input)) return false;
+        var key = (row.Id, field);
+        var previous = batch.LastCommitted.GetValueOrDefault(key) ?? InitialBulkDraftText(row, field);
+        if (previous == input) return true;
+        batch.LastCommitted[key] = input;
+        if (batch.ServerIds is { } map)
+            QueueSave(map[row.Id], field, input);
+        else
+            batch.Buffered.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
+        return true;
+    }
+
+    private bool ValidateDraftCellInput(string field, string input)
+    {
+        // A temporary row has no reliable cell-reference context yet.
+        // Plain arithmetic can still use the normal SQL numeric parser.
+        if (field is "qty" or "price" or "purchase_price" or "work_price")
+        {
+            var trimmed = input.Trim();
+            if (trimmed.Length > 0 && (NumberText.Parse(trimmed) is not decimal number || number < 0m))
+            {
+                SetStatus("Недопустимое число или формула новой позиции.", true);
+                return false;
+            }
+        }
+        if (field == "unit" && input.Trim().Length > 32)
+        {
+            SetStatus("Единица измерения длиннее 32 символов.", true);
+            return false;
+        }
+        return true;
+    }
+
+    // Call while the original insert still owns the ordered write gate.
+    // Dependent edits can only target positive IDs from its confirmed receipt.
+    private async Task AcceptBulkInsertReceiptAsync(SqlServerDatabase.SaveResult receipt)
+    {
+        if (_bulkInsertPreview is not { } batch) return;
+        var map = MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds);
+        if (!receipt.Saved || map is null || map.Values.Any(RowViewIndex.ByPositionId.ContainsKey))
+            throw new InvalidOperationException("Вставка подтверждена не полностью: список новых ID не совпадает.");
+        batch.ServerIds = map;
+        await FlushDraftEditsUnderLockAsync(batch.Buffered, id => map[id]);
+    }
+
+    private async Task FlushDraftEditsUnderLockAsync(Queue<CellEditRecoveryLedger.Attempt> buffered,
+        Func<int, int> resolve)
+    {
+        while (buffered.TryDequeue(out var draftEdit))
+        {
+            var real = CellEditRecoveryLedger.ResolveDraft(draftEdit, resolve(checked((int)draftEdit.PositionIds[0])));
+            ContractCellSaveQueue.Receipt saved;
+            try
+            {
+                saved = await Task.Run(() => WriteCellUnderLock(new ContractCellSaveQueue.Edit(
+                    checked((int)real.PositionIds[0]), real.Field, real.Input)));
+            }
+            catch (Exception ex)
+            {
+                _cellRecovery.RecordFailure(real, true, ex.Message);
+                throw;
+            }
+            if (!saved.Saved)
+            {
+                _cellRecovery.RecordFailure(real, saved.UnknownCommit, saved.Error);
+                throw new InvalidOperationException(saved.Error ?? "Правка новой позиции не подтверждена.");
+            }
+        }
+    }
+
+    private void RecordUnsentBulkEdits(string error)
+    {
+        if (_bulkInsertPreview is not { } batch) return;
+        RecordUnsentDraftEdits(batch.Buffered, id => batch.ServerIds?.GetValueOrDefault(id), error);
+    }
+
+    private void RecordUnsentDraftEdits(Queue<CellEditRecoveryLedger.Attempt> buffered,
+        Func<int, int?> resolve, string error)
+    {
+        while (buffered.TryDequeue(out var edit))
+        {
+            if (resolve(checked((int)edit.PositionIds[0])) is int serverId && serverId > 0)
+                edit = CellEditRecoveryLedger.ResolveDraft(edit, serverId);
+            _cellRecovery.RecordFailure(edit, false, error);
+        }
+    }
 
     internal static List<EditableEstimateRow>? BuildBulkInsertRows(
         EditableEstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId)
@@ -132,9 +262,35 @@ public partial class EstimateView
         }
     }
 
+    private void ReconcileBulkInsert(EstimateDocument document)
+    {
+        RecordUnsentBulkEdits(_saveError ?? "Правка черновика не отправлена до сверки.");
+        if (_bulkInsertPreview is not { ServerIds: { } map } batch) return;
+        var positions = document.PositionsInOrder.ToDictionary(r => r.Id);
+        foreach (var draft in batch.Rows)
+        {
+            var id = map[draft.Id];
+            var parent = draft.Source.ParentPositionId is int localParent
+                ? (int?)map[localParent] : null;
+            if (!positions.TryGetValue(id, out var actual) || actual.SystemId != batch.SystemId ||
+                actual.ParentPositionId != parent)
+            {
+                _saveError ??= "Одна или несколько новых позиций изменились до подтверждённой сверки.";
+                continue;
+            }
+            if (ReferenceEquals(EstimateGrid.SelectedItem, draft))
+            {
+                _focusAfterReload = id;
+                _focusSystemAfterReload = null;
+                _editAfterReload = false;
+            }
+        }
+    }
+
     private void RestoreRejectedBulkInsert()
     {
         if (_bulkInsertPreview is not { } batch) return;
+        RecordUnsentBulkEdits(_saveError ?? "Пакетная вставка отклонена; правки черновиков не отправлены.");
         _bulkInsertPreview = null;
         try
         {
