@@ -285,10 +285,10 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 249 | 0 | 0 | 2 | 0 | 0 | 0 |
-| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 63 | 0 | 14 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 64 | 0 | 15 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 58 | 0 | 0 | 15 | 43 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 423 | 0 | 34 | 324 | 63 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 424 | 0 | 35 | 324 | 63 | 0 | 2 | 0 | 0 | 0 |
 
 Не считать CODE READY за DONE. 361 ID остаются до приёмки; 36 не достигли CODE READY. 62 DONE: фактические статусы четырёх основных разделов на момент пересчёта (29.11.2026, приёмка BUG-F29…F58: 10 DONE, F37–F45 возвращены CODE READY). Это исторические родительские реестры, не число отдельных ошибок.
 
