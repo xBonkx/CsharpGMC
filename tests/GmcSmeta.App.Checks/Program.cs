@@ -19,6 +19,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--stage-undo-check")
+            {
+                var stageApp = CreateApplication();
+                StageUndoAcceptanceChecks.Run();
+                stageApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--fill-work-check")
             {
                 var fillApp = CreateApplication();

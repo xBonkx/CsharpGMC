@@ -1,3 +1,5 @@
+01.12.2026 — `SqlServerUndo.Stages.cs`: контекст зависимостей дочернего этапа в снимке Undo и его проверка без восстановления полного КП/соседних этапов. `SqlServerStages.Undo.cs`: штатные права этапа, проверка распределения и синхронизация остатка внутри транзакции Undo. В `SqlServerUndo.cs` сохранён общий Restore, добавлены две точки этапной проверки. Оснастка: `PilotStageUndoAcceptance.cs` и `StageUndoAcceptanceChecks.cs`. [STAGE-UNDO-01](STAGE_UNDO_FIX_20261201.md).
+
 01.12.2026 — `src/GmcSmeta.App/WorkspaceModules.cs`: единая доступность отложенных АОСР/ПТО, паспортов и металла; MainWindow скрывает команды и проверяет запуск независимо от старых настроек. `tests/GmcSmeta.App.Checks/DeferredWorkspaceModulesChecks.cs`: реальная WPF-проверка без SQL/Show. [Архив области](DEFERRED_PTO_METAL_20261201.md).
 
 01.12.2026: `tests/GmcSmeta.App.Checks/MetalReportAcceptanceChecks.cs` — отдельная синтетическая SQL/Excel-приёмка экспорта склада (`--metal-report-acceptance`), два клиента и защита существующего файла. [Доказательства](ACCEPTANCE_BUGF32_20261201.md).

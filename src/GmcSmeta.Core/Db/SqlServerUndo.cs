@@ -64,7 +64,7 @@ public readonly record struct UndoApplyResult(UndoApplyStatus Status, UndoSnapsh
 /// затирающее позицию проведённой выдачи, отвергается. Удалённые и заново вставленные
 /// строки сравниваются с сохранённым снимком — расхождение откатывает операцию.
 /// </summary>
-public static class SqlServerUndo
+public static partial class SqlServerUndo
 {
     // Служебные колонки закупки не считаются изменением документа (как в Python).
     private static readonly string[] ProcurementSkip = { "updated_at", "updated_by" };
@@ -94,6 +94,7 @@ public static class SqlServerUndo
             "AND shipment_id NOT IN (SELECT id FROM dbo.shipments WHERE fixed=1) ORDER BY id"),
         ("smr_costs", "SELECT * FROM dbo.smr_costs WHERE contract_id=@id ORDER BY id"),
         ("spec_revisions", "SELECT * FROM dbo.spec_revisions WHERE contract_id=@id ORDER BY id"),
+        ("stage_context", StageUndoContextSql),
     };
 
     private static readonly string SnapshotSql = string.Join(";\n", SnapshotQueries.Select(q => q.Sql));
@@ -184,14 +185,18 @@ public static class SqlServerUndo
             .Any(g => g.Members.Any(m => m.ContractId == contractId)))
             return new UndoApplyResult(UndoApplyStatus.Failed, null, now);
 
+        if (StageUndoProblem(conn, tx, contractId, target, now) is { } stageProblem)
+            return new UndoApplyResult(UndoApplyStatus.Failed, null, now) { Error = stageProblem };
+
         // Restore currently rebuilds the document tree. Never delete and recreate
-        // an immutable signed act, a fixed delivery, or a stage-linked document.
+        // an immutable signed act, a fixed delivery, or the full KP with stages.
+        // A child stage has its own permission/context checks and rest reconciliation.
         // A revision check alone cannot establish permission to rewrite these.
         using (var guard = new SqlCommand(@"
             SELECT TOP(1) c.id FROM dbo.contracts AS c WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.objects AS o WITH (HOLDLOCK) ON o.id=c.object_id
             WHERE c.id=@id AND (
-                c.locked=1 OR o.archived=1 OR c.stage_of IS NOT NULL OR
+                c.locked=1 OR o.archived=1 OR ISNULL(c.stage_rest,0)=1 OR
                 EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id) OR
                 EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id AND a.signed=1) OR
                 EXISTS(
@@ -215,6 +220,7 @@ public static class SqlServerUndo
         try
         {
             Restore(conn, tx, contractId, target);
+            ReconcileStageUndo(conn, tx, contractId, target, now);
             using (var log = new SqlCommand(
                 "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details) " +
                 "VALUES (@ts,@user,N'contract',@id,@action,@details)", conn, tx))
