@@ -388,6 +388,8 @@ public partial class EstimateView
         if (key == Key.F2 && !anchor.IsSystem)
             return selection.Length == 1 && ReferenceEquals(selection[0], anchor);
 
+        if (key == Key.Delete && selection.Any(row => row.IsPendingInsert))
+            return selection.Any(row => ReferenceEquals(row, anchor)) && CanDeletePendingDrafts(selection);
         if (!CommandSelectionCurrent(selection) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
         if (key == Key.C)
