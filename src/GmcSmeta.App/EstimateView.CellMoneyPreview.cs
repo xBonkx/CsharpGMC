@@ -86,6 +86,10 @@ public partial class EstimateView
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
                 PublishEstimateMoney(result);
                 SourceCheckChip.Visibility = Visibility.Collapsed;
+                SmrHintText.Text = result.SmrMode == "percent"
+                    ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
+                    : "Предварительно · ожидается сверка";
+                SmrHintText.Visibility = Visibility.Visible;
                 TotalCaption.Text += " (предварительно)";
                 TotalsSummary.Text += " · Сверка с SQL Server…";
                 _cellMoneyWaiting = false;
@@ -107,8 +111,12 @@ public partial class EstimateView
         foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
             if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
-        // Transport/PNR and user-editable header values are not speculative.
-        // Leave those inputs intact until a priced preview or authoritative read.
+        // Keep user-editable header inputs intact. Derived read-only values
+        // must not masquerade as current amounts while the preview is unknown.
+        if (SmrEdit.IsReadOnly) SmrEdit.Text = "…";
+        if (TransportEdit.IsReadOnly) TransportEdit.Text = "…";
+        SmrHintText.Text = "Ожидается сверка";
+        SmrHintText.Visibility = Visibility.Visible;
         TotalCaption.Text = "ИТОГО · СВЕРКА";
         DiscountTotalText.Visibility = SourceCheckChip.Visibility = Visibility.Collapsed;
         TotalsSummary.Text = "Правки приняты в очередь · итоги уточняются…";
