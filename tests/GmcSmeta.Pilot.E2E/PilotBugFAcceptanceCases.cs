@@ -112,6 +112,17 @@ internal static class PilotBugFAcceptanceCases
             while (r.Read()) parentIds.Add(r.GetInt64(0));
         }
         PilotRunner.Check(parentIds.Count == 2, "Insert did not create both copied rows");
+        var childIds = new List<long>();
+        using (var mappedChildren = new SqlCommand(
+            "SELECT id FROM dbo.positions WHERE parent_id=@parent ORDER BY [order],id", conn))
+        {
+            mappedChildren.Parameters.AddWithValue("@parent", parentIds[0]);
+            using var r = mappedChildren.ExecuteReader();
+            while (r.Read()) childIds.Add(r.GetInt64(0));
+        }
+        PilotRunner.Check(childIds.Count == 2 &&
+            inserted.InsertedPositionIds.SequenceEqual(new[] { parentIds[0], childIds[0], childIds[1], parentIds[1] }),
+            "Committed copy receipt did not return exact root/child IDs in source order");
         using (var verify = new SqlCommand(
             "SELECT formulas, work_price, purchase_price FROM dbo.positions WHERE id=@id", conn))
         {
