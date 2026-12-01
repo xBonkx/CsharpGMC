@@ -99,14 +99,14 @@
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0,10,0">
                     <TextBlock x:Name="Heading" FontSize="{StaticResource UiSummaryTitleSize}" Style="{StaticResource UiHeadingText}"/>
-                    <TextBlock Text="Подтверждение удаления" Margin="0,3,0,0" Foreground="{StaticResource UiMutedTextBrush}"/>
+                    <TextBlock x:Name="HeaderCaption" Text="Подтверждение удаления" Margin="0,3,0,0" Foreground="{StaticResource UiMutedTextBrush}"/>
                 </StackPanel>
                 <Button Grid.Column="2" Content="Закрыть" ContentTemplate="{StaticResource IconOnlyX}" Click="Cancel_Click"
                         Style="{StaticResource PythonToolbarButton}" Foreground="#64748B" Background="Transparent"
                         BorderThickness="0" Cursor="Hand" ToolTip="Закрыть" AutomationProperties.Name="Закрыть" MinWidth="0" Padding="0"/>
             </Grid>
             <TextBlock x:Name="Description" Margin="24,20,24,12" TextWrapping="Wrap" Foreground="#334155"/>
-            <Border Margin="24,0,24,0" BorderBrush="#E2E8F0" BorderThickness="1"
+            <Border x:Name="NamesPanel" Margin="24,0,24,0" BorderBrush="#E2E8F0" BorderThickness="1"
                     Background="#F8FAFC" CornerRadius="9" Padding="12,9">
                 <StackPanel>
                     <TextBlock Text="Выбранные позиции" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiTotalDetailSize}"
@@ -125,11 +125,11 @@
                 <StackPanel>
                     <TextBlock x:Name="ComponentsNote" Foreground="#9A3412"
                                TextWrapping="Wrap" FontWeight="SemiBold"/>
-                    <TextBlock Text="Если хотя бы одна позиция участвует в КС-2 или проведённой выдаче, ничего не удалится."
+                    <TextBlock x:Name="ProtectionNote" Text="Если хотя бы одна позиция участвует в КС-2 или проведённой выдаче, ничего не удалится."
                                Foreground="#9A3412" TextWrapping="Wrap" Margin="0,5,0,0"/>
                 </StackPanel>
             </Border>
-            <TextBlock Text="Проверьте выделение перед подтверждением — будут удалены все выбранные строки, включая не показанные в кратком списке."
+            <TextBlock x:Name="SelectionNote" Text="Проверьте выделение перед подтверждением — будут удалены все выбранные строки, включая не показанные в кратком списке."
                        Foreground="{StaticResource UiMutedTextBrush}" Margin="24,11,24,0" FontSize="{StaticResource UiTotalDetailSize}" TextWrapping="Wrap"/>
 
             </StackPanel>
