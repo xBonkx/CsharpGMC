@@ -151,7 +151,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits))", money);
         Assert.Contains("if (generation != _cellMoneyGeneration) continue;", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
-        Assert.Contains("draft.SetEditAmountPreview(false, amount)", money);
+        Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
         Assert.Contains("TrackCellMoneyEdit(previewRowId ?? rowId, field, input)", queue);
         Assert.Contains("QueueSave(map[row.Id], field, input, row.Id)", bulk);
         Assert.Contains("QueueSave(pending.ServerId.Value, field, input, row.Id)", single);
