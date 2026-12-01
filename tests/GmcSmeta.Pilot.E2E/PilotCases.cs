@@ -12,6 +12,11 @@ internal static class PilotCases
     public static void RunAll(PilotRunner p)
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
+        if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "bugf33")
+        {
+            p.RunCase("bugf33-catalog-prices-undo-guards-and-fault", () => PilotFillWorkAcceptance.Run(p));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "bugf47")
         {
             p.RunCase("bugf47-repeated-open-failure-and-recovery", () => PilotConnectionOwnershipAcceptance.Run(p));

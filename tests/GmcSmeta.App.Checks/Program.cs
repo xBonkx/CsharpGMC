@@ -19,6 +19,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--fill-work-check")
+            {
+                var fillApp = CreateApplication();
+                FillWorkAcceptanceChecks.Run();
+                fillApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--metal-report-acceptance")
             {
                 MetalReportAcceptanceChecks.Run(args[1]);

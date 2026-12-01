@@ -25,8 +25,8 @@
 | Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 50 | 9 | 0 | 41 | 0 | 0 |
-| **Всего** | 373 | 311 | 0 | 61 | 1 | 0 |
+| Функциональные дефекты | 50 | 8 | 0 | 42 | 0 | 0 |
+| **Всего** | 373 | 310 | 0 | 62 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -409,7 +409,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F28](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L460) | P1 | серверные команды меняют архивный объект и его этапы | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Приёмка SQL/WPF, исправлены два отсутствующих @id](ACCEPTANCE_BUGF27_F28_20261130.md) |
 | [BUG-F29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L461) | P0 | отмена выдачи удаляет несогласованные движения | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Source guard 3/3 + живой SQL-цикл 30/30 на одноразовой копии Agreement: issue, идемпотентный Fix, Unfix удаляет несогласованные движения, чужая позиция/стейл-ревизия/повреждённый ledger — отказы, журнал/rev](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L462) | P1 | экспорт ведомости смешивает ревизии и пропускает чужие строки | Windows/SQL Pilot и регрессия по критерию источника | DONE | [Живой fence экспорта: свежий снимок ок, stale и второй клиент (SetQty во время диалога) — отказ; фильтр чужих строк и полнота — source guard; захват ревизии до диалога — source-контракт ShipmentsPane](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
-| [BUG-F33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L465) | P1 | заполнение СМР из справочника сбрасывает историю отмены и меняет revision без фактических правок | Windows/SQL Pilot и регрессия по критерию источника | CODE READY | — |
+| [BUG-F33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L465) | P1 | заполнение СМР из справочника сбрасывает историю отмены и меняет revision без фактических правок | — | DONE | 01.12.2026: SQL/WPF 4/4, Undo/Redo и отказ COMMIT; [отчёт](ACCEPTANCE_BUGF33_20261201.md) |
 | [BUG-F34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L466) | P1 | перенос СМР по системам округлял каждую строку вместо итога | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |
 | [BUG-F35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L467) | P1 | массовая наценка/очистка СМР молча пропускала чужие ID и не различала NULL/0 | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: Python rounding, 501 строка, rollback, NULL/0 и Undo/Redo](ACCEPTANCE_BUGF34_F35_20261130.md) |
 | [BUG-F36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L468) | P2 | переименование справочника допускает пустое имя, усечение единицы и ложную ревизию | Windows/SQL Pilot и регрессия по критерию источника | DONE | [SQL: имя/32–33 символа/no-op/слияние и история](ACCEPTANCE_BUGF36_20261130.md) |
