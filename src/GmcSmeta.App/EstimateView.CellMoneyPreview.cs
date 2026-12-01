@@ -17,7 +17,7 @@ public partial class EstimateView
 
     private void TrackCellMoneyEdit(int rowId, string field, string input)
     {
-        if (_estimate is null) return;
+        if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
             if (_cellMoneyEdits.Count < 10_000)
@@ -25,7 +25,11 @@ public partial class EstimateView
             else
                 _cellMoneyUnknown = true;
 
-            if (!EstimateEditPreview.AffectsMoney(field) && !_cellMoneyPreviewActive) return;
+            if (rowId < 0)
+            {
+                var draft = FindPendingInsert(rowId)?.Row ?? _bulkInsertPreview?.ById.GetValueOrDefault(rowId);
+                draft?.SetEditAmountPreview(true);
+            }
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn ||
                 _deletePreview is not null || _moveReadbackPending;
             RequestCellMoneyPreview();
@@ -81,7 +85,14 @@ public partial class EstimateView
             _cellMoneyWaiting = true;
             PublishCellMoneyWaiting();
         }
-        if (_cellMoneyUnknown || _cellMoneyWorkerRunning) return;
+        if (_cellMoneyUnknown)
+        {
+            // An unsupported/failed operation invalidates all draft amounts;
+            // normal edits mark only their own row, avoiding 5000 notifications.
+            foreach (var draft in MoneyDraftRows()) draft.SetEditAmountPreview(true);
+            return;
+        }
+        if (_cellMoneyWorkerRunning) return;
         _cellMoneyWorkerRunning = true;
         _ = RunCellMoneyPreviewAsync();
     }
@@ -109,7 +120,11 @@ public partial class EstimateView
                 if (!_cellMoneyPreviewActive || _cellMoneyUnknown || _detached ||
                     !ReferenceEquals(snapshot, _estimate) || _serverConflict ||
                     _saveError is not null || _cellSaveQueue.Blocked) return;
-                if (result is null) return; // the visible waiting state is intentional
+                if (result is null)
+                {
+                    foreach (var draft in draftModels) draft.SetEditAmountPreview(true);
+                    return; // no safe financial prediction for this generation
+                }
                 foreach (var section in result.Rows.Where(r => r.IsSystem))
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
                 var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
@@ -141,7 +156,6 @@ public partial class EstimateView
     {
         foreach (var row in _rows)
             if (row.IsSystem) row.SetEditAmountPreview(true);
-        foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(true);
         foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
             if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
