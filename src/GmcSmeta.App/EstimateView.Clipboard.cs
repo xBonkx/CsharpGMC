@@ -215,11 +215,13 @@ public partial class EstimateView
             {
                 _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
+                await AcceptBulkInsertReceiptAsync(result);
                 SetStatus($"Вставлено строк: {count}. Вернуть — Ctrl+Z", false);
             }
         }
         catch (Exception ex)
         {
+            RecordUnsentBulkEdits(ex.Message);
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -294,11 +296,13 @@ public partial class EstimateView
             {
                 _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
+                await AcceptBulkInsertReceiptAsync(result);
                 SetStatus($"Скопировано строк: {picked.Count}. Вернуть — Ctrl+Z", false);
             }
         }
         catch (Exception ex)
         {
+            RecordUnsentBulkEdits(ex.Message);
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
