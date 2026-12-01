@@ -27,7 +27,7 @@ public partial class EstimateView
 
             if (!EstimateEditPreview.AffectsMoney(field) && !_cellMoneyPreviewActive) return;
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn ||
-                _deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null;
+                _deletePreview is not null || _moveReadbackPending;
             RequestCellMoneyPreview();
         }
         catch (Exception)
@@ -35,6 +35,32 @@ public partial class EstimateView
             // A presentation error must not suppress or reclassify a SQL write.
             _cellMoneyUnknown = true;
             StartupTrace.Mark("estimate_edit_preview_failed");
+        }
+    }
+
+    // Immutable draft sources are captured on the dispatcher. The worker
+    // must not read WPF models or infer values from formatted editor text.
+    private IEnumerable<EditableEstimateRow> MoneyDraftRows()
+    {
+        foreach (var pending in _pendingEstimateInserts)
+            yield return pending.Row;
+        if (_bulkInsertPreview is { } batch)
+            foreach (var row in batch.Rows) yield return row;
+    }
+
+    private void RequestInsertMoneyPreview(bool visibleDraft)
+    {
+        if (_estimate is null) return;
+        try
+        {
+            _cellMoneyUnknown |= !visibleDraft || _doc.IsStage || _inlineStagesOn ||
+                _deletePreview is not null || _moveReadbackPending;
+            RequestCellMoneyPreview();
+        }
+        catch (Exception)
+        {
+            _cellMoneyUnknown = true;
+            StartupTrace.Mark("estimate_insert_preview_failed");
         }
     }
 
@@ -73,7 +99,9 @@ public partial class EstimateView
                 if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
                     _cellMoneyUnknown || _detached) return;
                 var edits = _cellMoneyEdits.ToArray();
-                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, edits));
+                var draftModels = MoneyDraftRows().ToArray();
+                var drafts = draftModels.Select(row => row.Source).ToArray();
+                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits));
 
                 // A new edit, failed receipt, detach or authoritative readback
                 // invalidates this generation. Never publish an older calculation.
@@ -84,6 +112,11 @@ public partial class EstimateView
                 if (result is null) return; // the visible waiting state is intentional
                 foreach (var section in result.Rows.Where(r => r.IsSystem))
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
+                    .ToDictionary(row => row.Id, row => row.Amount);
+                foreach (var draft in draftModels)
+                    if (draftAmounts.TryGetValue(draft.Id, out var amount))
+                        draft.SetEditAmountPreview(false, amount);
                 PublishEstimateMoney(result);
                 SourceCheckChip.Visibility = Visibility.Collapsed;
                 SmrHintText.Text = result.SmrMode == "percent"
@@ -108,6 +141,7 @@ public partial class EstimateView
     {
         foreach (var row in _rows)
             if (row.IsSystem) row.SetEditAmountPreview(true);
+        foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(true);
         foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
             if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
@@ -134,6 +168,7 @@ public partial class EstimateView
         {
             foreach (var row in _rows)
                 if (row.IsSystem) row.SetEditAmountPreview(false);
+            foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
         _cellMoneyEdits.Clear();
         _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;
