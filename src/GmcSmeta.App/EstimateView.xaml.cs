@@ -1131,7 +1131,7 @@ public partial class EstimateView : UserControl
                     if (!await RefreshInlineStagesAsync())
                     {
                         _saveAwaitingReadback = true;
-                        _saveError ??= "Не завершена сверка распределения этапов. Нажмите F5.";
+                        SetStatus("Не завершена сверка распределения этапов. Нажмите F5.", true);
                         return;
                     }
                     _stageReadbackRequired = false;
