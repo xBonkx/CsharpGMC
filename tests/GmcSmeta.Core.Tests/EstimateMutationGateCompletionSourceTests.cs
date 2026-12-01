@@ -192,7 +192,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("realIds, revision", draft);
         Assert.Contains("if (!dispatched || receiptReceived)", draft);
         Assert.Contains("_draftDeleteConfirmedIds.UnionWith(closure)", draft);
-        Assert.Contains("if (DraftDeleteConfirmationOpen)", reload);
+        Assert.Contains("if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)", reload);
         Assert.Contains("visible.RemoveAll(row => row.IsPendingInsert && _draftDeleteHiddenIds.Contains(row.Id))", reload);
         Assert.Contains("ConfirmedDraftWasDeleted(draft.Id, positions.ContainsKey(id))", bulk);
         Assert.Contains("await DeletePendingDraftsAsync(selected);", sections);
@@ -211,6 +211,40 @@ public sealed class EstimateMutationGateCompletionSourceTests
                 Assert.True(confirm >= 0 && guard > confirm);
             }
         }
+    }
+
+    [Fact]
+    public void StageCellBurstUsesProjectedPredecessorsAndStopsOnFirstFailure()
+    {
+        var queue = Source("EstimateView.InlineStages.Queue.cs");
+        var inline = Source("EstimateView.InlineStages.cs");
+        var formula = Source("EstimateView.Formulas.cs");
+        var reload = Source("EstimateView.xaml.cs");
+        var cards = Source("EstimateView.InlineStages.Visual.cs");
+        Assert.Contains("session.Waiting.Enqueue(edit);", queue);
+        Assert.Contains("session.Rows[row.Id] = next;", queue);
+        Assert.Contains("row.PublishStagePresentation(_inlineStagesVersion,", queue);
+        Assert.Contains("session.Revision == _serverRevision", queue);
+        Assert.Contains("session.Running ? 1 : 0", queue);
+        Assert.Contains("var reservation = start ? _writeLock.Reserve() : null", queue);
+        Assert.Contains("await _writeLock.WaitReservedAsync(reservation);", queue);
+        Assert.Contains("await WaitForStageCellConfirmationAsync();", queue);
+        Assert.Contains("active = session.Waiting.Dequeue();", queue);
+        Assert.Contains("command.Change.PreviousRest, command.Change.Formula", queue);
+        Assert.Contains("session.Revision = _serverRevision = result.Revision", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(active.Recovery, dispatched, ex.Message)", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(skipped.Recovery, false", queue);
+        Assert.Contains("if (acquired) _writeLock.Release();", queue);
+        Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", inline);
+        Assert.Contains("source.Qty, source.PerStage, index, change.Row.PerStage[index]", inline);
+        Assert.Contains("!ReferenceEquals(source, current)", inline);
+        Assert.Contains("stageCurrent ? 0 : System.Threading.Volatile.Read", formula);
+        Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
+        Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
+        Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);
+        Assert.Contains("card.Amount.Text = \"Итого: сверка…\"", cards);
+        Assert.Contains("по ценам КП:", cards);
+        Assert.DoesNotContain("ApplyFilter();", queue); // ordinary typing must not reset ItemsSource
     }
 
     [Fact]
