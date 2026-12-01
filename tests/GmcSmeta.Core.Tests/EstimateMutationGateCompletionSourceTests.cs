@@ -20,7 +20,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("!SelectedStageSourceIds().SequenceEqual(selected)", batch);
         Assert.Contains("!selection.All(visible.Contains)", batch);
         Assert.Contains("!InlineStageWriteContextCurrent(snapshot)", Source("EstimateView.InlineStages.Commands.cs"));
-        Assert.Contains("!InlineStageWriteContextCurrent(snapshot) || !_rows.Contains(row)", Source("EstimateView.InlineStages.cs"));
+        Assert.Contains("!StageCellContextCurrent(session)", Source("EstimateView.InlineStages.Queue.cs"));
+        Assert.Contains("ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(row.Id), row)", Source("EstimateView.InlineStages.cs"));
     }
 
     [Fact]
