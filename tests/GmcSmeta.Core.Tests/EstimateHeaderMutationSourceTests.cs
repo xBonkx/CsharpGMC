@@ -60,6 +60,21 @@ public sealed class EstimateHeaderMutationSourceTests
     }
 
     [Fact]
+    public void ChildKpTitleUsesGuardedStageRenameNotOrdinaryProperties()
+    {
+        var code = Source("GmcSmeta.App", "EstimateView.Header.cs");
+        Assert.Contains("await RenameChildKpAsync(snapshot, _serverRevision)", code);
+        Assert.Contains("document.StageOf is not int fullId", code);
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, fullId)", code);
+        Assert.Contains("StageMutationPolicy.Operation.Rename", code);
+        Assert.Contains("StageMutationPolicy.EditableName(parent.Name, stage.Name)", code);
+        Assert.Contains("SqlServerStages.RenameStage(_sqlConnectionString, fullId, document.Id, newName, revision)", code);
+        Assert.Contains("await SaveHeaderMutationAsync(snapshot, revision, false", code);
+        var menu = Source("GmcSmeta.App", "EstimateView.DocumentActions.cs");
+        Assert.Contains("Add(\"Название этапа…\", EditTitle_Click, \"Edit\", () => Write(false), _doc.IsStage && !_doc.StageRest)", menu);
+    }
+
+    [Fact]
     public void MetadataAndEstimateAreReconciledAtTheSameRevision()
     {
         var view = Source("GmcSmeta.App", "EstimateView.xaml.cs");
