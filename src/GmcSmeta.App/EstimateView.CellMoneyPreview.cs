@@ -112,7 +112,8 @@ public partial class EstimateView
                 var edits = _cellMoneyEdits.ToArray();
                 var draftModels = MoneyDraftRows().ToArray();
                 var drafts = draftModels.Select(row => row.Source).ToArray();
-                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits));
+                var deletedDraftIds = _draftDeleteHiddenIds.ToHashSet();
+                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds));
 
                 // A new edit, failed receipt, detach or authoritative readback
                 // invalidates this generation. Never publish an older calculation.
