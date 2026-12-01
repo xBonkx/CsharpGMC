@@ -800,6 +800,7 @@ public partial class EstimateView : UserControl
         // A stage filter must still reveal rows hidden inside collapsed
         // systems, or the user could see a blank result with no expandable
         // header to reach the undistributed positions.
+        // Reveal section headers for filtered matches, not their component folds.
         var revealNested = !string.IsNullOrWhiteSpace(EstimateSearch.Text) ||
             (_inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All);
         var honorFolds = !_flatTemporaryView && !revealNested;
@@ -822,8 +823,7 @@ public partial class EstimateView : UserControl
             if (subFolded && row.Level > 1) continue;
             if (row.IsSub && row.Source.ParentPositionId is int parentId &&
                 !EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),
-                    _expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed,
-                    revealNested, honorAreaFold: honorFolds || _ordinaryComponentsCollapsed))
+                    _expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed))
                 continue;
             // Prepare only rows surviving search and folds. Stage filtering
             // below needs their current presentation depth to find ancestors.
