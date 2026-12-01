@@ -35,7 +35,6 @@ public partial class DeletePositionsDialog : Window
         Title = "Удаление раздела";
         Heading.Text = $"Удалить раздел «{sectionName}»?";
         Heading.TextWrapping = TextWrapping.Wrap;
-        HeaderCaption.Text = "Удаление раздела";
         HeaderCaption.Visibility = Visibility.Collapsed;
         Description.Text = "Будут удалены все его позиции и комплектующие, а для корневого раздела — и подразделы.";
         NamesPanel.Visibility = Visibility.Collapsed;
