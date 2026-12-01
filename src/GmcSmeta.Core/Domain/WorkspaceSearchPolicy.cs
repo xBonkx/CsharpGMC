@@ -19,7 +19,6 @@ public static class WorkspaceSearchPolicy
     public static string AgreementSearchTitle(long id, string number, string date, string subject) =>
         (string.IsNullOrWhiteSpace(number) ? "Договор без номера" : "Договор № " + number) +
         (string.IsNullOrWhiteSpace(date) ? "" : " от " + date) +
-        $" (ID {id})" +
         (string.IsNullOrWhiteSpace(subject) ? "" : " — " + subject);
 
     public static string DocumentTitle(string kind, bool legalEnabled, string annex,
