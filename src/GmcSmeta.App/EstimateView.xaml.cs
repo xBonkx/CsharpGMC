@@ -314,7 +314,9 @@ public partial class EstimateView : UserControl
         TitleText.ToolTip = $"{header.FullTitle}\n" +
             $"{est.Positions} {CountForm(est.Positions, "позиция", "позиции", "позиций")} · " +
             $"{est.Systems} {CountForm(est.Systems, "система", "системы", "систем")}";
-        EditTitleButton.IsEnabled = !est.Locked;
+        EditTitleButton.IsEnabled = !est.Locked && !_doc.StageRest;
+        EditTitleButton.ToolTip = _doc.IsStage ? "Изменить название дочернего КП" :
+            "Номер, дата и название документа. Двойной щелчок — изменить";
         UpdatePhaseButton();
         TransferRatesButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
         SetSmrControls(est);
