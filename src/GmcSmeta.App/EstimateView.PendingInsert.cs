@@ -132,6 +132,7 @@ public partial class EstimateView
     }
 
     private bool CanEditPendingInsert(EditableEstimateRow row, string? field) =>
+        !_draftDeleteHiddenIds.Contains(row.Id) && !_draftDeleteRunning &&
         ((FindPendingInsert(row.Id) is { Failed: false } pending && ReferenceEquals(pending.Row, row)) ||
             OwnsBulkDraft(row)) && !_detached && ActiveEstimateDeleteWriter() &&
         !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null && _estimate?.Locked == false &&
@@ -176,6 +177,8 @@ public partial class EstimateView
         var ids = document.Rows.Where(r => !r.IsSystem).Select(r => r.Id).ToHashSet();
         foreach (var pending in _pendingEstimateInserts)
         {
+            if (ConfirmedDraftWasDeleted(pending.Row.Id, pending.ServerId is int deletedId && ids.Contains(deletedId)))
+                continue;
             if (pending.ServerId is int id && ids.Contains(id))
             {
                 if (ReferenceEquals(EstimateGrid.SelectedItem, pending.Row))
