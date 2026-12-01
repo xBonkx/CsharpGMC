@@ -89,6 +89,7 @@ public partial class EstimateView
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
         SetStatus($"Не сохранено: {count} правок в очереди…", false);
+        TrackCellMoneyEdit(rowId, field, input);
         try
         {
             // Reserve synchronously before the queue's first-edit debounce.
@@ -97,6 +98,7 @@ public partial class EstimateView
             if (!receipt.Saved)
             {
                 _cellRecovery.RecordFailure(recovery, receipt.UnknownCommit, receipt.Error);
+                InvalidateCellMoneyPreview();
                 _serverConflict = true;
                 _saveAwaitingReadback = false;
                 InvalidateSparseReadback();
@@ -114,6 +116,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             _cellRecovery.RecordFailure(recovery, true, ex.Message);
+            InvalidateCellMoneyPreview();
             _serverConflict = true;
             _saveAwaitingReadback = false;
             InvalidateSparseReadback();

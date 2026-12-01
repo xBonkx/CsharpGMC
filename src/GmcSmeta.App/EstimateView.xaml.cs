@@ -220,6 +220,7 @@ public partial class EstimateView : UserControl
     private void SetDocument(EstimateDocument est)
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
+        ResetCellMoneyPreview();
         var deleteReadback = _deletePreview is not null;
         var moveReadback = _moveReadbackPending;
         var bulkReadback = _bulkInsertPreview is not null;

@@ -50,6 +50,29 @@ public sealed class EstimateDeletePreviewTests
             Statistics = new EstimateStatistics(decimal.Round(before.Materials - workRows, 2),
                 decimal.Round(before.Smr + workRows, 2), workRows)
         };
+        // Use the same canonical fixture for ordered cell previews across all
+        // four SMR modes, VAT, discount and row rounding.
+        var edited = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,
+            new EstimateEditPreview.Edit[]
+            {
+                new(1, "qty", "=2+3"), new(1, "price", "4"),
+                new(3, "work_price", "1.25"), new(1, "qty", "6"),
+                new(3, "price", "")
+            }));
+        var updatedA = a with { Qty = 6m, Price = 4m, Amount = 24m };
+        var updatedB = b with { WorkPrice = 1.25m, Price = 0m, Amount = 0m };
+        Assert.Equal(Canonical(new[] { updatedA, child, updatedB, outside }), edited.Totals);
+        Assert.Equal(24m, edited.Statistics.WorkRows);
+        Assert.Equal(24m, edited.Rows[0].Amount);
+        Assert.Equal(0m, edited.Rows[1].Amount);
+        Assert.Equal(before, doc.Totals);
+        Assert.Equal(a, doc.PositionsInOrder[0]);
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(1, "qty", "bad"), new(1, "qty", "6") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(2, "qty", "6") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(999, "price", "6") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(1, "qty", "-6") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc with { MoneyFromStages = true }, new EstimateEditPreview.Edit[] { new(1, "qty", "6") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc with { RoundRows = null }, new EstimateEditPreview.Edit[] { new(1, "qty", "6") }));
         var result = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 1, 2 }));
         Assert.Equal(new[] { 3, 4 }, result.PositionsInOrder.Select(r => r.Id));
         Assert.Equal(Canonical(new[] { b, outside }), result.Totals);

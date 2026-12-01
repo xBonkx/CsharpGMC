@@ -91,7 +91,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         if ((_dirtyText & DirtyText.Work) != 0)
             WorkText = row.IsSystem || row.IsSub ? "" : EstimateVisualPolicy.Money(row.WorkPrice);
         var workBeforeReset = DisplayWorkAmount;
+        var amountBeforeReset = DisplayAmount;
         _dirtyText = DirtyText.None;
+        if (DisplayAmount != amountBeforeReset)
+        {
+            OnPropertyChanged(nameof(DisplayAmount));
+            OnPropertyChanged(nameof(DisplayAmountText));
+        }
         if (DisplayWorkAmount != workBeforeReset)
         {
             OnPropertyChanged(nameof(DisplayWorkAmount));
@@ -312,10 +318,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         get
         {
             if (IsGroup || IsSystem || IsSub) return Source.DisplayAmount;
-            // Optimistic total: use typed values when they are valid, otherwise retain the last committed amount.
-            var qty = _parsedQty.Get(_qty);
-            var price = _parsedPrice.Get(_price);
-            var amount = qty is not null && price is not null ? qty.Value * price.Value : Source.DisplayAmount;
+            var amount = OptimisticAmount();
             return amount == 0m ? null : amount;
         }
     }
@@ -327,8 +330,18 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     // Python: money(p.amount) — «0,00» is shown, only комплектующие stay empty.
     internal bool IsAmountPending { get; init; }
-    public string DisplayAmountText => IsSub ? "" : IsAmountPending ? "…" :
-        N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
+    private bool _editAmountPending;
+    private decimal? _editSectionAmount;
+    internal void SetEditAmountPreview(bool pending, decimal? sectionAmount = null)
+    {
+        if (_editAmountPending == pending && _editSectionAmount == sectionAmount) return;
+        _editAmountPending = pending;
+        _editSectionAmount = sectionAmount;
+        OnPropertyChanged(nameof(DisplayAmountText));
+    }
+
+    public string DisplayAmountText => IsSub ? "" : IsAmountPending || _editAmountPending ? "…" :
+        N2(IsGroup || IsSystem ? _editSectionAmount ?? Source.Amount : OptimisticAmount());
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&
@@ -340,9 +353,14 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private decimal OptimisticAmount()
     {
-        var qty = _parsedQty.Get(_qty);
-        var price = _parsedPrice.Get(_price);
-        return qty is not null && price is not null ? qty.Value * price.Value : Source.Amount;
+        if ((_dirtyText & (DirtyText.Qty | DirtyText.Price)) == 0) return Source.Amount;
+        var qty = (_dirtyText & DirtyText.Qty) == 0 ? Source.Qty :
+            string.IsNullOrWhiteSpace(_qty) ? 0m : _parsedQty.Get(_qty);
+        var price = (_dirtyText & DirtyText.Price) == 0 ? Source.Price :
+            string.IsNullOrWhiteSpace(_price) ? 0m : _parsedPrice.Get(_price);
+        if (qty is null || price is null || qty < 0m || price < 0m) return Source.Amount;
+        try { return qty.Value * price.Value; }
+        catch (OverflowException) { return Source.Amount; }
     }
 
     private static string N2(decimal v) => EstimateVisualPolicy.Money(v);

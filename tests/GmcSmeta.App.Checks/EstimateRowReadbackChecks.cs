@@ -76,6 +76,7 @@ internal static class EstimateRowReadbackChecks
         if (changed.Count != 0) throw new Exception("Repeated clean readback emitted notifications.");
         CheckMissingWorkPrice(first.Source);
         CheckOptimisticWorkAmount(first.Source);
+        CheckOptimisticMaterialAmount(first.Source);
         CheckMissingGroupPrices(first.Source);
         CheckNameIndent(first.Source);
         CheckStagePresentation(rows);
@@ -119,6 +120,35 @@ internal static class EstimateRowReadbackChecks
         child.WorkText = "10";
         if (child.DisplayWorkAmount is not null)
             throw new Exception("Component unexpectedly gained a work amount.");
+    }
+
+    private static void CheckOptimisticMaterialAmount(EstimateRow source)
+    {
+        var exact = source with { Qty = 2.123456m, Price = 12.345678m, Amount = 26.21m };
+        var row = new EditableEstimateRow(exact);
+        if (row.DisplayAmount != exact.Amount) throw new Exception("Clean material amount changed.");
+        row.QtyText = "=1+2";
+        if (row.DisplayAmount != 3m * exact.Price)
+            throw new Exception("Quantity edit lost untouched price precision.");
+        row.PriceText = "";
+        if (row.DisplayAmount is not null) throw new Exception("Cleared material price retained an amount.");
+        row.PriceText = "invalid";
+        if (row.DisplayAmount != exact.Amount) throw new Exception("Invalid material input changed amount.");
+        row.PriceText = "79228162514264337593543950335";
+        if (row.DisplayAmount != exact.Amount) throw new Exception("Overflowing material input changed amount.");
+        row.TryReuseAuthoritative(exact);
+        if (row.DisplayAmount != exact.Amount) throw new Exception("Readback lost confirmed material amount.");
+        row.PriceText = "10";
+        if (row.DisplayAmount != exact.Qty * 10m) throw new Exception("Price edit lost untouched quantity precision.");
+        var section = new EditableEstimateRow(source with { Kind = RowKind.System, Amount = 120m });
+        section.SetEditAmountPreview(true);
+        if (section.DisplayAmountText != "…") throw new Exception("Pending section amount not marked.");
+        section.SetEditAmountPreview(false, 240m);
+        if (section.DisplayAmountText != new EditableEstimateRow(section.Source with { Amount = 240m }).DisplayAmountText ||
+            section.Source.Amount != 120m) throw new Exception("Section preview modified confirmed amount.");
+        section.SetEditAmountPreview(false);
+        if (section.DisplayAmountText != new EditableEstimateRow(section.Source).DisplayAmountText)
+            throw new Exception("Section readback did not clear projection.");
     }
 
     private static void CheckMissingGroupPrices(EstimateRow source)
@@ -175,9 +205,9 @@ internal static class EstimateRowReadbackChecks
         {
             row.QtyText = qty;
             row.PriceText = price;
-            var q = GmcSmeta.Core.NumberText.Parse(qty);
-            var p = GmcSmeta.Core.NumberText.Parse(price);
-            var amount = q.HasValue && p.HasValue ? q.Value * p.Value : source.DisplayAmount;
+            var q = string.IsNullOrWhiteSpace(qty) ? 0m : GmcSmeta.Core.NumberText.Parse(qty);
+            var p = string.IsNullOrWhiteSpace(price) ? 0m : GmcSmeta.Core.NumberText.Parse(price);
+            var amount = q.HasValue && p.HasValue ? q.Value * p.Value : source.Amount;
             var missing = string.IsNullOrWhiteSpace(price) || p == 0m;
             for (int repeat = 0; repeat < 3; repeat++)
                 if (row.DisplayAmount != (amount == 0m ? null : amount) || row.HasNoPrice != missing)

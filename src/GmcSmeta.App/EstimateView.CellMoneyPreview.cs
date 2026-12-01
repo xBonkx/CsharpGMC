@@ -1,0 +1,141 @@
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    // UI-thread state. Never substitute this projection for _estimate, export,
+    // revision, Undo or a SQL receipt. Keep the whole accepted series until readback.
+    private readonly List<EstimateEditPreview.Edit> _cellMoneyEdits = new();
+    private long _cellMoneyGeneration;
+    private bool _cellMoneyPreviewActive, _cellMoneyUnknown, _cellMoneyWorkerRunning;
+    private bool _cellMoneyWaiting;
+
+    private void TrackCellMoneyEdit(int rowId, string field, string input)
+    {
+        if (_estimate is null) return;
+        try
+        {
+            if (_cellMoneyEdits.Count < 10_000)
+                _cellMoneyEdits.Add(new(rowId, field, input));
+            else
+                _cellMoneyUnknown = true;
+
+            if (!EstimateEditPreview.AffectsMoney(field) && !_cellMoneyPreviewActive) return;
+            _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn ||
+                _deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null;
+            RequestCellMoneyPreview();
+        }
+        catch (Exception)
+        {
+            // A presentation error must not suppress or reclassify a SQL write.
+            _cellMoneyUnknown = true;
+            StartupTrace.Mark("estimate_edit_preview_failed");
+        }
+    }
+
+    private void InvalidateCellMoneyPreview()
+    {
+        if (_estimate is null) return;
+        _cellMoneyUnknown = true;
+        try { RequestCellMoneyPreview(); }
+        catch (Exception) { StartupTrace.Mark("estimate_edit_preview_failed"); }
+    }
+
+    private void RequestCellMoneyPreview()
+    {
+        ++_cellMoneyGeneration;
+        _cellMoneyPreviewActive = true;
+        if (!_cellMoneyWaiting)
+        {
+            _cellMoneyWaiting = true;
+            PublishCellMoneyWaiting();
+        }
+        if (_cellMoneyUnknown || _cellMoneyWorkerRunning) return;
+        _cellMoneyWorkerRunning = true;
+        _ = RunCellMoneyPreviewAsync();
+    }
+
+    private async Task RunCellMoneyPreviewAsync()
+    {
+        try
+        {
+            while (_cellMoneyPreviewActive && !_cellMoneyUnknown && !_detached)
+            {
+                var generation = _cellMoneyGeneration;
+                // Collapse rapid commits into one background calculation.
+                await Task.Delay(35);
+                if (generation != _cellMoneyGeneration) continue;
+                if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
+                    _cellMoneyUnknown || _detached) return;
+                var edits = _cellMoneyEdits.ToArray();
+                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, edits));
+
+                // A new edit, failed receipt, detach or authoritative readback
+                // invalidates this generation. Never publish an older calculation.
+                if (generation != _cellMoneyGeneration) continue;
+                if (!_cellMoneyPreviewActive || _cellMoneyUnknown || _detached ||
+                    !ReferenceEquals(snapshot, _estimate) || _serverConflict ||
+                    _saveError is not null || _cellSaveQueue.Blocked) return;
+                if (result is null) return; // the visible waiting state is intentional
+                foreach (var section in result.Rows.Where(r => r.IsSystem))
+                    RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                PublishEstimateMoney(result);
+                SourceCheckChip.Visibility = Visibility.Collapsed;
+                SmrHintText.Text = result.SmrMode == "percent"
+                    ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
+                    : "Предварительно · ожидается сверка";
+                SmrHintText.Visibility = Visibility.Visible;
+                TotalCaption.Text += " (предварительно)";
+                TotalsSummary.Text += " · Сверка с SQL Server…";
+                _cellMoneyWaiting = false;
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            _cellMoneyUnknown = true;
+            StartupTrace.Mark("estimate_edit_preview_failed");
+        }
+        finally { _cellMoneyWorkerRunning = false; }
+    }
+
+    private void PublishCellMoneyWaiting()
+    {
+        foreach (var row in _rows)
+            if (row.IsSystem) row.SetEditAmountPreview(true);
+        foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
+            if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
+        MaterialsText.Text = TotalText.Text = VatText.Text = "…";
+        // Keep user-editable header inputs intact. Derived read-only values
+        // must not masquerade as current amounts while the preview is unknown.
+        if (SmrEdit.IsReadOnly) SmrEdit.Text = "…";
+        if (TransportEdit.IsReadOnly) TransportEdit.Text = "…";
+        SmrHintText.Text = "Ожидается сверка";
+        SmrHintText.Visibility = Visibility.Visible;
+        TotalCaption.Text = "ИТОГО · СВЕРКА";
+        DiscountTotalText.Visibility = SourceCheckChip.Visibility = Visibility.Collapsed;
+        TotalsSummary.Text = "Правки приняты в очередь · итоги уточняются…";
+        if (_inlineStagesOn)
+        {
+            InlineStagesCards.IsEnabled = false;
+            InlineStagesSummary.Text = "Распределение до правки · ожидается сверка с SQL Server…";
+        }
+    }
+
+    private void ResetCellMoneyPreview()
+    {
+        ++_cellMoneyGeneration;
+        if (_cellMoneyPreviewActive)
+        {
+            foreach (var row in _rows)
+                if (row.IsSystem) row.SetEditAmountPreview(false);
+        }
+        _cellMoneyEdits.Clear();
+        _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;
+    }
+}
