@@ -23,6 +23,8 @@ public static partial class SqlServerDatabase
 
     public sealed record SaveResult(bool Saved, string? Error, string Revision)
     {
+        // Populated only by a confirmed batch insert, in source row/child order.
+        public IReadOnlyList<long> InsertedPositionIds { get; init; } = Array.Empty<long>();
         public static SaveResult Fail(string error, string revision) => new(false, error, revision);
     }
 
