@@ -458,7 +458,7 @@ public static partial class SqlServerWorkspace
             using var insert = new SqlCommand(
                 @"INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
                   OUTPUT INSERTED.id
-                  VALUES (@contract,@parent,@order,@name,@smrAmount,@heading,@sourceNum)", conn, tx);
+                  VALUES (@contract,@parent,@name,@order,@smrAmount,@heading,@sourceNum)", conn, tx);
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = targetId;
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent is null ? DBNull.Value : parent.Value;
             insert.Parameters.Add("@order", SqlDbType.BigInt).Value = sy.Order;
@@ -509,6 +509,7 @@ public static partial class SqlServerWorkspace
                   (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
                    note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,work_price,
                    cost_note,cost_color,work_sell,work_cost)
+                  OUTPUT INSERTED.id
                   VALUES (@system,@parent,@catalog,@num,@basis,@name,@unit,@qty,@price,@purchase,
                           @note,@extra,@sourceRow,@order,0,@formulas,@areaManual,@workPrice,
                           @costNote,@costColor,@workSell,@workCost)", conn, tx);
@@ -541,18 +542,8 @@ public static partial class SqlServerWorkspace
                 p.WorkSell is double workSell ? workSell : DBNull.Value;
             insert.Parameters.Add("@workCost", SqlDbType.Float).Value =
                 p.WorkCost is double workCost ? workCost : DBNull.Value;
-            if (insert.ExecuteNonQuery() != 1)
-                throw new InvalidOperationException("Не удалось вставить позицию копии.");
-            made[p.Id] = SqlServerIdentity(conn, tx);
+            made[p.Id] = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
-    }
-
-    /// <summary>id последней вставленной записи в этом соединении (SCOPE_IDENTITY).</summary>
-    private static long SqlServerIdentity(SqlConnection conn, SqlTransaction tx)
-    {
-        using var cmd = new SqlCommand("SELECT CONVERT(bigint, SCOPE_IDENTITY())", conn, tx);
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? 0L : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }
 
     /// <summary>Реквизиты документа для диалога свойств (та же запись, что и в SQLite-линии).</summary>
