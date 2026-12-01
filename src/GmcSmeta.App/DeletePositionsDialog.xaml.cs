@@ -27,6 +27,25 @@ public partial class DeletePositionsDialog : Window
         Loaded += (_, _) => CancelButton.Focus();
     }
 
+    // Section deletion shares the same safe, custom modal as position deletion.
+    // No row-list semantics: the SQL writer still owns all hierarchy/dependency checks.
+    public DeletePositionsDialog(string sectionName)
+    {
+        InitializeComponent();
+        Title = "Удаление раздела";
+        Heading.Text = $"Удалить раздел «{sectionName}»?";
+        Heading.TextWrapping = TextWrapping.Wrap;
+        HeaderCaption.Text = "Удаление раздела";
+        HeaderCaption.Visibility = Visibility.Collapsed;
+        Description.Text = "Будут удалены все его позиции и комплектующие, а для корневого раздела — и подразделы.";
+        NamesPanel.Visibility = Visibility.Collapsed;
+        ComponentsNote.Text = "Это действие нельзя отменить.";
+        ProtectionNote.Text = "Если есть КС-2 или проведённые выдачи, удаление будет запрещено.";
+        SelectionNote.Visibility = Visibility.Collapsed;
+        DeleteButton.Content = "Удалить";
+        Loaded += (_, _) => CancelButton.Focus();
+    }
+
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton == MouseButton.Left && e.ButtonState == MouseButtonState.Pressed)
