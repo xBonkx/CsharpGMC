@@ -555,7 +555,7 @@ public partial class EstimateView
             return;
         }
         // A single root follows the same optimistic block route in Pilot.
-        // A single component retains its existing sibling-only reorder.
+        // A single component uses the sibling-only preview and original SQL route.
         if (!row.IsSystem && !row.IsSub && IsDragPilot() && _estimate.Positions <= EstimateDragPlan.MaxPositions)
         {
             await MoveSelectedBlockAsync(selection, direction);
@@ -566,47 +566,7 @@ public partial class EstimateView
             await MoveSelectedSystemAsync(row, direction);
             return;
         }
-        var revision = _publishedEstimateRevision;
-        if (_estimate is not { } snapshot || !CanAppendImport(revision)) return;
-        _reloadTimer.Stop();
-        AttachSaveCloseGuard();
-        var count = Interlocked.Increment(ref _pendingWrites);
-        InvalidateSparseReadback(); // структурная правка: только полный reload
-        SetStatus($"Перемещение… ({count})", false);
-        await _writeLock.WaitAsync();
-        try
-        {
-            if (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(row) ||
-                EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, row))
-                throw new InvalidOperationException("Смета или выделение изменились.");
-            var result = await Task.Run(() => SqlServerDatabase.MovePosition(
-                _sqlConnectionString, _contractId, row.Source.SystemId, row.Id, direction, revision));
-            if (!result.Saved)
-            {
-                _serverConflict = true;
-                throw new InvalidOperationException(result.Error ?? "Перемещение отклонено.");
-            }
-            _serverRevision = result.Revision;
-            _saveAwaitingReadback = true;
-            _focusAfterReload = row.Id;
-        }
-        catch (Exception ex)
-        {
-            _serverConflict = true;
-            _saveAwaitingReadback = true;
-            _saveError = ex.Message;
-        }
-        finally
-        {
-            _writeLock.Release();
-            if (Interlocked.Decrement(ref _pendingWrites) == 0)
-            {
-                SetStatus(_saveError is null ? "Порядок обновлён ✓" : "Ошибка: " + _saveError,
-                    _saveError is not null);
-                _reloadTimer.Stop();
-                _reloadTimer.Start();
-            }
-        }
+        await MoveSinglePositionWithPreviewAsync(row, direction);
     }
 
     private async void DeletePosition_Click(object sender, RoutedEventArgs e)

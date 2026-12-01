@@ -96,6 +96,42 @@ public static class EstimateMovePreview
         catch (InvalidOperationException) { return null; }
     }
 
+    /// <summary>Mirror MovePosition's sibling-only component swap without
+    /// normalising the selected component to its root. The confirmed snapshot
+    /// remains untouched; a malformed or incomplete hierarchy has no preview.</summary>
+    public static EstimateDocument? TryCreateComponentStep(EstimateDocument source,
+        long positionId, int direction)
+    {
+        if (direction is not (-1 or 1) || positionId <= 0) return null;
+        var headers = source.Rows.Where(r => r.IsSystem).ToArray();
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        if (!CompleteSnapshot(source, headers, positions)) return null;
+        var row = positions.SingleOrDefault(r => r.Id == positionId);
+        if (row is not { IsSub: true, ParentPositionId: int parentId }) return null;
+        var parent = positions.SingleOrDefault(r => r.Id == parentId);
+        if (parent is null || parent.IsSub || parent.ParentPositionId is not null ||
+            parent.SystemId != row.SystemId || row.Level != parent.Level + 1 ||
+            !headers.Any(h => h.SystemId == row.SystemId)) return null;
+
+        var siblings = positions.Where(r => r.ParentPositionId == parentId).ToArray();
+        var siblingIds = siblings.Select(r => r.Id).ToHashSet();
+        // SQL TreeOrder produces a contiguous sibling block immediately after
+        // its root. Reject a snapshot with foreign, nested or misplaced rows.
+        if (siblings.Any(r => !r.IsSub || r.SystemId != parent.SystemId ||
+                r.Level != parent.Level + 1) ||
+            !siblings.Select(r => r.SortKey).SequenceEqual(
+                Enumerable.Range(parent.SortKey + 1, siblings.Length)) ||
+            positions.Any(r => r.ParentPositionId is int id && siblingIds.Contains(id))) return null;
+        var index = Array.FindIndex(siblings, r => r.Id == positionId);
+        var target = index + direction;
+        if (index < 0 || target < 0 || target >= siblings.Length) return null;
+        var next = source.Rows.ToList();
+        var a = row.SortKey;
+        var b = siblings[target].SortKey;
+        (next[a], next[b]) = (next[b], next[a]);
+        return Renumber(source, next);
+    }
+
     private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)
     {
         return !(headers.Length != source.Systems || positions.Length != source.Positions ||

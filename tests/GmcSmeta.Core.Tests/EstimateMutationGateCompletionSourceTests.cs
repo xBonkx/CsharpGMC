@@ -77,6 +77,10 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("failure = attempted ? \"Перенос не подтверждён: \"", move);
         Assert.Contains("if (!attempted)", move);
         Assert.Contains("await ReloadDocumentAsync();", move);
+        Assert.Contains("await MoveSinglePositionWithPreviewAsync(row, direction);", Source("EstimateView.Sections.cs"));
+        Assert.Contains("EstimateMovePreview.TryCreateComponentStep(snapshot, positionId, direction)", move);
+        Assert.Contains("_sqlConnectionString, _contractId, systemId, positionId, direction, revision", move);
+        Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,", move);
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
     }
 }

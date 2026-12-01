@@ -115,6 +115,23 @@ public partial class EstimateView
                 _sqlConnectionString, _contractId, roots, targetSystem, after, revision));
     }
 
+    private async Task MoveSinglePositionWithPreviewAsync(EditableEstimateRow row, int direction)
+    {
+        var revision = _publishedEstimateRevision;
+        if (_estimate is not { } snapshot || !CanAppendImport(revision) ||
+            !CommandSelectionCurrent(new[] { row }) || row.IsSystem ||
+            direction is not (-1 or 1) || !IsDragPilot()) return;
+        // Root fallback (oversized document) retains the original SQL route.
+        // Components use their actual ID, not their parent's ID.
+        var positionId = row.Id;
+        var systemId = row.Source.SystemId;
+        var preview = row.IsSub && !HasNestedCacheActivity
+            ? EstimateMovePreview.TryCreateComponentStep(snapshot, positionId, direction) : null;
+        await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,
+            "Перемещение позиции", () => SqlServerDatabase.MovePosition(
+                _sqlConnectionString, _contractId, systemId, positionId, direction, revision));
+    }
+
     // All move types share one write/rollback/readback lifecycle. The caller
     // must validate the current selection and document before entering.
     private async Task RunMovePreviewAsync(EstimateDocument snapshot, string revision,

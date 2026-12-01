@@ -4,7 +4,7 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateMovePreviewTests
 {
-    private static EstimateDocument Document(bool manual)
+    private static EstimateDocument Document(bool manual, bool extraComponents = false)
     {
         EstimateRow Header(int sy, int sort, string num) => new(RowKind.System, 0, sort, 0,
             false, num, "П" + sy, "", 0, 0, 10, null, false, "") { SystemId = sy };
@@ -14,6 +14,11 @@ public sealed class EstimateMovePreviewTests
             { SystemId = sy, ParentPositionId = parent, Formulas = "qty=2+3" };
         var rows = new[] { Header(7, 0, "1"), Row(1, 7, 1, "2"), Row(2, 7, 2, "3"),
             Row(20, 7, 3, "", 2), Row(3, 7, 4, "4"), Header(8, 5, "5"), Row(4, 8, 6, "6") };
+        if (extraComponents)
+        {
+            rows = rows.Take(4).Concat(new[] { Row(21, 7, 4, "", 2), Row(22, 7, 5, "", 2) })
+                .Concat(rows.Skip(4)).Select((r, i) => r with { SortKey = i }).ToArray();
+        }
         if (manual) rows = rows.Select(r => r with { Num = "X" + r.Id }).ToArray();
         var pos = rows.Where(r => !r.IsSystem).ToArray();
         // Reuse a normal calculator fixture to obtain an authoritative count.
@@ -93,6 +98,51 @@ public sealed class EstimateMovePreviewTests
         Assert.Same(doc.Totals, preview.Totals); // UI must show pending, not these values as fresh totals.
         Assert.Equal(manual ? new[] { "X1", "X4", "X2", "X20", "X3" } :
             new[] { "2", "4", "5", "", "6" }, preview.PositionsInOrder.Select(r => r.Num));
+    }
+
+    [Theory]
+    [InlineData(false, -1)]
+    [InlineData(false, 1)]
+    [InlineData(true, -1)]
+    [InlineData(true, 1)]
+    public void ComponentStepSwapsOnlyAdjacentSiblings(bool manual, int direction)
+    {
+        var doc = Document(manual, extraComponents: true);
+        var preview = Assert.IsType<EstimateDocument>(
+            EstimateMovePreview.TryCreateComponentStep(doc, 21, direction));
+        var expected = direction < 0 ? new[] { 1, 2, 21, 20, 22, 3, 4 } :
+            new[] { 1, 2, 20, 22, 21, 3, 4 };
+        Assert.Equal(expected, preview.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 2, 20, 21, 22, 3, 4 }, doc.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(Enumerable.Range(0, doc.Rows.Count), preview.Rows.Select(r => r.SortKey));
+        foreach (var row in preview.PositionsInOrder)
+        {
+            var original = doc.PositionsInOrder.Single(p => p.Id == row.Id);
+            Assert.Equal(original, row with { SortKey = original.SortKey });
+        }
+        Assert.Same(doc.Totals, preview.Totals);
+    }
+
+    [Fact]
+    public void ComponentStepNeverCrossesParentOrUsesRootAsComponent()
+    {
+        var doc = Document(false, extraComponents: true);
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc, 20, -1));
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc, 22, 1));
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc, 2, 1));
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc, 999, 1));
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc, 21, 0));
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc with { Positions = 999 }, 21, 1));
+        var bad = doc.Rows.Select(r => r.Id == 22 ? r with { SystemId = 8 } : r).ToArray();
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc with
+        {
+            Rows = bad, PositionsInOrder = bad.Where(r => !r.IsSystem).ToArray()
+        }, 21, 1));
+        var nested = doc.Rows.Select(r => r.Id == 22 ? r with { ParentPositionId = 21 } : r).ToArray();
+        Assert.Null(EstimateMovePreview.TryCreateComponentStep(doc with
+        {
+            Rows = nested, PositionsInOrder = nested.Where(r => !r.IsSystem).ToArray()
+        }, 21, -1));
     }
 
     private static EstimateDocument SectionDocument(bool manual, bool lastIsSubsection = false)
