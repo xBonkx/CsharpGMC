@@ -10,7 +10,7 @@ from xml.parsers import expat
 METRICS = {"Margin", "Padding", "FontSize", "FontWeight", "FontFamily", "Width", "Height",
            "MinWidth", "MinHeight", "MaxWidth", "MaxHeight", "StrokeThickness", "Stretch",
            "ContentTemplate", "HorizontalContentAlignment", "VerticalContentAlignment",
-           "HorizontalAlignment", "VerticalAlignment", "TextWrapping", "TextTrimming"}
+           "HorizontalAlignment", "VerticalAlignment", "TextAlignment", "TextWrapping", "TextTrimming"}
 FIELDS = ["file", "line", "kind", "element", "attribute", "value", "context", "status"]
 GRID_FIELDS = ("Style", "CellStyle", "RowStyle", "ColumnHeaderStyle", "HeaderStyle",
                "ElementStyle", "EditingElementStyle", "HorizontalContentAlignment",

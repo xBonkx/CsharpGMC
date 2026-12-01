@@ -1,0 +1,26 @@
+{
+  "source_sha": "1da213c8c6960761bdf1048f1cffbe1d41197d73",
+  "kind_counts": {
+    "cs-assignment": 988,
+    "cs-property-api": 219,
+    "cs-creation": 543,
+    "xaml-metric": 4793,
+    "xaml-setter": 487,
+    "path-role": 116,
+    "grid-style": 801,
+    "nested-frame-inset": 1
+  },
+  "files_with_findings": 177,
+  "rows_validated": 7948,
+  "icon_candidates": 24,
+  "csv_sha256": {
+    "design-inventory.csv": "ef418bad9c8485cb224b6830947c31fddce718c8dfbe12e76d3e0f42b4d1829d",
+    "dialog-cases.csv": "c542de3e8b6b3804a803bb0546c76abaa53518fafedcd0f60f7df5e47a1bcb73",
+    "icon-candidates.csv": "5a197cd338f2c8d8120f604eba5a6d86a099f825b683d22ea57904f64c43ef6e",
+    "keyboard-cases.csv": "144549141cb42eb281a59a6f5c266b1c40509a2579ed4a8711b4804df37532d7",
+    "layout-review.csv": "4e7e3566e60ad53313f5b11cfa9864b02736fcde6d6777bfd611480d754fcb7a",
+    "menu-scale-cases.csv": "e941c11090604d7f572bc4a13b8ab890be67c454b3ab00ac5a6c249270d88978",
+    "paired-captures.csv": "c5542ce6a6b09438bb951b0dd8b09d6e3f74097003b889944c3d6925bc0f3243"
+  },
+  "scope": "QA-01–05 scanners only; no GUI acceptance; visual matrices remain NOT_RUN"
+}
