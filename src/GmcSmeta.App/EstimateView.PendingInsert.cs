@@ -17,8 +17,7 @@ public partial class EstimateView
         public int? AfterRootId { get; } = afterRootId;
         public int? ServerId { get; set; }
         public bool Failed { get; set; }
-        public Dictionary<string, string> BufferedEdits { get; } = new();
-        public Dictionary<string, string> EnteredEdits { get; } = new();
+        public Queue<CellEditRecoveryLedger.Attempt> BufferedEdits { get; } = new();
         public Dictionary<string, string> LastCommitted { get; } = new()
         {
             ["name"] = row.Name, ["unit"] = row.Unit, ["qty"] = row.QtyText,
@@ -145,20 +144,14 @@ public partial class EstimateView
         if (OwnsBulkDraft(row)) return CommitBulkDraftCell(row, field, input);
         if (FindPendingInsert(row.Id) is not { } pending || !ReferenceEquals(pending.Row, row))
             return false;
-        if (field is ("qty" or "price" or "purchase_price" or "work_price") &&
-            input.TrimStart().StartsWith("="))
-        {
-            SetStatus("Формулы доступны после сверки новой позиции с сервером.", true);
-            return false;
-        }
+        if (!ValidateDraftCellInput(field, input)) return false;
         // A fast Add click commits the previous editor, often with no changes.
         // Do not generate a redundant cell write (and another SQL readback).
         if (pending.LastCommitted.TryGetValue(field, out var previous) && previous == input)
             return true;
         pending.LastCommitted[field] = input;
-        pending.EnteredEdits[field] = input;
-        if (pending.Failed || pending.ServerId is null)
-            pending.BufferedEdits[field] = input;
+        if (pending.ServerId is null)
+            pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
         else
             QueueSave(pending.ServerId.Value, field, input);
         return true;
@@ -191,13 +184,9 @@ public partial class EstimateView
             else
                 _saveError ??= "Одна или несколько новых позиций не найдены в подтверждённой смете.";
         }
-        if (_saveError is not null)
-        {
-            var entered = _pendingEstimateInserts.Where(p => p.EnteredEdits.Count > 0)
-                .Select(p => $"Строка {Math.Abs((long)p.Row.Id)}: " +
-                    string.Join("; ", p.EnteredEdits.Select(x => PendingFieldLabel(x.Key) + ": " + x.Value)));
-            _saveError += ". Введённые данные: " + string.Join(" | ", entered);
-        }
+        foreach (var pending in _pendingEstimateInserts)
+            RecordUnsentDraftEdits(pending.BufferedEdits, _ => pending.ServerId,
+                _saveError ?? "Правка черновика не отправлена до сверки.");
         _pendingEstimateInserts.Clear();
     }
 }
