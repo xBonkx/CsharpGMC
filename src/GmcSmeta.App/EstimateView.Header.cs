@@ -23,12 +23,81 @@ public partial class EstimateView
     }
 
     // ---------------------------------------------------------------- свойства документа (pencil / Свойства)
-    private void EditTitle_Click(object sender, RoutedEventArgs e)
+    private async void EditTitle_Click(object sender, RoutedEventArgs e)
     {
-        if (_estimate is { } snapshot && !_doc.IsStage &&
-            CanChangeHeader(snapshot, _serverRevision, false) &&
-            Window.GetWindow(this) is MainWindow main)
+        if (_estimate is not { } snapshot || !CanChangeHeader(snapshot, _serverRevision, false))
+        {
+            SetStatus("Документ заблокирован, изменился или занят сохранением.", true);
+            return;
+        }
+        if (_doc.IsStage)
+        {
+            await RenameChildKpAsync(snapshot, _serverRevision);
+            return;
+        }
+        if (Window.GetWindow(this) is MainWindow main)
             main.OpenContractProperties(_doc, _publishedEstimateRevision);
+    }
+
+    private bool _stageRenameOpening;
+
+    private async Task RenameChildKpAsync(EstimateDocument snapshot, string revision)
+    {
+        var document = _doc;
+        if (_stageRenameOpening || document.StageRest || document.StageOf is not int fullId ||
+            !CanChangeHeader(snapshot, revision, false)) return;
+        _stageRenameOpening = true;
+        try
+        {
+            // Read the actual parent name and stage signature at the same
+            // revision. Never strip a guessed prefix or edit the parent's name.
+            var (parent, stage) = await Task.Run(() =>
+            {
+                using var conn = SqlServerDatabase.Open(_sqlConnectionString);
+                if (SqlServerDatabase.Revision(conn) != revision)
+                    throw new InvalidOperationException("Смета изменилась. Обновите документ.");
+                var parent = Workspace.ReadDocumentMetadata(conn, fullId);
+                var stage = SqlServerStages.StagesOf(conn, fullId)
+                    .SingleOrDefault(item => item.Id == document.Id);
+                if (SqlServerDatabase.Revision(conn) != revision)
+                    throw new InvalidOperationException("Смета изменилась. Обновите документ.");
+                return (parent, stage);
+            });
+            if (!ReferenceEquals(document, _doc) || !CanChangeHeader(snapshot, revision, false))
+            {
+                SetStatus("Документ изменился. Повторите переименование.", true);
+                return;
+            }
+            if (parent is null || stage is null || parent.ObjectId != document.ObjectId)
+                throw new InvalidOperationException("Родительское КП или этап больше не найдены.");
+            var denial = StageMutationPolicy.Denial(fullId,
+                new StageMutationPolicy.State(document.StageOf, stage.Rest, stage.Locked, stage.StageSum,
+                    parent.Locked, parent.Kind, parent.StageOf), StageMutationPolicy.Operation.Rename);
+            if (denial is not null) throw new InvalidOperationException(denial);
+
+            var name = StageMutationPolicy.EditableName(parent.Name, stage.Name);
+            var dialog = new PromptDialog("Название этапа", "Название дочернего КП", name)
+                { Owner = Window.GetWindow(this) };
+            if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.Value) || dialog.Value == name)
+                return;
+            var newName = dialog.Value;
+            if (StageMutationPolicy.ComposeName(parent.Name, newName).Length > 255)
+                throw new InvalidOperationException("Название этапа вместе с названием полного КП не должно превышать 255 символов.");
+            if (!ReferenceEquals(document, _doc)) return;
+            await SaveHeaderMutationAsync(snapshot, revision, false, () =>
+            {
+                SqlServerStages.RenameStage(_sqlConnectionString, fullId, document.Id, newName, revision);
+                return true;
+            }, "Название этапа");
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message, true);
+            if (!_detached && ReferenceEquals(document, _doc))
+                MessageBox.Show(Window.GetWindow(this), ex.Message, "Переименование этапа",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { _stageRenameOpening = false; }
     }
 
     // ---------------------------------------------------------------- фаза подготовки КП (sync_kp_phase)
