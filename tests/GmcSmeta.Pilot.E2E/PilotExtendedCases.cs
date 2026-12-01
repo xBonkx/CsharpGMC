@@ -101,6 +101,28 @@ internal static class PilotExtendedCases
             "WHERE s.contract_id=@rest AND p.stage_src=@src AND p.parent_id IS NULL",
             ("@rest", rest), ("@src", src));
         PilotRunner.Check(restQty == 1d, "Rest document not synchronized");
+        // A copy of a stage is an independent KP variant, not another
+        // allocation of its parent. Non-numeric system names and actual
+        // child links exercise both INSERT parameter and identity regressions.
+        var copied = SqlServerWorkspace.CopyContract(p.PilotConnection, stage,
+            new SqlServerWorkspace.NewContractData("kp", "QA-COPY", "", "QA stage copy",
+                null, null), p.Revision());
+        var copiedDoc = Workspace.ReadDocumentMetadata(verify, checked((int)copied));
+        PilotRunner.Check(copiedDoc is { IsStage: false, StageRest: false, Locked: false },
+            "Copy must be an independent, unlocked KP variant");
+        PilotRunner.Check(PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@doc AND name=N'QA-stage-system' AND stage_sys_src IS NULL",
+            ("@doc", copied)) == 1, "Copy lost section name or inherited its stage link");
+        PilotRunner.Check(PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(*) FROM dbo.positions child JOIN dbo.positions root ON root.id=child.parent_id " +
+            "JOIN dbo.systems sy ON sy.id=child.system_id " +
+            "WHERE sy.contract_id=@doc AND root.system_id=sy.id AND root.parent_id IS NULL " +
+            "AND child.name=N'QA synthetic component' AND child.qty=2 AND root.qty=1 " +
+            "AND child.stage_src IS NULL AND root.stage_src IS NULL",
+            ("@doc", copied)) == 1, "Copy lost component identity, quantity or independence");
+        PilotRunner.Check(SqlServerStages.StageTable(verify, contract).Rows.Single(x => x.SrcId == src).Rest == 1m,
+            "Copy changed parent distribution");
+
         var before = p.Revision();
         var stale = SqlServerStages.SetStageQty(p.PilotConnection, stage, src, 3m, before,
             expectedStageQty: 1m, expectedRest: 2m);
