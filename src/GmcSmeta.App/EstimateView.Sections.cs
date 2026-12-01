@@ -404,6 +404,7 @@ public partial class EstimateView
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
                 throw new InvalidOperationException("Серверная смета устарела, обнови её.");
             TryPublishBulkInsertPreview(systemId, afterId, rows);
+            RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             if (_bulkInsertPreview is not null
@@ -427,6 +428,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             RecordUnsentBulkEdits(ex.Message);
+            InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -981,6 +983,7 @@ public partial class EstimateView
                 throw new InvalidOperationException("Смета или выделение изменились до записи.");
             TryPublishBulkInsertPreview(section, after, parsed.Select(r => new CopiedRow(
                 r.Name, r.Unit, r.Qty, r.Price, r.PurchasePrice, r.Note, "", null)).ToList());
+            RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             if (_bulkInsertPreview is not null
@@ -1011,6 +1014,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             RecordUnsentBulkEdits(ex.Message);
+            InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
