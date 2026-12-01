@@ -15,7 +15,8 @@ public static class EstimateEditPreview
         TryCreate(source, Array.Empty<EstimateRow>(), edits);
 
     public static EstimateDocument? TryCreate(EstimateDocument source,
-        IReadOnlyList<EstimateRow> drafts, IReadOnlyList<Edit> edits)
+        IReadOnlyList<EstimateRow> drafts, IReadOnlyList<Edit> edits,
+        IReadOnlySet<int>? deletedDraftIds = null)
     {
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
             drafts.Count > 10_000 || edits.Count > 10_000 ||
@@ -88,10 +89,14 @@ public static class EstimateEditPreview
                 }
                 byId[row.Id] = row with { Amount = Money.Round2(row.Qty * row.Price) };
             }
+            if (deletedDraftIds is not null &&
+                (deletedDraftIds.Any(id => id >= 0 || !byId.ContainsKey(id)) ||
+                 drafts.Any(row => row.ParentPositionId is int parent &&
+                    deletedDraftIds.Contains(parent) && !deletedDraftIds.Contains(row.Id)))) return null;
             // This order is for financial aggregation only. Never publish it
             // as a structural row list, export or authoritative readback.
             var projected = source.Rows.Select(r => r.IsSystem ? r : byId[r.Id])
-                .Concat(drafts.Select(r => byId[r.Id])).ToArray();
+                .Concat(drafts.Where(r => deletedDraftIds?.Contains(r.Id) != true).Select(r => byId[r.Id])).ToArray();
             return EstimateDeletePreview.Calculate(source, projected, roundRows);
         }
         catch (OverflowException) { return null; }

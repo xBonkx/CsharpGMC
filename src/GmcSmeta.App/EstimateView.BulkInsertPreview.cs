@@ -192,7 +192,7 @@ public partial class EstimateView
             _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
             !ReferenceEquals(snapshot, _estimate) || snapshot.Locked ||
             string.IsNullOrWhiteSpace(revision) || revision != _serverRevision ||
-            revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != 1 ||
+            revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != (_draftDeleteRunning ? 2 : 1) ||
             _cellSaveQueue.PendingCount != 0 || HasNestedCacheActivity ||
             _pendingEstimateInserts.Count != 0 || !IsDragPilot()) return false;
         var index = RowViewIndex;
@@ -257,6 +257,7 @@ public partial class EstimateView
         foreach (var draft in batch.Rows)
         {
             var id = map[draft.Id];
+            if (ConfirmedDraftWasDeleted(draft.Id, positions.ContainsKey(id))) continue;
             var parent = draft.Source.ParentPositionId is int localParent
                 ? (int?)map[localParent] : null;
             if (!positions.TryGetValue(id, out var actual) || actual.SystemId != batch.SystemId ||

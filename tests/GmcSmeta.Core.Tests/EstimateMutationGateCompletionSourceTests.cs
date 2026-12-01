@@ -86,7 +86,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
     {
         var preview = Source("EstimateView.BulkInsertPreview.cs");
         Assert.Contains("batch.SystemId != systemId || batch.AfterRootId != afterId", preview);
-        Assert.Contains("revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != 1", preview);
+        Assert.Contains("revision != _publishedEstimateRevision || Volatile.Read(ref _pendingWrites) != (_draftDeleteRunning ? 2 : 1)", preview);
         Assert.Contains("index.ByPositionId.TryGetValue((int)afterId.Value", preview);
         Assert.Contains("anchor.Source.SystemId == systemId", preview);
         Assert.DoesNotContain("EstimateGrid.SelectedItem", preview[..preview.IndexOf("private void TryPublishBulkInsertPreview", StringComparison.Ordinal)]);
@@ -148,7 +148,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var bulk = Source("EstimateView.BulkInsertPreview.cs");
         var single = Source("EstimateView.PendingInsert.cs");
         Assert.Contains("draftModels.Select(row => row.Source).ToArray()", money);
-        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits))", money);
+        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds))", money);
         Assert.Contains("if (generation != _cellMoneyGeneration) continue;", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
         Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
@@ -171,6 +171,43 @@ public sealed class EstimateMutationGateCompletionSourceTests
                 var wait = tail.IndexOf("await _writeLock.WaitAsync();", StringComparison.Ordinal);
                 Assert.True(preview >= 0 && wait > preview);
                 Assert.Contains("InvalidateCellMoneyPreview();", tail);
+            }
+        }
+    }
+
+    [Fact]
+    public void DependentDraftDeletionWaitsForReceiptsAndNeverSendsTemporaryIds()
+    {
+        var draft = Source("EstimateView.DraftDelete.cs");
+        var reload = Source("EstimateView.xaml.cs");
+        var sections = Source("EstimateView.Sections.cs");
+        var bulk = Source("EstimateView.BulkInsertPreview.cs");
+        Assert.Contains("using var reservation = _writeLock.Reserve();", draft);
+        var hide = draft.IndexOf("_draftDeleteHiddenIds.UnionWith(closure);", StringComparison.Ordinal);
+        var wait = draft.IndexOf("await _writeLock.WaitReservedAsync(reservation);", StringComparison.Ordinal);
+        var map = draft.IndexOf("ResolveDraftDeleteIds(closure, ConfirmedDraftServerId)", StringComparison.Ordinal);
+        var send = draft.IndexOf("SqlServerDatabase.DeletePositions(", StringComparison.Ordinal);
+        Assert.True(hide >= 0 && wait > hide && map > wait && send > map);
+        Assert.Contains("realIds, revision", draft);
+        Assert.Contains("if (!dispatched || receiptReceived)", draft);
+        Assert.Contains("_draftDeleteConfirmedIds.UnionWith(closure)", draft);
+        Assert.Contains("if (DraftDeleteConfirmationOpen)", reload);
+        Assert.Contains("visible.RemoveAll(row => row.IsPendingInsert && _draftDeleteHiddenIds.Contains(row.Id))", reload);
+        Assert.Contains("ConfirmedDraftWasDeleted(draft.Id, positions.ContainsKey(id))", bulk);
+        Assert.Contains("await DeletePendingDraftsAsync(selected);", sections);
+        Assert.Contains("CanDeletePendingDrafts(selection)", Source("EstimateView.Undo.cs"));
+        Assert.Contains("CanDeletePendingDrafts(selection)", Source("EstimateView.TemporaryView.cs"));
+        foreach (var (name, count) in new[] {
+            ("EstimateView.Clipboard.cs", 2), ("EstimateView.Import.cs", 1), ("EstimateView.Sections.cs", 2) })
+        {
+            var code = Source(name);
+            var calls = code.Split("TryPublishBulkInsertPreview(");
+            Assert.Equal(count + 1, calls.Length);
+            foreach (var tail in calls.Skip(1))
+            {
+                var confirm = tail.IndexOf("await WaitForDraftDeleteConfirmationAsync();", StringComparison.Ordinal);
+                var guard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
+                Assert.True(confirm >= 0 && guard > confirm);
             }
         }
     }

@@ -242,6 +242,8 @@ public partial class EstimateView : UserControl
         CancelMaterialsRead(); // a new authoritative estimate supersedes a clean in-flight read
         var selectedId = (EstimateGrid.SelectedItem as EditableEstimateRow)?.Id;
         ReconcilePendingInsert(est);
+        _draftDeleteHiddenIds.Clear();
+        _draftDeleteConfirmedIds.Clear();
         // Full authoritative readback stays mandatory. Reuse only equal
         // source records, never infer a committed value from the editor.
         List<EditableEstimateRow> nextRows;
@@ -825,6 +827,8 @@ public partial class EstimateView : UserControl
         visible = ApplyInlineStagesFilter(visible);
         IncludePendingInsert(visible);
         IncludeBulkInsertPreview(visible);
+        if (_draftDeleteHiddenIds.Count > 0)
+            visible.RemoveAll(row => row.IsPendingInsert && _draftDeleteHiddenIds.Contains(row.Id));
         // No collection reset if the filtered projection is identical. WPF
         // then keeps the current cell, selection and scroll position intact.
         if (EstimateGrid.ItemsSource is not IEnumerable<EditableEstimateRow> existing ||
@@ -883,6 +887,11 @@ public partial class EstimateView : UserControl
     {
         // The move runner owns this read and its one write reservation.
         // An ordinary refresh must not cancel it or publish around the queue.
+        if (DraftDeleteConfirmationOpen)
+        {
+            _reloadTimer.Start();
+            return;
+        }
         if (_moveOwnedReadback && !ownedMoveReadback)
         {
             _reloadTimer.Start(); // preserve a separately requested refresh

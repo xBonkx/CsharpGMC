@@ -60,6 +60,22 @@ public partial class EstimateView
         var primary = EstimateGrid.SelectedItem as EditableEstimateRow;
         var sameAnchor = ReferenceEquals(selected, primary);
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selection.Any(row => row.IsPendingInsert))
+        {
+            var draftMenu = new ContextMenu { PlacementTarget = EstimateGrid,
+                Placement = keyboard ? PlacementMode.Bottom : PlacementMode.MousePoint };
+            var delete = new MenuItem { Header = selection.Length > 1 ? $"Удалить выделенные ({selection.Length})…" : "Удалить",
+                InputGestureText = "Del", IsEnabled = CanDeletePendingDrafts(selection) };
+            ContextMenuIcons.Set(delete, "Trash", true);
+            delete.Click += (_, _) =>
+            {
+                if (CanDeletePendingDrafts(selection)) DeletePosition_Click(this, new RoutedEventArgs());
+            };
+            draftMenu.Items.Add(delete);
+            e.Handled = true;
+            draftMenu.IsOpen = true;
+            return;
+        }
         var revision = _serverRevision;
         var document = _estimate;
         bool SelectionCurrent() => !_detached && IsLoaded && IsEnabled && ReferenceEquals(document, _estimate) &&

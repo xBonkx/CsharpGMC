@@ -10,6 +10,7 @@ internal static class EstimateGridRowUpdateChecks
     {
         CheckPendingInsertPlacement();
         CheckBulkInsertPreview();
+        CheckDependentDraftDelete();
         CheckLargeDeleteSnapshots();
         CheckMoveSelection();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
@@ -210,6 +211,34 @@ internal static class EstimateGridRowUpdateChecks
                 !ReferenceEquals(grid.SelectedItem, survivor))
                 throw new Exception("Large delete rollback lost order or selected identity.");
         }
+    }
+
+    private static void CheckDependentDraftDelete()
+    {
+        EstimateRow Draft(int id, int? parent = null) =>
+            new EstimateRow(RowKind.Position, parent is null ? 1 : 2, 0, id,
+                parent.HasValue, "", "Новая", "шт", 1m, 10m, 10m, null, false, "")
+            { SystemId = 1, ParentPositionId = parent };
+        var rows = new[] { Draft(-1), Draft(-2, -1), Draft(-3), Draft(-4, -3) };
+        var closure = EstimateView.DraftDeleteClosure(rows, new[] { -1, -2 });
+        if (closure is null || !closure.SetEquals(new[] { -1, -2 }))
+            throw new Exception("Draft delete did not include children exactly once.");
+        if (EstimateView.DraftDeleteClosure(rows, new[] { -2 }) is not { } child ||
+            !child.SetEquals(new[] { -2 }))
+            throw new Exception("Deleting a component incorrectly included its parent.");
+        if (EstimateView.DraftDeleteClosure(rows, new[] { -99 }) is not null ||
+            EstimateView.DraftDeleteClosure(rows, new[] { 1 }) is not null ||
+            EstimateView.DraftDeleteClosure(new[] { rows[0], rows[0] }, new[] { -1 }) is not null)
+            throw new Exception("Invalid draft deletion accepted.");
+        var ids = new Dictionary<int, int> { [-1] = 100, [-2] = 98 };
+        var mapped = EstimateView.ResolveDraftDeleteIds(closure, id => ids.GetValueOrDefault(id));
+        if (mapped is null || !mapped.SequenceEqual(new long[] { 98, 100 }))
+            throw new Exception("Draft deletion failed to resolve exact server IDs.");
+        if (EstimateView.ResolveDraftDeleteIds(closure, id => id == -1 ? 100 : null) is not null ||
+            EstimateView.ResolveDraftDeleteIds(closure, _ => 100) is not null ||
+            EstimateView.ResolveDraftDeleteIds(new[] { 1 }, _ => 100) is not null ||
+            EstimateView.ResolveDraftDeleteIds(closure, _ => -1) is not null)
+            throw new Exception("Missing or invalid server receipt accepted.");
     }
 
     private static void CheckBulkInsertPreview()
