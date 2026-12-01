@@ -53,7 +53,21 @@ public partial class EstimateView
 
     private bool CommitBulkDraftCell(EditableEstimateRow row, string field, string input)
     {
-        if (_bulkInsertPreview is not { } batch || !OwnsBulkDraft(row)) return false;
+        if (_bulkInsertPreview is not { } batch || !OwnsBulkDraft(row) ||
+            !ValidateDraftCellInput(field, input)) return false;
+        var key = (row.Id, field);
+        var previous = batch.LastCommitted.GetValueOrDefault(key) ?? InitialBulkDraftText(row, field);
+        if (previous == input) return true;
+        batch.LastCommitted[key] = input;
+        if (batch.ServerIds is { } map)
+            QueueSave(map[row.Id], field, input);
+        else
+            batch.Buffered.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
+        return true;
+    }
+
+    private bool ValidateDraftCellInput(string field, string input)
+    {
         // A temporary row has no reliable cell-reference context yet.
         // Plain arithmetic can still use the normal SQL numeric parser.
         if (field is "qty" or "price" or "purchase_price" or "work_price")
@@ -70,14 +84,6 @@ public partial class EstimateView
             SetStatus("Единица измерения длиннее 32 символов.", true);
             return false;
         }
-        var key = (row.Id, field);
-        var previous = batch.LastCommitted.GetValueOrDefault(key) ?? InitialBulkDraftText(row, field);
-        if (previous == input) return true;
-        batch.LastCommitted[key] = input;
-        if (batch.ServerIds is { } map)
-            QueueSave(map[row.Id], field, input);
-        else
-            batch.Buffered.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
         return true;
     }
 
@@ -90,9 +96,15 @@ public partial class EstimateView
         if (!receipt.Saved || map is null || map.Values.Any(RowViewIndex.ByPositionId.ContainsKey))
             throw new InvalidOperationException("Вставка подтверждена не полностью: список новых ID не совпадает.");
         batch.ServerIds = map;
-        while (batch.Buffered.TryDequeue(out var draftEdit))
+        await FlushDraftEditsUnderLockAsync(batch.Buffered, id => map[id]);
+    }
+
+    private async Task FlushDraftEditsUnderLockAsync(Queue<CellEditRecoveryLedger.Attempt> buffered,
+        Func<int, int> resolve)
+    {
+        while (buffered.TryDequeue(out var draftEdit))
         {
-            var real = CellEditRecoveryLedger.ResolveDraft(draftEdit, map[checked((int)draftEdit.PositionIds[0])]);
+            var real = CellEditRecoveryLedger.ResolveDraft(draftEdit, resolve(checked((int)draftEdit.PositionIds[0])));
             ContractCellSaveQueue.Receipt saved;
             try
             {
@@ -115,10 +127,16 @@ public partial class EstimateView
     private void RecordUnsentBulkEdits(string error)
     {
         if (_bulkInsertPreview is not { } batch) return;
-        while (batch.Buffered.TryDequeue(out var edit))
+        RecordUnsentDraftEdits(batch.Buffered, id => batch.ServerIds?.GetValueOrDefault(id), error);
+    }
+
+    private void RecordUnsentDraftEdits(Queue<CellEditRecoveryLedger.Attempt> buffered,
+        Func<int, int?> resolve, string error)
+    {
+        while (buffered.TryDequeue(out var edit))
         {
-            if (batch.ServerIds is { } ids)
-                edit = CellEditRecoveryLedger.ResolveDraft(edit, ids[checked((int)edit.PositionIds[0])]);
+            if (resolve(checked((int)edit.PositionIds[0])) is int serverId && serverId > 0)
+                edit = CellEditRecoveryLedger.ResolveDraft(edit, serverId);
             _cellRecovery.RecordFailure(edit, false, error);
         }
     }
