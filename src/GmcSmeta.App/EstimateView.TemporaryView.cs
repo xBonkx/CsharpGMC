@@ -81,6 +81,13 @@ public partial class EstimateView
         var ordinaryAnchor = singleReal && !selected!.IsAreaSummary;
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
+        if (HasCellRecovery)
+        {
+            var recoveryItem = new MenuItem { Header = "Несохранённые правки…" };
+            recoveryItem.Click += (_, _) => ShowCellRecoveryReport(Window.GetWindow(this));
+            menu.Items.Add(recoveryItem);
+            menu.Items.Add(new Separator());
+        }
         MenuItem Add(string title, Action action, bool enabled = true, string shortcut = "",
             bool write = true, bool needsAnchor = true, string? glyph = null, bool danger = false,
             Func<bool>? writeGuard = null)

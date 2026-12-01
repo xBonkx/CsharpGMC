@@ -48,14 +48,14 @@ public partial class EstimateView : UserControl
             is System.ComponentModel.IEditableCollectionView { IsEditingItem: true };
 
     internal bool CanTransferDocument => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
-        !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+        !HasCellRecovery && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     // Row counts are an inexpensive proxy for retained editor size, not bytes.
     // Include the independently materialized materials/summary projections.
     internal long CacheRowWeight => (long)_rows.Count + _materialsBuilt.Count + SummaryRecs.Count +
         (ReferenceEquals(_totalsSourceSummary, _costSummaryData) ? 0 : _totalsSourceSummary?.Rows.Count ?? 0);
 
     internal bool CanReleaseCachedView => !IsLoaded && !CacheReadOrWriteInProgress &&
-        !HasUnsettledCacheWrites && !_reloadTimer.IsEnabled && !HasActiveEstimateEdit() &&
+        !HasCellRecovery && !HasUnsettledCacheWrites && !_reloadTimer.IsEnabled && !HasActiveEstimateEdit() &&
         !HasNestedCacheActivity;
 
     internal bool CanReuseCacheRevision(string revision) => _estimate is not null && !_serverConflict &&
@@ -185,6 +185,7 @@ public partial class EstimateView : UserControl
             _detached = false;
             // Cached pages may be attached before shell selection is published.
             Dispatcher.BeginInvoke(new Action(UpdateAddToolbarVisibility), DispatcherPriority.Loaded);
+            ScheduleCellRecoveryReport();
             _uiSettings.RefreshColumnPreferences();
             RestoreEstimateColumnPreferences();
             ConfigureSpecialColumns();
@@ -1110,6 +1111,7 @@ public partial class EstimateView : UserControl
                 _saveError = null;
                 SelectPositionFromSearch();
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
                 if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
                         _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,

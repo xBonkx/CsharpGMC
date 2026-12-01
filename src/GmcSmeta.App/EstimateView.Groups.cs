@@ -162,41 +162,54 @@ public partial class EstimateView
     /// </summary>
     private async void QueueGroupSave(EditableEstimateRow group, string field, string input)
     {
+        var ids = group.GroupMemberIds.ToArray();
+        var key = group.GroupKey;
+        var recovery = _cellRecovery.Begin(ids, field, input, group.Name);
         _reloadTimer.Stop();
+        AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Групповое сохранение ({count})…", false);
-        await _writeLock.WaitAsync();
+        var acquired = false;
+        var dispatched = false;
         try
         {
+            await _writeLock.WaitAsync();
+            acquired = true;
             if (_serverConflict)
             {
                 _saveError ??= "Данные на сервере изменились. Обнови смету.";
+                _cellRecovery.RecordFailure(recovery, false, "Не отправлено: " + _saveError);
                 return;
             }
-            var ids = group.GroupMemberIds.ToArray();
-            var key = group.GroupKey;
+            dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.SaveGroup(
                 _sqlConnectionString, _contractId, key, ids,
                 field, input, _serverRevision));
             if (!result.Saved)
             {
-                _saveError = result.Error ?? "Не удалось сохранить группу";
+                _saveError ??= result.Error ?? "Не удалось сохранить группу";
+                _cellRecovery.RecordFailure(recovery, false, result.Error);
                 _serverConflict = true;
             }
             else
             {
                 _serverRevision = result.Revision;
+                _saveAwaitingReadback = true;
                 SetStatus($"{field}: обновлено {result.Changed} одинаковых строк", false);
             }
         }
         catch (Exception ex)
         {
-            _saveError = ex.Message;
+            _cellRecovery.RecordFailure(recovery, dispatched, ex.Message);
+            _serverConflict = true;
+            _saveAwaitingReadback = true;
+            _saveError ??= dispatched ? "Исход записи группы неизвестен: " + ex.Message
+                : "Групповая правка не отправлена: " + ex.Message;
         }
         finally
         {
-            _writeLock.Release();
+            if (acquired) _writeLock.Release();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 SetStatus(_saveError is null ? "Группа сохранена ✓" : "Ошибка: " + _saveError,

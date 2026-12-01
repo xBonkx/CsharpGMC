@@ -83,6 +83,8 @@ public partial class EstimateView
             return false;
         }
         var saved = false;
+        var recovery = _cellRecovery.Begin(new long[] { rowId }, field, input,
+            RowViewIndex.ByPositionId.GetValueOrDefault(rowId)?.Source.Name ?? "");
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
@@ -94,6 +96,7 @@ public partial class EstimateView
                 new ContractCellSaveQueue.Edit(rowId, field, input), _writeLock.Reserve());
             if (!receipt.Saved)
             {
+                _cellRecovery.RecordFailure(recovery, receipt.UnknownCommit, receipt.Error);
                 _serverConflict = true;
                 _saveAwaitingReadback = false;
                 InvalidateSparseReadback();
@@ -110,6 +113,7 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            _cellRecovery.RecordFailure(recovery, true, ex.Message);
             _serverConflict = true;
             _saveAwaitingReadback = false;
             InvalidateSparseReadback();
@@ -140,13 +144,14 @@ public partial class EstimateView
     {
         var host = Window.GetWindow(this);
         if (host is null || ReferenceEquals(host, _saveClosingHost)) return;
-        DetachSaveCloseGuard();
+        DetachSaveCloseGuard(force: true);
         _saveClosingHost = host;
         host.Closing += SaveHost_Closing;
     }
 
-    private void DetachSaveCloseGuard()
+    private void DetachSaveCloseGuard(bool force = false)
     {
+        if (!force && HasCellRecovery) return;
         if (_saveClosingHost is null) return;
         _saveClosingHost.Closing -= SaveHost_Closing;
         _saveClosingHost = null;
@@ -168,7 +173,9 @@ public partial class EstimateView
         {
             var result = MessageBox.Show(
                 "Есть неподтверждённые правки или не завершена сверка с SQL Server. " +
-                "Закрыть без повторной отправки этих правок?",
+                (HasCellRecovery
+                    ? "Закрыть без повторной отправки и без копирования списка введённых значений?"
+                    : "Закрыть без повторной отправки этих правок?"),
                 "GMC-Смета — проверка сохранения",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (result != MessageBoxResult.Yes)
@@ -177,6 +184,16 @@ public partial class EstimateView
                 return;
             }
         }
-        DetachSaveCloseGuard();
+        if (disposition == EstimateEditorPolicy.CloseAction.Allow && HasCellRecovery && MessageBox.Show(
+            "В смете есть введённые, но неподтверждённые правки. Список хранится только до закрытия программы. " +
+            "Закрыть без копирования списка?",
+            "GMC-Смета — несохранённые правки", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+        // Keep the guard if another editor later cancels this close.
+        if (!HasCellRecovery) DetachSaveCloseGuard(force: true);
     }
 }

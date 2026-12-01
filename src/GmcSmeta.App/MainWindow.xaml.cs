@@ -1336,6 +1336,16 @@ public partial class MainWindow : Window
                     }
                     break;
                 }
+                // A failed input report is session-owned, not part of SQL
+                // readback. Offer its explicit recovery before replacing a
+                // stale cached editor; never silently drop it on navigation.
+                if (cached.HasCellRecovery)
+                {
+                    cached.ShowCellRecoveryReport(this);
+                    if (!IsCurrentEstimateOpen(request, contractId, cached)) return;
+                    if (cached.HasCellRecovery)
+                        throw new InvalidOperationException("Скопируйте или отбросьте список несохранённых правок перед повторным открытием сметы.");
+                }
                 // The cached snapshot is obsolete. Keep existing revision/undo
                 // guards: only a new authoritative load may replace its rows.
                 if (!WorkspaceNavigationPolicy.CanReplaceCachedEstimate(cached.CanTransferDocument,

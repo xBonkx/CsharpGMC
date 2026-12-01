@@ -55,6 +55,33 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void FailedCellInputSurvivesReadbackAndCacheReplacementWithoutReplay()
+    {
+        var queue = Source("EstimateView.QueueSave.cs");
+        var group = Source("EstimateView.Groups.cs");
+        var report = Source("EstimateView.CellRecovery.cs");
+        var reload = Source("EstimateView.xaml.cs");
+        var main = Source("MainWindow.xaml.cs");
+        Assert.Contains("_cellRecovery.Begin(new long[] { rowId }, field, input,", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, receipt.UnknownCommit, receipt.Error)", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, true, ex.Message)", queue);
+        Assert.Contains("if (!force && HasCellRecovery) return;", queue);
+        Assert.Contains("_cellRecovery.Begin(ids, field, input, group.Name)", group);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, dispatched, ex.Message)", group);
+        Assert.Contains("if (acquired) _writeLock.Release();", group);
+        Assert.Contains("AttachSaveCloseGuard();", group);
+        Assert.Contains("ScheduleCellRecoveryReport();", reload);
+        Assert.Contains("!HasCellRecovery && !HasUnsettledCacheWrites", reload);
+        Assert.Contains("cached.ShowCellRecoveryReport(this);", main);
+        Assert.Contains("if (!IsCurrentEstimateOpen(request, contractId, cached)) return;", main);
+        Assert.Contains("Clipboard.SetText(text)", report);
+        Assert.Contains("_cellRecovery.AcknowledgeThrough(last)", report);
+        Assert.Contains("report.AppendLine(edit.Input)", report);
+        Assert.DoesNotContain("QueueSave(", report);
+        Assert.DoesNotContain("SqlServerDatabase.", report);
+    }
+
+    [Fact]
     public void BulkInsertPreviewPrecedesGateAndUsesFrozenTarget()
     {
         var preview = Source("EstimateView.BulkInsertPreview.cs");
