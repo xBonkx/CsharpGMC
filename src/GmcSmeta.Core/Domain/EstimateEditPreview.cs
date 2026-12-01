@@ -39,8 +39,7 @@ public static class EstimateEditPreview
                 // Area summaries and component quantity can update a different
                 // position in SQL. Name/unit edits can change area and work classification.
                 if (row.IsAreaSummary || row.IsSub || row.ParentPositionId is not null ||
-                    edit.Field is not ("qty" or "price" or "work_price") ||
-                    (edit.Field == "qty" && positions.Any(r => r.ParentPositionId == row.Id && r.IsAreaSummary)))
+                    edit.Field is not ("qty" or "price" or "work_price"))
                     return null;
                 // SQL stores a float. Use the same round trip as the reader.
                 var number = (decimal)(double)(value ?? 0m);
