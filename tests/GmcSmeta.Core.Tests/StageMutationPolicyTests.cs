@@ -59,6 +59,18 @@ public sealed class StageMutationPolicyTests
             Editable with { StageOf = null }, StageMutationPolicy.Operation.Quantity));
     }
 
+    [Theory]
+    [InlineData("КП — вентиляция", "КП — вентиляция — ДС", "ДС")]
+    [InlineData("КП", "КП — Кровля — 2", "Кровля — 2")]
+    [InlineData("", "ДС", "ДС")]
+    [InlineData("КП", "Старое название", "Старое название")]
+    public void EditableStageNameStripsOnlyTheExactParentPrefix(string parent, string stored, string expected)
+    {
+        Assert.Equal(expected, StageMutationPolicy.EditableName(parent, stored));
+        var renamed = StageMutationPolicy.ComposeName(parent, " Новый этап ");
+        Assert.Equal(parent.Length == 0 ? "Новый этап" : parent + " — Новый этап", renamed);
+    }
+
     [Fact]
     public void QuantityChangeIsComparedAtStoredSixDecimalPrecision()
     {
