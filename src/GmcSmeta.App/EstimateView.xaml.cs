@@ -224,6 +224,7 @@ public partial class EstimateView : UserControl
         var deleteReadback = _deletePreview is not null;
         var moveReadback = _moveReadbackPending;
         var bulkReadback = _bulkInsertPreview is not null;
+        ReconcileBulkInsert(est);
         _bulkInsertPreview = null;
         var previousRows = (_deletePreviewIndex ?? _movePreviewIndex)?.Rows as List<EditableEstimateRow> ?? _rows;
         _movePreview = null;
