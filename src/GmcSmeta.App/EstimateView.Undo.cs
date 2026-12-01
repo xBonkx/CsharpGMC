@@ -251,6 +251,12 @@ public partial class EstimateView
         {
             e.Handled = true;
             var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            if (CanQueueContextMove)
+            {
+                if (!IsMovePickerPinned && DragSelectionCurrent(selection) && selection.All(row => !row.IsSystem))
+                    QueuePositionMoveFromPicker();
+                return;
+            }
             if (!CommandSelectionCurrent(selection) || selection.Any(row => row.IsSystem))
             {
                 SetStatus("Выбери только реальные позиции для переноса.", true);

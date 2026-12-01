@@ -21,6 +21,11 @@ public partial class EstimateView
 
     private async Task MoveSectionToAnchorAsync()
     {
+        if (CanQueueContextMove)
+        {
+            QueueSectionJumpFromPicker();
+            return;
+        }
         if (!CanReorderEstimateRows || !IsDragPilot() ||
             _estimate is not { } snapshot ||
             EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||
@@ -45,7 +50,33 @@ public partial class EstimateView
         var after = choice == 0 ? (long?)null : choice;
         if (!choices.Any(c => c.AfterId == after)) return;
         await MoveSectionWithPreviewAsync(snapshot, revision, row, row.ParentSystemId,
-            after, "Перемещение раздела", revealSection: true);
+            after, "Перемещение раздела", revealSection: true, allowFollowupSteps: true);
+    }
+
+    private void QueueSectionJumpFromPicker()
+    {
+        if (EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||
+            !DragSelectionCurrent(new[] { row })) return;
+        using var lease = PinMovePicker();
+        if (lease is null) return;
+        var preview = lease.Preview;
+        var sectionId = (long)row.Source.SystemId;
+        var sections = preview.Rows.Where(r => r.IsSystem)
+            .Select(r => new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name))
+            .ToArray();
+        var choices = EstimateDragPlan.SectionJumpChoices(sections, sectionId);
+        if (choices.Count == 0) return;
+        var picker = new SectionPickerDialog(choices.Select(c => (c.AfterId ?? 0L, c.Label)),
+            "Переместить раздел…",
+            "Выберите место для раздела со всеми его позициями и подразделами.")
+        { Owner = System.Windows.Window.GetWindow(this) };
+        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice) return;
+        if (!CanQueueContextMove || !ReferenceEquals(preview, _movePreview) ||
+            !DragSelectionCurrent(new[] { row })) return;
+        var after = choice == 0 ? (long?)null : choice;
+        if (!choices.Any(c => c.AfterId == after)) return;
+        var step = EstimateMovePreview.TryPlanSectionPlacement(preview, sectionId, row.ParentSystemId, after);
+        if (step is not null) QueueMovePlacement(preview, step, revealSection: row.Source.SystemId);
     }
 
     private async Task MoveSectionWithPreviewAsync(EstimateDocument snapshot, string revision,

@@ -802,6 +802,11 @@ public partial class EstimateView
     private async void MoveSection_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate?.Locked != false) return;
+        if (CanQueueContextMove)
+        {
+            QueuePositionMoveFromPicker();
+            return;
+        }
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         if (!CanPlaceEstimateRows)
@@ -869,7 +874,40 @@ public partial class EstimateView
         long? anchor = last?.Id;
         if (!CommandSelectionCurrent(selectedRows) || !roots.All(row => row is not null && IsRealCommandRow(row))) return;
         await MovePositionBlockAsync(snapshot, revision, picked, to, anchor, selectedRows,
-            $"Перенос {picked.Length} позиций");
+            $"Перенос {picked.Length} позиций", allowFollowupSteps: true);
+    }
+
+    private void QueuePositionMoveFromPicker()
+    {
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (!DragSelectionCurrent(selected) || selected.Any(r => r.IsSystem)) return;
+        using var lease = PinMovePicker();
+        if (lease is null) return;
+        var preview = lease.Preview;
+        var ids = selected.Select(r => r.Source.ParentPositionId ?? r.Id).ToHashSet();
+        var roots = preview.PositionsInOrder.Where(r => ids.Contains(r.Id) &&
+            !r.IsSub && r.ParentPositionId is null && !r.IsAreaSummary).ToArray();
+        if (roots.Length != ids.Count || roots.Length == 0 || roots.Length > EstimateDragPlan.MaxPositions) return;
+        var picked = roots.Select(r => (long)r.Id).ToArray();
+        var sources = roots.Select(r => r.SystemId).ToHashSet();
+        var targets = preview.Rows.Where(r => r.IsSystem && r.SystemId > 0 &&
+                (sources.Count != 1 || !sources.Contains(r.SystemId)))
+            .Select(r => ((long)r.SystemId, new string(' ', r.Level * 3) + r.Name)).ToList();
+        if (targets.Count == 0)
+        {
+            SetStatus("В документе нет другого доступного раздела.", true);
+            return;
+        }
+        var picker = new SectionPickerDialog(targets) { Owner = Window.GetWindow(this) };
+        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long to) return;
+        if (!CanQueueContextMove || !ReferenceEquals(preview, _movePreview) ||
+            !DragSelectionCurrent(selected) || !targets.Any(target => target.Item1 == to)) return;
+        long? anchor = preview.PositionsInOrder.LastOrDefault(r => !r.IsSub &&
+            r.ParentPositionId is null && r.SystemId == to && !ids.Contains(r.Id))?.Id;
+        var step = EstimateMovePreview.TryPlanPositionPlacement(preview, picked, to, anchor,
+            allowCrossSystem: !_doc.IsStage && !_inlineStagesOn);
+        if (step is not null) QueueMovePlacement(preview, step);
+        else SetStatus("Перенос недоступен. Дождитесь сверки сметы.", true);
     }
 
     private async void PasteExcel_Click(object sender, RoutedEventArgs e) =>

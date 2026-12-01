@@ -55,6 +55,34 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void QueuedMovePickersPinPreviewUntilMenuOrDialogFinishes()
+    {
+        var move = Source("EstimateView.BatchMove.cs");
+        var menu = Source("EstimateView.TemporaryView.cs");
+        var section = Source("EstimateView.SectionOrder.cs");
+        var positions = Source("EstimateView.Sections.cs");
+        Assert.Contains("TaskCreationOptions.RunContinuationsAsynchronously", move);
+        Assert.Contains("ReferenceEquals(picker.Preview, _movePreview)", move);
+        Assert.Contains("await picker.Completion.Task;", move);
+        Assert.Contains("_movePickerLease?.Dispose();", move);
+        Assert.Contains("IsMovePickerPinned || !CanQueueMovePlacement", move);
+        Assert.Contains("OpenQueuedMoveContextMenu(e, selected);", menu);
+        Assert.Contains("menu.Closed += (_, _) => Dispatcher.BeginInvoke", menu);
+        Assert.Contains("lease.Dispose();\n                run();", menu);
+        Assert.Contains("!ReferenceEquals(preview, _movePreview)", menu);
+        Assert.Contains("using var lease = PinMovePicker();", section);
+        Assert.Contains("using var lease = PinMovePicker();", positions);
+        Assert.Contains("!ReferenceEquals(preview, _movePreview)", section);
+        Assert.Contains("!ReferenceEquals(preview, _movePreview)", positions);
+        Assert.Contains("QueueMovePlacement(preview, step, revealSection: row.Source.SystemId)", section);
+        Assert.Contains("QueueMovePlacement(preview, step)", positions);
+        Assert.Contains("allowFollowupSteps: true", section);
+        Assert.Contains("allowFollowupSteps: true", positions);
+        Assert.Contains("!IsMovePickerPinned && DragSelectionCurrent(selection)", Source("EstimateView.Undo.cs"));
+        Assert.Contains("&& !IsMovePickerPinned &&", Source("EstimateView.DragDrop.cs"));
+    }
+
+    [Fact]
     public void StructuralGateKeepsOriginalRevisionAndNeverRetargetsSelection()
     {
         var queue = Source("EstimateView.MutationQueue.cs");

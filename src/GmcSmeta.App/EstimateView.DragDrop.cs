@@ -53,7 +53,7 @@ public partial class EstimateView
 
     private bool CanPlaceEstimateRows => CanReorderEstimateRows && !_inlineStagesOn && IsDragPilot();
 
-    private bool CanDragEstimate => _isKp && IsDragPilot() &&
+    private bool CanDragEstimate => _isKp && IsDragPilot() && !IsMovePickerPinned &&
         (CanReorderEstimateRows || CanQueueMovePlacement);
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;

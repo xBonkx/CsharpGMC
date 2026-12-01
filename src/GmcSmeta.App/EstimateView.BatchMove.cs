@@ -54,7 +54,7 @@ public partial class EstimateView
 
     private bool TryQueueMoveStep(int direction)
     {
-        if (_dragMoving || !CanQueueMovePlacement ||
+        if (_dragMoving || IsMovePickerPinned || !CanQueueMovePlacement ||
             _movePreview is not { } current || _movePreviewIndex is null) return false;
         // Match live preview row references, not the pre-move _rows list.
         // The pure planner checks one sibling group per command; selection
@@ -74,10 +74,44 @@ public partial class EstimateView
         return QueueMovePlacement(current, step);
     }
 
+    // Pin the exact preview while a context menu or destination dialog is
+    // open. No new SQL writer and no arbitrary grace-period timer.
+    private sealed class MovePickerLease(EstimateDocument preview) : IDisposable
+    {
+        public EstimateDocument Preview { get; } = preview;
+        public TaskCompletionSource<bool> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Dispose() => Completion.TrySetResult(true);
+    }
+
+    private MovePickerLease? _movePickerLease;
+    private bool IsMovePickerPinned => _movePickerLease is { } lease && !lease.Completion.Task.IsCompleted;
+    private bool CanQueueContextMove => !_dragMoving && CanQueueMovePlacement && IsDragPilot();
+
+    private MovePickerLease? PinMovePicker()
+    {
+        if (!CanQueueContextMove || _movePreview is not { } preview) return null;
+        if (_movePickerLease is { } existing && !existing.Completion.Task.IsCompleted)
+            return null;
+        return _movePickerLease = new MovePickerLease(preview);
+    }
+
+    private async Task WaitForMovePickerAsync()
+    {
+        // A modal picker temporarily disables the owner. Defer dispatch
+        // rather than misinterpret that UI state as a lost write permission.
+        // Recheck after each lease: a menu click may immediately open a picker.
+        while (_moveSequenceAccepting && _movePickerLease is { } picker &&
+            !picker.Completion.Task.IsCompleted &&
+            ReferenceEquals(picker.Preview, _movePreview))
+            await picker.Completion.Task;
+    }
+
     private bool CanQueueMovePlacement => _moveSequenceAccepting &&
         _movePreview is not null && _movePreviewIndex is not null && MoveSequenceContextCurrent();
 
-    private bool QueueMovePlacement(EstimateDocument current, EstimateMovePreview.ArrowStep step)
+    private bool QueueMovePlacement(EstimateDocument current, EstimateMovePreview.ArrowStep step,
+        int? revealSection = null)
     {
         if (!CanQueueMovePlacement || !ReferenceEquals(current, _movePreview)) return false;
         if (_queuedMoveSteps.Count >= MaxQueuedMoveSteps)
@@ -112,6 +146,7 @@ public partial class EstimateView
             return true;
         }
         SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
+        RevealMovedSection(revealSection);
         return true;
     }
     private readonly HashSet<int> _moveAutoExpandedSections = new();
@@ -296,6 +331,7 @@ public partial class EstimateView
             UpdateUndoButtons();
             await _writeLock.WaitAsync();
             acquired = true;
+            await WaitForMovePickerAsync();
             // Do not revalidate the old row references against the preview.
             // Revalidate the authoritative snapshot, permission and revision.
             if (!ReferenceEquals(snapshot, _estimate) || !ActiveEstimateDeleteWriter() ||
@@ -325,6 +361,7 @@ public partial class EstimateView
             // still conflicts at SQL meta.rev; never rebase an accepted move.
             while (true)
             {
+                await WaitForMovePickerAsync();
                 // SQL may confirm the preceding command while the next mouse
                 // gesture is still over the grid. Keep its exact preview alive
                 // until DoDragDrop returns (drop or cancellation), not a timer.
@@ -391,6 +428,8 @@ public partial class EstimateView
         finally
         {
             _moveSequenceAccepting = false;
+            _movePickerLease?.Dispose();
+            _movePickerLease = null;
             _queuedMoveSteps.Clear();
             if (acquired) _writeLock.Release();
             _saveAwaitingReadback = true;

@@ -50,6 +50,13 @@ public partial class EstimateView
             return;
         }
         var selected = hit;
+        if (_moveReadbackPending)
+        {
+            // While a burst is saving, expose only the compatible move
+            // commands. The normal menu's write guards remain unchanged.
+            OpenQueuedMoveContextMenu(e, selected);
+            return;
+        }
         var primary = EstimateGrid.SelectedItem as EditableEstimateRow;
         var sameAnchor = ReferenceEquals(selected, primary);
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
@@ -235,6 +242,49 @@ public partial class EstimateView
             ? PlacementMode.Bottom : PlacementMode.MousePoint;
         e.Handled = true;
         menu.IsOpen = true;
+    }
+
+    private void OpenQueuedMoveContextMenu(ContextMenuEventArgs e, EditableEstimateRow? selected)
+    {
+        e.Handled = true;
+        if (!CanQueueContextMove || selected is null || !IsLiveDragRow(selected)) return;
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (!DragSelectionCurrent(selection) || !selection.Contains(selected) ||
+            (selection.Any(r => r.IsSystem) && (selection.Length != 1 || !selected.IsSystem))) return;
+        var lease = PinMovePicker();
+        if (lease is null) return;
+        var preview = lease.Preview;
+        var menu = new ContextMenu { PlacementTarget = EstimateGrid,
+            Placement = e.CursorLeft < 0 && e.CursorTop < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint };
+        // Closed may occur before MenuItem.Click. Release the menu pin on the
+        // next dispatcher turn; each modal handler takes its own pin.
+        menu.Closed += (_, _) => Dispatcher.BeginInvoke(new Action(() => lease.Dispose()),
+            System.Windows.Threading.DispatcherPriority.Background);
+        void AddMove(string title, Action run, string shortcut = "")
+        {
+            var item = new MenuItem { Header = title, InputGestureText = shortcut };
+            item.Click += (_, _) =>
+            {
+                if (!CanQueueContextMove || !ReferenceEquals(preview, _movePreview) ||
+                    !DragSelectionCurrent(selection))
+                {
+                    SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+                    return;
+                }
+                // Release the menu pin synchronously before opening a dialog.
+                lease.Dispose();
+                run();
+            };
+            menu.Items.Add(item);
+        }
+        AddMove("Переместить вверх", () => MoveUp_Click(this, new RoutedEventArgs()), "Alt+↑");
+        AddMove("Переместить вниз", () => MoveDown_Click(this, new RoutedEventArgs()), "Alt+↓");
+        if (selected.IsSystem)
+            AddMove("Переместить раздел…", QueueSectionJumpFromPicker);
+        else
+            AddMove("Перенести в другую систему…", QueuePositionMoveFromPicker, "Ctrl+M");
+        try { menu.IsOpen = true; }
+        catch { lease.Dispose(); throw; }
     }
 
     // Python common.view_button: «Группировка» и «Сортировка» — два отдельных меню
