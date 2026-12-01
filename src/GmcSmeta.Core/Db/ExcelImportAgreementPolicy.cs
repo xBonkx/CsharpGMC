@@ -2,7 +2,8 @@ namespace GmcSmeta.Core.Db;
 
 public sealed record ExcelImportLegalTarget(long Id, long ObjectId, string Number, string Date, long? CompanyId, bool Archived)
 {
-    public string Caption => $"№ {Number} от {Date} (ID {Id})";
+    public string Caption => (string.IsNullOrWhiteSpace(Number) ? "Договор без номера" : "№ " + Number) +
+        (string.IsNullOrWhiteSpace(Date) ? "" : " от " + Date);
 }
 
 /// <summary>New imports only. Never infer legal identity or change an existing document.</summary>

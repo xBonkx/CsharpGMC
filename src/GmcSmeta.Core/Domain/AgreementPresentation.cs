@@ -75,11 +75,10 @@ public static class AgreementPresentation
     public static string LegalContextSuffix(DocRow doc)
     {
         if (doc.LegalIdentity is not { } legal) return "";
-        if (legal.AgreementId is not long id)
+        if (legal.AgreementId is null)
             return doc.Kind is "main" or "dop" ? " · договор не привязан" : "";
-        if (!legal.ActiveCard) return $" · недействующая связь договора (ID {id})";
-        return " · договор" + (string.IsNullOrWhiteSpace(legal.Number) ? "" : " № " + legal.Number.Trim()) +
-            $" (ID {id})";
+        if (!legal.ActiveCard) return " · недействующая связь договора";
+        return " · договор" + (string.IsNullOrWhiteSpace(legal.Number) ? "" : " № " + legal.Number.Trim());
     }
 
     internal static bool TryDate(string value, out DateTime date)
@@ -99,12 +98,12 @@ public static class AgreementPresentation
     }
 
     public static string AnnexTitle(int id, string name) =>
-        string.IsNullOrWhiteSpace(name) ? $"Приложение (ID {id})" : name.Trim();
+        string.IsNullOrWhiteSpace(name) ? "Приложение без названия" : name.Trim();
 
     public static string AnnexTitle(DocRow doc) =>
         doc.LegalIdentity is { AnnexNumber.Length: > 0 } legal
             ? "Приложение № " + legal.AnnexNumber.Trim() +
-                (string.IsNullOrWhiteSpace(doc.Name) ? $" (ID {doc.Id})" : " — " + doc.Name.Trim())
+                (string.IsNullOrWhiteSpace(doc.Name) ? "" : " — " + doc.Name.Trim())
             : AnnexTitle(doc.Id, doc.Name);
 
     public static string FullAnnexTitle(DocRow doc)
