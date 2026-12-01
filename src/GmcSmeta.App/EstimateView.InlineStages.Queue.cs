@@ -9,7 +9,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record StageCellEdit(long StageId, int StageIndex,
+    private sealed record StageCellEdit(long StageId,
         StageQuantityPreview.Change Change, CellEditRecoveryLedger.Attempt Recovery);
 
     // Dispatcher-owned, separate from the authoritative stage snapshot.
@@ -25,7 +25,6 @@ public partial class EstimateView
         public int Unassigned { get; set; } = snapshot.Metrics.UnassignedCount;
         public int Overrun { get; set; } = snapshot.Metrics.OverrunCount;
         public decimal RemainingAmount { get; set; } = snapshot.Metrics.RemainingAmount;
-        public HashSet<int> ChangedStages { get; } = new();
         public int Accepted { get; set; }
         public bool Running { get; set; }
         public bool Stopped { get; set; }
@@ -76,7 +75,7 @@ public partial class EstimateView
         // expected values from a later snapshot or from formatted strings.
         var recovery = _cellRecovery.Begin(new long[] { change.Row.SrcId },
             $"stage_qty:{stage.Id}", input, $"{change.Row.Name} · этап «{ShortStageName(stage.Name)}»");
-        var edit = new StageCellEdit(stage.Id, index, change, recovery);
+        var edit = new StageCellEdit(stage.Id, change, recovery);
         var start = !session.Running;
         var reservation = start ? _writeLock.Reserve() : null;
         if (start)
@@ -104,7 +103,6 @@ public partial class EstimateView
             session.Overrun += Flag(next.Rest < -eps) - Flag(oldRest < -eps);
             session.Amounts[index] += (quantity - old) * next.Price;
             session.RemainingAmount += (Math.Max(next.Rest, 0m) - Math.Max(oldRest, 0m)) * next.Price;
-            session.ChangedStages.Add(index);
             session.Rows[row.Id] = next;
             row.PublishStagePresentation(_inlineStagesVersion,
                 StageAllocationPresentation.CellLabels(next.PerStage, next.Rest), next.Rest < -eps);
