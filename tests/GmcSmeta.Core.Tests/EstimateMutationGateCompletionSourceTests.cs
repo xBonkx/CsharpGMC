@@ -107,6 +107,40 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void BatchDraftEditsUseCommittedIdsAndNeverInvalidateTheirOwnInsert()
+    {
+        var draft = Source("EstimateView.BulkInsertPreview.cs");
+        var single = Source("EstimateView.PendingInsert.cs");
+        var cells = Source("EstimateView.Cells.cs");
+        var reload = Source("EstimateView.xaml.cs");
+        Assert.Contains("MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds)", draft);
+        Assert.Contains("if (!receipt.Saved || map is null", draft);
+        Assert.Contains("batch.ServerIds = map;", draft);
+        Assert.Contains("await FlushDraftEditsUnderLockAsync(batch.Buffered, id => map[id]);", draft);
+        Assert.Contains("CellEditRecoveryLedger.ResolveDraft(draftEdit", draft);
+        Assert.Contains("WriteCellUnderLock(new ContractCellSaveQueue.Edit(", draft);
+        Assert.Contains("RecordUnsentDraftEdits(batch.Buffered", draft);
+        Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true })", cells);
+        Assert.Contains("pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft", single);
+        Assert.Contains("ReconcileBulkInsert(est);", reload);
+        foreach (var (name, count) in new[] {
+            ("EstimateView.Clipboard.cs", 2), ("EstimateView.Import.cs", 1), ("EstimateView.Sections.cs", 2) })
+        {
+            var code = Source(name);
+            var calls = code.Split("TryPublishBulkInsertPreview(");
+            Assert.Equal(count + 1, calls.Length);
+            foreach (var tail in calls.Skip(1))
+            {
+                var send = tail.IndexOf("writeDispatched = true;", StringComparison.Ordinal);
+                var accept = tail.IndexOf("await AcceptBulkInsertReceiptAsync(", StringComparison.Ordinal);
+                var release = tail.IndexOf("_writeLock.Release();", StringComparison.Ordinal);
+                Assert.True(send >= 0 && accept > send && release > accept);
+                Assert.Contains("RecordUnsentBulkEdits(ex.Message)", tail[..release]);
+            }
+        }
+    }
+
+    [Fact]
     public void SuccessfulMoveRetainsReservationThroughInterruptibleReadback()
     {
         var move = Source("EstimateView.BatchMove.cs");
