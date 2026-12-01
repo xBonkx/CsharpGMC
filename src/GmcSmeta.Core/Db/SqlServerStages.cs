@@ -830,10 +830,9 @@ public static partial class SqlServerStages
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Rename);
-        var baseName = ContractName(conn, tx, fullId).Trim();
-        text = text.Trim();
-        var stageName = baseName.Length > 0 && text.Length > 0
-            ? $"{baseName} — {text}" : text.Length > 0 ? text : "Этап";
+        var stageName = StageMutationPolicy.ComposeName(ContractName(conn, tx, fullId), text);
+        if (stageName.Length > 255)
+            throw new ArgumentException("Название этапа слишком длинное.", nameof(text));
         using var update = new SqlCommand(
             "UPDATE dbo.contracts SET name=@name WHERE id=@id", conn, tx);
         update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
