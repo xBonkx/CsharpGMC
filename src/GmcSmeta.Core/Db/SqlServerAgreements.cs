@@ -13,8 +13,8 @@ public static class SqlServerAgreements
         string Subject, string WorksEnd, string CustomerAddress, string ContractorFull,
         string ContractorPosition, string ContractorName, SqlServerKsRequisites.Values Print)
     {
-        public string Caption => string.IsNullOrWhiteSpace(Number) ? $"Новый договор / реквизиты не заполнены (ID {Id})" :
-            "№ " + Number + (Date.Length == 0 ? "" : " от " + Date) + $" (ID {Id})";
+        public string Caption => string.IsNullOrWhiteSpace(Number) ? "Новый договор / реквизиты не заполнены" :
+            "№ " + Number + (Date.Length == 0 ? "" : " от " + Date);
     }
     public sealed record Company(long Id, string Name, string FullName, string Position, string Signer);
 
