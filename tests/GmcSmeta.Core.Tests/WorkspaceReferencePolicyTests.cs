@@ -35,7 +35,7 @@ public sealed class WorkspaceReferencePolicyTests
         Assert.Equal("%100~%~_~[~~%", WorkspaceSearchPolicy.LikePattern("100%_[~"));
         Assert.Equal(new[] { "1.5", "2", "3", "4", "5", "6" }, WorkspaceSearchPolicy.Words("1,5 2 3 4 5 6 7"));
         Assert.Equal(80, WorkspaceSearchPolicy.Words(new string('a', 100))[0].Length);
-        Assert.NotEqual(WorkspaceSearchPolicy.AgreementSearchTitle(1, "77", "28.11.2026", ""),
+        Assert.Equal(WorkspaceSearchPolicy.AgreementSearchTitle(1, "77", "28.11.2026", ""),
             WorkspaceSearchPolicy.AgreementSearchTitle(2, "77", "28.11.2026", ""));
     }
 

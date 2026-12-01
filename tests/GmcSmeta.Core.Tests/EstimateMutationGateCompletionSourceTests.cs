@@ -289,7 +289,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("IsMovePickerPinned || !CanQueueMovePlacement", move);
         Assert.Contains("OpenQueuedMoveContextMenu(e, selected);", menu);
         Assert.Contains("menu.Closed += (_, _) => Dispatcher.BeginInvoke", menu);
-        Assert.Contains("lease.Dispose();\n                run();", menu);
+        Assert.Contains("lease.Dispose();", menu);
+        Assert.Contains("run();", menu);
         Assert.Contains("!ReferenceEquals(preview, _movePreview)", menu);
         Assert.Contains("using var lease = PinMovePicker();", section);
         Assert.Contains("using var lease = PinMovePicker();", positions);

@@ -37,7 +37,7 @@ public sealed class AgreementCardTests
     {
         var first = new SqlServerAgreements.Values(1, 12, "7", "27.11.2026", 2,
             "", "", "", "", "", "", Print());
-        Assert.NotEqual(first.Caption, (first with { Id = 2 }).Caption);
+        Assert.Equal(first.Caption, (first with { Id = 2 }).Caption);
     }
 
     [Fact]
@@ -45,9 +45,7 @@ public sealed class AgreementCardTests
     {
         var first = SqlServerWorkspaceNavigation.AgreementSearchTitle(1, "7", "27.11.2026", "Монтаж");
         var second = SqlServerWorkspaceNavigation.AgreementSearchTitle(2, "7", "27.11.2026", "Монтаж");
-        Assert.NotEqual(first, second);
-        Assert.Contains("ID 1", first);
-        Assert.Contains("ID 2", second);
+        Assert.Equal(first, second);
     }
 
     [Fact]

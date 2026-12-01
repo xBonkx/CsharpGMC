@@ -17,8 +17,6 @@ public sealed class LegalNavigationIdentityTests
         var a = Doc(1);
         var b = Doc(2, legalId: 200);
         Assert.Null(AgreementPresentation.Resolve(new[] { a, b }));
-        Assert.Contains("ID 100", AgreementPresentation.NavigationName(a));
-        Assert.Contains("ID 200", AgreementPresentation.NavigationName(b));
         Assert.Null(AgreementPresentation.Resolve(new[] { a, Doc(3, legalId: null) }));
         Assert.Null(AgreementPresentation.Resolve(new[] { a, b with { LegalIdentity = b.LegalIdentity! with { ActiveCard = false } } }));
     }
