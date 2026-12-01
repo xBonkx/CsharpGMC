@@ -132,6 +132,56 @@ public static class EstimateMovePreview
         return Renumber(source, next);
     }
 
+    // A queued arrow step owns immutable IDs/anchor and its display snapshot.
+    // None of these plans changes financial ownership or crosses a parent boundary.
+    public abstract record ArrowStep(EstimateDocument Preview);
+    public sealed record PositionsArrowStep(EstimateDragPlan.StepDestination Destination,
+        EstimateDocument Preview) : ArrowStep(Preview);
+    public sealed record ComponentArrowStep(long SystemId, long PositionId, int Direction,
+        EstimateDocument Preview) : ArrowStep(Preview);
+    public sealed record SectionArrowStep(EstimateDragPlan.SectionStepDestination Destination,
+        EstimateDocument Preview) : ArrowStep(Preview);
+
+    public static ArrowStep? TryPlanArrowStep(EstimateDocument source,
+        IReadOnlyList<EstimateRow> selected, int direction)
+    {
+        if (direction is not (-1 or 1) || selected.Count == 0 ||
+            selected.Count > EstimateDragPlan.MaxPositions ||
+            selected.Select(r => r.SortKey).Distinct().Count() != selected.Count ||
+            selected.Any(r => r.IsAreaSummary || r.SystemId <= 0 ||
+                r.SortKey < 0 || r.SortKey >= source.Rows.Count ||
+                source.Rows[r.SortKey] != r || (!r.IsSystem && r.Id <= 0))) return null;
+
+        var row = selected[0];
+        if (selected.Any(r => r.IsSystem))
+        {
+            if (selected.Count != 1 || !row.IsSystem) return null;
+            var sections = source.Rows.Where(r => r.IsSystem).Select(r =>
+                new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name)).ToArray();
+            var step = EstimateDragPlan.PlanSectionStep(sections, row.SystemId, direction);
+            if (step is null) return null;
+            var preview = TryCreateSection(source, step.SectionId, step.ParentId,
+                step.AfterId, allowReparent: false, out var moneyPending);
+            return preview is not null && !moneyPending ? new SectionArrowStep(step, preview) : null;
+        }
+
+        if (selected.Count == 1 && row.IsSub)
+        {
+            var preview = TryCreateComponentStep(source, row.Id, direction);
+            return preview is not null
+                ? new ComponentArrowStep(row.SystemId, row.Id, direction, preview) : null;
+        }
+
+        var order = source.PositionsInOrder.Select(r => new EstimateDragPlan.Position(
+            r.Id, r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
+        // Reject corrupt duplicate IDs before PlanStep builds its ID map.
+        if (order.Select(r => r.Id).Distinct().Count() != order.Length) return null;
+        var destination = EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction);
+        if (destination is null) return null;
+        var next = TryCreate(source, destination.Roots, destination.SystemId, destination.AfterId);
+        return next is not null ? new PositionsArrowStep(destination, next) : null;
+    }
+
     private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)
     {
         return !(headers.Length != source.Systems || positions.Length != source.Positions ||

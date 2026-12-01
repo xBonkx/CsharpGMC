@@ -34,10 +34,8 @@ public partial class EstimateView
     private bool _moveMoneyPending;
     // UI-thread-only FIFO. A single held write gate and Undo baseline cover
     // the whole burst; each step uses the previous successful SQL revision.
-    private sealed record QueuedMoveStep(EstimateDragPlan.StepDestination Step, EstimateDocument Preview);
-    private readonly Queue<QueuedMoveStep> _queuedMoveSteps = new();
+    private readonly Queue<EstimateMovePreview.ArrowStep> _queuedMoveSteps = new();
     private bool _moveSequenceAccepting;
-    private long _moveSequenceSystem;
     private const int MaxQueuedMoveSteps = 32;
 
     private bool MoveSequenceContextCurrent() =>
@@ -56,28 +54,30 @@ public partial class EstimateView
     {
         if (!_moveSequenceAccepting || !MoveSequenceContextCurrent() ||
             _movePreview is not { } current || _movePreviewIndex is null) return false;
-        // Only ordinary positions in the original system can join this burst.
         // Match live preview row references, not the pre-move _rows list.
+        // The pure planner checks one sibling group per command; selection
+        // changes between commands are explicit, never inferred from old IDs.
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         if (selected.Length == 0 || selected.Length != EstimateGrid.SelectedItems.Count ||
-            selected.Any(r => r.IsSystem || r.IsVirtual || r.IsAreaSummary || r.IsSub ||
-                r.Source.SystemId != _moveSequenceSystem ||
-                !ReferenceEquals(_movePreviewIndex.ByPositionId.GetValueOrDefault(r.Id), r))) return false;
+            selected.Any(r => r.IsVirtual || r.IsAreaSummary ||
+                !ReferenceEquals(r.IsSystem ? _movePreviewIndex.FindSection(r.Source.SystemId)
+                    : _movePreviewIndex.ByPositionId.GetValueOrDefault(r.Id), r))) return false;
         if (_queuedMoveSteps.Count >= MaxQueuedMoveSteps)
         {
             SetStatus("Очередь перемещений заполнена. Дождитесь сохранения.", true);
             return true;
         }
-        var order = current.PositionsInOrder.Select(r => new EstimateDragPlan.Position(
-            r.Id, r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
-        var step = EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction);
-        if (step is null || step.SystemId != _moveSequenceSystem) return true;
-        var next = EstimateMovePreview.TryCreate(current, step.Roots, step.SystemId, step.AfterId);
-        if (next is null) return false;
+        var step = EstimateMovePreview.TryPlanArrowStep(current,
+            selected.Select(r => r.Source).ToArray(), direction);
+        if (step is null)
+        {
+            SetStatus("Перенос за границу группы недоступен · сохранение…", false);
+            return true;
+        }
         try
         {
-            PublishMovePreview(next, false, step.SystemId);
-            _queuedMoveSteps.Enqueue(new(step, next));
+            PublishMovePreview(step.Preview, false, 0);
+            _queuedMoveSteps.Enqueue(step);
             SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
         }
         catch (Exception ex)
@@ -86,7 +86,7 @@ public partial class EstimateView
             // Keep the accepted burst, stop accepting more and reconcile.
             _moveSequenceAccepting = false;
             System.Diagnostics.Trace.WriteLine("Move sequence preview: " + ex.Message);
-            try { PublishMovePreview(current, false, step.SystemId); }
+            try { PublishMovePreview(current, false, 0); }
             catch (Exception restoreError)
             {
                 System.Diagnostics.Trace.WriteLine("Move sequence restore: " + restoreError.Message);
@@ -99,7 +99,7 @@ public partial class EstimateView
 
     private void PublishMovePreview(EstimateDocument preview, bool moneyPending, long targetSystem)
     {
-        var index = RowViewIndex;
+        var index = _movePreviewIndex ?? RowViewIndex;
         _moveMoneyPending = moneyPending;
         if (moneyPending && index.FindSection(checked((int)targetSystem)) is { } destination)
         {
@@ -178,7 +178,7 @@ public partial class EstimateView
         await RunMovePreviewAsync(snapshot, revision, preview, moneyPending, targetSystem, caption,
             () => SqlServerDatabase.DragPositions(
                 _sqlConnectionString, _contractId, roots, targetSystem, after, revision),
-            allowFollowupSteps: allowFollowupSteps && !moneyPending && selected.All(r => !r.IsSub));
+            allowFollowupSteps: allowFollowupSteps && !moneyPending);
     }
 
     private async Task MoveSinglePositionWithPreviewAsync(EditableEstimateRow row, int direction)
@@ -195,8 +195,25 @@ public partial class EstimateView
             ? EstimateMovePreview.TryCreateComponentStep(snapshot, positionId, direction) : null;
         await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,
             "Перемещение позиции", () => SqlServerDatabase.MovePosition(
-                _sqlConnectionString, _contractId, systemId, positionId, direction, revision));
+                _sqlConnectionString, _contractId, systemId, positionId, direction, revision),
+            allowFollowupSteps: row.IsSub);
     }
+
+    private SqlServerDatabase.SaveResult WriteQueuedArrowStep(
+        EstimateMovePreview.ArrowStep pending, string revision) => pending switch
+    {
+        EstimateMovePreview.PositionsArrowStep p => SqlServerDatabase.DragPositions(
+            _sqlConnectionString, _contractId, p.Destination.Roots, p.Destination.SystemId,
+            p.Destination.AfterId, revision),
+        EstimateMovePreview.ComponentArrowStep p => SqlServerDatabase.MovePosition(
+            _sqlConnectionString, _contractId, p.SystemId, p.PositionId, p.Direction, revision),
+        EstimateMovePreview.SectionArrowStep { Destination: { ParentId: long parent } } p =>
+            SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,
+                p.Destination.SectionId, parent, p.Destination.AfterId, revision),
+        EstimateMovePreview.SectionArrowStep p => SqlServerDatabase.DragSystem(
+            _sqlConnectionString, _contractId, p.Destination.SectionId, p.Destination.AfterId, revision),
+        _ => throw new InvalidOperationException("Неизвестный вид перемещения.")
+    };
 
     private void RevealMovedSection(int? sectionId)
     {
@@ -228,7 +245,6 @@ public partial class EstimateView
             {
                 PublishMovePreview(preview, moneyPending, targetSystem);
                 RevealMovedSection(revealSection);
-                _moveSequenceSystem = targetSystem;
                 _moveSequenceAccepting = allowFollowupSteps && !moneyPending && !_inlineStagesOn &&
                     !_doc.IsStage && !HasNestedCacheActivity;
             }
@@ -261,18 +277,16 @@ public partial class EstimateView
             confirmedPreview = preview;
             // Do not release the gate between accepted steps. A foreign edit
             // still conflicts at SQL meta.rev; never rebase an accepted move.
-            while (_queuedMoveSteps.TryDequeue(out var pending))
+            while (_queuedMoveSteps.TryPeek(out _))
             {
                 attempted = false;
                 if (!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent() ||
                     revision != _publishedEstimateRevision)
                     throw new InvalidOperationException("Смета изменилась. Следующий перенос не отправлен.");
+                var pending = _queuedMoveSteps.Dequeue();
                 var expectedRevision = _serverRevision;
                 attempted = true;
-                var step = pending.Step;
-                var receipt = await Task.Run(() => SqlServerDatabase.DragPositions(
-                    _sqlConnectionString, _contractId, step.Roots, step.SystemId,
-                    step.AfterId, expectedRevision));
+                var receipt = await Task.Run(() => WriteQueuedArrowStep(pending, expectedRevision));
                 if (!receipt.Saved)
                 {
                     attempted = false;
@@ -313,7 +327,6 @@ public partial class EstimateView
         {
             _moveSequenceAccepting = false;
             _queuedMoveSteps.Clear();
-            _moveSequenceSystem = 0;
             if (acquired) _writeLock.Release();
             _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);

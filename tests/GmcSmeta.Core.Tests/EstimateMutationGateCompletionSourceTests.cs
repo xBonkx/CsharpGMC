@@ -89,12 +89,21 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("_sqlConnectionString, _contractId, systemId, positionId, direction, revision", move);
         Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,", move);
         Assert.Contains("if (_moveReadbackPending && TryQueueMoveStep(direction)) return;", Source("EstimateView.Sections.cs"));
-        Assert.Contains("EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction)", move);
-        Assert.Contains("EstimateMovePreview.TryCreate(current, step.Roots, step.SystemId, step.AfterId)", move);
-        Assert.Contains("_queuedMoveSteps.Enqueue(new(step, next))", move);
-        Assert.Contains("while (_queuedMoveSteps.TryDequeue(out var pending))", move);
+        Assert.Contains("EstimateMovePreview.TryPlanArrowStep(current,", move);
+        Assert.Contains("PublishMovePreview(step.Preview, false, 0)", move);
+        Assert.Contains("_queuedMoveSteps.Enqueue(step)", move);
+        Assert.Contains("while (_queuedMoveSteps.TryPeek(out _))", move);
+        Assert.True(move.IndexOf("!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent()", StringComparison.Ordinal) <
+            move.IndexOf("var pending = _queuedMoveSteps.Dequeue();", StringComparison.Ordinal));
         Assert.Contains("var expectedRevision = _serverRevision;", move);
-        Assert.Contains("step.AfterId, expectedRevision", move);
+        Assert.Contains("WriteQueuedArrowStep(pending, expectedRevision)", move);
+        Assert.Contains("EstimateMovePreview.PositionsArrowStep p => SqlServerDatabase.DragPositions(", move);
+        Assert.Contains("EstimateMovePreview.ComponentArrowStep p => SqlServerDatabase.MovePosition(", move);
+        Assert.Contains("SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,", move);
+        Assert.Contains("EstimateMovePreview.SectionArrowStep p => SqlServerDatabase.DragSystem(", move);
+        Assert.Contains("allowFollowupSteps: row.IsSub", move);
+        Assert.Contains("allowFollowupSteps: true", sections);
+        Assert.Contains("var index = _movePreviewIndex ?? RowViewIndex;", move);
         Assert.Contains("confirmedPreview = pending.Preview;", move);
         Assert.Contains("PublishMovePreview(confirmedPreview, false, targetSystem)", move);
         Assert.Contains("_queuedMoveSteps.Clear();", move);

@@ -193,6 +193,28 @@ public sealed class EstimateDragPlanTests
     }
 
     [Fact]
+    public void SectionArrowDestinationIsLimitedToSiblingGroup()
+    {
+        var sections = Sections.Concat(new[]
+        {
+            new EstimateDragPlan.Section(5, 1, 4, "Подраздел"),
+            new EstimateDragPlan.Section(6, null, 5, "Раздел")
+        }).ToArray();
+        var root = Assert.IsType<EstimateDragPlan.SectionStepDestination>(
+            EstimateDragPlan.PlanSectionStep(sections, 6, -1));
+        Assert.Null(root.ParentId);
+        Assert.Equal(1L, root.AfterId);
+        var sub = Assert.IsType<EstimateDragPlan.SectionStepDestination>(
+            EstimateDragPlan.PlanSectionStep(sections, 5, -1));
+        Assert.Equal(1L, sub.ParentId);
+        Assert.Null(sub.AfterId);
+        Assert.Null(EstimateDragPlan.PlanSectionStep(sections, 2, -1));
+        Assert.Null(EstimateDragPlan.PlanSectionStep(sections, 5, 1));
+        Assert.Null(EstimateDragPlan.PlanSectionStep(sections, 999, 1));
+        Assert.Null(EstimateDragPlan.PlanSectionStep(sections, 5, 0));
+    }
+
+    [Fact]
     public void LongSectionJumpOffersStartAndExplicitSiblingAnchors()
     {
         var sections = Enumerable.Range(1, 200).Select(i =>

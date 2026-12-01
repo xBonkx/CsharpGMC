@@ -11,15 +11,12 @@ public partial class EstimateView
     {
         if (_estimate is not { } snapshot || !CanAppendImport(_publishedEstimateRevision) ||
             !CommandSelectionCurrent(new[] { row }) || !IsDragPilot()) return;
-        var siblings = _rows.Where(r => r.IsSystem && !r.IsVirtual &&
-            r.ParentSystemId == row.ParentSystemId).ToArray();
-        var index = Array.FindIndex(siblings, r => r.Source.SystemId == row.Source.SystemId);
-        if (index < 0 || direction is not (-1 or 1) || index + direction < 0 ||
-            index + direction >= siblings.Length) return;
-        var anchorIndex = direction < 0 ? index - 2 : index + 1;
-        long? after = anchorIndex < 0 ? null : siblings[anchorIndex].Source.SystemId;
+        var sections = snapshot.Rows.Where(r => r.IsSystem)
+            .Select(r => new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name)).ToArray();
+        var step = EstimateDragPlan.PlanSectionStep(sections, row.Source.SystemId, direction);
+        if (step is null) return;
         await MoveSectionWithPreviewAsync(snapshot, _publishedEstimateRevision, row,
-            row.ParentSystemId, after, "Перемещение раздела");
+            step.ParentId, step.AfterId, "Перемещение раздела", allowFollowupSteps: true);
     }
 
     private async Task MoveSectionToAnchorAsync()
@@ -52,7 +49,8 @@ public partial class EstimateView
     }
 
     private async Task MoveSectionWithPreviewAsync(EstimateDocument snapshot, string revision,
-        EditableEstimateRow row, long? targetParent, long? after, string caption, bool revealSection = false)
+        EditableEstimateRow row, long? targetParent, long? after, string caption, bool revealSection = false,
+        bool allowFollowupSteps = false)
     {
         if (!row.IsSystem || !CommandSelectionCurrent(new[] { row }) ||
             !CommandWriteCurrent(snapshot, revision) || !CanAppendImport(revision) ||
@@ -67,6 +65,7 @@ public partial class EstimateView
                 ? SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,
                     sectionId, parent, after, revision)
                 : SqlServerDatabase.DragSystem(_sqlConnectionString, _contractId,
-                    sectionId, after, revision), revealSection ? row.Source.SystemId : null);
+                    sectionId, after, revision), revealSection ? row.Source.SystemId : null,
+            allowFollowupSteps: allowFollowupSteps && !moneyPending && targetParent == row.ParentSystemId);
     }
 }

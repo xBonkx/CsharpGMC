@@ -119,6 +119,24 @@ public static class EstimateDragPlan
         return new PositionsResult(newOrder, moveRoots, changed);
     }
 
+    public sealed record SectionStepDestination(long SectionId, long? ParentId, long? AfterId);
+
+    public static SectionStepDestination? PlanSectionStep(
+        IReadOnlyCollection<Section> sections, long sectionId, int direction)
+    {
+        if (direction is not (-1 or 1)) return null;
+        try { ValidateSections(sections); }
+        catch (InvalidOperationException) { return null; }
+        var moving = sections.SingleOrDefault(r => r.Id == sectionId);
+        if (moving is null) return null;
+        var siblings = sections.Where(r => r.ParentId == moving.ParentId)
+            .OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
+        var index = Array.FindIndex(siblings, r => r.Id == sectionId);
+        if (index < 0 || index + direction < 0 || index + direction >= siblings.Length) return null;
+        var anchorIndex = direction < 0 ? index - 2 : index + 1;
+        return new(sectionId, moving.ParentId, anchorIndex < 0 ? null : siblings[anchorIndex].Id);
+    }
+
     public sealed record SectionJumpChoice(long? AfterId, string Label);
 
     /// <summary>Explicit destinations among siblings, in document order.

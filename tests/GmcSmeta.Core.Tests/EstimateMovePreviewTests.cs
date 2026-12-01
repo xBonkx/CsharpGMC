@@ -75,6 +75,70 @@ public sealed class EstimateMovePreviewTests
     }
 
     [Fact]
+    public void MixedArrowSeriesUsesActualCurrentRowsAndPreservesOwnership()
+    {
+        var original = Document(false, extraComponents: true);
+        var current = original;
+        EstimateRow Position(int id) => current.PositionsInOrder.Single(r => r.Id == id);
+        EstimateRow Header(int id) => current.Rows.Single(r => r.IsSystem && r.SystemId == id);
+
+        var first = Assert.IsType<EstimateMovePreview.ComponentArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(current, new[] { Position(22) }, -1));
+        Assert.Equal(22L, first.PositionId);
+        Assert.Equal(7L, first.SystemId);
+        current = first.Preview;
+        var second = Assert.IsType<EstimateMovePreview.ComponentArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(current, new[] { Position(22) }, -1));
+        current = second.Preview;
+        Assert.Equal(new[] { 1, 2, 22, 20, 21, 3, 4 }, current.PositionsInOrder.Select(r => r.Id));
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(current, new[] { Position(22) }, -1));
+
+        var root = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(current, new[] { Position(2) }, -1));
+        current = root.Preview;
+        Assert.Equal(new[] { 2, 22, 20, 21, 1, 3, 4 }, current.PositionsInOrder.Select(r => r.Id));
+
+        var section = Assert.IsType<EstimateMovePreview.SectionArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(current, new[] { Header(8) }, -1));
+        Assert.Null(section.Destination.ParentId);
+        Assert.Null(section.Destination.AfterId);
+        current = section.Preview;
+        Assert.Equal(new[] { 8, 7 }, current.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(new[] { 4, 2, 22, 20, 21, 1, 3 }, current.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 2, 20, 21, 22, 3, 4 }, original.PositionsInOrder.Select(r => r.Id));
+        Assert.All(current.PositionsInOrder, r =>
+        {
+            var before = original.PositionsInOrder.Single(p => p.Id == r.Id);
+            Assert.Equal(before.SystemId, r.SystemId);
+            Assert.Equal(before.ParentPositionId, r.ParentPositionId);
+            Assert.Equal(before.Formulas, r.Formulas);
+        });
+        Assert.Same(original.Totals, current.Totals);
+    }
+
+    [Fact]
+    public void SubsectionSeriesRejectsStaleRowsAndNeverReparents()
+    {
+        var original = SectionDocument(false, lastIsSubsection: true);
+        var selected = original.Rows.Single(r => r.IsSystem && r.SystemId == 9);
+        var first = Assert.IsType<EstimateMovePreview.SectionArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(original, new[] { selected }, -1));
+        Assert.Equal(7L, first.Destination.ParentId);
+        Assert.Null(first.Destination.AfterId);
+        var next = first.Preview;
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(next, new[] { selected }, 1));
+        var current = next.Rows.Single(r => r.IsSystem && r.SystemId == 9);
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(next, new[] { current }, -1));
+        var back = Assert.IsType<EstimateMovePreview.SectionArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(next, new[] { current }, 1));
+        Assert.Equal(7L, back.Destination.ParentId);
+        Assert.Equal(8L, back.Destination.AfterId);
+        Assert.Equal(original.Rows, back.Preview.Rows);
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(next,
+            new[] { current, next.PositionsInOrder[0] }, 1));
+    }
+
+    [Fact]
     public void SingleRootStepUsesTheSamePreviewWithoutMovingAComponentAlone()
     {
         var doc = Document(false);
