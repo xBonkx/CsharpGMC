@@ -128,10 +128,11 @@ public partial class EstimateView
                 foreach (var section in result.Rows.Where(r => r.IsSystem))
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
                 var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
-                    .ToDictionary(row => row.Id, row => row.Amount);
+                    .ToDictionary(row => row.Id);
                 foreach (var draft in draftModels)
-                    if (draftAmounts.TryGetValue(draft.Id, out var amount))
-                        draft.SetEditAmountPreview(false, amount);
+                    if (draftAmounts.TryGetValue(draft.Id, out var row))
+                        draft.SetEditAmountPreview(false, row.Amount,
+                            row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
                 PublishEstimateMoney(result);
                 SourceCheckChip.Visibility = Visibility.Collapsed;
                 SmrHintText.Text = result.SmrMode == "percent"
