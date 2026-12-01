@@ -93,7 +93,8 @@ public partial class MainWindow
             var source = sourceIdForCompany is long id ? metadata.FirstOrDefault(d => d.Id == id && (baseId is null || !d.IsStage)) : null;
             if (sourceIdForCompany is not null && (source is null ||
                 !_docs.Any(d => Equals(DocumentMetadata(d), DocumentMetadata(source))) ||
-                source.StageRest || (baseId is not null && source.Kind != "main") ||
+                (source.StageRest && (copyFrom is null || baseId is not null || kind != "kp")) ||
+                (baseId is not null && source.Kind != "main") ||
                 !CanStartDocumentMutation(source)))
                 throw new InvalidOperationException("Исходный документ изменился или больше недоступен. Обновите список.");
             var defaultCompany = sourceIdForCompany is not null ? source?.CompanyId ?? 0L : SqlServerWorkspace.LastCompanyId(_serverConn, objectId);
@@ -124,7 +125,7 @@ public partial class MainWindow
                 value.Name, value.CompanyId, value.BaseContractId) { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber };
             if (source is not null && (!DocumentLocallyCurrent(source) || !CanStartDocumentMutation(source)))
                 throw new InvalidOperationException("Исходный документ изменился или занят сохранением.");
-            if (value.CopyFrom is long chosen && !metadata.Any(d => d.Id == chosen && !d.StageRest &&
+            if (value.CopyFrom is long chosen && !metadata.Any(d => d.Id == chosen && (!d.StageRest || value.Kind == "kp") &&
                     DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)))
                 throw new InvalidOperationException("Источник копии изменился или не принадлежит выбранной карточке.");
             var created = value.CopyFrom is long sourceId

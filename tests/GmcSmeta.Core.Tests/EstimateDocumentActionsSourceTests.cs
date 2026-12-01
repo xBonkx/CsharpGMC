@@ -25,6 +25,21 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void ComputedStageRestCanBeCopiedWithoutEnablingSourceEdits()
+    {
+        var tree = Source("MainWindow.xaml.cs");
+        Assert.Contains("doc.StageRest ? \"Создать КП из остатка…\"", tree);
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.Contains("Settled() && main.CanCopyStageRest(_contractId, _objectId)", menu);
+        var sql = Source("MainWindow.SqlServer.cs");
+        Assert.Contains("(!d.StageRest || value.Kind == \"kp\")", sql);
+        Assert.Contains("source.StageRest && (copyFrom is null || baseId is not null || kind != \"kp\")", sql);
+        var policy = Source("MainWindow.DocumentMutation.cs");
+        Assert.Contains("d.StageRest && d.Kind == \"kp\"", policy);
+        Assert.Contains("d.ObjectId == objectId && !d.StageRest", policy);
+    }
+
+    [Fact]
     public void ModalChangesNeverUseARevisionReadAfterConfirmation()
     {
         var area = Source("EstimateView.AreaCollapse.cs");

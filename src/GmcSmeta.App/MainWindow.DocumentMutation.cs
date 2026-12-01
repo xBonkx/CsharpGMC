@@ -59,6 +59,12 @@ public partial class MainWindow
         SynchronizeNavigation(updated, rebuildTree: true);
     }
 
+    // Copying a computed remainder is a read of the source and a write to a new KP.
+    internal bool CanCopyStageRest(int documentId, int objectId) =>
+        SqlWritesEnabled && !_startupClosed && _openDocumentId == documentId &&
+        _objects.Any(o => o.Id == objectId && !o.Archived) &&
+        _docs.Any(d => d.Id == documentId && d.ObjectId == objectId && d.StageRest && d.Kind == "kp");
+
     internal bool CanEditEstimateHeader(int documentId, int objectId) =>
         SqlWritesEnabled && !_startupClosed && _openDocumentId == documentId &&
         _objects.Any(o => o.Id == objectId && !o.Archived) &&

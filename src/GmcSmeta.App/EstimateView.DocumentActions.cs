@@ -75,6 +75,8 @@ public partial class EstimateView
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Write(true));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
+        Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
+            () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
         Add("Оформить как приложение (закупки, выдача, КС)…", MakeContract_Click, "Check", () => Write(false), kp);
         Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus", () => Write(true), annex);
         Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex);

@@ -1093,8 +1093,8 @@ public partial class MainWindow : Window
                 var make = ContextMenuIcons.Create("Оформить как приложение…", "Check", editable);
                 make.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc, makeContract: true));
                 menu.Items.Add(make);
-                var copy = ContextMenuIcons.Create("Создать копию КП (вариант)…", "Duplicate",
-                    activeWrite && !doc.StageRest);
+                var copy = ContextMenuIcons.Create(doc.StageRest ? "Создать КП из остатка…" : "Создать копию КП (вариант)…", "Duplicate",
+                    activeWrite);
                 copy.Click += (_, _) => RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
                 menu.Items.Add(copy);
                 var rates = ContextMenuIcons.Create("Скопировать расценки…", "Copy", editable);
