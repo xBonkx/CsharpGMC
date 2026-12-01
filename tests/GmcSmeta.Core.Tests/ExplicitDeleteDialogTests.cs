@@ -39,6 +39,28 @@ public sealed class ExplicitDeleteDialogTests
     }
 
     [Fact]
+    public void SectionDeleteUsesCustomConfirmationAndRechecksSelection()
+    {
+        var dialog = Source("DeletePositionsDialog.xaml.cs");
+        Assert.Contains("public DeletePositionsDialog(string sectionName)", dialog);
+        Assert.Contains("Это действие нельзя отменить.", dialog);
+        Assert.Contains("КС-2 или проведённые выдачи", dialog);
+        Assert.Contains("NamesPanel.Visibility = Visibility.Collapsed;", dialog);
+        var sections = Source("EstimateView.Sections.cs");
+        var start = sections.IndexOf("private async void DeleteSection_Click", StringComparison.Ordinal);
+        var end = sections.IndexOf("private async void MoveSection_Click", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var code = sections[start..end];
+        Assert.Contains("new DeletePositionsDialog(selected.Name) { Owner = Window.GetWindow(this) }", code);
+        Assert.DoesNotContain("MessageBox.Show(", code);
+        var confirm = code.IndexOf("if (dialog.ShowDialog() != true) return;", StringComparison.Ordinal);
+        var guard = code.IndexOf("if (!CanAppendImport(revision)", confirm, StringComparison.Ordinal);
+        var delete = code.IndexOf("SqlServerDatabase.DeleteSection(", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && guard > confirm && delete > guard);
+        Assert.Contains("targetCurrent: () => CommandWriteCurrent(snapshot, revision)", code);
+    }
+
+    [Fact]
     public void BatchDeleteDefaultsToCancel()
     {
         var xaml = Source("DeletePositionsDialog.xaml");
