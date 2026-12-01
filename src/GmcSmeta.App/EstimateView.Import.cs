@@ -151,10 +151,12 @@ public partial class EstimateView
             {
                 _serverRevision = saved.Revision;
                 _saveAwaitingReadback = true;
+                await AcceptBulkInsertReceiptAsync(saved);
             }
         }
         catch (Exception ex)
         {
+            RecordUnsentBulkEdits(ex.Message);
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
