@@ -51,6 +51,7 @@ internal sealed class EstimateUiSettings
     public double FontScale { get; set; } = 1.0;
     public bool WrapNames { get; set; } = true;
     public List<int> StageModeKp { get; set; } = new();
+    public bool InlineStagesPanelHidden { get; set; }
     public Dictionary<string, double> ColumnWidths { get; set; } = new();
     public List<string> ColumnOrder { get; set; } = new();
     public Dictionary<int, List<string>> StageColumnOrders { get; set; } = new();
@@ -141,6 +142,7 @@ internal sealed class EstimateUiSettings
         ColumnWidths = latest.ColumnWidths;
         ColumnOrder = latest.ColumnOrder;
         StageColumnOrders = latest.StageColumnOrders;
+        InlineStagesPanelHidden = latest.InlineStagesPanelHidden;
         HiddenColumns = latest.HiddenColumns;
         AreaUnitVisible = latest.AreaUnitVisible;
         AreaTotalVisible = latest.AreaTotalVisible;
@@ -150,7 +152,7 @@ internal sealed class EstimateUiSettings
         if (_localBaseline is not null)
         {
             var refreshed = Snapshot(this);
-            foreach (var name in new[] { nameof(ColumnWidths), nameof(ColumnOrder), nameof(StageColumnOrders), nameof(HiddenColumns),
+            foreach (var name in new[] { nameof(ColumnWidths), nameof(ColumnOrder), nameof(StageColumnOrders), nameof(InlineStagesPanelHidden), nameof(HiddenColumns),
                 nameof(AreaUnitVisible), nameof(AreaTotalVisible), nameof(BasisVisible), nameof(TableZoom) })
                 _localBaseline[name] = refreshed[name]?.DeepClone();
         }

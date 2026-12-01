@@ -97,6 +97,31 @@ public sealed class StagesDialogLifecycleTests
     }
 
     [Fact]
+    public void InlineStagesPanelCollapseIsPresentationOnlyAndRemembered()
+    {
+        var xaml = Source("GmcSmeta.App/EstimateView.xaml");
+        var document = System.Xml.Linq.XDocument.Parse(xaml);
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        System.Xml.Linq.XElement Named(string name) =>
+            document.Descendants().Single(e => (string?)e.Attribute(x + "Name") == name);
+        var body = Named("InlineStagesPanelBody");
+        foreach (var name in new[] { "InlineStagesCards", "InlineStagesFilter", "InlineStagesSummary",
+            "InlineStagesSelectionButtons" })
+            Assert.Contains(Named(name), body.Descendants());
+        Assert.DoesNotContain(Named("InlineStagesCollapseButton"), body.Descendants());
+        Assert.DoesNotContain(Named("EstimateGrid"), body.Descendants());
+        Assert.DoesNotContain(Named("InlineNewStageButton"), body.Descendants());
+        var visual = Source("GmcSmeta.App/EstimateView.InlineStages.Visual.cs");
+        Assert.Contains("InlineStagesPanelBody.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible", visual);
+        Assert.Contains("InlineStagesCollapseRotation.Angle = hidden ? 0 : 180", visual);
+        Assert.Contains("_uiSettings.InlineStagesPanelHidden = hidden", visual);
+        Assert.DoesNotContain("DisableInlineStages()", visual);
+        Assert.Contains("SetInlineStagesPanelHidden(_uiSettings.InlineStagesPanelHidden)",
+            Source("GmcSmeta.App/EstimateView.xaml.cs"));
+        Assert.Contains("public bool InlineStagesPanelHidden", Source("GmcSmeta.App/EstimateUiSettings.cs"));
+    }
+
+    [Fact]
     public void InlineStagesUseCompactCardsAndSharedZoomedHeaders()
     {
         var visual = Source("GmcSmeta.App/EstimateView.InlineStages.Visual.cs");

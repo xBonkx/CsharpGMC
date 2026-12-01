@@ -187,6 +187,7 @@ public partial class EstimateView : UserControl
             Dispatcher.BeginInvoke(new Action(UpdateAddToolbarVisibility), DispatcherPriority.Loaded);
             ScheduleCellRecoveryReport();
             _uiSettings.RefreshColumnPreferences();
+            SetInlineStagesPanelHidden(_uiSettings.InlineStagesPanelHidden);
             RestoreEstimateColumnPreferences();
             ConfigureSpecialColumns();
             ApplyEstimateZoom();
@@ -1432,6 +1433,7 @@ public partial class EstimateView : UserControl
         RestoreEstimateColumnPreferences();
         ApplyPurchaseVisibility(null);
         SetTotalsHidden(_uiSettings.TotalsHidden);
+        SetInlineStagesPanelHidden(_uiSettings.InlineStagesPanelHidden);
     }
 
     private void RestoreEstimateColumnPreferences()

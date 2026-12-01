@@ -8,6 +8,23 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private void ToggleInlineStagesPanel_Click(object sender, RoutedEventArgs e)
+    {
+        SetInlineStagesPanelHidden(InlineStagesPanelBody.Visibility == Visibility.Visible);
+        SaveEstimateUiSettings();
+    }
+
+    private void SetInlineStagesPanelHidden(bool hidden)
+    {
+        // Presentation only: keep stage mode, filter, selection and columns intact.
+        InlineStagesPanelBody.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+        InlineStagesCollapseRotation.Angle = hidden ? 0 : 180;
+        var description = hidden ? "Развернуть панель этапов" : "Свернуть панель этапов";
+        InlineStagesCollapseButton.ToolTip = description;
+        System.Windows.Automation.AutomationProperties.SetName(InlineStagesCollapseButton, description);
+        _uiSettings.InlineStagesPanelHidden = hidden;
+    }
+
     // Match ordinary estimate headers, including live Ctrl+wheel zoom,
     // border, padding and resize grippers. Tint only the stage header.
     private Style CreateInlineStageHeaderStyle(int index, bool rest)
