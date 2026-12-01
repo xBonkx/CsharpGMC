@@ -423,10 +423,12 @@ public partial class EstimateView
             }
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
+            await AcceptBulkInsertReceiptAsync(result);
             if (!string.IsNullOrEmpty(EstimateSearch.Text)) EstimateSearch.Clear();
         }
         catch (Exception ex)
         {
+            RecordUnsentBulkEdits(ex.Message);
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -1000,6 +1002,7 @@ public partial class EstimateView
             {
                 _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
+                await AcceptBulkInsertReceiptAsync(result);
                 saved = true;
                 // Keep the anchor in view, not the top of a long section.
                 _focusAfterReload = after is long id ? checked((int)id) : null;
@@ -1009,6 +1012,7 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            RecordUnsentBulkEdits(ex.Message);
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;
