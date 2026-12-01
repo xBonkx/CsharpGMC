@@ -1146,6 +1146,7 @@ public partial class EstimateView : UserControl
                     SetStatus(loaded.Estimate.Title, false);
                 _saveAwaitingReadback = false;
                 _saveError = null;
+                if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                 SelectPositionFromSearch();
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
                 ScheduleCellRecoveryReport();
