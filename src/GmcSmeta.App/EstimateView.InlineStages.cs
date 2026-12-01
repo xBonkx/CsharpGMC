@@ -127,6 +127,7 @@ public partial class EstimateView
         RestoreEstimateOrder();
         RefreshInlineStagesSelectionButtons();
         InlineStagesCards.Children.Clear();
+        _inlineStageCardText.Clear();
         foreach (var row in _rows)
         {
             row.StageDisplay = Array.Empty<string>();
@@ -478,7 +479,8 @@ public partial class EstimateView
             stageIndex >= 0 && stageIndex < data.Stages.Count &&
             !data.Stages[stageIndex].Rest && !data.Stages[stageIndex].Locked &&
             data.Stages[stageIndex].StageSum is null &&
-            !row.IsSystem && !row.IsSub && !row.IsVirtual && _rows.Contains(row) &&
+            !row.IsSystem && !row.IsSub && !row.IsVirtual &&
+            ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(row.Id), row) &&
             data.Rows.ContainsKey(row.Id);
     }
 
