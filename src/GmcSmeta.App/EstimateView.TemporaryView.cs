@@ -137,6 +137,9 @@ public partial class EstimateView
             Add("Переместить вниз", () => MoveDown_Click(this, new RoutedEventArgs()),
                 canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↓",
                 needsAnchor: !block);
+            if (selected is { IsSystem: true } && selection.Length == 1)
+                Add("Переместить раздел…", async () => await MoveSectionToAnchorAsync(),
+                    canWrite && CanReorderEstimateRows && IsDragPilot());
         }
         if (realSelected && selected is { IsSystem: false })
             Add("Добавить комплектующее (без цены)",

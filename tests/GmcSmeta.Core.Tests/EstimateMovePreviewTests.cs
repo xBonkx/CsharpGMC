@@ -51,6 +51,30 @@ public sealed class EstimateMovePreviewTests
     }
 
     [Fact]
+    public void ConsecutiveStepsPlanAgainstLatestPreviewNotOriginalSnapshot()
+    {
+        var original = Document(false);
+        var current = original;
+        var accepted = new List<EstimateDocument>();
+        foreach (var direction in new[] { -1, -1, 1, 1, -1 })
+        {
+            var order = current.PositionsInOrder.Select(r => new EstimateDragPlan.Position(
+                r.Id, r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
+            var step = Assert.IsType<EstimateDragPlan.StepDestination>(
+                EstimateDragPlan.PlanStep(order, new long[] { 3 }, direction));
+            current = Assert.IsType<EstimateDocument>(
+                EstimateMovePreview.TryCreate(current, step.Roots, step.SystemId, step.AfterId));
+            accepted.Add(current);
+        }
+        Assert.Equal(new[] { 1, 2, 20, 3, 4 }, original.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 3, 2, 20, 4 }, accepted[0].PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 3, 1, 2, 20, 4 }, accepted[1].PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 2, 20, 3, 4 }, accepted[3].PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 3, 2, 20, 4 }, current.PositionsInOrder.Select(r => r.Id));
+        Assert.All(accepted, doc => Assert.Same(original.Totals, doc.Totals));
+    }
+
+    [Fact]
     public void SingleRootStepUsesTheSamePreviewWithoutMovingAComponentAlone()
     {
         var doc = Document(false);

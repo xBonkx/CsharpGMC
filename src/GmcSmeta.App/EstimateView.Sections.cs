@@ -536,6 +536,7 @@ public partial class EstimateView
     private async Task MoveSelectedAsync(int direction)
     {
         if (_estimate?.Locked != false) return;
+        if (_moveReadbackPending && TryQueueMoveStep(direction)) return;
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CanReorderEstimateRows)
         {

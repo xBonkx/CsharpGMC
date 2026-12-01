@@ -24,13 +24,77 @@ public partial class EstimateView
             return;
         }
         await MovePositionBlockAsync(snapshot, _publishedEstimateRevision, step.Roots.ToArray(),
-            step.SystemId, step.AfterId, selection, $"Перемещение {step.Roots.Count} позиций");
+            step.SystemId, step.AfterId, selection, $"Перемещение {step.Roots.Count} позиций",
+            allowFollowupSteps: true);
     }
 
     private EstimateDocument? _movePreview;
     private EstimateRowViewIndex? _movePreviewIndex;
     private bool _moveReadbackPending;
     private bool _moveMoneyPending;
+    // UI-thread-only FIFO. A single held write gate and Undo baseline cover
+    // the whole burst; each step uses the previous successful SQL revision.
+    private sealed record QueuedMoveStep(EstimateDragPlan.StepDestination Step, EstimateDocument Preview);
+    private readonly Queue<QueuedMoveStep> _queuedMoveSteps = new();
+    private bool _moveSequenceAccepting;
+    private long _moveSequenceSystem;
+    private const int MaxQueuedMoveSteps = 32;
+
+    private bool MoveSequenceContextCurrent() =>
+        _moveReadbackPending && _estimate is { Locked: false } &&
+        ActiveEstimateDeleteWriter() && _visibleEstimateMode == "estimate" &&
+        !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null &&
+        Volatile.Read(ref _pendingWrites) == 1 && _cellSaveQueue.PendingCount == 0 &&
+        !_inlineStagesOn && !_doc.IsStage && !HasNestedCacheActivity &&
+        !_refreshing && !HasActiveEstimateEdit() &&
+        _temporarySort == EstimateViewProjection.DocumentOrder &&
+        _temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type or "list") &&
+        !_flatTemporaryView && !_noPriceTemporaryView &&
+        string.IsNullOrWhiteSpace(EstimateSearch.Text);
+
+    private bool TryQueueMoveStep(int direction)
+    {
+        if (!_moveSequenceAccepting || !MoveSequenceContextCurrent() ||
+            _movePreview is not { } current || _movePreviewIndex is null) return false;
+        // Only ordinary positions in the original system can join this burst.
+        // Match live preview row references, not the pre-move _rows list.
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selected.Length == 0 || selected.Length != EstimateGrid.SelectedItems.Count ||
+            selected.Any(r => r.IsSystem || r.IsVirtual || r.IsAreaSummary || r.IsSub ||
+                r.Source.SystemId != _moveSequenceSystem ||
+                !ReferenceEquals(_movePreviewIndex.ByPositionId.GetValueOrDefault(r.Id), r))) return false;
+        if (_queuedMoveSteps.Count >= MaxQueuedMoveSteps)
+        {
+            SetStatus("Очередь перемещений заполнена. Дождитесь сохранения.", true);
+            return true;
+        }
+        var order = current.PositionsInOrder.Select(r => new EstimateDragPlan.Position(
+            r.Id, r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
+        var step = EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction);
+        if (step is null || step.SystemId != _moveSequenceSystem) return true;
+        var next = EstimateMovePreview.TryCreate(current, step.Roots, step.SystemId, step.AfterId);
+        if (next is null) return false;
+        try
+        {
+            PublishMovePreview(next, false, step.SystemId);
+            _queuedMoveSteps.Enqueue(new(step, next));
+            SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
+        }
+        catch (Exception ex)
+        {
+            // No SQL step has been queued for this failed projection.
+            // Keep the accepted burst, stop accepting more and reconcile.
+            _moveSequenceAccepting = false;
+            System.Diagnostics.Trace.WriteLine("Move sequence preview: " + ex.Message);
+            try { PublishMovePreview(current, false, step.SystemId); }
+            catch (Exception restoreError)
+            {
+                System.Diagnostics.Trace.WriteLine("Move sequence restore: " + restoreError.Message);
+            }
+            SetStatus("Не удалось показать следующий перенос. Выполняется сверка…", true);
+        }
+        return true;
+    }
     private readonly HashSet<int> _moveAutoExpandedSections = new();
 
     private void PublishMovePreview(EstimateDocument preview, bool moneyPending, long targetSystem)
@@ -99,7 +163,8 @@ public partial class EstimateView
     }
 
     private async Task MovePositionBlockAsync(EstimateDocument snapshot, string revision, long[] roots,
-        long targetSystem, long? after, EditableEstimateRow[] selected, string caption)
+        long targetSystem, long? after, EditableEstimateRow[] selected, string caption,
+        bool allowFollowupSteps = false)
     {
         if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected) ||
             !CanAppendImport(revision) || !IsDragPilot() || roots.Length == 0) return;
@@ -112,7 +177,8 @@ public partial class EstimateView
                 allowCrossSystem: !_inlineStagesOn && !_doc.IsStage, out moneyPending) : null;
         await RunMovePreviewAsync(snapshot, revision, preview, moneyPending, targetSystem, caption,
             () => SqlServerDatabase.DragPositions(
-                _sqlConnectionString, _contractId, roots, targetSystem, after, revision));
+                _sqlConnectionString, _contractId, roots, targetSystem, after, revision),
+            allowFollowupSteps: allowFollowupSteps && !moneyPending && selected.All(r => !r.IsSub));
     }
 
     private async Task MoveSinglePositionWithPreviewAsync(EditableEstimateRow row, int direction)
@@ -132,11 +198,20 @@ public partial class EstimateView
                 _sqlConnectionString, _contractId, systemId, positionId, direction, revision));
     }
 
+    private void RevealMovedSection(int? sectionId)
+    {
+        if (sectionId is not int id ||
+            EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } selected ||
+            selected.Source.SystemId != id || !EstimateGrid.Items.Contains(selected)) return;
+        EstimateGrid.ScrollIntoView(selected);
+    }
+
     // All move types share one write/rollback/readback lifecycle. The caller
     // must validate the current selection and document before entering.
     private async Task RunMovePreviewAsync(EstimateDocument snapshot, string revision,
         EstimateDocument? preview, bool moneyPending, long targetSystem, string caption,
-        Func<SqlServerDatabase.SaveResult> write)
+        Func<SqlServerDatabase.SaveResult> write, int? revealSection = null,
+        bool allowFollowupSteps = false)
     {
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
@@ -145,10 +220,18 @@ public partial class EstimateView
         _moveReadbackPending = true;
         var acquired = false;
         var attempted = false;
+        EstimateDocument? confirmedPreview = null;
         string? failure = null;
         try
         {
-            if (preview is not null) PublishMovePreview(preview, moneyPending, targetSystem);
+            if (preview is not null)
+            {
+                PublishMovePreview(preview, moneyPending, targetSystem);
+                RevealMovedSection(revealSection);
+                _moveSequenceSystem = targetSystem;
+                _moveSequenceAccepting = allowFollowupSteps && !moneyPending && !_inlineStagesOn &&
+                    !_doc.IsStage && !HasNestedCacheActivity;
+            }
             SetStatus(caption + " · сохранение…", false);
             UpdateUndoButtons();
             await _writeLock.WaitAsync();
@@ -171,15 +254,55 @@ public partial class EstimateView
             if (string.IsNullOrWhiteSpace(result.Revision))
                 throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
             _serverRevision = result.Revision;
+            if (preview is null && revealSection is int reveal &&
+                EstimateGrid.SelectedItem is EditableEstimateRow { IsSystem: true } selected &&
+                selected.Source.SystemId == reveal)
+                _focusSystemAfterReload = reveal;
+            confirmedPreview = preview;
+            // Do not release the gate between accepted steps. A foreign edit
+            // still conflicts at SQL meta.rev; never rebase an accepted move.
+            while (_queuedMoveSteps.TryDequeue(out var pending))
+            {
+                attempted = false;
+                if (!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent() ||
+                    revision != _publishedEstimateRevision)
+                    throw new InvalidOperationException("Смета изменилась. Следующий перенос не отправлен.");
+                var expectedRevision = _serverRevision;
+                attempted = true;
+                var step = pending.Step;
+                var receipt = await Task.Run(() => SqlServerDatabase.DragPositions(
+                    _sqlConnectionString, _contractId, step.Roots, step.SystemId,
+                    step.AfterId, expectedRevision));
+                if (!receipt.Saved)
+                {
+                    attempted = false;
+                    throw new InvalidOperationException(receipt.Error ?? "SQL Server отклонил перенос.");
+                }
+                if (string.IsNullOrWhiteSpace(receipt.Revision))
+                    throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
+                _serverRevision = receipt.Revision;
+                confirmedPreview = pending.Preview;
+            }
+            _moveSequenceAccepting = false;
         }
         catch (Exception ex)
         {
+            _moveSequenceAccepting = false;
             _serverConflict = true;
             failure = attempted ? "Перенос не подтверждён: " + ex.Message : ex.Message;
+            if (_queuedMoveSteps.Count > 0)
+                failure += $"; не отправлено следующих переносов: {_queuedMoveSteps.Count}";
             _saveError = failure;
             if (!attempted)
             {
-                try { RestoreRejectedMove(); }
+                try
+                {
+                    if (confirmedPreview is not null)
+                        PublishMovePreview(confirmedPreview, false, targetSystem);
+                    else
+                        RestoreRejectedMove();
+                    RevealMovedSection(revealSection);
+                }
                 catch (Exception restoreError)
                 {
                     _saveError = failure += "; восстановление отображения: " + restoreError.Message;
@@ -188,6 +311,9 @@ public partial class EstimateView
         }
         finally
         {
+            _moveSequenceAccepting = false;
+            _queuedMoveSteps.Clear();
+            _moveSequenceSystem = 0;
             if (acquired) _writeLock.Release();
             _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);

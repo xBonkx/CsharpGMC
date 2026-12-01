@@ -193,6 +193,41 @@ public sealed class EstimateDragPlanTests
     }
 
     [Fact]
+    public void LongSectionJumpOffersStartAndExplicitSiblingAnchors()
+    {
+        var sections = Enumerable.Range(1, 200).Select(i =>
+            new EstimateDragPlan.Section(i, null, i, "Раздел")).ToArray();
+        var choices = EstimateDragPlan.SectionJumpChoices(sections, 200);
+        Assert.Equal(199, choices.Count);
+        Assert.Null(choices[0].AfterId);
+        Assert.DoesNotContain(choices, c => c.AfterId is 199 or 200);
+        Assert.Equal(choices.Count, choices.Select(c => c.Label).Distinct().Count());
+        var first = EstimateDragPlan.PlaceGroup(sections, 200, choices[0].AfterId);
+        Assert.Equal(200L, first.Assignments[0].Id);
+        var middle = EstimateDragPlan.PlaceGroup(sections, 200, 100);
+        Assert.Equal(200L, middle.Assignments[100].Id);
+        var lastChoice = EstimateDragPlan.SectionJumpChoices(sections, 1).Last();
+        Assert.Equal(200L, lastChoice.AfterId);
+        Assert.StartsWith("В конец", lastChoice.Label);
+    }
+
+    [Fact]
+    public void SubsectionJumpNeverOffersUnrelatedParentOrCurrentPlace()
+    {
+        var sections = Sections.Concat(new[] {
+            new EstimateDragPlan.Section(5, 1, 4, "Подраздел"),
+            new EstimateDragPlan.Section(6, 1, 5, "Подраздел")
+        }).ToArray();
+        var choices = EstimateDragPlan.SectionJumpChoices(sections, 5);
+        Assert.Equal(new long?[] { null, 6 }, choices.Select(c => c.AfterId));
+        Assert.Equal("В начало системы", choices[0].Label);
+        Assert.Empty(EstimateDragPlan.SectionJumpChoices(sections, 4));
+        Assert.Empty(EstimateDragPlan.SectionJumpChoices(sections, 999));
+        Assert.Empty(EstimateDragPlan.SectionJumpChoices(
+            new[] { new EstimateDragPlan.Section(1, 1, 0, "Цикл") }, 1));
+    }
+
+    [Fact]
     public void MovingLastRootsToOtherSectionKeepsTheirSourceOrder()
     {
         var rows = new[]

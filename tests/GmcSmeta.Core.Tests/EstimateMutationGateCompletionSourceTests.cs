@@ -71,6 +71,13 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, moneyPending,", sections);
         Assert.Contains("sectionId, parent, after, revision", sections);
         Assert.Contains("sectionId, after, revision", sections);
+        Assert.Contains("EstimateDragPlan.SectionJumpChoices(sections, sectionId)", sections);
+        Assert.Contains("if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice) return;", sections);
+        Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !CanAppendImport(revision)", sections);
+        Assert.Contains("var after = choice == 0 ? (long?)null : choice;", sections);
+        Assert.Contains("if (!choices.Any(c => c.AfterId == after)) return;", sections);
+        Assert.Contains("revealSection: true", sections);
+        Assert.Contains("Add(\"Переместить раздел…\"", Source("EstimateView.TemporaryView.cs"));
         var move = Source("EstimateView.BatchMove.cs");
         Assert.Contains("AttachSaveCloseGuard();", move);
         Assert.Contains("revision != _serverRevision || revision != _publishedEstimateRevision", move);
@@ -81,6 +88,17 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("EstimateMovePreview.TryCreateComponentStep(snapshot, positionId, direction)", move);
         Assert.Contains("_sqlConnectionString, _contractId, systemId, positionId, direction, revision", move);
         Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,", move);
+        Assert.Contains("if (_moveReadbackPending && TryQueueMoveStep(direction)) return;", Source("EstimateView.Sections.cs"));
+        Assert.Contains("EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction)", move);
+        Assert.Contains("EstimateMovePreview.TryCreate(current, step.Roots, step.SystemId, step.AfterId)", move);
+        Assert.Contains("_queuedMoveSteps.Enqueue(new(step, next))", move);
+        Assert.Contains("while (_queuedMoveSteps.TryDequeue(out var pending))", move);
+        Assert.Contains("var expectedRevision = _serverRevision;", move);
+        Assert.Contains("step.AfterId, expectedRevision", move);
+        Assert.Contains("confirmedPreview = pending.Preview;", move);
+        Assert.Contains("PublishMovePreview(confirmedPreview, false, targetSystem)", move);
+        Assert.Contains("_queuedMoveSteps.Clear();", move);
+        Assert.Contains("if (acquired) _writeLock.Release();", move);
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
     }
 }

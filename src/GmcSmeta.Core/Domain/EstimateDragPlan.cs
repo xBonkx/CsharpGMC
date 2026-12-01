@@ -119,6 +119,39 @@ public static class EstimateDragPlan
         return new PositionsResult(newOrder, moveRoots, changed);
     }
 
+    public sealed record SectionJumpChoice(long? AfterId, string Label);
+
+    /// <summary>Explicit destinations among siblings, in document order.
+    /// No implicit reparenting, and the current position is not a choice.</summary>
+    public static IReadOnlyList<SectionJumpChoice> SectionJumpChoices(
+        IReadOnlyCollection<Section> sections, long sectionId)
+    {
+        try { ValidateSections(sections); }
+        catch (InvalidOperationException) { return Array.Empty<SectionJumpChoice>(); }
+        var moving = sections.SingleOrDefault(r => r.Id == sectionId);
+        if (moving is null) return Array.Empty<SectionJumpChoice>();
+        var siblings = sections.Where(r => r.ParentId == moving.ParentId)
+            .OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
+        var current = Array.FindIndex(siblings, r => r.Id == sectionId);
+        if (current < 0 || siblings.Length <= 1) return Array.Empty<SectionJumpChoice>();
+        long? currentAfter = current == 0 ? null : siblings[current - 1].Id;
+        var choices = new List<SectionJumpChoice>();
+        if (currentAfter is not null)
+            choices.Add(new(null, moving.ParentId is null ? "В начало сметы" : "В начало системы"));
+        var remaining = siblings.Where(r => r.Id != sectionId).ToArray();
+        for (var i = 0; i < remaining.Length; i++)
+        {
+            var anchor = remaining[i];
+            if (anchor.Id == currentAfter) continue;
+            var name = string.IsNullOrWhiteSpace(anchor.Name) ? "Без названия" : anchor.Name;
+            var ordinal = i < current ? i + 1 : i + 2;
+            choices.Add(new(anchor.Id, i == remaining.Length - 1
+                ? $"В конец — после «{name}» (№ {ordinal})"
+                : $"После «{name}» (№ {ordinal})"));
+        }
+        return choices;
+    }
+
     public sealed record StepDestination(long SystemId, IReadOnlyList<long> Roots, long? AfterId);
 
     /// <summary>Move the selected roots as one block over the previous/next

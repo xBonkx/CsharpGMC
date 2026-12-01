@@ -15,9 +15,11 @@ public sealed class SectionPickerDialog : Window
 
     public long? SelectedSectionId => (_sections.SelectedItem as Choice)?.Id;
 
-    public SectionPickerDialog(IEnumerable<(long Id, string Label)> sections)
+    public SectionPickerDialog(IEnumerable<(long Id, string Label)> sections,
+        string title = "Перенести позицию в раздел",
+        string instruction = "Куда перенести позицию вместе с комплектующими?")
     {
-        Title = "Перенести позицию в раздел";
+        Title = title;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
         Width = 480;
@@ -25,7 +27,7 @@ public sealed class SectionPickerDialog : Window
         Background = System.Windows.Media.Brushes.White;
         DynamicFormLayout.Apply(this);
         var root = new StackPanel();
-        root.Children.Add(DynamicFormLayout.Secondary("Куда перенести позицию вместе с комплектующими?", "LayoutDialogIntroGap"));
+        root.Children.Add(DynamicFormLayout.Secondary(instruction, "LayoutDialogIntroGap"));
         _sections = new ComboBox {
             ItemsSource = sections.Select(x => new Choice(x.Id, x.Label)).ToArray(), SelectedIndex = -1, TabIndex = 0 };
         DynamicFormLayout.Field(_sections);
