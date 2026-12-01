@@ -110,9 +110,10 @@ public partial class EstimateView
                 StageAllocationPresentation.CellLabels(next.PerStage, next.Rest), next.Rest < -eps);
             // No grid reset during cell commit. Explicit filters and the final
             // readback use projected membership; grouped rows are updated in place.
-            foreach (var group in EstimateGrid.Items.OfType<EditableEstimateRow>()
-                .Where(r => r.IsGroup && r.GroupMemberIds.Contains((long)row.Id)))
-                PublishInlineStageRow(group);
+            if (_temporaryGroupMode != EstimateViewProjection.DocumentOrder)
+                foreach (var group in EstimateGrid.Items.OfType<EditableEstimateRow>()
+                    .Where(r => r.IsGroup && r.GroupMemberIds.Contains((long)row.Id)))
+                    PublishInlineStageRow(group);
             PublishStageEditCards(session, index);
             if (start)
             {
