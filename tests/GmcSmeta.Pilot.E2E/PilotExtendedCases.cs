@@ -2,6 +2,7 @@ using System.Data;
 using System.Diagnostics;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 // Additional SQL integration checks against public Core services. All direct SQL below
@@ -119,6 +120,34 @@ internal static class PilotExtendedCases
             "WHERE s.contract_id=@rest AND p.stage_src=@src",
             ("@rest", rest), ("@src", src)) == 0,
             "Rest document contains a negative quantity after confirmed overflow");
+
+        // PERF-065: plan an entire burst against the projected predecessor
+        // before any SQL write, then feed only successive confirmed revisions.
+        var secondStage = SqlServerStages.CreateStage(p.PilotConnection, contract, p.Revision());
+        var distribution = SqlServerStages.StageTable(verify, contract);
+        var stageIndex = distribution.Stages.FindIndex(x => x.Id == stage);
+        var secondIndex = distribution.Stages.FindIndex(x => x.Id == secondStage);
+        var baseline = distribution.Rows.Single(x => x.SrcId == src);
+        var firstEdit = StageQuantityPreview.TryApply(baseline, stageIndex, stage, 1m, "=2/2")
+            ?? throw new Exception("Cannot plan first queued stage change");
+        var secondEdit = StageQuantityPreview.TryApply(firstEdit.Row, secondIndex, secondStage, 1m, null)
+            ?? throw new Exception("Cannot plan second queued stage change");
+        var thirdEdit = StageQuantityPreview.TryApply(secondEdit.Row, stageIndex, stage, 0m, null)
+            ?? throw new Exception("Cannot plan queued removal");
+        var rev = p.Revision();
+        foreach (var (stageId, change) in new[] {
+            (stage, firstEdit), (secondStage, secondEdit), (stage, thirdEdit) })
+        {
+            var result = SqlServerStages.SetStageQty(p.PilotConnection, stageId, src,
+                change.Quantity, rev, change.PreviousQuantity, change.PreviousRest, change.Formula);
+            PilotRunner.Check(result.Saved && result.Revision != rev,
+                "Projected predecessor did not match SQL: " + result.Error);
+            rev = result.Revision;
+        }
+        var actual = SqlServerStages.StageTable(verify, contract).Rows.Single(x => x.SrcId == src);
+        PilotRunner.Check(actual.PerStage.SequenceEqual(thirdEdit.Row.PerStage) &&
+            actual.Rest == thirdEdit.Row.Rest && actual.StageFormulas.SequenceEqual(thirdEdit.Row.StageFormulas) &&
+            rev == p.Revision(), "Queued stage readback diverged from preview");
     }
 
     public static void ProcurementAndIssuedList(PilotRunner p)
