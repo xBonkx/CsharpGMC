@@ -42,6 +42,30 @@ public sealed class CellEditRecoveryLedgerTests
         Assert.Equal(0L, ledger.LatestSequence);
     }
 
+    [Fact]
+    public void DraftRecoveryKeepsOrderAndOnlyResolvesConfirmedIdentity()
+    {
+        var ledger = new CellEditRecoveryLedger();
+        var first = ledger.BeginDraft(-5, "qty", "=2+3", "New row");
+        var second = ledger.BeginDraft(-5, "note", "first\nsecond\tline", "New row");
+        var mapped = CellEditRecoveryLedger.ResolveDraft(first, 123);
+        ledger.RecordFailure(second, false, "Insert not confirmed");
+        ledger.RecordFailure(mapped, true, "Cell COMMIT unknown");
+        var entries = ledger.Snapshot();
+        Assert.Equal(first.Sequence, entries[0].Edit.Sequence);
+        Assert.False(entries[0].Edit.IsDraft);
+        Assert.Equal(new long[] { 123 }, entries[0].Edit.PositionIds);
+        Assert.Equal("=2+3", entries[0].Edit.Input);
+        Assert.True(entries[0].UnknownCommit);
+        Assert.True(entries[1].Edit.IsDraft);
+        Assert.Equal(new long[] { -5 }, entries[1].Edit.PositionIds);
+        Assert.Equal("first\nsecond\tline", entries[1].Edit.Input);
+        Assert.False(entries[1].UnknownCommit);
+        Assert.Throws<ArgumentException>(() => CellEditRecoveryLedger.ResolveDraft(first, -5));
+        Assert.Throws<ArgumentException>(() => CellEditRecoveryLedger.ResolveDraft(mapped, 123));
+        Assert.Throws<ArgumentException>(() => ledger.BeginDraft(123, "qty", "2", ""));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
