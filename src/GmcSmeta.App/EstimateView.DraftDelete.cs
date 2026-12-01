@@ -84,7 +84,11 @@ public partial class EstimateView
 
     private async Task DeletePendingDraftsAsync(EditableEstimateRow[] selected)
     {
-        if (!CanDeletePendingDrafts(selected) || _estimate is not { } snapshot) return;
+        if (!CanDeletePendingDrafts(selected) || _estimate is not { } snapshot)
+        {
+            SetStatus("Выдели только новые позиции в обычном виде сметы; смешанное удаление пока недоступно.", true);
+            return;
+        }
         var selectedIds = selected.Select(r => r.Id).ToArray();
         var closure = DraftDeleteClosure(MoneyDraftRows().Select(r => r.Source).ToArray(), selectedIds);
         if (closure is null) return;
@@ -129,7 +133,7 @@ public partial class EstimateView
             SetStatus("Новые позиции скрыты · ожидается подтверждение вставки и удаления…", false);
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
-            if (!ReferenceEquals(snapshot, _estimate) || _estimate.Locked ||
+            if (!ReferenceEquals(snapshot, _estimate) || snapshot.Locked ||
                 _serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
                 string.IsNullOrWhiteSpace(_serverRevision))
                 throw new InvalidOperationException("Предыдущая запись не подтверждена. Удаление не отправлено.");
@@ -144,6 +148,11 @@ public partial class EstimateView
             receiptReceived = true;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "SQL Server отклонил удаление.");
+            if (string.IsNullOrWhiteSpace(result.Revision))
+            {
+                receiptReceived = false;
+                throw new InvalidOperationException("Не получена ревизия удаления.");
+            }
             _serverRevision = result.Revision;
             _draftDeleteConfirmedIds.UnionWith(closure);
             _saveAwaitingReadback = true;
