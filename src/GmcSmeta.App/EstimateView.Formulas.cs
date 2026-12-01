@@ -14,6 +14,7 @@ public partial class EstimateView
     private EditableEstimateRow? _formulaRow;
     private DataGridColumn? _formulaColumn;
     private string? _formulaRevision;
+    private InlineStagesSnapshot? _formulaStageSnapshot;
     private readonly Dictionary<int, EstimateFormulaPick> _formulaPicks = new();
     private EstimateFormulaAdorner? _formulaAdorner;
     private AdornerLayer? _formulaLayer;
@@ -27,7 +28,7 @@ public partial class EstimateView
     {
         var index = _inlineStageColumns.IndexOf(column);
         if (index >= 0)
-            return _inlineStagesData is { } data && data.Rows.TryGetValue(row.Id, out var source)
+            return TryGetInlineStageDisplayRow(row.Id, out var source)
                 ? source.StageFormulas.ElementAtOrDefault(index) ?? "" : "";
         return Field(column) is { } field ? EstimateCellFormula.Read(row.Source.Formulas, field) : "";
     }
@@ -40,7 +41,8 @@ public partial class EstimateView
         _formulaEditor = editor;
         _formulaRow = row;
         _formulaColumn = e.Column;
-        _formulaRevision = _serverRevision;
+        _formulaStageSnapshot = _inlineStageColumns.Contains(e.Column) ? _inlineStagesData : null;
+        _formulaRevision = _formulaStageSnapshot?.Revision ?? _serverRevision;
         var saved = SavedEstimateFormula(row, e.Column);
         if (saved.Length != 0 && e.EditingEventArgs is not TextCompositionEventArgs)
         {
@@ -102,7 +104,7 @@ public partial class EstimateView
         var index = _inlineStageColumns.IndexOf(column);
         if (index >= 0)
         {
-            if (_inlineStagesData is not { } data || !data.Rows.TryGetValue(row.Id, out var source)) return null;
+            if (!TryGetInlineStageDisplayRow(row.Id, out var source)) return null;
             return index < source.PerStage.Length ? source.PerStage[index] : source.Rest;
         }
         return column.Header?.ToString() switch
@@ -159,10 +161,17 @@ public partial class EstimateView
         if (_formulaEditor is not { } editor || !ReferenceEquals(e.Column, _formulaColumn)) return true;
         if (editor.Text.TrimStart().StartsWith("="))
         {
+            var stage = _inlineStageColumns.Contains(e.Column);
+            // Own receipts advance the server revision during a stage edit.
+            // Formula picks use the frozen projected distribution, not stale SQL.
+            var stageCurrent = stage && _formulaStageSnapshot is not null &&
+                ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&
+                _formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);
             var resolved = EstimateCellFormula.ResolveCommit(editor.Text,
                 _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value),
-                _formulaRevision, _serverRevision, _serverConflict,
-                System.Threading.Volatile.Read(ref _pendingWrites), _inlineStageColumns.Contains(e.Column));
+                _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
+                _serverConflict || stage && !stageCurrent,
+                stageCurrent ? 0 : System.Threading.Volatile.Read(ref _pendingWrites), stage);
             if (resolved.Input is null)
             {
                 SetStatus(resolved.Error!, true);
@@ -190,6 +199,7 @@ public partial class EstimateView
         _formulaRow = null;
         _formulaColumn = null;
         _formulaRevision = null;
+        _formulaStageSnapshot = null;
         _formulaPicks.Clear();
         if (_formulaAdorner is not null) _formulaLayer?.Remove(_formulaAdorner);
         _formulaAdorner = null;

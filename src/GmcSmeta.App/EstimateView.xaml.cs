@@ -31,7 +31,7 @@ public partial class EstimateView : UserControl
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0;
     internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending ||
-        _bulkInsertPreview is not null || Volatile.Read(ref _pendingWrites) > 0 ||
+        _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
@@ -221,6 +221,11 @@ public partial class EstimateView : UserControl
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         ResetCellMoneyPreview();
+        if (_stageReadbackRequired)
+        {
+            _stageEditSession = null;
+            _inlineStagesData = null;
+        }
         var deleteReadback = _deletePreview is not null;
         var moveReadback = _moveReadbackPending;
         var bulkReadback = _bulkInsertPreview is not null;
@@ -322,7 +327,9 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "totals") _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
         if (_inlineStagesOn)
-            _ = RefreshInlineStagesAsync();
+        {
+            if (!_stageReadbackRequired) _ = RefreshInlineStagesAsync();
+        }
         else
             ApplyRequestedInlineStages();
         // A context-menu request can select the tab before the first estimate
@@ -887,7 +894,7 @@ public partial class EstimateView : UserControl
     {
         // The move runner owns this read and its one write reservation.
         // An ordinary refresh must not cancel it or publish around the queue.
-        if (DraftDeleteConfirmationOpen)
+        if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)
         {
             _reloadTimer.Start();
             return;
@@ -1112,6 +1119,24 @@ public partial class EstimateView : UserControl
                     Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
                 }
                 CheckSpecNews(loaded.SpecHead, foreignRevision);
+                // Full-KP rows alone cannot confirm stage allocations. Wait
+                // for a separately revision-fenced distribution read as well.
+                if (_stageReadbackRequired)
+                {
+                    if (_detached)
+                    {
+                        _reloadAfterAttach = true;
+                        return;
+                    }
+                    if (!await RefreshInlineStagesAsync())
+                    {
+                        _saveAwaitingReadback = true;
+                        SetStatus("Не завершена сверка распределения этапов. Нажмите F5.", true);
+                        return;
+                    }
+                    _stageReadbackRequired = false;
+                    RefreshInlineStagesSelectionButtons();
+                }
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
@@ -1121,6 +1146,7 @@ public partial class EstimateView : UserControl
                     SetStatus(loaded.Estimate.Title, false);
                 _saveAwaitingReadback = false;
                 _saveError = null;
+                if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                 SelectPositionFromSearch();
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
                 ScheduleCellRecoveryReport();

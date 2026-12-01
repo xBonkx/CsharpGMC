@@ -56,6 +56,21 @@ public partial class EstimateView
         return new DataTemplate { VisualTree = text };
     }
 
+    private readonly Dictionary<long, (TextBlock Amount, TextBlock Status, Button Button)> _inlineStageCardText = new();
+
+    private void UpdateStageCardPreview(long id, int count, decimal amount, bool isRest)
+    {
+        if (!_inlineStageCardText.TryGetValue(id, out var card)) return;
+        // Exact full stage total is not available until SQL recalculates
+        // its own rates, SMR, discounts and VAT. Display a distinct estimate.
+        card.Amount.Text = "Итого: сверка…";
+        card.Amount.ToolTip = "Полная сумма этапа уточняется в SQL Server";
+        card.Status.Text = (isRest ? "Остаток" : $"{count} поз.") +
+            $" · по ценам КП: {N2(amount)} ₽";
+        card.Status.ToolTip = "Предварительная стоимость объёмов по ценам полного КП, не итог этапа";
+        card.Button.ToolTip = card.Status.ToolTip;
+    }
+
     private void AddCard(long id, string name, string amount, string status,
         string tint, string ink, bool warning)
     {
@@ -109,6 +124,7 @@ public partial class EstimateView
                 (snapshot.Rest?.Id == id ? snapshot.Rest : null);
             if (stage is not null) ShowInlineStageMenu(button, stage, snapshot);
         };
+        _inlineStageCardText[id] = (amountText, statusText, button);
         InlineStagesCards.Children.Add(button);
     }
 }

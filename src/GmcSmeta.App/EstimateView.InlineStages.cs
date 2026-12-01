@@ -22,7 +22,7 @@ public partial class EstimateView
         SqlServerStages.StageInfo? Rest,
         Dictionary<long, decimal> DocumentTotals, string Revision,
         ILookup<long, long> SourcesBySystem, StageAllocationPresentation.Metrics Metrics,
-        string? FullMutationProblem);
+        string? FullMutationProblem, IReadOnlyList<decimal> AllocationAmounts);
 
     private bool _inlineStagesOn;
     private bool _requestInlineStages;
@@ -57,7 +57,7 @@ public partial class EstimateView
 
     private void ToggleInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (_inlineStageCommandBusy || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
+        if (_stageReadbackRequired || _inlineStageCommandBusy || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return;
         if (_inlineStagesOn) { DisableInlineStages(); return; }
         RequestInlineStages();
     }
@@ -99,7 +99,7 @@ public partial class EstimateView
 
     private void CloseInlineStages_Click(object sender, RoutedEventArgs e)
     {
-        if (!_inlineStageCommandBusy && (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
+        if (!_stageReadbackRequired && !_inlineStageCommandBusy && (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null)) DisableInlineStages();
     }
 
     private void DisableInlineStages()
@@ -127,6 +127,7 @@ public partial class EstimateView
         RestoreEstimateOrder();
         RefreshInlineStagesSelectionButtons();
         InlineStagesCards.Children.Clear();
+        _inlineStageCardText.Clear();
         foreach (var row in _rows)
         {
             row.StageDisplay = Array.Empty<string>();
@@ -141,7 +142,7 @@ public partial class EstimateView
 
     private async Task<bool> RefreshInlineStagesAsync()
     {
-        if (!_inlineStagesOn || _estimate is null || _detached || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
+        if (_stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached || (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
         var version = ++_inlineStagesVersion;
         _inlineStagesReadCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();
@@ -192,7 +193,8 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     return new InlineStagesSnapshot(stages,
                         rows.ToDictionary(r => checked((int)r.SrcId)),
-                        rest, totals, revisionBefore, index, metrics, fullMutationProblem);
+                        rest, totals, revisionBefore, index, metrics, fullMutationProblem,
+                        StageQuantityPreview.AllocationAmounts(stages.Count, rows));
                 }
                 finally { _inlineStagesReadGate.Release(); }
             }, token);
@@ -366,9 +368,10 @@ public partial class EstimateView
     private void DrawInlineStageCards()
     {
         InlineStagesCards.Children.Clear();
+        _inlineStageCardText.Clear();
         var data = _inlineStagesData;
         if (data is null) return;
-        InlineStagesCards.IsEnabled = (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null);
+        InlineStagesCards.IsEnabled = (_deletePreview is null && !_moveReadbackPending && _bulkInsertPreview is null && !_cellMoneyPreviewActive && _stageEditSession is null);
         if (data.Stages.Count == 0)
         {
             InlineStagesCards.Children.Add(new TextBlock
@@ -472,11 +475,12 @@ public partial class EstimateView
     {
         stageIndex = _inlineStageColumns.IndexOf(column);
         var data = _inlineStagesData;
-        return BulkStageAllowed && data is not null &&
+        return StageCellInputAllowed && data is not null &&
             stageIndex >= 0 && stageIndex < data.Stages.Count &&
             !data.Stages[stageIndex].Rest && !data.Stages[stageIndex].Locked &&
             data.Stages[stageIndex].StageSum is null &&
-            !row.IsSystem && !row.IsSub && !row.IsVirtual && _rows.Contains(row) &&
+            !row.IsSystem && !row.IsSub && !row.IsVirtual &&
+            ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(row.Id), row) &&
             data.Rows.ContainsKey(row.Id);
     }
 
@@ -485,98 +489,72 @@ public partial class EstimateView
     /// for exceeding the available remainder, then apply the stage/rest
     /// changes inside a SINGLE serializable SQL transaction.
     /// </summary>
-    private async void SaveInlineStageCell(
-        EditableEstimateRow row, DataGridColumn column, string input)
+    private bool SaveInlineStageCell(EditableEstimateRow row, DataGridColumn column, string input)
     {
         if (!CanEditInlineStage(row, column, out var index) ||
             _inlineStagesData is not { } snapshot ||
-            !snapshot.Rows.TryGetValue(row.Id, out var source))
-            return;
+            !TryGetInlineStageDisplayRow(row.Id, out var source))
+            return false;
 
         if (!StageAllocationPresentation.TryParseNonnegative(input, out var qty))
         {
             SetStatus("Некорректное количество этапа. Введи число или формулу.", true);
-            return;
+            return false;
         }
         var stage = snapshot.Stages[index];
-        var old = source.PerStage[index];
         var formula = NumberText.FormulaText(input);
-        if (formula is not null && decimal.Round(qty, 6) <= StageAllocationPresentation.Epsilon)
+        var change = StageQuantityPreview.TryApply(source, index, stage.Id, qty, formula);
+        if (change is null)
         {
-            SetStatus("Нулевое количество удаляет строку этапа. Для удаления введите 0 без формулы.", true);
-            return;
+            SetStatus("Некорректное количество или формула этапа; для удаления введите 0.", true);
+            return false;
         }
         var previousFormula = source.StageFormulas.ElementAtOrDefault(index) ?? "";
-        if (Math.Abs(old - qty) <= StageAllocationPresentation.Epsilon && previousFormula == (formula ?? "")) return;
+        if (Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon &&
+            previousFormula == (formula ?? "")) return true;
 
         if (StageAllocationPresentation.NeedsOverrunConfirmation(
-            source.Qty, source.PerStage, index, qty))
+            source.Qty, source.PerStage, index, change.Row.PerStage[index]))
         {
             var available = source.Qty -
                 source.PerStage.Where((_, i) => i != index).Sum();
             var availableText = Math.Max(0m, available).ToString(
                 "0.######", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
-            var response = MessageBox.Show(Window.GetWindow(this),
-                $"Осталось {availableText} " +
-                $"{source.Unit}. Записать {StageAllocationPresentation.Qty(qty)} " +
-                $"в «{ShortStageName(stage.Name)}» — больше остатка?",
-                "Больше остатка", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No);
+            var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _stageCellConfirmation = confirmation;
+            MessageBoxResult response;
+            try
+            {
+                response = MessageBox.Show(Window.GetWindow(this),
+                    $"Осталось {availableText} {source.Unit}. Записать {StageAllocationPresentation.Qty(change.Quantity)} " +
+                    $"в «{ShortStageName(stage.Name)}» — больше остатка?",
+                    "Больше остатка", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+            }
+            finally
+            {
+                _stageCellConfirmation = null;
+                confirmation.TrySetResult(true);
+            }
             if (response != MessageBoxResult.Yes)
             {
                 SetStatus("Изменение этапа отменено.", false);
-                return;
+                return true;
             }
         }
 
-        // The confirmation belongs to the original displayed allocation.
+        // Recheck the exact allocation projection after the modal. Own
+        // earlier receipts can advance the revision but not change this row.
         if (!ReferenceEquals(snapshot, _inlineStagesData) ||
-            !CanEditInlineStage(row, column, out var currentIndex) || currentIndex != index)
+            !CanEditInlineStage(row, column, out var currentIndex) || currentIndex != index ||
+            !TryGetInlineStageDisplayRow(row.Id, out var current) || !ReferenceEquals(source, current))
         {
             SetStatus("Распределение изменилось. Повтори ввод после обновления.", true);
-            return;
+            return false;
         }
 
-        var revision = snapshot.Revision;
-        _reloadTimer.Stop();
-        AttachSaveCloseGuard();
-        System.Threading.Interlocked.Increment(ref _pendingWrites);
-        InvalidateSparseReadback(); // структурная правка: только полный reload
-        SetStatus($"Этап «{ShortStageName(stage.Name)}»: сохранение…", false);
-        await _writeLock.WaitAsync();
-        try
-        {
-            if (!InlineStageWriteContextCurrent(snapshot) || !_rows.Contains(row) ||
-                _inlineStageColumns.IndexOf(column) != index)
-                throw new InvalidOperationException("Распределение изменилось до записи.");
-            var result = await Task.Run(() => SqlServerStages.SetStageQty(
-                _sqlConnectionString, stage.Id, source.SrcId, qty,
-                revision, old, source.Rest, formula));
-            if (!result.Saved)
-            {
-                _saveError = "Этап не сохранён: " + result.Error;
-                _serverConflict = true;
-                return;
-            }
-            _serverRevision = result.Revision;
-            _saveAwaitingReadback = true;
-        }
-        catch (Exception ex)
-        {
-            _serverConflict = true;
-            _saveAwaitingReadback = true;
-            _saveError = "Запись этапа не подтверждена: " + ex.Message;
-        }
-        finally
-        {
-            _writeLock.Release();
-            if (System.Threading.Interlocked.Decrement(ref _pendingWrites) == 0)
-            {
-                SetStatus(_saveError ?? "Этап записан, выполняется сверка…", _saveError is not null);
-                _reloadTimer.Stop();
-                _reloadTimer.Start();
-            }
-        }
+        AcceptStageCell(snapshot, row, index, change, input);
+        return true;
     }
 
     private void InlineStagesFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -595,6 +573,12 @@ public partial class EstimateView
     {
         var data = _inlineStagesData;
         if (!_inlineStagesOn || data is null || row.HasStagePresentation(_inlineStagesVersion)) return;
+        PublishInlineStageRow(row);
+    }
+
+    private void PublishInlineStageRow(EditableEstimateRow row)
+    {
+        if (_inlineStagesData is not { } data) return;
         if (row.IsSystem || row.IsSub || row.IsTypeHeader)
         {
             row.PublishStagePresentation(_inlineStagesVersion, _blankStageLabels, false);
@@ -605,7 +589,7 @@ public partial class EstimateView
         // values. Only synthetic equal-position groups need aggregation.
         if (!row.IsGroup)
         {
-            if (data.Rows.TryGetValue(row.Id, out var source))
+            if (TryGetInlineStageDisplayRow(row.Id, out var source))
                 row.PublishStagePresentation(_inlineStagesVersion,
                     StageAllocationPresentation.CellLabels(source.PerStage, source.Rest),
                     source.Rest < -StageAllocationPresentation.Epsilon);
@@ -619,7 +603,7 @@ public partial class EstimateView
         var hasMember = false;
         foreach (var id in row.GroupMemberIds)
         {
-            if (!data.Rows.TryGetValue(checked((int)id), out var found)) continue;
+            if (!TryGetInlineStageDisplayRow(checked((int)id), out var found)) continue;
             hasMember = true;
             for (var i = 0; i < values.Length; i++) values[i] += found.PerStage[i];
             remaining += found.Rest;
@@ -649,7 +633,7 @@ public partial class EstimateView
             {
                 var row = rows[i];
                 if (row.IsSystem || row.IsSub || row.IsTypeHeader) return false;
-                bool Matches(long id) => _inlineStagesData.Rows.TryGetValue(checked((int)id),
+                bool Matches(long id) => TryGetInlineStageDisplayRow(checked((int)id),
                     out var source) && StageAllocationPresentation.Matches(
                         source.Rest, source.PerStage, _inlineStagesFilter);
                 return row.IsGroup ? row.GroupMemberIds.Any(Matches) : Matches(row.Id);
