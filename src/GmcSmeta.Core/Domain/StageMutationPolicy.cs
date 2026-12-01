@@ -31,6 +31,22 @@ public static class StageMutationPolicy
         return null;
     }
 
+    public static string ComposeName(string parentName, string text)
+    {
+        var parent = parentName.Trim();
+        text = text.Trim();
+        return parent.Length > 0 && text.Length > 0
+            ? $"{parent} — {text}" : text.Length > 0 ? text : "Этап";
+    }
+
+    public static string EditableName(string parentName, string stageName)
+    {
+        var parent = parentName.Trim();
+        var prefix = parent + " — ";
+        return parent.Length > 0 && stageName.StartsWith(prefix, StringComparison.Ordinal)
+            ? stageName[prefix.Length..] : stageName;
+    }
+
     public static bool ChangesQuantity(decimal oldQuantity, decimal newQuantity) =>
         Math.Abs(oldQuantity - newQuantity) > 0.000001m;
 }
