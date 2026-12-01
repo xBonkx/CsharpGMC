@@ -68,7 +68,7 @@ public static class EstimateDeletePreview
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }
 
-    private static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)
+    internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)
     {
         var positions = rows.Where(r => !r.IsSystem).ToArray();
         var sums = new Dictionary<int, decimal>();
