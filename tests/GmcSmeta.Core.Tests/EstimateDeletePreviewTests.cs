@@ -73,6 +73,44 @@ public sealed class EstimateDeletePreviewTests
         Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(1, "qty", "-6") }));
         Assert.Null(EstimateEditPreview.TryCreate(doc with { MoneyFromStages = true }, new EstimateEditPreview.Edit[] { new(1, "qty", "6") }));
         Assert.Null(EstimateEditPreview.TryCreate(doc with { RoundRows = null }, new EstimateEditPreview.Edit[] { new(1, "qty", "6") }));
+        // Inserted drafts and edits to old rows use one calculation; their
+        // IDs stay local even when a server receipt arrives before readback.
+        var draft = Row(-1, 8, null, 2m, 10m, 1m, "Новая");
+        var draftChild = Row(-2, 8, -1, 1m, 0m, 0m, "Комплектующая");
+        var draft2 = Row(-3, 7, null, 1m, 8m, 0m, "Новая");
+        var draftRows = new[] { draft, draftChild, draft2 };
+        var noEdits = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,
+            draftRows, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Equal(Canonical(positions.Concat(draftRows).ToArray()), noEdits.Totals);
+        var combined = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc, draftRows,
+            new EstimateEditPreview.Edit[]
+            {
+                new(-1, "name", "Монтаж"), new(-1, "qty", "=2+3"),
+                new(-1, "price", "12"), new(-1, "work_price", "2"),
+                new(-2, "qty", "8"), new(3, "price", "4"),
+                new(-1, "qty", "6"), new(-3, "price", "")
+            }));
+        var finalDraft = draft with { Name = "Монтаж", Qty = 6m, Price = 12m, WorkPrice = 2m, Amount = 72m };
+        var expected = new[] { a, child, b with { Price = 4m }, outside,
+            finalDraft, draftChild with { Qty = 8m }, draft2 with { Price = 0m } };
+        Assert.Equal(Canonical(expected), combined.Totals);
+        Assert.Equal(75.02m, combined.Statistics.WorkRows);
+        Assert.Equal(84m, combined.Rows[1].Amount);
+        Assert.Equal(84m + (roundRows ? Money.Round2(a.Qty * a.Price) : a.Qty * a.Price),
+            combined.Rows[0].Amount);
+        Assert.Equal(72m, combined.PositionsInOrder.Single(r => r.Id == -1).Amount);
+        Assert.Equal(before, doc.Totals);
+        Assert.Equal(4, doc.Positions);
+        Assert.Equal(2m, draft.Qty);
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new[] { draft, draft }, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new[] { draft with { Id = 1 } }, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new[] { draftChild }, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new[] { draft, draftChild with { SystemId = 7 } }, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, new[] { draft with { IsAreaSummary = true } }, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, new EstimateEditPreview.Edit[] { new(-1, "area_manual", "2") }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc with { MoneyFromStages = true }, draftRows, Array.Empty<EstimateEditPreview.Edit>()));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, new EstimateEditPreview.Edit[] { new(-999, "qty", "2") }));
+
         var result = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 1, 2 }));
         Assert.Equal(new[] { 3, 4 }, result.PositionsInOrder.Select(r => r.Id));
         Assert.Equal(Canonical(new[] { b, outside }), result.Totals);

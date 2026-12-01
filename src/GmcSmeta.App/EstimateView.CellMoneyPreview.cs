@@ -17,7 +17,7 @@ public partial class EstimateView
 
     private void TrackCellMoneyEdit(int rowId, string field, string input)
     {
-        if (_estimate is null) return;
+        if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
             if (_cellMoneyEdits.Count < 10_000)
@@ -25,9 +25,13 @@ public partial class EstimateView
             else
                 _cellMoneyUnknown = true;
 
-            if (!EstimateEditPreview.AffectsMoney(field) && !_cellMoneyPreviewActive) return;
+            if (rowId < 0)
+            {
+                var draft = FindPendingInsert(rowId)?.Row ?? _bulkInsertPreview?.ById.GetValueOrDefault(rowId);
+                draft?.SetEditAmountPreview(true);
+            }
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn ||
-                _deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null;
+                _deletePreview is not null || _moveReadbackPending;
             RequestCellMoneyPreview();
         }
         catch (Exception)
@@ -35,6 +39,32 @@ public partial class EstimateView
             // A presentation error must not suppress or reclassify a SQL write.
             _cellMoneyUnknown = true;
             StartupTrace.Mark("estimate_edit_preview_failed");
+        }
+    }
+
+    // Immutable draft sources are captured on the dispatcher. The worker
+    // must not read WPF models or infer values from formatted editor text.
+    private IEnumerable<EditableEstimateRow> MoneyDraftRows()
+    {
+        foreach (var pending in _pendingEstimateInserts)
+            yield return pending.Row;
+        if (_bulkInsertPreview is { } batch)
+            foreach (var row in batch.Rows) yield return row;
+    }
+
+    private void RequestInsertMoneyPreview(bool visibleDraft)
+    {
+        if (_estimate is null) return;
+        try
+        {
+            _cellMoneyUnknown |= !visibleDraft || _doc.IsStage || _inlineStagesOn ||
+                _deletePreview is not null || _moveReadbackPending;
+            RequestCellMoneyPreview();
+        }
+        catch (Exception)
+        {
+            _cellMoneyUnknown = true;
+            StartupTrace.Mark("estimate_insert_preview_failed");
         }
     }
 
@@ -55,7 +85,14 @@ public partial class EstimateView
             _cellMoneyWaiting = true;
             PublishCellMoneyWaiting();
         }
-        if (_cellMoneyUnknown || _cellMoneyWorkerRunning) return;
+        if (_cellMoneyUnknown)
+        {
+            // An unsupported/failed operation invalidates all draft amounts;
+            // normal edits mark only their own row, avoiding 5000 notifications.
+            foreach (var draft in MoneyDraftRows()) draft.SetEditAmountPreview(true);
+            return;
+        }
+        if (_cellMoneyWorkerRunning) return;
         _cellMoneyWorkerRunning = true;
         _ = RunCellMoneyPreviewAsync();
     }
@@ -73,7 +110,9 @@ public partial class EstimateView
                 if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
                     _cellMoneyUnknown || _detached) return;
                 var edits = _cellMoneyEdits.ToArray();
-                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, edits));
+                var draftModels = MoneyDraftRows().ToArray();
+                var drafts = draftModels.Select(row => row.Source).ToArray();
+                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits));
 
                 // A new edit, failed receipt, detach or authoritative readback
                 // invalidates this generation. Never publish an older calculation.
@@ -81,9 +120,19 @@ public partial class EstimateView
                 if (!_cellMoneyPreviewActive || _cellMoneyUnknown || _detached ||
                     !ReferenceEquals(snapshot, _estimate) || _serverConflict ||
                     _saveError is not null || _cellSaveQueue.Blocked) return;
-                if (result is null) return; // the visible waiting state is intentional
+                if (result is null)
+                {
+                    foreach (var draft in draftModels) draft.SetEditAmountPreview(true);
+                    return; // no safe financial prediction for this generation
+                }
                 foreach (var section in result.Rows.Where(r => r.IsSystem))
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
+                    .ToDictionary(row => row.Id);
+                foreach (var draft in draftModels)
+                    if (draftAmounts.TryGetValue(draft.Id, out var row))
+                        draft.SetEditAmountPreview(false, row.Amount,
+                            row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
                 PublishEstimateMoney(result);
                 SourceCheckChip.Visibility = Visibility.Collapsed;
                 SmrHintText.Text = result.SmrMode == "percent"
@@ -134,6 +183,7 @@ public partial class EstimateView
         {
             foreach (var row in _rows)
                 if (row.IsSystem) row.SetEditAmountPreview(false);
+            foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
         _cellMoneyEdits.Clear();
         _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;

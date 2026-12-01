@@ -141,6 +141,41 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void DraftMoneySharesOneGenerationAndDoesNotUseSqlIdentityForDisplay()
+    {
+        var money = Source("EstimateView.CellMoneyPreview.cs");
+        var queue = Source("EstimateView.QueueSave.cs");
+        var bulk = Source("EstimateView.BulkInsertPreview.cs");
+        var single = Source("EstimateView.PendingInsert.cs");
+        Assert.Contains("draftModels.Select(row => row.Source).ToArray()", money);
+        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits))", money);
+        Assert.Contains("if (generation != _cellMoneyGeneration) continue;", money);
+        Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
+        Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
+        Assert.Contains("TrackCellMoneyEdit(previewRowId ?? rowId, field, input)", queue);
+        Assert.Contains("QueueSave(map[row.Id], field, input, row.Id)", bulk);
+        Assert.Contains("QueueSave(pending.ServerId.Value, field, input, row.Id)", single);
+        Assert.Contains("TrackCellMoneyEdit(row.Id, field, input)", single);
+        Assert.Contains("TrackCellMoneyEdit(row.Id, field, input)", bulk);
+        Assert.Contains("ResetCellMoneyPreview();", Source("EstimateView.xaml.cs"));
+        Assert.Contains("RequestInsertMoneyPreview(preview is not null)", Source("EstimateView.Sections.cs"));
+        foreach (var (name, count) in new[] {
+            ("EstimateView.Clipboard.cs", 2), ("EstimateView.Import.cs", 1), ("EstimateView.Sections.cs", 2) })
+        {
+            var code = Source(name);
+            var calls = code.Split("TryPublishBulkInsertPreview(");
+            Assert.Equal(count + 1, calls.Length);
+            foreach (var tail in calls.Skip(1))
+            {
+                var preview = tail.IndexOf("RequestInsertMoneyPreview(_bulkInsertPreview is not null);", StringComparison.Ordinal);
+                var wait = tail.IndexOf("await _writeLock.WaitAsync();", StringComparison.Ordinal);
+                Assert.True(preview >= 0 && wait > preview);
+                Assert.Contains("InvalidateCellMoneyPreview();", tail);
+            }
+        }
+    }
+
+    [Fact]
     public void SuccessfulMoveRetainsReservationThroughInterruptibleReadback()
     {
         var move = Source("EstimateView.BatchMove.cs");

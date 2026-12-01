@@ -132,6 +132,7 @@ public partial class EstimateView
             var copied = parsed.Select(r => new CopiedRow(r.Name, r.Unit, r.Qty, r.Price,
                 r.PurchasePrice, r.Note, "", null)).ToList();
             TryPublishBulkInsertPreview(systemId, afterId, copied);
+            RequestInsertMoneyPreview(_bulkInsertPreview is not null);
             await _writeLock.WaitAsync();
             writeLockHeld = true;
             if (_bulkInsertPreview is not null
@@ -157,6 +158,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             RecordUnsentBulkEdits(ex.Message);
+            InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
             _serverConflict = true;
             _saveAwaitingReadback = true;

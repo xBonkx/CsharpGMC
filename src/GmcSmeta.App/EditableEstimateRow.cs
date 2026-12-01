@@ -223,7 +223,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     {
         get
         {
-            if (IsSystem || IsSub || IsVirtual) return null;
+            if (IsSystem || IsSub || IsVirtual && !IsPendingInsert) return null;
+            if (IsPendingInsert && (IsAmountPending || _editAmountPending || _editSectionAmount.HasValue))
+                return _editAmountPending ? null : _editDraftWorkAmount;
             // Keep the exact SQL decimals for fields the user did not edit.
             // Rounded display text must not change an authoritative amount.
             decimal? confirmed = Source.WorkPrice is decimal prior && prior != 0m
@@ -332,16 +334,25 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     internal bool IsAmountPending { get; init; }
     private bool _editAmountPending;
     private decimal? _editSectionAmount;
-    internal void SetEditAmountPreview(bool pending, decimal? sectionAmount = null)
+    private decimal? _editDraftWorkAmount;
+    internal void SetEditAmountPreview(bool pending, decimal? sectionAmount = null, decimal? draftWorkAmount = null)
     {
-        if (_editAmountPending == pending && _editSectionAmount == sectionAmount) return;
+        if (_editAmountPending == pending && _editSectionAmount == sectionAmount &&
+            _editDraftWorkAmount == draftWorkAmount) return;
         _editAmountPending = pending;
         _editSectionAmount = sectionAmount;
+        _editDraftWorkAmount = draftWorkAmount;
         OnPropertyChanged(nameof(DisplayAmountText));
+        if (IsPendingInsert)
+        {
+            OnPropertyChanged(nameof(DisplayWorkAmount));
+            OnPropertyChanged(nameof(DisplayWorkAmountText));
+        }
     }
 
-    public string DisplayAmountText => IsSub ? "" : IsAmountPending || _editAmountPending ? "…" :
-        N2(IsGroup || IsSystem ? _editSectionAmount ?? Source.Amount : OptimisticAmount());
+    public string DisplayAmountText => IsSub ? "" : _editAmountPending ? "…" :
+        _editSectionAmount is decimal projected ? N2(projected) : IsAmountPending ? "…" :
+        N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&
@@ -365,7 +376,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private static string N2(decimal v) => EstimateVisualPolicy.Money(v);
 
-    public string DisplayWorkAmountText => EstimateVisualPolicy.Money(DisplayWorkAmount);
+    public string DisplayWorkAmountText => IsPendingInsert && !IsSub &&
+        (_editAmountPending || IsAmountPending && !_editSectionAmount.HasValue) ? "…" :
+        EstimateVisualPolicy.Money(DisplayWorkAmount);
 
     public bool HasNoPrice => IsGroup ? GroupHasNoPrice :
         !IsSystem && !IsSub &&

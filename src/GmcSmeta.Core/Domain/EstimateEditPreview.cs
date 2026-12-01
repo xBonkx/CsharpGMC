@@ -2,8 +2,8 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Domain;
 
-/// <summary>Pure display-only projection of an ordered series of cell edits.
-/// The confirmed snapshot, its revision, and all SQL write guards remain authoritative.</summary>
+/// <summary>Pure display-only projection of an ordered series of cell edits and
+/// local insertion drafts. Confirmed rows/revision and SQL guards remain authoritative.</summary>
 public static class EstimateEditPreview
 {
     public sealed record Edit(int PositionId, string Field, string Input);
@@ -11,14 +11,19 @@ public static class EstimateEditPreview
     public static bool AffectsMoney(string field) =>
         field is not ("note" or "basis" or "purchase_price");
 
-    public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyList<Edit> edits)
+    public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyList<Edit> edits) =>
+        TryCreate(source, Array.Empty<EstimateRow>(), edits);
+
+    public static EstimateDocument? TryCreate(EstimateDocument source,
+        IReadOnlyList<EstimateRow> drafts, IReadOnlyList<Edit> edits)
     {
-        if (source.RoundRows is not bool roundRows || source.MoneyFromStages ||
-            edits.Count == 0 || edits.Count > 10_000 || source.Locked) return null;
+        if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
+            drafts.Count > 10_000 || edits.Count > 10_000 ||
+            (drafts.Count == 0 && edits.Count == 0)) return null;
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
         var systems = source.Rows.Where(r => r.IsSystem).ToArray();
         if (positions.Length != source.Totals.Positions || positions.Length != source.Positions ||
-            systems.Length != source.Systems ||
+            systems.Length != source.Systems || positions.Any(r => r.Id <= 0) ||
             positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
             systems.Select(r => r.SystemId).Distinct().Count() != systems.Length) return null;
         var byId = positions.ToDictionary(r => r.Id);
@@ -27,31 +32,66 @@ public static class EstimateEditPreview
 
         try
         {
-            // Do not predict a document whose confirmed amounts cannot be reproduced.
+            // Validate confirmed money independently of all local drafts.
             var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows);
             if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
+            foreach (var draft in drafts)
+            {
+                if (draft.IsSystem || draft.Id >= 0 || !systemIds.Contains(draft.SystemId) ||
+                    draft.IsAreaSummary || draft.OutOfKp || draft.Qty < 0 || draft.Price < 0 ||
+                    draft.WorkPrice < 0 || draft.IsSub != draft.ParentPositionId.HasValue)
+                    return null;
+                // SQL stores FLOAT. Use the same round trip as the reader.
+                var row = draft with
+                {
+                    Qty = (decimal)(double)draft.Qty,
+                    Price = (decimal)(double)draft.Price,
+                    WorkPrice = draft.WorkPrice is decimal work ? (decimal)(double)work : null
+                };
+                row = row with { Amount = Money.Round2(row.Qty * row.Price) };
+                if (!byId.TryAdd(row.Id, row)) return null;
+            }
+            // Validate parent ownership after all drafts are indexed, independent
+            // of visual order. A dependent area row needs authoritative SQL.
+            foreach (var draft in drafts)
+                if (draft.ParentPositionId is int parent &&
+                    (!byId.TryGetValue(parent, out var owner) || owner.IsSub ||
+                     owner.IsAreaSummary || owner.OutOfKp || owner.SystemId != draft.SystemId))
+                    return null;
+
             foreach (var edit in edits)
             {
                 if (!byId.TryGetValue(edit.PositionId, out var row) ||
                     SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
-                        out _, out _, out var value) is not null) return null;
+                        out _, out var trimmed, out var value) is not null) return null;
                 if (!AffectsMoney(edit.Field)) continue;
-                // Area summaries and component quantity can update a different
-                // position in SQL. Name/unit edits can change area and work classification.
-                if (row.IsAreaSummary || row.IsSub || row.ParentPositionId is not null ||
-                    edit.Field is not ("qty" or "price" or "work_price"))
+                // Existing components/area summaries may affect a different
+                // position. For ordinary new components the parent was validated
+                // above, and they contribute no independent money.
+                if (row.IsAreaSummary || (row.Id > 0 && (row.IsSub || row.ParentPositionId is not null)))
                     return null;
-                // SQL stores a float. Use the same round trip as the reader.
-                var number = (decimal)(double)(value ?? 0m);
-                row = edit.Field switch
+                if (edit.Field is "name" or "unit")
                 {
-                    "qty" => row with { Qty = number },
-                    "price" => row with { Price = number },
-                    _ => row with { WorkPrice = number }
-                };
+                    row = edit.Field == "name" ? row with { Name = trimmed } : row with { Unit = trimmed };
+                }
+                else
+                {
+                    if (edit.Field is not ("qty" or "price" or "work_price")) return null;
+                    if (row.IsSub && edit.Field != "qty") return null;
+                    var number = (decimal)(double)(value ?? 0m);
+                    row = edit.Field switch
+                    {
+                        "qty" => row with { Qty = number },
+                        "price" => row with { Price = number },
+                        _ => row with { WorkPrice = number }
+                    };
+                }
                 byId[row.Id] = row with { Amount = Money.Round2(row.Qty * row.Price) };
             }
-            var projected = source.Rows.Select(r => r.IsSystem ? r : byId[r.Id]).ToArray();
+            // This order is for financial aggregation only. Never publish it
+            // as a structural row list, export or authoritative readback.
+            var projected = source.Rows.Select(r => r.IsSystem ? r : byId[r.Id])
+                .Concat(drafts.Select(r => byId[r.Id])).ToArray();
             return EstimateDeletePreview.Calculate(source, projected, roundRows);
         }
         catch (OverflowException) { return null; }

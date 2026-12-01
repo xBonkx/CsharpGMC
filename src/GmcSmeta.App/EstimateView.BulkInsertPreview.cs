@@ -60,9 +60,12 @@ public partial class EstimateView
         if (previous == input) return true;
         batch.LastCommitted[key] = input;
         if (batch.ServerIds is { } map)
-            QueueSave(map[row.Id], field, input);
+            QueueSave(map[row.Id], field, input, row.Id);
         else
+        {
             batch.Buffered.Enqueue(_cellRecovery.BeginDraft(row.Id, field, input, row.Name));
+            TrackCellMoneyEdit(row.Id, field, input);
+        }
         return true;
     }
 
@@ -225,13 +228,8 @@ public partial class EstimateView
         if (drafts is null) return;
         _bulkInsertPreview = new BulkInsertPreview(systemId, rootId, drafts);
         ApplyFilter();
-        // New rows and section totals are provisional. Do not invent a
-        // financial calculation for formulas, SMR, discounts or stages.
-        MaterialsText.Text = TotalText.Text = VatText.Text = "…";
-        SmrEdit.Text = TransportEdit.Text = PnrEdit.Text = "…";
-        TotalCaption.Text = "ИТОГО · СВЕРКА";
-        DiscountTotalText.Visibility = SourceCheckChip.Visibility = System.Windows.Visibility.Collapsed;
-        TotalsSummary.Text = "Новые позиции показаны. Итоги уточняются в SQL Server…";
+        // The shared money worker is started by the caller once the frozen
+        // batch has been published, or marks an invisible insert as unknown.
         UpdateUndoButtons();
     }
 
@@ -247,19 +245,8 @@ public partial class EstimateView
             // the original observable collection, not 5000 individual Add events.
             if (at >= 0) visible.InsertRange(at, batch.Rows);
         }
-        // Even when the user filters away the draft rows, the affected
-        // confirmed section totals are still awaiting readback.
-        for (var i = 0; i < visible.Count; i++)
-        {
-            var row = visible[i];
-            if (row.IsSystem)
-                visible[i] = new EditableEstimateRow(row.Source)
-                {
-                    IsCollapsed = _collapsedSectionIds.Contains(row.Source.SystemId), IsAmountPending = true,
-                    DisplayNum = row.DisplayNum, DisplayIndentLevel = row.DisplayIndentLevel,
-                    Note = string.IsNullOrEmpty(row.Source.Note) ? "" : "СМР · сверка…"
-                };
-        }
+        // Keep the real section view models: the shared money worker changes
+        // only display properties, preserving selection and collapse state.
     }
 
     private void ReconcileBulkInsert(EstimateDocument document)
@@ -291,6 +278,7 @@ public partial class EstimateView
     {
         if (_bulkInsertPreview is not { } batch) return;
         RecordUnsentBulkEdits(_saveError ?? "Пакетная вставка отклонена; правки черновиков не отправлены.");
+        ResetCellMoneyPreview();
         _bulkInsertPreview = null;
         try
         {
@@ -302,6 +290,7 @@ public partial class EstimateView
             // A failed local repaint must not suppress the original write
             // refusal or skip the authoritative reload scheduled by the caller.
             _bulkInsertPreview = batch;
+            InvalidateCellMoneyPreview();
             System.Diagnostics.Trace.TraceError("Bulk insert rollback repaint: " + ex.Message);
         }
     }
