@@ -134,7 +134,13 @@ public static class EstimateMovePreview
 
     // A queued arrow step owns immutable IDs/anchor and its display snapshot.
     // None of these plans changes financial ownership or crosses a parent boundary.
-    public abstract record ArrowStep(EstimateDocument Preview);
+    public abstract record ArrowStep(EstimateDocument Preview)
+    {
+        // True only when this command changes financial ownership. The UI
+        // accumulates this flag across the burst until authoritative readback.
+        public bool ChangesMoneyOwner { get; init; }
+        public long? ExpandDestination { get; init; }
+    }
     public sealed record PositionsArrowStep(EstimateDragPlan.StepDestination Destination,
         EstimateDocument Preview) : ArrowStep(Preview);
     public sealed record ComponentArrowStep(long SystemId, long PositionId, int Direction,
@@ -183,35 +189,47 @@ public static class EstimateMovePreview
     }
 
     // Explicit drag anchors use the same immutable commands as arrows.
-    // For now queued placements only reorder inside their original owner.
+    // Cross-owner placement requires an explicit opt-in and pending money.
     public static ArrowStep? TryPlanPositionPlacement(EstimateDocument source,
-        IReadOnlyList<long> roots, long targetSystem, long? after)
+        IReadOnlyList<long> roots, long targetSystem, long? after, bool allowCrossSystem = false)
     {
         if (roots.Count == 0 || roots.Count > EstimateDragPlan.MaxPositions ||
             roots.Distinct().Count() != roots.Count || roots.Contains(after ?? 0)) return null;
         var ids = roots.ToHashSet();
         var rows = source.PositionsInOrder.Where(r => ids.Contains(r.Id)).ToArray();
         if (rows.Length != roots.Count || rows.Any(r => r.IsSub || r.IsAreaSummary ||
-            r.ParentPositionId is not null || r.SystemId != targetSystem || r.Id <= 0)) return null;
-        var next = TryCreate(source, roots, targetSystem, after);
+            r.ParentPositionId is not null || r.Id <= 0)) return null;
+        var next = TryCreate(source, roots, targetSystem, after, allowCrossSystem, out var moneyPending);
         return next is not null && !source.Rows.SequenceEqual(next.Rows)
-            ? new PositionsArrowStep(new(targetSystem, roots.ToArray(), after), next) : null;
+            ? new PositionsArrowStep(new(targetSystem, roots.ToArray(), after), next)
+            {
+                ChangesMoneyOwner = moneyPending,
+                ExpandDestination = moneyPending ? targetSystem : null
+            } : null;
     }
 
     public static ArrowStep? TryPlanSectionPlacement(EstimateDocument source,
-        long sectionId, long? parent, long? after)
+        long sectionId, long? parent, long? after, bool allowReparent = false)
     {
-        var row = source.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == sectionId);
-        if (row is null || row.ParentSystemId != parent || sectionId <= 0 || after == sectionId)
-            return null;
+        var matches = source.Rows.Where(r => r.IsSystem && r.SystemId == sectionId).Take(2).ToArray();
+        if (matches.Length != 1 || sectionId <= 0 || after == sectionId) return null;
+        var row = matches[0];
+        if ((row.ParentSystemId is null) != (parent is null) ||
+            (!allowReparent && row.ParentSystemId != parent)) return null;
+        if (parent is long parentId && !source.Rows.Any(r =>
+            r.IsSystem && r.SystemId == parentId && r.ParentSystemId is null)) return null;
         // A root anchor must be a root; a subsection anchor must have the
         // same parent. Do not silently normalize a foreign anchor.
         if (after is long anchor && !source.Rows.Any(r => r.IsSystem &&
             r.SystemId == anchor && r.ParentSystemId == parent)) return null;
         var next = TryCreateSection(source, sectionId, parent, after,
-            allowReparent: false, out var moneyPending);
-        return next is not null && !moneyPending && !source.Rows.SequenceEqual(next.Rows)
-            ? new SectionArrowStep(new(sectionId, parent, after), next) : null;
+            allowReparent, out var moneyPending);
+        return next is not null && !source.Rows.SequenceEqual(next.Rows)
+            ? new SectionArrowStep(new(sectionId, parent, after), next)
+            {
+                ChangesMoneyOwner = moneyPending,
+                ExpandDestination = moneyPending ? parent : null
+            } : null;
     }
 
     private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)

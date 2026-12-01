@@ -66,6 +66,6 @@ public partial class EstimateView
                     sectionId, parent, after, revision)
                 : SqlServerDatabase.DragSystem(_sqlConnectionString, _contractId,
                     sectionId, after, revision), revealSection ? row.Source.SystemId : null,
-            allowFollowupSteps: allowFollowupSteps && !moneyPending && targetParent == row.ParentSystemId);
+            allowFollowupSteps: allowFollowupSteps);
     }
 }

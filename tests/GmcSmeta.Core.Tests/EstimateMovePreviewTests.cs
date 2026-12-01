@@ -74,6 +74,70 @@ public sealed class EstimateMovePreviewTests
         Assert.All(accepted, doc => Assert.Same(original.Totals, doc.Totals));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueuedCrossSystemMovesKeepIdentityAndFlagEveryOwnershipChange(bool manual)
+    {
+        var original = Document(manual, extraComponents: true);
+        var first = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanPositionPlacement(original, new long[] { 2 }, 8, 4,
+                allowCrossSystem: true));
+        Assert.True(first.ChangesMoneyOwner);
+        Assert.Equal(8L, first.ExpandDestination);
+        Assert.Equal(new[] { 1, 3, 4, 2, 20, 21, 22 },
+            first.Preview.PositionsInOrder.Select(r => r.Id));
+        Assert.All(first.Preview.PositionsInOrder.Where(r => r.Id is 2 or 20 or 21 or 22),
+            r => Assert.Equal(8, r.SystemId));
+
+        var reorder = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanPositionPlacement(first.Preview, new long[] { 2 }, 8, null,
+                allowCrossSystem: true));
+        Assert.False(reorder.ChangesMoneyOwner);
+        Assert.Null(reorder.ExpandDestination);
+        Assert.Equal(new[] { 1, 3, 2, 20, 21, 22, 4 },
+            reorder.Preview.PositionsInOrder.Select(r => r.Id));
+        var back = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanPositionPlacement(reorder.Preview, new long[] { 2 }, 7, 1,
+                allowCrossSystem: true));
+        Assert.True(back.ChangesMoneyOwner);
+        Assert.Equal(7L, back.ExpandDestination);
+        Assert.Equal(original.Rows, back.Preview.Rows);
+        Assert.Same(original.Totals, first.Preview.Totals);
+        Assert.Same(original.Totals, reorder.Preview.Totals);
+        Assert.Same(original.Totals, back.Preview.Totals);
+
+        Assert.Null(EstimateMovePreview.TryPlanPositionPlacement(original with { MoneyFromStages = true },
+            new long[] { 2 }, 8, 4, allowCrossSystem: true));
+        Assert.Null(EstimateMovePreview.TryPlanPositionPlacement(original,
+            new long[] { 20 }, 8, 4, allowCrossSystem: true));
+        Assert.Null(EstimateMovePreview.TryPlanPositionPlacement(original,
+            new long[] { 2 }, 8, 1, allowCrossSystem: true));
+    }
+
+    [Fact]
+    public void QueuedSubsectionTransferKeepsPositionsAndRejectsNestedDestination()
+    {
+        var original = SectionDocument(false);
+        var first = Assert.IsType<EstimateMovePreview.SectionArrowStep>(
+            EstimateMovePreview.TryPlanSectionPlacement(original, 8, 9, null, allowReparent: true));
+        Assert.True(first.ChangesMoneyOwner);
+        Assert.Equal(9L, first.ExpandDestination);
+        Assert.Equal(9L, first.Destination.ParentId);
+        Assert.Equal(new[] { 7, 9, 8 }, first.Preview.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(8, first.Preview.PositionsInOrder.Single(r => r.Id == 4).SystemId);
+        Assert.Equal(9, first.Preview.Rows.Single(r => r.IsSystem && r.SystemId == 8).ParentSystemId);
+        Assert.Null(EstimateMovePreview.TryPlanSectionPlacement(first.Preview, 8, 8, null, allowReparent: true));
+        Assert.Null(EstimateMovePreview.TryPlanSectionPlacement(first.Preview, 8, 7, 9, allowReparent: true));
+        Assert.Null(EstimateMovePreview.TryPlanSectionPlacement(original with { MoneyFromStages = true },
+            8, 9, null, allowReparent: true));
+        var back = Assert.IsType<EstimateMovePreview.SectionArrowStep>(
+            EstimateMovePreview.TryPlanSectionPlacement(first.Preview, 8, 7, null, allowReparent: true));
+        Assert.True(back.ChangesMoneyOwner);
+        Assert.Equal(original.Rows, back.Preview.Rows);
+        Assert.Same(original.Totals, back.Preview.Totals);
+    }
+
     [Fact]
     public void QueuedPositionPlacementsUseTheLatestOrderAndExactRootIds()
     {

@@ -265,7 +265,8 @@ public partial class EstimateView
         if (data.Kind == DragKind.Subsection)
         {
             if (!sectionById.TryGetValue(draggingId, out var movingSection) ||
-                ((_inlineStagesOn || data.Preview is not null) && movingSection.ParentSystemId != rootSystemId))
+                ((_inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
+                    movingSection.ParentSystemId != rootSystemId))
                 return false;
             long? after = null;
             if (section.ParentSystemId is not null)
@@ -288,7 +289,7 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
-        if (_inlineStagesOn || data.Preview is not null)
+        if (_inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
         {
             // A large selected block must not scan the whole estimate per ID
             // on every DragOver. Use the existing snapshot index.
@@ -431,7 +432,7 @@ public partial class EstimateView
             if (selected.Any(r => r.IsSystem) ||
                 !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
             step = EstimateMovePreview.TryPlanPositionPlacement(preview, source.Ids,
-                destination.SystemId, destination.AfterId);
+                destination.SystemId, destination.AfterId, allowCrossSystem: !_inlineStagesOn && !_doc.IsStage);
         }
         else
         {
@@ -439,7 +440,8 @@ public partial class EstimateView
                 selected[0].Source.SystemId != source.Ids[0] ||
                 source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
             step = EstimateMovePreview.TryPlanSectionPlacement(preview, source.Ids[0],
-                source.Kind == DragKind.Subsection ? destination.SystemId : null, destination.AfterId);
+                source.Kind == DragKind.Subsection ? destination.SystemId : null, destination.AfterId,
+                allowReparent: !_inlineStagesOn && !_doc.IsStage);
         }
         if (step is not null) QueueMovePlacement(preview, step);
         else SetStatus("Положение не изменилось или перенос недоступен · сохранение…", false);

@@ -34,7 +34,9 @@ public partial class EstimateView
     private bool _moveMoneyPending;
     // UI-thread-only FIFO. A single held write gate and Undo baseline cover
     // the whole burst; each step uses the previous successful SQL revision.
-    private readonly Queue<EstimateMovePreview.ArrowStep> _queuedMoveSteps = new();
+    private sealed record QueuedMoveStep(EstimateMovePreview.ArrowStep Step,
+        bool MoneyPending, HashSet<int> Expanded);
+    private readonly Queue<QueuedMoveStep> _queuedMoveSteps = new();
     private bool _moveSequenceAccepting;
     private const int MaxQueuedMoveSteps = 32;
 
@@ -72,7 +74,7 @@ public partial class EstimateView
         return QueueMovePlacement(current, step);
     }
 
-    private bool CanQueueMovePlacement => _moveSequenceAccepting && !_moveMoneyPending &&
+    private bool CanQueueMovePlacement => _moveSequenceAccepting &&
         _movePreview is not null && _movePreviewIndex is not null && MoveSequenceContextCurrent();
 
     private bool QueueMovePlacement(EstimateDocument current, EstimateMovePreview.ArrowStep step)
@@ -83,11 +85,13 @@ public partial class EstimateView
             SetStatus("Очередь перемещений заполнена. Дождитесь сохранения.", true);
             return true;
         }
+        var priorMoneyPending = _moveMoneyPending;
+        var priorExpanded = _moveAutoExpandedSections.ToHashSet();
         try
         {
-            PublishMovePreview(step.Preview, false, 0);
-            _queuedMoveSteps.Enqueue(step);
-            SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
+            PublishMovePreview(step.Preview, priorMoneyPending || step.ChangesMoneyOwner,
+                step.ExpandDestination ?? 0);
+            _queuedMoveSteps.Enqueue(new(step, _moveMoneyPending, _moveAutoExpandedSections.ToHashSet()));
         }
         catch (Exception ex)
         {
@@ -95,22 +99,41 @@ public partial class EstimateView
             // Keep the accepted burst, stop accepting more and reconcile.
             _moveSequenceAccepting = false;
             System.Diagnostics.Trace.WriteLine("Move sequence preview: " + ex.Message);
-            try { PublishMovePreview(current, false, 0); }
+            try
+            {
+                RestoreMoveExpansions(priorExpanded);
+                PublishMovePreview(current, priorMoneyPending, 0);
+            }
             catch (Exception restoreError)
             {
                 System.Diagnostics.Trace.WriteLine("Move sequence restore: " + restoreError.Message);
             }
             SetStatus("Не удалось показать следующий перенос. Выполняется сверка…", true);
+            return true;
         }
+        SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
         return true;
     }
     private readonly HashSet<int> _moveAutoExpandedSections = new();
 
+    // Restore only expansions introduced by commands that were not accepted
+    // or not confirmed. Previously accepted destinations remain expanded.
+    private void RestoreMoveExpansions(IReadOnlySet<int> retained)
+    {
+        foreach (var id in _moveAutoExpandedSections.Where(id => !retained.Contains(id)).ToArray())
+        {
+            _collapsedSectionIds.Add(id);
+            _moveAutoExpandedSections.Remove(id);
+        }
+    }
+
     private void PublishMovePreview(EstimateDocument preview, bool moneyPending, long targetSystem)
     {
         var index = _movePreviewIndex ?? RowViewIndex;
+        var restoreMoney = _moveMoneyPending && !moneyPending;
         _moveMoneyPending = moneyPending;
-        if (moneyPending && index.FindSection(checked((int)targetSystem)) is { } destination)
+        if (targetSystem > 0 && moneyPending &&
+            index.FindSection(checked((int)targetSystem)) is { } destination)
         {
             // Moving into a folded subsection must not make the selection
             // disappear. Expand only its branch; remember changes for rollback.
@@ -126,11 +149,15 @@ public partial class EstimateView
             var old = row.IsSystem ? index.FindSection(row.SystemId) : index.ByPositionId.GetValueOrDefault(row.Id);
             var amountPending = moneyPending && row.IsSystem;
             var collapsed = row.IsSystem ? _collapsedSectionIds.Contains(row.SystemId) : old?.IsCollapsed ?? false;
-            return old is not null && old.Source == row && !amountPending && old.IsCollapsed == collapsed
+            return old is not null && old.Source == row && old.IsAmountPending == amountPending &&
+                old.IsCollapsed == collapsed
                 ? old : new EditableEstimateRow(row)
                 {
                     IsCollapsed = collapsed,
-                    IsAmountPending = amountPending
+                    IsAmountPending = amountPending,
+                    // System notes contain calculated SMR amounts, not user
+                    // comments. Never present these old subtotals as current.
+                    Note = amountPending && !string.IsNullOrEmpty(row.Note) ? "СМР · сверка…" : row.Note
                 };
         }).ToList();
         _movePreviewIndex = new EstimateRowViewIndex(rows);
@@ -144,6 +171,8 @@ public partial class EstimateView
             DiscountTotalText.Visibility = SourceCheckChip.Visibility = System.Windows.Visibility.Collapsed;
             TotalsSummary.Text = "Порядок предварительный. Итоги уточняются в SQL Server…";
         }
+        else if (restoreMoney && _estimate is { } confirmed)
+            PublishEstimateMoney(confirmed);
         if (_inlineStagesOn)
         {
             InlineStagesCards.IsEnabled = false;
@@ -187,7 +216,7 @@ public partial class EstimateView
         await RunMovePreviewAsync(snapshot, revision, preview, moneyPending, targetSystem, caption,
             () => SqlServerDatabase.DragPositions(
                 _sqlConnectionString, _contractId, roots, targetSystem, after, revision),
-            allowFollowupSteps: allowFollowupSteps && !moneyPending);
+            allowFollowupSteps: allowFollowupSteps);
     }
 
     private async Task MoveSinglePositionWithPreviewAsync(EditableEstimateRow row, int direction)
@@ -247,6 +276,11 @@ public partial class EstimateView
         var acquired = false;
         var attempted = false;
         EstimateDocument? confirmedPreview = null;
+        var confirmedMoneyPending = false;
+        var confirmedExpanded = new HashSet<int>();
+        // Record fold state at acceptance, not when SQL returns: additional
+        // queued commands may already have expanded other destinations.
+        var firstExpanded = new HashSet<int>();
         string? failure = null;
         try
         {
@@ -254,7 +288,8 @@ public partial class EstimateView
             {
                 PublishMovePreview(preview, moneyPending, targetSystem);
                 RevealMovedSection(revealSection);
-                _moveSequenceAccepting = allowFollowupSteps && !moneyPending && !_inlineStagesOn &&
+                firstExpanded = _moveAutoExpandedSections.ToHashSet();
+                _moveSequenceAccepting = allowFollowupSteps && !_inlineStagesOn &&
                     !_doc.IsStage && !HasNestedCacheActivity;
             }
             SetStatus(caption + " · сохранение…", false);
@@ -284,6 +319,8 @@ public partial class EstimateView
                 selected.Source.SystemId == reveal)
                 _focusSystemAfterReload = reveal;
             confirmedPreview = preview;
+            confirmedMoneyPending = moneyPending;
+            confirmedExpanded = firstExpanded;
             // Do not release the gate between accepted steps. A foreign edit
             // still conflicts at SQL meta.rev; never rebase an accepted move.
             while (true)
@@ -309,7 +346,7 @@ public partial class EstimateView
                 var pending = _queuedMoveSteps.Dequeue();
                 var expectedRevision = _serverRevision;
                 attempted = true;
-                var receipt = await Task.Run(() => WriteQueuedArrowStep(pending, expectedRevision));
+                var receipt = await Task.Run(() => WriteQueuedArrowStep(pending.Step, expectedRevision));
                 if (!receipt.Saved)
                 {
                     attempted = false;
@@ -318,7 +355,9 @@ public partial class EstimateView
                 if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
                 _serverRevision = receipt.Revision;
-                confirmedPreview = pending.Preview;
+                confirmedPreview = pending.Step.Preview;
+                confirmedMoneyPending = pending.MoneyPending;
+                confirmedExpanded = pending.Expanded;
             }
             _moveSequenceAccepting = false;
         }
@@ -335,7 +374,10 @@ public partial class EstimateView
                 try
                 {
                     if (confirmedPreview is not null)
-                        PublishMovePreview(confirmedPreview, false, targetSystem);
+                    {
+                        RestoreMoveExpansions(confirmedExpanded);
+                        PublishMovePreview(confirmedPreview, confirmedMoneyPending, 0);
+                    }
                     else
                         RestoreRejectedMove();
                     RevealMovedSection(revealSection);

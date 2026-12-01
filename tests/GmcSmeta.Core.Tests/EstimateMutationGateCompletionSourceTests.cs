@@ -90,8 +90,19 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,", move);
         Assert.Contains("if (_moveReadbackPending && TryQueueMoveStep(direction)) return;", Source("EstimateView.Sections.cs"));
         Assert.Contains("EstimateMovePreview.TryPlanArrowStep(current,", move);
-        Assert.Contains("PublishMovePreview(step.Preview, false, 0)", move);
-        Assert.Contains("_queuedMoveSteps.Enqueue(step)", move);
+        Assert.Contains("PublishMovePreview(step.Preview, priorMoneyPending || step.ChangesMoneyOwner,", move);
+        Assert.Contains("_queuedMoveSteps.Enqueue(new(step, _moveMoneyPending, _moveAutoExpandedSections.ToHashSet()))", move);
+        Assert.Contains("RestoreMoveExpansions(priorExpanded)", move);
+        Assert.Contains("PublishMovePreview(current, priorMoneyPending, 0)", move);
+        Assert.Contains("old.IsAmountPending == amountPending", move);
+        Assert.Contains("СМР · сверка…", move);
+        Assert.Contains("confirmedMoneyPending = moneyPending;", move);
+        Assert.Contains("confirmedMoneyPending = pending.MoneyPending;", move);
+        Assert.Contains("confirmedExpanded = pending.Expanded;", move);
+        Assert.Contains("RestoreMoveExpansions(confirmedExpanded)", move);
+        Assert.Contains("else if (restoreMoney && _estimate is { } confirmed)", move);
+        Assert.Contains("allowCrossSystem: !_inlineStagesOn && !_doc.IsStage", drag);
+        Assert.Contains("allowReparent: !_inlineStagesOn && !_doc.IsStage", drag);
         Assert.Contains("if (!_queuedMoveSteps.TryPeek(out _))", move);
         Assert.Contains("await gesture.Task;", move);
         Assert.Contains("ReferenceEquals(draggedPreview, _movePreview)", move);
@@ -107,7 +118,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.True(move.IndexOf("!ReferenceEquals(snapshot, _estimate) || !MoveSequenceContextCurrent()", StringComparison.Ordinal) <
             move.IndexOf("var pending = _queuedMoveSteps.Dequeue();", StringComparison.Ordinal));
         Assert.Contains("var expectedRevision = _serverRevision;", move);
-        Assert.Contains("WriteQueuedArrowStep(pending, expectedRevision)", move);
+        Assert.Contains("WriteQueuedArrowStep(pending.Step, expectedRevision)", move);
         Assert.Contains("EstimateMovePreview.PositionsArrowStep p => SqlServerDatabase.DragPositions(", move);
         Assert.Contains("EstimateMovePreview.ComponentArrowStep p => SqlServerDatabase.MovePosition(", move);
         Assert.Contains("SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,", move);
@@ -115,8 +126,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("allowFollowupSteps: row.IsSub", move);
         Assert.Contains("allowFollowupSteps: true", sections);
         Assert.Contains("var index = _movePreviewIndex ?? RowViewIndex;", move);
-        Assert.Contains("confirmedPreview = pending.Preview;", move);
-        Assert.Contains("PublishMovePreview(confirmedPreview, false, targetSystem)", move);
+        Assert.Contains("confirmedPreview = pending.Step.Preview;", move);
+        Assert.Contains("PublishMovePreview(confirmedPreview, confirmedMoneyPending, 0)", move);
         Assert.Contains("_queuedMoveSteps.Clear();", move);
         Assert.Contains("if (acquired) _writeLock.Release();", move);
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
