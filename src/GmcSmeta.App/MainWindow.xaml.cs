@@ -88,6 +88,8 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_settings_apply_begin");
         ApplyFontScale(_uiSettings.FontScale);
         RestoreWindowGeometry();
+        // Start maximized even when the previous session ended in a smaller window.
+        WindowState = WindowState.Maximized;
         StartupTrace.Mark("main_settings_apply_end");
         StartupTrace.Mark("main_pto_menu_begin");
         InitializePtoMenu();
@@ -1509,7 +1511,7 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
-    /// <summary>Размер главного окна переживает перезапуск (WPF-специфичное удобство, в Python не было).</summary>
+    /// <summary>Размер обычного окна переживает перезапуск; при запуске окно разворачивается.</summary>
     private void RestoreWindowGeometry()
     {
         try
@@ -1523,7 +1525,6 @@ public partial class MainWindow : Window
                 Width = size.Width;
                 Height = size.Height;
             }
-            if (settings.WindowMaximized) WindowState = WindowState.Maximized;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { LogError(ex); }
     }
