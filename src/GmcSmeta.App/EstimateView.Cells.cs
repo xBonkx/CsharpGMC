@@ -81,8 +81,8 @@ public partial class EstimateView
         if (!ResolveEstimateFormulaEdit(e)) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
-            if (FindTextBox(e.EditingElement) is { } stageEditor)
-                SaveInlineStageCell(row, e.Column, stageEditor.Text);
+            if (FindTextBox(e.EditingElement) is not { } stageEditor ||
+                !SaveInlineStageCell(row, e.Column, stageEditor.Text)) e.Cancel = true;
             return;
         }
         var field = Field(e.Column);
