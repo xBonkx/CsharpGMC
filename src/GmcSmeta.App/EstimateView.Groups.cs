@@ -69,7 +69,7 @@ public partial class EstimateView
                     section.Title, "", 0, 0, section.Amount, null, false, ""))
                 {
                     IsTypeHeader = true,
-                    IsAmountPending = _deleteMoneyPending,
+                    IsAmountPending = _deleteMoneyPending || _moveMoneyPending,
                     TypeKey = section.TypeKey,
                     IsCollapsed = _collapsedTypeKeys.Contains(section.TypeKey)
                 };
@@ -111,7 +111,7 @@ public partial class EstimateView
                     { WorkPrice = group.CommonWork })
                 {
                     GroupKey = group.Key,
-                    IsAmountPending = _deleteMoneyPending,
+                    IsAmountPending = _deleteMoneyPending || _moveMoneyPending,
                     GroupMemberIds = group.Members.Select(p => (long)p.Id).ToArray(),
                     GroupHasNoPrice = group.MissingPrice,
                     IsCollapsed = !_expandedGroupKeys.Contains(group.Key),

@@ -226,6 +226,8 @@ public partial class EstimateView : UserControl
         _movePreview = null;
         _movePreviewIndex = null;
         _moveReadbackPending = false;
+        _moveMoneyPending = false;
+        _moveAutoExpandedSections.Clear();
         _deletePreview = null;
         _deletePreviewIndex = null;
         _deleteMoneyPending = false;

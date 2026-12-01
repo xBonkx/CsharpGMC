@@ -30,21 +30,47 @@ public partial class EstimateView
     private EstimateDocument? _movePreview;
     private EstimateRowViewIndex? _movePreviewIndex;
     private bool _moveReadbackPending;
+    private bool _moveMoneyPending;
+    private readonly HashSet<int> _moveAutoExpandedSections = new();
 
-    private void PublishMovePreview(EstimateDocument preview)
+    private void PublishMovePreview(EstimateDocument preview, bool moneyPending, long targetSystem)
     {
         var index = RowViewIndex;
+        _moveMoneyPending = moneyPending;
+        if (moneyPending && index.FindSection(checked((int)targetSystem)) is { } destination)
+        {
+            // Moving into a folded subsection must not make the selection
+            // disappear. Expand only its branch; remember changes for rollback.
+            void Expand(int id)
+            {
+                if (_collapsedSectionIds.Remove(id)) _moveAutoExpandedSections.Add(id);
+            }
+            Expand(destination.Source.SystemId);
+            if (destination.ParentSystemId is int parent) Expand(parent);
+        }
         var rows = preview.Rows.Select(row =>
         {
             var old = row.IsSystem ? index.FindSection(row.SystemId) : index.ByPositionId.GetValueOrDefault(row.Id);
-            return old is not null && old.Source == row ? old : new EditableEstimateRow(row)
-            {
-                IsCollapsed = old?.IsCollapsed ?? false
-            };
+            var amountPending = moneyPending && row.IsSystem;
+            var collapsed = row.IsSystem ? _collapsedSectionIds.Contains(row.SystemId) : old?.IsCollapsed ?? false;
+            return old is not null && old.Source == row && !amountPending && old.IsCollapsed == collapsed
+                ? old : new EditableEstimateRow(row)
+                {
+                    IsCollapsed = collapsed,
+                    IsAmountPending = amountPending
+                };
         }).ToList();
         _movePreviewIndex = new EstimateRowViewIndex(rows);
         _movePreview = preview;
         ApplyFilter();
+        if (moneyPending)
+        {
+            MaterialsText.Text = TotalText.Text = VatText.Text = "…";
+            SmrEdit.Text = TransportEdit.Text = PnrEdit.Text = "…";
+            TotalCaption.Text = "ИТОГО · СВЕРКА";
+            DiscountTotalText.Visibility = SourceCheckChip.Visibility = System.Windows.Visibility.Collapsed;
+            TotalsSummary.Text = "Позиции перемещены предварительно. Итоги уточняются в SQL Server…";
+        }
         if (_inlineStagesOn)
         {
             InlineStagesCards.IsEnabled = false;
@@ -55,10 +81,19 @@ public partial class EstimateView
 
     private void RestoreRejectedMove()
     {
-        if (_movePreview is null) return;
+        if (_movePreview is null && !_moveMoneyPending && _moveAutoExpandedSections.Count == 0) return;
         _movePreview = null;
         _movePreviewIndex = null;
+        var restoreMoney = _moveMoneyPending;
+        _moveMoneyPending = false;
+        foreach (var id in _moveAutoExpandedSections)
+        {
+            _collapsedSectionIds.Add(id);
+            if (RowViewIndex.FindSection(id) is { } section) section.IsCollapsed = true;
+        }
+        _moveAutoExpandedSections.Clear();
         ApplyFilter(moveReadback: true);
+        if (restoreMoney && _estimate is { } snapshot) PublishEstimateMoney(snapshot);
         if (_inlineStagesOn && _inlineStagesData is { } data && data.Revision == _serverRevision)
             DrawInlineStageCards();
     }
@@ -69,9 +104,12 @@ public partial class EstimateView
         if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected) ||
             !CanAppendImport(revision) || !IsDragPilot() || roots.Length == 0) return;
         // A preview never updates _estimate, the revision, or the Undo/export
-        // snapshot. Only pure within-system order changes have proven money parity.
+        // snapshot. Cross-system money is never inferred; stage modes retain
+        // their conservative path and SQL still checks all dependent documents.
+        var moneyPending = false;
         var preview = !HasNestedCacheActivity
-            ? EstimateMovePreview.TryCreate(snapshot, roots, targetSystem, after) : null;
+            ? EstimateMovePreview.TryCreate(snapshot, roots, targetSystem, after,
+                allowCrossSystem: !_inlineStagesOn && !_doc.IsStage, out moneyPending) : null;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
@@ -82,7 +120,7 @@ public partial class EstimateView
         string? failure = null;
         try
         {
-            if (preview is not null) PublishMovePreview(preview);
+            if (preview is not null) PublishMovePreview(preview, moneyPending, targetSystem);
             SetStatus(caption + " · сохранение…", false);
             UpdateUndoButtons();
             await _writeLock.WaitAsync();

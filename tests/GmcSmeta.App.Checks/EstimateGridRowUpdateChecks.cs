@@ -123,7 +123,12 @@ internal static class EstimateGridRowUpdateChecks
         grid.CurrentCell = new DataGridCellInfo(moved[0], column);
         var ids = moved.Select(r => r.Id).ToHashSet();
         var preview = moved.Concat(rows.Where(r => !ids.Contains(r.Id)))
-            .Select((r, i) => new EditableEstimateRow(r.Source with { SortKey = i, Num = (i + 1).ToString() }))
+            .Select((r, i) => new EditableEstimateRow(r.Source with
+            {
+                SortKey = i, Num = (i + 1).ToString(),
+                SystemId = ids.Contains(r.Id) ? 2 : 1,
+                Level = ids.Contains(r.Id) ? 2 : 1
+            }))
             .ToList();
         var notifications = new List<NotifyCollectionChangedAction>();
         source.CollectionChanged += (_, e) => notifications.Add(e.Action);
@@ -134,6 +139,8 @@ internal static class EstimateGridRowUpdateChecks
             !grid.SelectedItems.OfType<EditableEstimateRow>().Select(r => r.Id).ToHashSet().SetEquals(ids) ||
             grid.CurrentCell.Item is not EditableEstimateRow active || active.Id != moved[0].Id)
             throw new Exception("Block move lost selected IDs or current cell.");
+        if (grid.SelectedItems.OfType<EditableEstimateRow>().Any(r => r.Source.SystemId != 2 || r.Level != 2))
+            throw new Exception("Cross-system move selection retained the old system or depth.");
         notifications.Clear();
         EstimateGridRowUpdates.PublishFull(grid, rows.ToList(), reuseSource: true, preserveViewport: true,
             preserveAllSelection: true);

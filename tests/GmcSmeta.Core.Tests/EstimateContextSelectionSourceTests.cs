@@ -42,7 +42,14 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("name, subsection, anchorId, revision));", code);
         Assert.Contains("systemId, name, revision));", code);
         Assert.Contains("SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision)", code);
-        Assert.Contains("SqlServerDatabase.DragPositions(_sqlConnectionString, _contractId, picked, to, anchor, revision)", code);
+        Assert.Contains("await MovePositionBlockAsync(snapshot, revision, picked, to, anchor, selectedRows,", code);
+        var move = Source("EstimateView.BatchMove.cs");
+        Assert.Contains("SqlServerDatabase.DragPositions(", move);
+        Assert.Contains("_sqlConnectionString, _contractId, roots, targetSystem, after, revision", move);
+        Assert.Contains("revision != _serverRevision || revision != _publishedEstimateRevision", move);
+        Assert.Contains("PublishMovePreview(preview, moneyPending, targetSystem)", move);
+        Assert.True(move.IndexOf("PublishMovePreview(preview, moneyPending, targetSystem)", StringComparison.Ordinal) <
+            move.IndexOf("await _writeLock.WaitAsync()", StringComparison.Ordinal));
         Assert.Contains("!ReferenceEquals(primary, EstimateGrid.SelectedItem)", code);
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, selected)", code);
         Assert.Contains("showDeleteFailure: true", code);

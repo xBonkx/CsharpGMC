@@ -1,12 +1,18 @@
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>Display-only reorder using the same pure placement planner as SQL.
-/// Cross-system transfers may change dependent totals and remain authoritative-only.</summary>
+/// Cross-system transfers preserve the last confirmed financial data; the caller
+/// must display dependent amounts as pending until authoritative readback.</summary>
 public static class EstimateMovePreview
 {
     public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyList<long> selected,
-        long targetSystem, long? after)
+        long targetSystem, long? after) =>
+        TryCreate(source, selected, targetSystem, after, allowCrossSystem: false, out _);
+
+    public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyList<long> selected,
+        long targetSystem, long? after, bool allowCrossSystem, out bool moneyPending)
     {
+        moneyPending = false;
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
         if (headers.Length != source.Systems || positions.Length != source.Positions ||
@@ -23,7 +29,13 @@ public static class EstimateMovePreview
             var order = positions.Select(r => new EstimateDragPlan.Position(r.Id,
                 r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
             var plan = EstimateDragPlan.PlacePositions(order, sections, selected, targetSystem, after);
-            if (EstimateDragPlan.ChangesPositionSystems(order, plan)) return null;
+            var changesSystems = EstimateDragPlan.ChangesPositionSystems(order, plan);
+            if (changesSystems && (!allowCrossSystem || source.MoneyFromStages)) return null;
+            // Do not infer the destination depth from the old root/component.
+            // Match EstimateReader: root system level 0, subsection level 1,
+            // then positions and their components one/two levels below.
+            if (headers.Any(h => h.Level != (h.ParentSystemId is null ? 0 : 1)))
+                return null;
             var byId = positions.ToDictionary(r => (long)r.Id);
             var assignments = plan.Assignments.ToLookup(r => r.SystemId);
             // Validate automatic numbering against the exact reader convention.
@@ -45,9 +57,20 @@ public static class EstimateMovePreview
             {
                 Append(header);
                 foreach (var assignment in assignments[header.SystemId])
-                    Append(byId[assignment.Id]);
+                {
+                    var row = byId[assignment.Id];
+                    if (row.SystemId != header.SystemId)
+                        row = row with
+                        {
+                            SystemId = header.SystemId,
+                            Level = header.Level + (row.IsSub ? 2 : 1),
+                            ParentSystemId = null
+                        };
+                    Append(row);
+                }
             }
             if (next.Count != source.Rows.Count) return null;
+            moneyPending = changesSystems;
             return source with { Rows = next, PositionsInOrder = next.Where(r => !r.IsSystem).ToArray() };
         }
         catch (ArgumentException) { return null; }

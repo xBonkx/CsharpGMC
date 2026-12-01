@@ -56,11 +56,56 @@ public sealed class EstimateMovePreviewTests
         Assert.Equal(new[] { 2, 20, 1, 3, 4 }, preview.PositionsInOrder.Select(r => r.Id));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void CrossSystemBlockPreviewKeepsIdsHierarchyAndMarksMoneyPending(bool manual, bool subsection)
+    {
+        var doc = Document(manual);
+        if (subsection)
+        {
+            var nested = doc.Rows.Select(r => r.SystemId != 8 ? r : r.IsSystem
+                ? r with { ParentSystemId = 7, Level = 1 }
+                : r with { Level = 2 }).ToArray();
+            doc = doc with { Rows = nested, PositionsInOrder = nested.Where(r => !r.IsSystem).ToArray() };
+        }
+        // Selecting a component and its parent does not duplicate that root.
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreate(
+            doc, new long[] { 20, 2, 3 }, 8, 4, allowCrossSystem: true, out var moneyPending));
+        Assert.True(moneyPending);
+        Assert.Equal(new[] { 1, 4, 2, 20, 3 }, preview.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(new[] { 1, 2, 20, 3, 4 }, doc.PositionsInOrder.Select(r => r.Id));
+        Assert.Equal(Enumerable.Range(0, 7), preview.Rows.Select(r => r.SortKey));
+        var moved = preview.PositionsInOrder.Where(r => r.Id is 2 or 20 or 3).ToArray();
+        Assert.All(moved, r =>
+        {
+            Assert.Equal(8, r.SystemId);
+            Assert.Equal((subsection ? 2 : 1) + (r.IsSub ? 1 : 0), r.Level);
+            var prior = doc.PositionsInOrder.Single(p => p.Id == r.Id);
+            Assert.Equal(prior.Formulas, r.Formulas);
+            Assert.Equal(prior.ParentPositionId, r.ParentPositionId);
+            Assert.Equal(prior.Amount, r.Amount);
+            Assert.Equal(7, prior.SystemId);
+        });
+        Assert.Equal(2, moved.Single(r => r.Id == 20).ParentPositionId);
+        Assert.Same(doc.Totals, preview.Totals); // UI must show pending, not these values as fresh totals.
+        Assert.Equal(manual ? new[] { "X1", "X4", "X2", "X20", "X3" } :
+            new[] { "2", "4", "5", "", "6" }, preview.PositionsInOrder.Select(r => r.Num));
+    }
+
     [Fact]
-    public void CrossSystemAndInvalidSnapshotRemainAuthoritativeOnly()
+    public void CrossSystemMoneyFromStagesAndInvalidSnapshotRemainAuthoritativeOnly()
     {
         var doc = Document(false);
         Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 2, 3 }, 8, null));
+        Assert.Null(EstimateMovePreview.TryCreate(doc with { MoneyFromStages = true },
+            new long[] { 2, 3 }, 8, null, allowCrossSystem: true, out var moneyPending));
+        Assert.False(moneyPending);
+        Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 999 }, 8, null,
+            allowCrossSystem: true, out moneyPending));
+        Assert.False(moneyPending);
         Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 999 }, 7, null));
         Assert.Null(EstimateMovePreview.TryCreate(doc with { Positions = 99 }, new long[] { 2 }, 7, null));
         Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 2 }, 7, 20));

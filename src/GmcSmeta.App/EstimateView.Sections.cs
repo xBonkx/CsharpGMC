@@ -904,16 +904,9 @@ public partial class EstimateView
                 r.Source.SystemId == to && !picked.Contains(r.Id))
             .OrderBy(r => r.SortKey).LastOrDefault();
         long? anchor = last?.Id;
-        await RunSectionCommandAsync(rev => rev != revision
-            ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повтори перенос.", rev)
-            : SqlServerDatabase.DragPositions(_sqlConnectionString, _contractId, picked, to, anchor, revision),
-            $"Перенос {picked.Length} позиций", $"Перенесено позиций: {picked.Length}",
-            () =>
-            {
-                _focusAfterReload = checked((int)picked[0]);
-                if (!string.IsNullOrWhiteSpace(EstimateSearch.Text)) EstimateSearch.Clear();
-            }, targetCurrent: () => CommandWriteCurrent(snapshot, revision) &&
-                CommandSelectionCurrent(selectedRows) && roots.All(row => row is not null && IsRealCommandRow(row)));
+        if (!CommandSelectionCurrent(selectedRows) || !roots.All(row => row is not null && IsRealCommandRow(row))) return;
+        await MovePositionBlockAsync(snapshot, revision, picked, to, anchor, selectedRows,
+            $"Перенос {picked.Length} позиций");
     }
 
     private async void PasteExcel_Click(object sender, RoutedEventArgs e) =>
