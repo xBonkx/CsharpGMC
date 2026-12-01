@@ -55,6 +55,34 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void SuccessfulMoveRetainsReservationThroughInterruptibleReadback()
+    {
+        var move = Source("EstimateView.BatchMove.cs");
+        var reload = Source("EstimateView.xaml.cs");
+        Assert.Contains("(!_refreshing || _moveOwnedReadback)", move);
+        Assert.Contains("await ReloadDocumentAsync(ownedMoveReadback: true);", move);
+        Assert.Contains("if (_queuedMoveSteps.Count > 0) continue;", move);
+        Assert.Contains("_reloadGate.NextRequest();", move);
+        Assert.Contains("_reloadCancellation?.Cancel();", move);
+        Assert.True(move.IndexOf("_queuedMoveSteps.Enqueue(new(step,", StringComparison.Ordinal) <
+            move.IndexOf("_reloadCancellation?.Cancel();", StringComparison.Ordinal));
+        Assert.Contains("if (_moveOwnedReadback && !ownedMoveReadback)", reload);
+        Assert.Contains("_reloadTimer.Start(); // preserve a separately requested refresh", reload);
+        Assert.Contains("if (ownedMoveReadback && !_moveOwnedReadback) return;", reload);
+        Assert.Contains("Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0)", reload);
+        Assert.Contains("await WaitForMoveReadbackInputAsync(token);", reload);
+        Assert.Contains("await picker.Completion.Task.WaitAsync(token);", move);
+        Assert.Contains("await gesture.Task.WaitAsync(token);", move);
+        Assert.Contains("_reloadGate.CanApplyMoveReadback(request,", reload);
+        Assert.Contains("_queuedMoveSteps.Count, _moveOwnedReadback && _moveReadbackPending", reload);
+        Assert.Contains("readbackAccepted = !_moveReadbackPending && !_saveAwaitingReadback;", move);
+        Assert.True(move.IndexOf("await ReloadDocumentAsync(ownedMoveReadback: true);", StringComparison.Ordinal) <
+            move.IndexOf("if (acquired) _writeLock.Release();", StringComparison.Ordinal));
+        Assert.Contains("if (!readbackAccepted)", move);
+        Assert.Contains("DetachSaveCloseGuard();", move);
+    }
+
+    [Fact]
     public void QueuedMovePickersPinPreviewUntilMenuOrDialogFinishes()
     {
         var move = Source("EstimateView.BatchMove.cs");

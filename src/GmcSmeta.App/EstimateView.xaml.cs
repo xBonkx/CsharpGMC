@@ -875,8 +875,17 @@ public partial class EstimateView : UserControl
     /// write that completed while SQL was loading invalidates the stale
     /// snapshot. Never overwrite an optimistic edit with an earlier read.
     /// </summary>
-    private async Task ReloadDocumentAsync(bool allowUnchanged = false)
+    private async Task ReloadDocumentAsync(bool allowUnchanged = false, bool ownedMoveReadback = false)
     {
+        // The move runner owns this read and its one write reservation.
+        // An ordinary refresh must not cancel it or publish around the queue.
+        if (_moveOwnedReadback && !ownedMoveReadback)
+        {
+            _reloadTimer.Start(); // preserve a separately requested refresh
+            return;
+        }
+        if (ownedMoveReadback && !_moveOwnedReadback) return;
+        if (ownedMoveReadback) allowUnchanged = false;
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         // A direct reload also satisfies an earlier timer request. Consume
         // that request now, but do not turn mandatory readback into a cache hit.
@@ -907,7 +916,9 @@ public partial class EstimateView : UserControl
             await _reloadLock.WaitAsync(token);
             acquired = true;
             if (!_reloadGate.IsLatest(request)) return;
-            if (Volatile.Read(ref _pendingWrites) > 0 || HasActiveEstimateEdit() || HasActiveCostGridEdit())
+            if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
+                (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
+                HasActiveEstimateEdit() || HasActiveCostGridEdit())
             {
                 _reloadTimer.Start(); // Last writer will re-arm this timer.
                 return;
@@ -1017,14 +1028,24 @@ public partial class EstimateView : UserControl
                 if (DelayedReadCheck is { } pause)
                     await pause(this);
                 token.ThrowIfCancellationRequested();
+                if (ownedMoveReadback)
+                {
+                    await WaitForMoveReadbackInputAsync(token);
+                    token.ThrowIfCancellationRequested();
+                }
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
                 }
-                if (!_reloadGate.CanApply(request,
-                    Volatile.Read(ref _pendingWrites),
-                    localRevisionAtStart, _serverRevision, loaded.Revision))
+                var canApply = ownedMoveReadback
+                    ? _reloadGate.CanApplyMoveReadback(request, Volatile.Read(ref _pendingWrites),
+                        _queuedMoveSteps.Count, _moveOwnedReadback && _moveReadbackPending,
+                        localRevisionAtStart, _serverRevision, loaded.Revision)
+                    : _reloadGate.CanApply(request,
+                        Volatile.Read(ref _pendingWrites),
+                        localRevisionAtStart, _serverRevision, loaded.Revision);
+                if (!canApply)
                 {
                     // A newer request is already queued, or the currently
                     // loading snapshot was overtaken by a local cell save.

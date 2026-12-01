@@ -38,6 +38,9 @@ public partial class EstimateView
         bool MoneyPending, HashSet<int> Expanded);
     private readonly Queue<QueuedMoveStep> _queuedMoveSteps = new();
     private bool _moveSequenceAccepting;
+    // The successful burst keeps its one reservation through reconciliation.
+    // Only its own read can publish while that reservation is outstanding.
+    private bool _moveOwnedReadback;
     private const int MaxQueuedMoveSteps = 32;
 
     private bool MoveSequenceContextCurrent() =>
@@ -46,7 +49,7 @@ public partial class EstimateView
         !_serverConflict && !_cellSaveQueue.Blocked && _saveError is null &&
         Volatile.Read(ref _pendingWrites) == 1 && _cellSaveQueue.PendingCount == 0 &&
         !_inlineStagesOn && !_doc.IsStage && !HasNestedCacheActivity &&
-        !_refreshing && !HasActiveEstimateEdit() &&
+        (!_refreshing || _moveOwnedReadback) && !HasActiveEstimateEdit() &&
         _temporarySort == EstimateViewProjection.DocumentOrder &&
         _temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type or "list") &&
         !_flatTemporaryView && !_noPriceTemporaryView &&
@@ -107,6 +110,26 @@ public partial class EstimateView
             await picker.Completion.Task;
     }
 
+    private async Task WaitForMoveReadbackInputAsync(CancellationToken token)
+    {
+        while (_moveSequenceAccepting && _queuedMoveSteps.Count == 0)
+        {
+            if (_movePickerLease is { } picker && !picker.Completion.Task.IsCompleted &&
+                ReferenceEquals(picker.Preview, _movePreview))
+            {
+                await picker.Completion.Task.WaitAsync(token);
+                continue;
+            }
+            if (_queuedDragCompletion is { } gesture &&
+                ReferenceEquals(_activeDragPayload?.Preview, _movePreview))
+            {
+                await gesture.Task.WaitAsync(token);
+                continue;
+            }
+            break;
+        }
+    }
+
     private bool CanQueueMovePlacement => _moveSequenceAccepting &&
         _movePreview is not null && _movePreviewIndex is not null && MoveSequenceContextCurrent();
 
@@ -144,6 +167,14 @@ public partial class EstimateView
             }
             SetStatus("Не удалось показать следующий перенос. Выполняется сверка…", true);
             return true;
+        }
+        // Acceptance supersedes a read that has not yet been published.
+        // Cancellation is an optimization; the queued-step fence is decisive.
+        if (_moveOwnedReadback)
+        {
+            _reloadGate.NextRequest();
+            try { _reloadCancellation?.Cancel(); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Move readback cancellation: " + ex.Message); }
         }
         SetStatus($"Перемещение · в очереди: {_queuedMoveSteps.Count}", false);
         RevealMovedSection(revealSection);
@@ -310,6 +341,7 @@ public partial class EstimateView
         _moveReadbackPending = true;
         var acquired = false;
         var attempted = false;
+        var readbackAccepted = false;
         EstimateDocument? confirmedPreview = null;
         var confirmedMoneyPending = false;
         var confirmedExpanded = new HashSet<int>();
@@ -374,6 +406,23 @@ public partial class EstimateView
                         await gesture.Task;
                         continue;
                     }
+                    if (_moveSequenceAccepting && confirmedPreview is not null)
+                    {
+                        attempted = false; // every dispatched write has a receipt
+                        _saveAwaitingReadback = true;
+                        _moveOwnedReadback = true;
+                        try
+                        {
+                            SetStatus("Перенос записан · сверка с SQL Server…", false);
+                            await ReloadDocumentAsync(ownedMoveReadback: true);
+                        }
+                        finally { _moveOwnedReadback = false; }
+
+                        // A new accepted step invalidated the read. Keep the
+                        // same Undo baseline and continue with the last receipt.
+                        if (_queuedMoveSteps.Count > 0) continue;
+                        readbackAccepted = !_moveReadbackPending && !_saveAwaitingReadback;
+                    }
                     break;
                 }
                 attempted = false;
@@ -431,16 +480,33 @@ public partial class EstimateView
             _movePickerLease?.Dispose();
             _movePickerLease = null;
             _queuedMoveSteps.Clear();
+            _moveOwnedReadback = false;
             if (acquired) _writeLock.Release();
-            _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);
-            _reloadTimer.Stop();
-            SetStatus(failure ?? "Перенос записан · сверка с SQL Server…", failure is not null);
-            _reloadTimer.Start();
+            if (readbackAccepted)
+            {
+                // Publication happened with our one reservation still held.
+                // Re-evaluate the ordinary close/Undo state after releasing it.
+                UpdateUndoButtons();
+                if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
+                        _cellSaveQueue.PendingCount, _cellSaveQueue.Blocked, _saveAwaitingReadback,
+                        _saveError is not null, _serverConflict) == EstimateEditorPolicy.CloseAction.Allow)
+                    DetachSaveCloseGuard();
+            }
+            else
+            {
+                _saveAwaitingReadback = true;
+                _reloadTimer.Stop();
+                SetStatus(failure ?? "Перенос записан · сверка с SQL Server…", failure is not null);
+                _reloadTimer.Start();
+            }
         }
         // Never repeat an uncertain command. The authoritative reload owns the
         // clearing of the preview and restores the actual order and selection.
-        _reloadTimer.Stop();
-        await ReloadDocumentAsync();
+        if (!readbackAccepted)
+        {
+            _reloadTimer.Stop();
+            await ReloadDocumentAsync();
+        }
     }
 }

@@ -32,6 +32,13 @@ public sealed class EstimateReloadGate
         bool unsettledWrites, bool activeEdit, bool reloadAfterAttach) =>
         allowUnchanged && readActive && !unsettledWrites && !activeEdit && !reloadAfterAttach;
 
+    // Exactly one owned move reservation is allowed; an accepted but not
+    // yet dispatched step invalidates even a matching revision read.
+    public bool CanApplyMoveReadback(long request, int pendingWrites, int queuedMoves,
+        bool ownsMoveReadback, string localRevisionAtStart, string localRevisionNow, string loadedRevision) =>
+        ownsMoveReadback && pendingWrites == 1 && queuedMoves == 0 &&
+        CanApply(request, 0, localRevisionAtStart, localRevisionNow, loadedRevision);
+
     public bool CanApply(long request, int pendingWrites,
         string localRevisionAtStart, string localRevisionNow, string loadedRevision)
     {

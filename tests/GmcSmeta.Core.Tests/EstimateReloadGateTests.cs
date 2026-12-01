@@ -57,6 +57,47 @@ public sealed class EstimateReloadGateTests
         Assert.False(gate.CanApply(ticket, 12, "a", "b", "b"));
     }
 
+    [Theory]
+    [InlineData(1, 0, true, true)]
+    [InlineData(0, 0, true, false)]
+    [InlineData(2, 0, true, false)]
+    [InlineData(1, 1, true, false)]
+    [InlineData(1, 32, true, false)]
+    [InlineData(1, 0, false, false)]
+    public void OwnedMoveReadbackAllowsOnlyItsSingleReservation(
+        int pending, int queued, bool ownsReadback, bool expected)
+    {
+        var gate = new EstimateReloadGate();
+        var ticket = gate.NextRequest();
+        Assert.Equal(expected, gate.CanApplyMoveReadback(ticket, pending, queued,
+            ownsReadback, "rev-a", "rev-a", "rev-a"));
+        Assert.False(gate.CanApply(ticket, 1, "rev-a", "rev-a", "rev-a"));
+    }
+
+    [Fact]
+    public void MoveAcceptedDuringReadbackSupersedesMatchingOldSnapshot()
+    {
+        var gate = new EstimateReloadGate();
+        var firstRead = gate.NextRequest();
+        // The new move has not yet been dispatched: both SQL revisions match,
+        // but the displayed order is already ahead of the old read.
+        Assert.False(gate.CanApplyMoveReadback(firstRead, 1, 1, true,
+            "rev-a", "rev-a", "rev-a"));
+        gate.NextRequest(); // invalidate immediately on acceptance
+        Assert.False(gate.CanApplyMoveReadback(firstRead, 1, 0, true,
+            "rev-a", "rev-a", "rev-a"));
+        var next = gate.NextRequest();
+        Assert.False(gate.CanApplyMoveReadback(next, 1, 0, true,
+            "rev-a", "rev-b", "rev-b"));
+        Assert.True(gate.CanApplyMoveReadback(next, 1, 0, true,
+            "rev-b", "rev-b", "rev-b"));
+        // A remote revision is still handled as foreign by normal readback.
+        Assert.True(gate.CanApplyMoveReadback(next, 1, 0, true,
+            "rev-b", "rev-b", "foreign"));
+        Assert.False(gate.CanApplyMoveReadback(next, 1, 0, true,
+            "rev-b", "rev-b", ""));
+    }
+
     [Fact]
     public void LocalSaveDuringReadInvalidatesOldServerSnapshot()
     {
