@@ -111,6 +111,21 @@ public sealed class EstimateDeletePreviewTests
         Assert.Null(EstimateEditPreview.TryCreate(doc with { MoneyFromStages = true }, draftRows, Array.Empty<EstimateEditPreview.Edit>()));
         Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, new EstimateEditPreview.Edit[] { new(-999, "qty", "2") }));
 
+        var afterDraftDelete = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,
+            draftRows, new EstimateEditPreview.Edit[]
+            {
+                new(-1, "qty", "6"), new(-1, "price", "12"), new(3, "price", "4")
+            }, new HashSet<int> { -1, -2 }));
+        Assert.Equal(Canonical(new[] { a, child, b with { Price = 4m }, outside, draft2 }), afterDraftDelete.Totals);
+        Assert.DoesNotContain(afterDraftDelete.PositionsInOrder, r => r.Id is -1 or -2);
+        Assert.Equal(before, doc.Totals);
+        Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, Array.Empty<EstimateEditPreview.Edit>(),
+            new HashSet<int> { -1 })); // a remaining child must not become an orphan
+        Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, Array.Empty<EstimateEditPreview.Edit>(),
+            new HashSet<int> { 1 }));
+        Assert.Null(EstimateEditPreview.TryCreate(doc, draftRows, Array.Empty<EstimateEditPreview.Edit>(),
+            new HashSet<int> { -99 }));
+
         var result = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, new long[] { 1, 2 }));
         Assert.Equal(new[] { 3, 4 }, result.PositionsInOrder.Select(r => r.Id));
         Assert.Equal(Canonical(new[] { b, outside }), result.Totals);
