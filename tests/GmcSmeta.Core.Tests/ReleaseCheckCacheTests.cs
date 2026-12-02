@@ -68,6 +68,31 @@ public sealed class ReleaseCheckCacheTests
     }
 
     [Fact]
+    public void ConcurrentLauncherUpdateDoesNotFailOrdinaryStartup()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "tools/launcher/GmcSmeta.Launcher/Program.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var program = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var lockStart = program.IndexOf("using var immediateLock", StringComparison.Ordinal);
+        var lockEnd = program.IndexOf("// A detached updater is never responsible", StringComparison.Ordinal);
+        Assert.True(lockStart >= 0 && lockEnd > lockStart);
+        var contention = program[lockStart..lockEnd];
+        Assert.Contains("if (immediateLock is null && options.BackgroundUpdate) return;", contention);
+        Assert.Contains("LauncherUpdateLock.TryAcquire(TimeSpan.FromMinutes(2))", contention);
+        Assert.Contains("installed = InstalledApp.Load(paths);", contention);
+        Assert.Contains("if (!options.UpdateOnly && installed is not null)", contention);
+        Assert.Contains("installed.Launch", contention);
+        Assert.Contains("if (immediateLock is null && waitedLock is null)", contention);
+        Assert.DoesNotContain("throw new", contention);
+        Assert.DoesNotContain("Повторите --update-only позже", program);
+        Assert.True(contention.IndexOf("installed = InstalledApp.Load(paths);", StringComparison.Ordinal) <
+            contention.IndexOf("installed.Launch", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void EveryWorkerRevalidatesWithConditionalGetAndDoesNotSkipFreshCache()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
