@@ -68,10 +68,7 @@ public sealed class KsActValueConverter : IValueConverter
 public partial class ContractActsWorkspace : UserControl
 {
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
-    private const string KsHintText =
-        "Выберите приложение / ДС и создайте акт. В КС-2 используйте «Закрыть объёмы» или введите количество в таблице. " +
-        "СМР, транспорт и ПНР — в итогах; документы — в меню «Экспорт».";
-    private readonly KsActValueConverter _qtyConverter = new();
+ _qtyConverter = new();
     private readonly EstimateUiSettings _uiSettings = EstimateUiSettings.Load();
     private string _connectionString = "";
     private string _title = "";
@@ -96,8 +93,6 @@ public partial class ContractActsWorkspace : UserControl
     public ContractActsWorkspace()
     {
         InitializeComponent();
-        HintText.Text = KsHintText;
-        HintBar.Visibility = _uiSettings.KsHintHidden ? Visibility.Collapsed : Visibility.Visible;
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
         Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); };
@@ -203,27 +198,9 @@ public partial class ContractActsWorkspace : UserControl
         SettingsButton.Visibility = Visibility.Visible;
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
-        HintBar.Visibility = _uiSettings.KsHintHidden
-            ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void HintClose_Click(object sender, RoutedEventArgs e)
-    {
-        HintBar.Visibility = Visibility.Collapsed;
-        _uiSettings.KsHintHidden = true;
-        _uiSettings.Save();
-    }
-
-    /// <summary>Меню «Показать подсказки снова»: вернуть подсказку КС.</summary>
-    internal void ShowHintsAgain()
-    {
-        _uiSettings.KsHintHidden = false;
-        _uiSettings.Save();
-        HintBar.Visibility = Visibility.Visible;
     }
 
 
-    // ------------------------------------------------------------------ дерево актов
 
     private void RefreshTreeFromEditor()
     {

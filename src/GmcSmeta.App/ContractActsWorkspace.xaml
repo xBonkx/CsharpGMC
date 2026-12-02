@@ -36,7 +36,6 @@
     <Grid Margin="{StaticResource LayoutEmbeddedPageMargin}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -97,19 +96,8 @@
             </WrapPanel>
         </Grid>
 
-        <!-- подсказка вкладки (Python HintBar «ks») -->
-        <Border Grid.Row="1" x:Name="HintBar" Background="#E8F0FE" CornerRadius="8"
-                Padding="12,6,6,6" Margin="0,0,0,6" Visibility="Collapsed">
-            <DockPanel>
-                <Viewbox Width="18" Height="18" IsHitTestVisible="False" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,0,8,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphAlert}" Stroke="#2563EB"/></Canvas></Viewbox>
-                <Button DockPanel.Dock="Right" Content="Понятно" Click="HintClose_Click"
-                        Foreground="#1E40AF" Background="Transparent" BorderThickness="0"
-                        Cursor="Hand" VerticalAlignment="Top" Padding="6,2"/>
-                <TextBlock x:Name="HintText" Foreground="#1E40AF" TextWrapping="Wrap"/>
-            </DockPanel>
-        </Border>
 
-        <Grid Grid.Row="2" x:Name="ActsPage" SizeChanged="ActsPage_SizeChanged">
+        <Grid Grid.Row="1" x:Name="ActsPage" SizeChanged="ActsPage_SizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="LeftColumn" Width="300" MaxWidth="600"/>
                 <ColumnDefinition Width="Auto"/>
@@ -131,7 +119,7 @@
         </Grid>
 
         <!-- «Сводная по выполнению» + «Вне подписанной сметы» -->
-        <Grid Grid.Row="2" x:Name="SummaryPage" Visibility="Collapsed">
+        <Grid Grid.Row="1" x:Name="SummaryPage" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>

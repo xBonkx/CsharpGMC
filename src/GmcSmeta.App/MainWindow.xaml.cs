@@ -1566,18 +1566,7 @@ public partial class MainWindow : Window
             ? null : new System.Windows.Media.ScaleTransform(scale, scale);
     }
 
-    /// <summary>reset_hints эталона: все закрытые подсказки возвращаются на место.</summary>
-    private void ShowHintsAgain()
-    {
-        _uiSettings.EstimateHintHidden = false;
-        _uiSettings.MaterialsHintHidden = false;
-        _uiSettings.KsHintHidden = false;
-        _uiSettings.Save();
-        (PageHost.Content as EstimateView)?.ShowHintsAgain();
-        StatusText.Text = "Подсказки снова включены";
-    }
 
-    /// <summary>about() эталона: название, версия, база, пользователь и путь к настройкам.</summary>
     private void ShowAbout()
     {
         var database = "—";

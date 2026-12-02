@@ -11,11 +11,9 @@ namespace GmcSmeta.App;
 internal sealed class EstimateUiSettings
 {
     public bool TotalsHidden { get; set; } = false;
-    // Python HintBar: «Понятно» закрывает подсказку навсегда (settings.hint_estimate).
+    // Legacy JSON flags retained for backward compatibility; tutorial hint banners are no longer rendered.
     public bool EstimateHintHidden { get; set; } = false;
-    // Python HintBar("cost"): подсказка вкладки «Материалы» закрывается так же.
     public bool MaterialsHintHidden { get; set; } = false;
-    // Python HintBar("ks") и состояние вкладки «КС-2 / КС-3» (ks_view settings).
     public bool KsHintHidden { get; set; } = false;
     public bool KsListOpen { get; set; } = true;
     public double KsTreeWidth { get; set; } = 300;

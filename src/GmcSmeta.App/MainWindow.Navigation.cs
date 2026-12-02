@@ -111,7 +111,6 @@ public partial class MainWindow
                 });
             }
             settings.Items.Add(fontMenu);
-            settings.Items.Add(Item("Показать подсказки снова", ShowHintsAgain, local: true));
             settings.Items.Add(new Separator());
             settings.Items.Add(Item("Сведения о подключении SQL Server", ShowConnectionDetails, local: true));
             settings.Items.Add(Item("Последнее сообщение программы", () =>
