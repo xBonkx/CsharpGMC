@@ -60,7 +60,6 @@ internal static class MaterialUndoAcceptanceChecks
                 Program.PumpUntil(MaterialsReady, "material writer ready");
                 var before = Snapshot();
                 var row = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == position && !r.IsSystemHeader);
-                typeof(EstimateView).GetField("_materialsBusy", Private)!.SetValue(page, true);
                 var save = (Task)typeof(EstimateView).GetMethod("MaterialsCommitAsync", Private)!.Invoke(page,
                     new object[] { column, row, new List<long> { position }, text })!;
                 Program.PumpUntil(() => save.IsCompleted && MaterialsReady(), "save material " + column);
@@ -93,8 +92,112 @@ internal static class MaterialUndoAcceptanceChecks
             undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(() => MaterialsReady() && undo!.CanRedo(doc), "bulk supplier Undo");
             Require(Snapshot().Equals(bulkBefore), "Bulk supplier has exact Undo");
+
+            var gate = Field("_writeLock")!;
+            var gateType = gate.GetType();
+            void HoldWriter() => ((Task)gateType.GetMethod("WaitWithoutBaselineAsync")!.Invoke(gate, null)!)
+                .GetAwaiter().GetResult();
+            void ReleaseWriter() => gateType.GetMethod("Release")!.Invoke(gate, null);
+            var materialSource = grid.ItemsSource;
+            var materialRow = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == position);
+            var materialBefore = Snapshot();
+            HoldWriter();
+            try
+            {
+                EditCell(grid, materialRow, col => Equals(col.Header, "Закуп за ед."), "460");
+                EditCell(grid, materialRow, col => Equals(col.Header, "Цена клиенту"), "930");
+                Program.PumpUntil(() => materialRow.Plan == 460m && materialRow.Price == 930m, "material grid preview while gate held");
+                Require(ReferenceEquals(materialSource, grid.ItemsSource) && Snapshot().Equals(materialBefore),
+                    "Materials update bound rows before SQL, without replacing the table");
+            }
+            finally { ReleaseWriter(); }
+            Program.PumpUntil(MaterialsReady, "finish material background queue");
+            var materialSql = SqlServerCostSummary.MaterialsData(c, doc).Positions.Single(r => r.Id == position);
+            Require(materialSql is { Plan: 460m, Price: 930m } && ReferenceEquals(materialSource, grid.ItemsSource),
+                "Both queued material edits are confirmed in the same grid");
+
+            ((RadioButton)page.FindName("TotalsModeTab")).IsChecked = true;
+            bool TotalsReady() => Idle() &&
+                (bool)typeof(EstimateView).GetProperty("TotalsSnapshotReady", Private)!.GetValue(page)!;
+            Program.PumpUntil(TotalsReady, "load totals");
+            var totalsPanel = (EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
+            var totalsGrid = (DataGrid)totalsPanel.FindName("TotalsGrid");
+            var totalsSource = totalsGrid.ItemsSource;
+            var transport = totalsGrid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == "trans");
+            var totalsBefore = Snapshot();
+            HoldWriter();
+            try
+            {
+                EditCell(totalsGrid, transport, col => col.SortMemberPath == "cost", "150");
+                EditCell(totalsGrid, transport, col => col.SortMemberPath == "sell", "350");
+                Program.PumpUntil(() => transport.CostRaw == "150" && transport.SellRaw == "350", "totals grid preview while gate held");
+                var totals = (CostTotalsData)Field("_costTotalsData")!;
+                Require(totals.Lines.Single(r => r.Key == "trans") is { Cost: 150m, Sell: 350m } &&
+                    ((TextBlock)totalsPanel.FindName("TotalsTileCostValue")).Text ==
+                        GmcSmeta.Core.Money.Format(totals.Lines.Sum(r => r.Cost ?? 0m)),
+                    "Totals preview updates the article and cost card together");
+                Require(ReferenceEquals(totalsSource, totalsGrid.ItemsSource) && Snapshot().Equals(totalsBefore),
+                    "Totals update bound rows before SQL, without replacing the table");
+            }
+            finally { ReleaseWriter(); }
+            Program.PumpUntil(TotalsReady, "finish totals background queue");
+            var totalsSql = SqlServerCostTotals.SummaryAndTotals(c, doc).Totals;
+            Require(totalsSql.Lines.SequenceEqual(((CostTotalsData)Field("_costTotalsData")!).Lines) &&
+                ReferenceEquals(totalsSource, totalsGrid.ItemsSource) && undo!.CanUndo(doc),
+                "Totals reconcile with SQL and expose Undo without replacing the table");
+            Console.WriteLine("PASS: real Materials and Totals editors accept consecutive edits while SQL gate is held, preserve rows and reconcile with SQL.");
+
+            var totalsConfirmed = Snapshot();
+            using (var fault = new SqlCommand("CREATE TRIGGER dbo.cost_tab_fault ON dbo.meta AFTER UPDATE AS BEGIN IF EXISTS(SELECT 1 FROM inserted WHERE [key]=N'rev') THROW 51037,'Synthetic cost tab rollback',1; END", c))
+                fault.ExecuteNonQuery();
+            try
+            {
+                HoldWriter();
+                try
+                {
+                    EditCell(totalsGrid, transport, col => col.SortMemberPath == "cost", "151,25");
+                    EditCell(totalsGrid, transport, col => col.SortMemberPath == "sell", "351,25");
+                }
+                finally { ReleaseWriter(); }
+                var ledger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
+                Program.PumpUntil(() => ledger.Count == 2, "recover both rejected and unsent totals");
+                var entries = ledger.Snapshot();
+                Require(entries[0].Edit.Input == "151,25" && entries[0].UnknownCommit &&
+                    entries[1].Edit.Input == "351,25" && !entries[1].UnknownCommit,
+                    "Recovery distinguishes uncertain SQL receipt from unsent input and preserves exact text");
+                ledger.AcknowledgeThrough(ledger.LatestSequence);
+                Require(Snapshot().Equals(totalsConfirmed), "SQL trigger rolls back both totals");
+            }
+            finally { using var drop = new SqlCommand("DROP TRIGGER dbo.cost_tab_fault", c); drop.ExecuteNonQuery(); }
+            Program.PumpUntil(TotalsReady, "reload after rejected totals");
+            Require(undo!.CanUndo(doc) &&
+                ((CostTotalsData)Field("_costTotalsData")!).Lines.Single(r => r.Key == "trans") is { Cost: 150m, Sell: 350m },
+                "Failed queue restores verified totals and preserves prior Undo");
+
+            transport = totalsGrid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == "trans");
+            HoldWriter();
+            try
+            {
+                EditCell(totalsGrid, transport, col => col.SortMemberPath == "cost", "170");
+                var external = SqlServerCostTotals.SaveTotalsField(cs, doc, "transport_cost", 160m,
+                    SqlServerDatabase.Revision(c));
+                Require(external.Saved, "Independent connection advances the totals revision");
+            }
+            finally { ReleaseWriter(); }
+            var conflictLedger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
+            Program.PumpUntil(() => conflictLedger.Count == 1, "preserve rejected input after another client writes");
+            Require(conflictLedger.Snapshot().Single() is { UnknownCommit: false, Edit.Input: "170" },
+                "Stale edit is preserved but never sent to SQL");
+            conflictLedger.AcknowledgeThrough(conflictLedger.LatestSequence);
+            Program.PumpUntil(TotalsReady, "reload after totals revision conflict");
+            Require(((CostTotalsData)Field("_costTotalsData")!).Lines.Single(r => r.Key == "trans").Cost == 160m,
+                "Revision conflict reconciles to the other client's confirmed value");
+            Console.WriteLine("PASS: cost tab rollback, exact recovery of queued input, prior Undo and revision conflict with a second SQL client.");
+
             // Ordinary estimate writes still work after material history.
             ((RadioButton)page.FindName("EstimateModeTab")).IsChecked = true;
+            Program.PumpUntil(() => Idle() && Field("_publishedEstimateRevision") as string == page.ServerRevision,
+                "refresh estimate after queued totals");
             var normalBefore = Snapshot();
             var normalSave = (Task<bool>)typeof(EstimateView).GetMethod("QueueSaveAsync", Private)!
                 .Invoke(page, new object?[] { position, "note", "Обычная смета", null })!;
@@ -202,6 +305,21 @@ internal static class MaterialUndoAcceptanceChecks
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
             if (FindScroll(VisualTreeHelper.GetChild(root, i)) is { } child) return child;
         return null;
+    }
+
+    private static void EditCell(DataGrid grid, object item, Func<DataGridColumn, bool> match, string text)
+    {
+        var column = grid.Columns.Single(match);
+        grid.ScrollIntoView(item, column);
+        grid.UpdateLayout();
+        grid.CurrentCell = new DataGridCellInfo(item, column);
+        Require(grid.BeginEdit(), $"Open {column.Header} editor");
+        var element = column.GetCellContent(item);
+        var editor = element as TextBox ?? (element is null ? null : GridEditInteraction.FindTextEditor(element));
+        Require(editor is not null, $"Find {column.Header} editor");
+        editor!.Text = text;
+        Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true),
+            $"Commit {column.Header} editor");
     }
 
     private static void Require(bool condition, string label)

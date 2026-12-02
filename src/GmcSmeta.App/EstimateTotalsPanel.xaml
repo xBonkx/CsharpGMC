@@ -84,7 +84,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate>
                         <DataTemplate>
-                            <TextBox Text="{Binding CostRaw, Mode=OneWay}" TextAlignment="Right"
+                            <TextBox Text="{Binding CostRaw, Mode=OneTime}" TextAlignment="Right"
                                      VerticalContentAlignment="Center"
                                      ToolTip="Сумма — наш расход статьи. Пусто — не учитывается"/>
                         </DataTemplate>
@@ -102,7 +102,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate>
                         <DataTemplate>
-                            <TextBox Text="{Binding SellRaw, Mode=OneWay}" TextAlignment="Right"
+                            <TextBox Text="{Binding SellRaw, Mode=OneTime}" TextAlignment="Right"
                                      VerticalContentAlignment="Center"
                                      ToolTip="Сумма клиенту по статье (Enter — сохранить)"/>
                         </DataTemplate>

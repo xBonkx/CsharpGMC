@@ -69,6 +69,7 @@ public static class MaterialsEditPolicy
                 var pct = NumberText.Parse(text);
                 if (pct is null) return new(true, false, "Недопустимое число: " + trimmed);
                 if (pct < -100m) return new(true, false, "Наценка не может быть меньше −100 %: цена ушла бы в минус");
+                if (pct > 10000m) return new(true, false, "Наценка не может превышать 10 000 %.");
                 return new(true, true, null);
             case "Поставщик":
             case "Пометки":

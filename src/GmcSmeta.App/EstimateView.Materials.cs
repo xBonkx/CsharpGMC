@@ -26,9 +26,9 @@ public partial class EstimateView
 {
     // ------------------------------------------------------------------ row model
     /// <summary>Строка таблицы «Материалов» (cost_view._pos_item или шапка системы/группы).</summary>
-    public sealed class MaterialsRow : INotifyPropertyChanged
+    public sealed partial class MaterialsRow : INotifyPropertyChanged
     {
-        internal MaterialsRow? Parent { get; init; }
+        internal MaterialsRow? Parent { get; set; }
         public bool HasChildren { get; internal set; }
         private bool _expanded = true;
         public bool IsExpanded
@@ -115,10 +115,12 @@ public partial class EstimateView
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
         !_saveAwaitingReadback && _saveError is null;
 
-    private bool MaterialsSnapshotReady => !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
+    private bool MaterialsRevisionReady => !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
         MaterialsWriteContextCurrent && !string.IsNullOrWhiteSpace(_materialsRevision) &&
-        _materialsRevision == _serverRevision && !_serverConflict &&
-        System.Threading.Volatile.Read(ref _pendingWrites) == 0;
+        _materialsRevision == _serverRevision && !_serverConflict;
+
+    private bool MaterialsSnapshotReady => MaterialsRevisionReady && _costTabSavingMode is null &&
+        CostTabCanQueue("materials");
 
     private bool CanContinueMaterialsWrite(string revision) =>
         MaterialsEditPolicy.CanContinueWrite(revision, _materialsRevision, _serverRevision,
@@ -163,7 +165,7 @@ public partial class EstimateView
     private async Task LoadMaterialsAsync(bool force = false)
     {
         if (_estimate is null || MaterialsPanel is null || (_detached && !_materialsBusy)) return;
-        if (_materialsLoading) return;
+        if (_materialsLoading || _costTabSavingMode == "materials") return;
         if (MaterialsView is null && _visibleEstimateMode != "materials") return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         var expected = _serverRevision;
@@ -234,29 +236,29 @@ public partial class EstimateView
         // or be found by a stale material/group lookup.
         _materialsById.Clear();
         foreach (var p in data.Positions)
-            if (p.ParentId is null)
-            {
-                top.Add(p);
-                _materialsById[p.Id] = p;
-            }
+        {
+            if (p.ParentId is null) top.Add(p);
+            _materialsById[p.Id] = p;
+        }
         _materialsTop = top;
     }
 
     // ------------------------------------------------------------------ build
-    private void MaterialsRebuild()
+    private void MaterialsRebuild(bool preserveRows = false)
     {
         var data = _materialsData;
         if (data is null || MaterialsGrid is null) return;
         using var timing = StartupTrace.Measure("embedded_materials_group_format_bind");
         var counts = GmcSmeta.Core.Domain.MaterialsTileTotals.Count(data.Positions);
-        _materialsBuilt = _materialsMode == "kp" && _materialsSort == "kp"
+        var built = _materialsMode == "kp" && _materialsSort == "kp"
             ? MaterialsBuildKp(data)
             : MaterialsBuildView(data);
+        _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         _materialsVisibleRows = new MaterialsVisibleRows(_materialsBuilt);
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
-        MaterialsFillSystemFilter();
-        MaterialsApplyViewFilter();
+        if (!preserveRows) MaterialsFillSystemFilter();
+        MaterialsApplyViewFilter(deferWhileEditing: preserveRows);
         MaterialsSyncViewButtons();
     }
 
@@ -316,6 +318,7 @@ public partial class EstimateView
         }
         return new MaterialsRow
         {
+            Source = p,
             SystemId = p.SystemId,
             PositionId = p.Id,
             Parent = parent,
@@ -500,7 +503,7 @@ public partial class EstimateView
         _materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors);
 
     // ------------------------------------------------------------------ filtering
-    private void MaterialsApplyViewFilter()
+    private void MaterialsApplyViewFilter(bool deferWhileEditing = false)
     {
         if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
         _materialsSearchDebounce?.Stop();
@@ -515,6 +518,12 @@ public partial class EstimateView
         if (grid.ItemsSource is ObservableCollection<MaterialsRow> existing &&
             MaterialsVisibleRows.SameReferences(existing, result))
             return;
+        if (deferWhileEditing && HasGridEdit(grid))
+        {
+            _materialsFilterDeferred = true;
+            return;
+        }
+        _materialsFilterDeferred = false;
         // A search/filter changes membership, not the identity of surviving
         // rows. Restore only those exact references; never select a deleted row.
         var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
@@ -651,7 +660,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (!MaterialsSnapshotReady || e.Row.Item is not MaterialsRow row)
+        if (!MaterialsCellReady || e.Row.Item is not MaterialsRow row)
         {
             e.Cancel = true;
             return;
@@ -716,7 +725,7 @@ public partial class EstimateView
     private void MaterialsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         if (e.EditAction != DataGridEditAction.Commit) return;
-        if (!MaterialsSnapshotReady) { e.Cancel = true; return; }
+        if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;
         if (row.IsSystemHeader) { e.Cancel = true; return; }
         var editor = MaterialsEditorTextBox(e.EditingElement);
@@ -756,145 +765,9 @@ public partial class EstimateView
             e.Cancel = true;
             return;
         }
-        _materialsBusy = true;
-        SetStatus($"materials write: ids=[{string.Join(",", ids)}] text='{text}'", false);
         _ = MaterialsCommitAsync(column, row, ids, text);
     }
 
-    private async Task MaterialsCommitAsync(string column, MaterialsRow row, List<long> ids, string text)
-    {
-        try
-        {
-            var revision = _materialsRevision;
-            if (!CanContinueMaterialsWrite(revision) ||
-                MaterialsGrid?.Items.Contains(row) != true ||
-                !MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked))
-                throw new InvalidOperationException("Снимок материалов не подтверждён.");
-            var expectedRevision = revision;
-            _materialsRevision = "";
-            switch (column)
-            {
-                case "Наименование":
-                {
-                    var name = text.Trim();
-                    var edits = ids.Select(id => (id, name)).ToArray();
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "name", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-                    if (!result.Saved)
-                    {
-                        SetStatus(result.Error ?? "Не сохранено", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    revision = result.Revision;
-                    SetStatus(ids.Count > 1
-                        ? $"Наименование поправлено у {ids.Count} строк — в смете тоже. Вернуть — Ctrl+Z"
-                        : "Наименование поправлено — в смете тоже. Вернуть — Ctrl+Z", false);
-                    break;
-                }
-                case "Цена клиенту":
-                {
-                    var edits = ids.Select(id => (id, text.Trim())).ToArray();
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-                    if (!result.Saved)
-                    {
-                        SetStatus(result.Error ?? "Не сохранено", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    revision = result.Revision;
-                    break;
-                }
-                case "Закуп за ед.":
-                {
-                    var edits = ids.Select(id => (id, text.Trim())).ToArray();
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "purchase_price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-                    if (!result.Saved)
-                    {
-                        SetStatus(result.Error ?? "Не сохранено", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    revision = result.Revision;
-                    break;
-                }
-                case "Наценка, %":
-                {
-                    var pct = NumberText.Parse(text)!;
-                    var edits = MaterialsEditPolicy.MarkupEdits(ids, _materialsById, pct.Value);
-                    if (edits.Count == 0)
-                    {
-                        SetStatus("Сначала впишите закупочную цену", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-                    if (!result.Saved)
-                    {
-                        SetStatus(result.Error ?? "Не сохранено", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    revision = result.Revision;
-                    break;
-                }
-                case "Факт по счёту":
-                {
-                    decimal? fact = text.Trim().Length == 0 ? null : NumberText.Parse(text);
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerProcurement.SetProc(
-                        _sqlConnectionString, _contractId, ids, null, null, null, null,
-                        fact, null, null, null, null, revision, clearCostPrice: fact is null), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-                    if (!result.Saved)
-                    {
-                        SetStatus(result.Error ?? "Не сохранено", true);
-                        await LoadMaterialsAsync(force: true);
-                        return;
-                    }
-                    revision = result.Revision;
-                    break;
-                }
-                case "Поставщик":
-                {
-                    // Тот же поставщик, что на вкладке «Закупки» (procurement.set_proc).
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetSupplierBatch(
-                        _sqlConnectionString, _contractId, ids, text.Trim(), revision), savedReceipt => savedReceipt.Revision);
-                    RecordMaterialsWriteReceipt(revision, result.Revision);
-                    await LoadMaterialsAsync(force: true);
-                    SetStatus(text.Trim().Length == 0
-                        ? $"Поставщик убран — у {result.Changed} строк"
-                        : $"Поставщик «{text.Trim()}» — у {result.Changed} строк", false);
-                    return;
-                }
-                case "Пометки":
-                {
-                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetCostFormatting(
-                        _sqlConnectionString, _contractId, ids, "cost_note", text.Trim(), revision), savedReceipt => savedReceipt.Revision);
-                    RecordMaterialsWriteReceipt(revision, result.Revision);
-                    await LoadMaterialsAsync(force: true);
-                    return;
-                }
-            }
-            RecordMaterialsWriteReceipt(expectedRevision, revision);
-            await LoadMaterialsAsync(force: true);
-            if (column is "Наименование" or "Цена клиенту" or "Закуп за ед." or "Наценка, %")
-                _ = ReloadDocumentAsync();
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Материалы: ошибка сохранения — " + ex.Message, true);
-            await LoadMaterialsAsync(force: true);
-        }
-        finally
-        {
-            _materialsBusy = false;
-            UpdateUndoButtons();
-        }
-    }
-
-    // ------------------------------------------------------------------ actions
     private void MaterialsFilter_Click(object sender, RoutedEventArgs e)
     {
         if (sender is ToggleButton)
@@ -1226,18 +1099,8 @@ public partial class EstimateView
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);
                 return;
             }
-            var revision = _materialsRevision;
-            if (string.IsNullOrWhiteSpace(revision))
-                throw new InvalidOperationException("Снимок материалов не подтверждён.");
-            var supplierName = dialog.Value;
-            _materialsRevision = "";
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetSupplierBatch(
-                _sqlConnectionString, _contractId, ids, supplierName, revision), savedReceipt => savedReceipt.Revision);
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus(supplierName.Length == 0
-                ? $"Поставщик убран — у {result.Changed} строк"
-                : $"Поставщик «{supplierName}» — у {result.Changed} строк", false);
-            await LoadMaterialsAsync(force: true);
+            _materialsBusy = false;
+            await QueueMaterialsCells("Поставщик", ids, dialog.Value);
         }
         catch (Exception ex)
         {
@@ -1340,22 +1203,22 @@ public partial class EstimateView
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);
                 return;
             }
-            var revision = _materialsRevision;
-            if (string.IsNullOrWhiteSpace(revision))
-                throw new InvalidOperationException("Снимок материалов не подтверждён.");
-            _materialsRevision = "";
             var factor = dialog.Factor;
             var fromCost = dialog.PriceFromCost;
             var onlyEmpty = dialog.OnlyEmpty;
             var wholeRubles = dialog.WholeRubles;
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.MarkupMaterials(
-                _sqlConnectionString, _contractId, ids, factor, fromCost,
-                onlyEmpty, wholeRubles, revision), savedReceipt => savedReceipt.Revision);
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus($"Пересчитано строк: {result.Changed}" +
-                (result.Skipped > 0 ? $" · без закупа пропущено: {result.Skipped}" : ""), false);
-            await LoadMaterialsAsync(force: true);
-            if (result.Changed > 0) _ = ReloadDocumentAsync();
+            _materialsBusy = false;
+            await QueueMaterialsChange(ProjectMaterialsRows(ids, p =>
+            {
+                if (!fromCost)
+                    return p.Price != 0m && (!onlyEmpty || p.Plan is null)
+                        ? p with { Plan = SqlServerCostOperations.CostFromRetail(p.Price, factor) } : p;
+                return !p.Work && p.UnitCost is decimal cost && (!onlyEmpty || p.Price == 0m)
+                    ? p with { Price = SqlServerCostOperations.PriceFromFactor(cost, factor, wholeRubles) } : p;
+            }), (connection, contract, expected) => SqlServerCostOperations.MarkupMaterials(
+                connection, contract, ids, factor, fromCost, onlyEmpty, wholeRubles, expected).Revision,
+                _cellRecovery.Begin(ids, fromCost ? "price" : "purchase_price",
+                    $"Коэффициент {factor}; только пустые: {onlyEmpty}; округлить до рубля: {wholeRubles}", "Наценка материалов"));
         }
         catch (Exception ex)
         {
@@ -1443,7 +1306,8 @@ public partial class EstimateView
 
     private void MaterialsExport_Click(object sender, RoutedEventArgs e)
     {
-        if (MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>) return;
+        if (_costTabSavingMode == "materials" || _materialsProjectionScheduled ||
+            MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>) return;
         // Disclosure changes the screen only. Keep the report's aggregate rows
         // without duplicating their member quantities or hiding components.
         var rows = _materialsVisibleRows.Filter(MaterialsSearch?.Text,
@@ -1509,23 +1373,19 @@ public partial class EstimateView
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true || !CanContinueMaterialsWrite(revision) ||
                 !ReferenceEquals(data, _materialsData)) return;
-            _materialsRevision = "";
             var ourCost = dialog.OurCost;
             var customerAmount = dialog.CustomerAmount;
             var calculationNote = dialog.CalculationNote;
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SaveTransport(
-                _sqlConnectionString, _contractId, ourCost, customerAmount,
-                calculationNote, revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
-            if (!result.Saved)
+            _materialsBusy = false;
+            await QueueMaterialsChange(current => current with
             {
-                SetStatus("Транспорт: " + result.Error, true);
-                await LoadMaterialsAsync(force: true);
-                return;
-            }
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus("Транспорт сохранён" + (data.Locked ? "" : " — итог сметы тоже обновлён"), false);
-            await LoadMaterialsAsync(force: true);
-            _ = ReloadDocumentAsync();
+                TransportCost = ourCost,
+                TransportAmount = customerAmount,
+                TransportNoteJson = calculationNote,
+            }, (connection, contract, expected) => RequireCostTabSaved(SqlServerCostOperations.SaveTransport(
+                connection, contract, ourCost, customerAmount, calculationNote, expected)),
+                _cellRecovery.BeginContract(_contractId, "transport", $"Себестоимость: {ourCost}; клиенту: {customerAmount}",
+                    "Транспорт в материалах"));
         }
         catch (Exception ex)
         {

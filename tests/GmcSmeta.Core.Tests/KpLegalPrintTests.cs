@@ -56,7 +56,7 @@ public sealed class KpLegalPrintTests
         Assert.Contains("if (r.IsDBNull(18))", sql);
         Assert.Contains("SqlInteger.ReadInt64(r, 30) != SqlInteger.ReadInt64(r, 17)", sql);
         foreach (var file in new[] { "KpExcelForms.cs", "KpPdfForms.cs" })
-            Assert.Contains("SqlServerKpRequisites.PrintTitle(header.Kind, header.Number, header.Date, requisites)",
+            Assert.Matches(@"SqlServerKpRequisites\.PrintTitle\(\s*header\.Kind, header\.Number, header\.Date, requisites\)",
                 Source("src/GmcSmeta.App/" + file));
     }
 

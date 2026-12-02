@@ -200,7 +200,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding Name, Mode=OneWay}" VerticalContentAlignment="Center"
+                        <TextBox Text="{Binding Name, Mode=OneTime}" VerticalContentAlignment="Center"
                                  ToolTip="Наименование меняется и в смете"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
@@ -221,7 +221,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding PriceRaw, Mode=OneWay}" TextAlignment="Right"
+                        <TextBox Text="{Binding PriceRaw, Mode=OneTime}" TextAlignment="Right"
                                  VerticalContentAlignment="Center"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
@@ -252,7 +252,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding CostRaw, Mode=OneWay}" TextAlignment="Right"
+                        <TextBox Text="{Binding CostRaw, Mode=OneTime}" TextAlignment="Right"
                                  VerticalContentAlignment="Center"
                                  ToolTip="Плановая закупочная цена. Факт по счёту — в колонке «Факт по счёту»"/>
                     </DataTemplate>
@@ -281,7 +281,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding MarkupRaw, Mode=OneWay}" TextAlignment="Center"
+                        <TextBox Text="{Binding MarkupRaw, Mode=OneTime}" TextAlignment="Center"
                                  VerticalContentAlignment="Center"
                                  ToolTip="Цена клиенту = закуп × (1 + наценка, %)"/>
                     </DataTemplate>
@@ -310,7 +310,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding FactRaw, Mode=OneWay}" TextAlignment="Right"
+                        <TextBox Text="{Binding FactRaw, Mode=OneTime}" TextAlignment="Right"
                                  VerticalContentAlignment="Center"
                                  ToolTip="Фактическая цена по счёту поставщика. Пусто — считать по плановой закупочной"/>
                     </DataTemplate>
@@ -326,7 +326,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding Supplier, Mode=OneWay}" VerticalContentAlignment="Center"
+                        <TextBox Text="{Binding Supplier, Mode=OneTime}" VerticalContentAlignment="Center"
                                  ToolTip="Поставщик или «Цех» — тот же, что на вкладке «Закупки»"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
@@ -342,7 +342,7 @@
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
-                        <TextBox Text="{Binding NoteText, Mode=OneWay}" VerticalContentAlignment="Center"
+                        <TextBox Text="{Binding NoteText, Mode=OneTime}" VerticalContentAlignment="Center"
                                  ToolTip="Наши пометки — заказчик их не видит"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>

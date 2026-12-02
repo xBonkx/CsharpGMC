@@ -9,7 +9,7 @@ public sealed class PrimaryWorkspacePolishSourceTests
     [InlineData("ContractActsWorkspace.xaml", "Text=\"Всего с учётом вне сметы\" TextWrapping=\"Wrap\"")]
     [InlineData("ContractDialog.xaml", "ContentTemplate=\"{StaticResource IconLabelExcel}\" Click=\"ImportExcel_Click\"")]
     [InlineData("CostSummaryPane.xaml", "Content=\"Экспорт СМР Excel\" ContentTemplate=\"{StaticResource IconLabelDownload}\"")]
-    [InlineData("EstimateMaterialsPanel.xaml", "Data=\"{StaticResource GlyphAlert}\" Stroke=\"#2563EB\"")]
+    [InlineData("EstimateMaterialsPanel.xaml", "Data=\"{StaticResource GlyphAlert}\" Stroke=\"#B5761E\"")]
     [InlineData("PeopleWindow.xaml", "Content=\"Удалить…\" ContentTemplate=\"{StaticResource IconLabelTrash}\" Click=\"PersonDelete_Click\"")]
     [InlineData("ShipmentsPane.xaml", "MaxWidth=\"320\" TextWrapping=\"Wrap\" VerticalAlignment=\"Center\"")]
     [InlineData("StagesDialog.xaml", "MinRowHeight=\"{StaticResource LayoutDocumentRowMinHeight}\" CanUserResizeRows=\"False\"")]

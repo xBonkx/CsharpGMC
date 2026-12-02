@@ -46,6 +46,9 @@ public partial class EstimateView
         view.MaterialsGrid.BeginningEdit += MaterialsGrid_BeginningEdit;
         view.MaterialsGrid.PreparingCellForEdit += MaterialsGrid_PreparingCellForEdit;
         view.MaterialsGrid.CellEditEnding += MaterialsGrid_CellEditEnding;
+        view.MaterialsGrid.RowEditEnding += (_, _) =>
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                new Action(FlushMaterialsCellFilter));
         view.MaterialsGrid.ContextMenuOpening += MaterialsGrid_ContextMenuOpening;
         view.MaterialsGrid.PreviewKeyDown += MaterialsGrid_PreviewKeyDown;
         view.MatTileTrans.Click += MatTileTrans_Click;

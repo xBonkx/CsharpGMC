@@ -92,8 +92,8 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("new SummaryWriteReceipt(result.Revision, result.Message, result.Changed)", source);
         Assert.Contains("if (result.Changed)", source);
         Assert.Contains("A clean no-op", source);
-        var queue = SummarySource("EstimateView.CostSummary.Queue.cs");
-        Assert.Contains("_summaryCellWorkerActive = false;\n            SummaryUpdateTransferButton();", queue);
+        var queue = SummarySource("EstimateView.CostSummary.Queue.cs").ReplaceLineEndings("\n");
+        Assert.Contains("_summaryCellWorkerActive = false;\n            Interlocked.Decrement(ref _pendingWrites);\n            SummaryUpdateTransferButton();", queue);
     }
 
     [Fact]

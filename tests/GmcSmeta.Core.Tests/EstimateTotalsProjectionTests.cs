@@ -1,10 +1,29 @@
 using System.Data;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateTotalsProjectionTests
 {
+    [Fact]
+    public void PendingTransportPreservesOtherArticlesAndRecalculatesVatAndDiscount()
+    {
+        var snapshot = new CostTotalsData(
+            new[] { new CostTotalsLine("mat", "Материалы", 80m, 100m, false, false),
+                new CostTotalsLine("trans", "Транспорт", 15m, 20m, true, true) },
+            0, true, 20m, 24m, 129.60m, false, false) { DiscountPercent = 10m };
+
+        var preview = snapshot.PreviewLine("trans", "cost", 0m).PreviewLine("trans", "sell", 50m);
+
+        Assert.Equal(snapshot.Lines[0], preview.Lines[0]);
+        Assert.Null(preview.Lines[1].Cost);
+        Assert.Equal(50m, preview.Lines[1].Sell);
+        Assert.Equal(30m, preview.Vat);
+        Assert.Equal(162m, preview.Total);
+        Assert.Equal(20m, snapshot.Lines[1].Sell);
+    }
+
     [Theory]
     [InlineData(false, "sum")]
     [InlineData(false, "percent")]

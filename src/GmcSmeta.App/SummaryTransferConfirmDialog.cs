@@ -56,6 +56,15 @@ public sealed class SummaryTransferConfirmDialog : Window
         var body = new StackPanel();
         body.SetResourceReference(MarginProperty, "LayoutFormDialogMargin");
         var messageRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var glyph = new TextBlock
+        {
+            Text = "?",
+            Foreground = Brush("#2563EB"),
+            FontWeight = FontWeights.Bold,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        glyph.SetResourceReference(TextBlock.FontSizeProperty, "UiH2Size");
         var question = new Border
         {
             Width = 34,
@@ -63,15 +72,7 @@ public sealed class SummaryTransferConfirmDialog : Window
             CornerRadius = new CornerRadius(17),
             Background = Brush("#EFF4FF"),
             VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = "?",
-                Foreground = Brush("#2563EB"),
-                FontSize = 18,
-                FontWeight = FontWeights.Bold,
-                TextAlignment = TextAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Child = glyph
         };
         messageRow.Children.Add(question);
 

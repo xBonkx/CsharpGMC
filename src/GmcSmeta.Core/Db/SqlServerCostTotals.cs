@@ -12,7 +12,22 @@ public sealed record CostTotalsLine(string Key, string Name, decimal? Cost, deci
 /// <summary>Данные «Итогов» документа (cost_totals_view.totals).</summary>
 public sealed record CostTotalsData(
     IReadOnlyList<CostTotalsLine> Lines, int NoCost, bool VatTop, decimal VatRate,
-    decimal Vat, decimal Total, bool Locked, bool SmrEditable);
+    decimal Vat, decimal Total, bool Locked, bool SmrEditable)
+{
+    public decimal DiscountPercent { get; init; }
+
+    public CostTotalsData PreviewLine(string key, string column, decimal? value)
+    {
+        var lines = Lines.Select(line => line.Key != key ? line : column == "cost"
+            ? line with { Cost = value is 0m ? null : value }
+            : line with { Sell = value ?? 0m }).ToArray();
+        if (column == "cost") return this with { Lines = lines };
+        var net = lines.Sum(line => line.Sell ?? 0m);
+        var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
+        var gross = VatTop ? Money.Round2(net + vat) : net;
+        return this with { Lines = lines, Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
+    }
+}
 
 /// <summary>
 /// «Себестоимость → Итоги» (cost_totals_view.totals): по статьям — что стоит нам и
@@ -128,7 +143,10 @@ public static class SqlServerCostTotals
                 new("reserve", "Непредвиденные", reserve == 0m ? null : reserve, null, true, false),
             };
             token.ThrowIfCancellationRequested();
-            return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable);
+            return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable)
+            {
+                DiscountPercent = totals?.DiscountPercent ?? 0m,
+            };
         }
     }
 

@@ -170,8 +170,8 @@ public partial class EstimateView
         {
             if (acquired) _writeLock.Release();
             _summaryCellWorkerActive = false;
-            SummaryUpdateTransferButton();
             Interlocked.Decrement(ref _pendingWrites);
+            SummaryUpdateTransferButton();
             UpdateUndoButtons();
             if (failed) RequestRefresh();
             if (_summaryAfterSaveMode is { } mode)

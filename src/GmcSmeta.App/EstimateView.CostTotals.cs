@@ -24,7 +24,7 @@ public partial class EstimateView
 {
     // ------------------------------------------------------------------ model
     /// <summary>Строка «Итогов» — статья или итог (cost_totals_view._show).</summary>
-    public sealed class TotalsRow
+    public sealed partial class TotalsRow : System.ComponentModel.INotifyPropertyChanged
     {
         public string Kind { get; init; } = "line";   // line | total | vat | grand
         public string Key { get; init; } = "";
@@ -56,10 +56,9 @@ public partial class EstimateView
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
     private bool TotalsSnapshotReady => ActiveEstimateWriter() && _visibleEstimateMode == "totals" &&
-        !_totalsLoading && !_totalsBusy && !_serverConflict && !HasUnsettledCacheWrites &&
+        !_totalsLoading && !_serverConflict && CostTabCanQueue("totals") &&
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision;
     private bool _totalsLoading;
-    private bool _totalsBusy;
     private int _totalsLoadVersion;
     private CancellationTokenSource? _totalsLoadCancellation;
 
@@ -100,27 +99,24 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ load
-    private void SupersedeTotalsRead(bool cancel)
+    private void SupersedeTotalsRead()
     {
         ++_totalsLoadVersion;
         var cancellation = _totalsLoadCancellation;
         _totalsLoadCancellation = null;
         _totalsLoading = false;
         SyncTotalsEditAvailability();
-        if (cancel) cancellation?.Cancel();
+        cancellation?.Cancel();
     }
 
     private void CancelTotalsRead()
     {
-        // Navigation must not cancel the forced readback of an active mutation.
-        if (_totalsLoading && !_totalsBusy) SupersedeTotalsRead(cancel: true);
+        if (_totalsLoading) SupersedeTotalsRead();
     }
 
     private void InvalidateCostTotals()
     {
-        // An authoritative estimate supersedes the old projection. If a
-        // mutation owns the read, let it finish without publishing stale data.
-        SupersedeTotalsRead(cancel: !_totalsBusy);
+        SupersedeTotalsRead();
         _costTotalsData = null;
         _totalsSourceSummary = null;
         _totalsRevision = "";
@@ -128,17 +124,16 @@ public partial class EstimateView
         if (TotalsGrid is { } grid) grid.ItemsSource = null;
     }
 
-    private async Task LoadCostTotalsAsync(bool force = false)
+    private async Task LoadCostTotalsAsync()
     {
-        if (_estimate is null || TotalsPanel is null ||
-            (_detached && !(force && _totalsBusy))) return;
-        if (_totalsLoading) return;
+        if (_estimate is null || TotalsPanel is null || _detached) return;
+        if (_totalsLoading || _costTabSavingMode == "totals") return;
         // Refreshes and cache checks must not instantiate an unopened tab.
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
-        if (!force && (HasGridEdit(TotalsGrid) || _totalsBusy)) return;
+        if (HasGridEdit(TotalsGrid)) return;
         var expected = _serverRevision;
         var ownRevision = _costTotalsData is not null ? _totalsRevision : "";
-        var cachedSummary = !force && SummarySnapshotReady && !HasUnsettledCacheWrites
+        var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
             ? _costSummaryData : null;
         var cachedRevision = cachedSummary is null ? "" : _summaryRevision;
         _totalsLoading = true;
@@ -156,14 +151,14 @@ public partial class EstimateView
                 using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                 var observed = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(observed)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
-                if (observed != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, observed, force))
+                if (observed != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, observed, false))
                     return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed);
                 using var timing = StartupTrace.MeasureElapsed("embedded_totals_sql_and_projection");
                 var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, _contractId, cachedSummary, cachedRevision, token).ConfigureAwait(false);
                 return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision);
             }, token);
             if (token.IsCancellationRequested || version != _totalsLoadVersion ||
-                (_detached && !(force && _totalsBusy)) || !ConfirmCostTabRevision(expected, result.Revision)) return;
+                _detached || !ConfirmCostTabRevision(expected, result.Revision)) return;
             if (result.Snapshot is null)
             {
                 _totalsRevision = result.Revision;
@@ -204,7 +199,7 @@ public partial class EstimateView
     private static (string MarginText, string PctText, bool Neg) TotalsMargin(decimal? cost, decimal? sell) =>
         GmcSmeta.Core.Domain.TotalsDisplayPolicy.Margin(cost, sell);
 
-    private void TotalsShow()
+    private void TotalsShow(bool preserveRows = false)
     {
         var d = _costTotalsData;
         var view = TotalsView;
@@ -259,7 +254,13 @@ public partial class EstimateView
                 Kind = "grand", Key = "grand", Name = "ИТОГО с НДС", SellText = Money.Format(d.Total),
             });
         }
-        view.TotalsGrid.ItemsSource = new ObservableCollection<TotalsRow>(rows);
+        if (preserveRows && view.TotalsGrid.ItemsSource is ObservableCollection<TotalsRow> source &&
+            source.Select(row => row.Key).SequenceEqual(rows.Select(row => row.Key)))
+        {
+            for (var i = 0; i < rows.Count; i++) source[i].ApplyPresentation(rows[i]);
+        }
+        else
+            view.TotalsGrid.ItemsSource = new ObservableCollection<TotalsRow>(rows);
 
         // плитки (cost_totals_view._show)
         view.TotalsTileCostValue.Text = Money.Format(costSum);
@@ -337,36 +338,12 @@ public partial class EstimateView
         // суммы клиенту не бывают «неизвестны» (cost_totals_view._changed)
         if (value is null && field is "pnr_amount" or "transport_amount")
             value = 0m;
-        _totalsBusy = true;
-        SyncTotalsEditAvailability();
-        _ = TotalsCommitAsync(field, value, _totalsRevision);
-    }
-
-    private async Task TotalsCommitAsync(string field, decimal? value, string revision)
-    {
-        try
+        if (value < 0m)
         {
-            if (_serverConflict)
-            {
-                SetStatus("Сначала обнови смету: данные на сервере изменились.", true);
-                return;
-            }
-            if (!await SaveTotalsFieldAsync(field, value, "Итог", revision))
-            {
-                await LoadCostTotalsAsync(force: true);
-                return;
-            }
-            await LoadCostTotalsAsync(force: true);
+            SetStatus("Отрицательные расходы или суммы недопустимы.", true);
+            e.Cancel = true;
+            return;
         }
-        catch (Exception ex)
-        {
-            SetStatus("Итоги: ошибка сохранения — " + ex.Message, true);
-            await LoadCostTotalsAsync(force: true);
-        }
-        finally
-        {
-            _totalsBusy = false;
-            SyncTotalsEditAvailability();
-        }
+        _ = TotalsCommitAsync(row.Key, column, field, value, editor.Text);
     }
 }
