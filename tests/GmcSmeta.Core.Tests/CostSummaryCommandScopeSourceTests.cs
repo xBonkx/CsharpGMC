@@ -60,7 +60,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         var source = Source("EstimateView.CostSummary.cs");
         var start = source.IndexOf("internal async void SummaryTransferSmr_Click", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var transfer = source[start..];
+        var end = source.IndexOf("/// <summary>Диалог наценки", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var transfer = source[start..end];
         Assert.Contains("SummaryTransferConfirmDialog.Confirm", transfer);
         Assert.Contains("SummaryPilotWritable()", transfer);
         Assert.Contains("if (!SummaryWriteReady)", transfer);
