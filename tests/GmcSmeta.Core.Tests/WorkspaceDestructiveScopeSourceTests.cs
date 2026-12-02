@@ -23,10 +23,14 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("Closing -= preventClose", ui);
         Assert.Contains("return await Task.Run(operation)", ui);
         Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds)", ui);
-        Assert.Contains("SqlServerWorkspace.DeleteContract(captured.Connection, doc.Id, captured.Revision, doc.ObjectId)", ui);
+        Assert.Contains("SqlServerWorkspace.DeleteContract(captured.Connection, doc.Id, captured.Revision, doc.ObjectId, info.DiscardToken)", ui);
         Assert.Contains("_workspaceDeletionUncertain = true", ui);
         Assert.Contains("Undo?.Forget(key)", ui);
-        Assert.Contains("MessageBoxImage.Question, MessageBoxResult.No", ui);
+        Assert.Contains("WorkspaceDeletionDialog.Confirm(this, \"Удаление\", question, discard: info.DiscardToken is not null)", ui);
+        var prompt = Source("GmcSmeta.App/WorkspaceDeletionDialog.cs");
+        Assert.Contains("IsCancel = true, IsDefault = true", prompt);
+        Assert.Contains("IsDefault = false", prompt);
+        Assert.Contains("Loaded += (_, _) => close.Focus()", prompt);
     }
 
     [Fact]
@@ -47,7 +51,7 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("TrashRestoreSafety.ValidateSnapshot", trash);
         var write = Source("GmcSmeta.Core/Db/SqlServerWorkspace.cs");
         Assert.Contains("!ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id))", write);
-        Assert.Contains("SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId)", write);
+        Assert.Contains("SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"objects\", objectId)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", write);
     }

@@ -22,7 +22,10 @@ public sealed class NavigationMutationFenceSourceTests
         // 32324fdf: удаление карточки переехало в MainWindow.Deletion.cs с pre-confirmation ревизией.
         var deletion = Source("MainWindow.Deletion.cs");
         Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds)", deletion);
-        Assert.Contains("MessageBoxImage.Question, MessageBoxResult.No", deletion);
+        Assert.Contains("WorkspaceDeletionDialog.Confirm(this, \"Удаление карточки\", question)", deletion);
+        var prompt = Source("WorkspaceDeletionDialog.cs");
+        Assert.Contains("IsCancel = true, IsDefault = true", prompt);
+        Assert.Contains("IsDefault = false", prompt);
     }
 
     [Fact]

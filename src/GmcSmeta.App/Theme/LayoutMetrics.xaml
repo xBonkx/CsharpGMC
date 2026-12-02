@@ -128,6 +128,7 @@
     <Thickness x:Key="LayoutReviewFooterGap">0,14,0,0</Thickness>
     <Thickness x:Key="LayoutPreviewSectionGap">0,12,0,0</Thickness>
     <Thickness x:Key="LayoutDialogTrailingActionGap">8,0,0,0</Thickness>
+    <Thickness x:Key="LayoutDialogMessageGap">0,12,0,0</Thickness>
     <Thickness x:Key="LayoutFormPairGap">0,0,12,0</Thickness>
     <Thickness x:Key="LayoutPreviewNoticeInset">0,8,0,8</Thickness>
     <Thickness x:Key="LayoutListItemPadding">8,6</Thickness>

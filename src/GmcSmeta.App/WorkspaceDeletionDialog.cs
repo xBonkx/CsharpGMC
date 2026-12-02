@@ -39,7 +39,7 @@ public sealed class WorkspaceDeletionDialog : Window
         {
             var proceed = new Button { Content = discard ? "Всё равно удалить" : "Продолжить", IsDefault = false };
             proceed.SetResourceReference(StyleProperty, "DangerButton");
-            proceed.Margin = new Thickness(8, 0, 0, 0);
+            proceed.SetResourceReference(MarginProperty, "LayoutDialogTrailingActionGap");
             proceed.Click += (_, _) => DialogResult = true;
             actions.Children.Add(proceed);
         }
@@ -50,11 +50,13 @@ public sealed class WorkspaceDeletionDialog : Window
         var heading = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "UiH2Size");
         body.Children.Add(heading);
-        body.Children.Add(new TextBlock
+        var messageBlock = new TextBlock
         {
-            Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0),
+            Text = message, TextWrapping = TextWrapping.Wrap,
             Foreground = Brush("#475569")
-        });
+        };
+        messageBlock.SetResourceReference(MarginProperty, "LayoutDialogMessageGap");
+        body.Children.Add(messageBlock);
         root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         Content = root;
