@@ -11,10 +11,26 @@ internal static class OfficeLauncher
     public static bool IsOfficeExecutable =>
         string.Equals(Path.GetFileName(Environment.ProcessPath), FileName, StringComparison.OrdinalIgnoreCase);
 
+    private const string NetworkIp = "tcp:192.168.1.46,1433";
+    private const string NetworkDns = "tcp:DIMA,1433";
+
     public static string ConnectionString =>
         string.Equals(Environment.MachineName, "DIMA", StringComparison.OrdinalIgnoreCase)
             ? $@"Server=.\SQLEXPRESS;Database={OfficeDatabase};Integrated Security=true;Encrypt=false;"
-            : $"Server=tcp:192.168.1.46,1433;Database={OfficeDatabase};Integrated Security=true;Encrypt=true;TrustServerCertificate=false;";
+            : $"Server={NetworkServer()};Database={OfficeDatabase};Integrated Security=true;Encrypt=true;TrustServerCertificate=false;";
+
+    // Prefer the certificate name where it resolves. The IP endpoint remains
+    // the fallback for isolated machines without the DIMA DNS/NetBIOS record.
+    private static string NetworkServer()
+    {
+        try
+        {
+            if (System.Net.Dns.GetHostAddresses("DIMA").Length > 0) return NetworkDns;
+        }
+        catch (System.Net.Sockets.SocketException) { }
+        catch (ArgumentException) { }
+        return NetworkIp;
+    }
 
     public static bool SupportsOfficeRelease(string tag) =>
         Version.TryParse(tag.TrimStart('v'), out var version) && version >= new Version(0, 1, 6);

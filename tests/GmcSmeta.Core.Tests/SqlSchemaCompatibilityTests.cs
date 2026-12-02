@@ -40,6 +40,7 @@ public class SqlSchemaCompatibilityTests
         var name = SqlSchemaCompatibility.ApprovedCutoverDatabase;
         var local = SqlSchemaCompatibility.ApprovedCutoverDataSource;
         const string lan = "tcp:192.168.1.46,1433";
+        const string dns = "tcp:DIMA,1433";
 
         Assert.True(SqlSchemaCompatibility.Schema31WritesAllowed(name, local));
         SqlSchemaCompatibility.Validate("31", name, "READ_WRITE", true, local);
@@ -51,6 +52,9 @@ public class SqlSchemaCompatibilityTests
             SqlSchemaCompatibility.Validate("31", name, "READ_WRITE", false, local));
         Assert.True(SqlSchemaCompatibility.Schema31WritesAllowed(name, lan));
         SqlSchemaCompatibility.Validate("31", name, "READ_WRITE", true, lan);
+        Assert.True(SqlSchemaCompatibility.Schema31WritesAllowed(name, dns));
+        SqlSchemaCompatibility.Validate("31", name, "READ_WRITE", true, dns);
+        Assert.False(SqlSchemaCompatibility.Schema31WritesAllowed(name, "tcp:DIMA,1434"));
         Assert.Throws<InvalidOperationException>(() =>
             SqlServerDatabase.Open($"Server={lan};Database={name};Integrated Security=true;Encrypt=true;TrustServerCertificate=true"));
         Assert.Throws<InvalidOperationException>(() =>

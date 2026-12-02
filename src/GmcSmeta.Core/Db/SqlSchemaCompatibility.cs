@@ -26,9 +26,14 @@ public static class SqlSchemaCompatibility
 
     public const string ApprovedCutoverNetworkSource = "tcp:192.168.1.46,1433";
 
+    // The same SQL Server is reachable by its DNS name on networks where the
+    // hard-coded IPv4 route is unavailable. TLS still verifies the DIMA certificate.
+    public const string ApprovedCutoverDnsSource = "tcp:DIMA,1433";
+
     public static bool IsNetworkCutover(string? name, string? dataSource) =>
         string.Equals(name, ApprovedCutoverDatabase, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(dataSource, ApprovedCutoverNetworkSource, StringComparison.OrdinalIgnoreCase);
+        (string.Equals(dataSource, ApprovedCutoverNetworkSource, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(dataSource, ApprovedCutoverDnsSource, StringComparison.OrdinalIgnoreCase));
 
     public static bool IsApprovedCutover(string? name, string? dataSource) =>
         string.Equals(name, ApprovedCutoverDatabase, StringComparison.OrdinalIgnoreCase) &&
