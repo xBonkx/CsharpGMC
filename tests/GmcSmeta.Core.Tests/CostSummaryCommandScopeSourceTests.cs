@@ -55,10 +55,29 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void EmbeddedSummaryRechecksLockAfterTransferConfirmation()
+    public void EmbeddedSummaryUsesStyledConfirmationAndExplainsStaleOrBlockedCommands()
     {
         var source = Source("EstimateView.CostSummary.cs");
-        Assert.Contains("if (answer != MessageBoxResult.Yes || !SummarySnapshotReady ||", source);
-        Assert.Contains("_estimate?.Locked != false || revision != _summaryRevision) return;", source);
+        var start = source.IndexOf("internal async void SummaryTransferSmr_Click", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var transfer = source[start..];
+        Assert.Contains("SummaryTransferConfirmDialog.Confirm", transfer);
+        Assert.Contains("SummaryPilotWritable()", transfer);
+        Assert.Contains("if (!SummaryWriteReady)", transfer);
+        Assert.Contains("if (!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision)", transfer);
+        Assert.Contains("Данные сводной изменились во время подтверждения", transfer);
+        Assert.DoesNotContain("MessageBox.Show", transfer);
+    }
+
+    [Fact]
+    public void TransferDialogUsesApplicationTypographyAndSafeCancelDefault()
+    {
+        var source = Source("SummaryTransferConfirmDialog.cs");
+        Assert.Contains("DynamicFormLayout.Apply(this)", source);
+        Assert.Contains("UiFontFamily", source);
+        Assert.Contains("PythonToolbarButton", source);
+        Assert.Contains("PythonToolbarPrimary", source);
+        Assert.Contains("IsCancel = true, IsDefault = true", source);
+        Assert.Contains("IsDefault = false", source);
     }
 }
