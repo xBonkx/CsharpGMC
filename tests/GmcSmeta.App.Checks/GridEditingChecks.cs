@@ -16,6 +16,7 @@ internal static class GridEditingChecks
     internal static void Run()
     {
         GridEditInteraction.Install();
+        RunSupplierCompletion();
         RunSelectionAndSort();
         RunPreviewRangePaste();
         var row = new Row();
@@ -195,6 +196,46 @@ internal static class GridEditingChecks
                 "Paste attempt must not leave the grid in a stuck edit state");
             Require(rows[0].Value == "Б" && rows[2].Value == "В",
                 $"Paste attempt must not leak into other rows; got [{rows[0].Value}][{rows[1].Value}][{rows[2].Value}]");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunSupplierCompletion()
+    {
+        var row = new Row();
+        var grid = new DataGrid { AutoGenerateColumns = false, SelectionUnit = DataGridSelectionUnit.Cell, ItemsSource = new[] { row } };
+        var column = new DataGridTextColumn { Header = "Поставщик", Binding = new Binding(nameof(Row.Value)) };
+        grid.Columns.Add(column);
+        grid.PreparingCellForEdit += (_, e) =>
+        {
+            SupplierCompletion.Attach(e.EditingElement, new[] { "ВентСнаб", "ВентТорг", "" });
+            GridEditInteraction.FocusTextEditor(grid, e);
+        };
+        var host = new Window { Content = grid, Width = 600, Height = 240, ShowInTaskbar = false, ShowActivated = false };
+        host.Show(); host.Activate();
+        try
+        {
+            host.UpdateLayout();
+            var cell = Descendants<DataGridCell>(grid).Single();
+            grid.CurrentCell = new DataGridCellInfo(row, column); cell.Focus();
+            Click(cell, 1); Pump();
+            Require(cell.IsEditing, "Supplier must enter edit with one click");
+            var editor = GridEditInteraction.FindTextEditor(cell)!;
+            var input = new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, editor, "ВентС"))
+                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+            editor.RaiseEvent(input);
+            Require(input.Handled && editor.Text == "ВентСнаб" && editor.SelectedText == "наб", "Supplier inline suffix completion");
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
+                { RoutedEvent = Keyboard.KeyDownEvent };
+            editor.RaiseEvent(key); Pump();
+            Require(!cell.IsEditing && row.Value == "ВентСнаб", "Enter must commit completed supplier");
+            Click(cell, 1); Pump();
+            editor = GridEditInteraction.FindTextEditor(cell)!;
+            editor.Text = "Новый поставщик";
+            grid.CancelEdit(DataGridEditingUnit.Row); Pump();
+            Require(row.Value == "ВентСнаб", "Escape/cancel must retain previous supplier");
+            grid.IsReadOnly = true; Click(cell, 1);
+            Require(!cell.IsEditing, "Single click must retain read-only guard");
         }
         finally { host.Close(); }
     }

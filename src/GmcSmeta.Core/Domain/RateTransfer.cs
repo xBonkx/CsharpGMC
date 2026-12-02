@@ -22,6 +22,8 @@ public sealed record RateRow(int Id, int Lineage, string Name, string Num, strin
     ImmutableArray<string> System, string Basis, string? ParentKey, string ParentName,
     int? CatalogId, decimal Qty, ImmutableArray<decimal?> Prices, string Formulas)
 {
+    public string Supplier { get; init; } = "";
+    public long? SupplierId { get; init; }
     public string Key => Catalog.Key(Name, Unit);
 
     public string SystemLabel => ParentName.Length > 0
@@ -64,7 +66,11 @@ public sealed class TransferData
 
 /// <summary>Результат сопоставления одной строки (rate_transfer.TransferRow).</summary>
 public sealed record TransferRow(RateRow Source, RateRow? Target,
-    ImmutableArray<(int Field, decimal Amount)> Changes, string Status, bool Exact, bool ZeroReview = false);
+    ImmutableArray<(int Field, decimal Amount)> Changes, string Status, bool Exact, bool ZeroReview = false)
+{
+    public string? SupplierChange { get; init; }
+    public bool HasChanges => Changes.Length > 0 || SupplierChange is not null;
+}
 
 /// <summary>Сопоставление строк и расчёт переноса расценок — перенос rate_transfer.py.</summary>
 public static class RateTransfer
@@ -245,6 +251,16 @@ public static class RateTransfer
                 }
                 changes.Add((field, proposed!.Value));
             }
+            // The supplier belongs to the purchase price. Empty source names never erase a supplier.
+            var supplierChange = fields.Contains(RateFields.PurchasePrice)
+                && HasRate(row, RateFields.PurchasePrice)
+                && !EstimateStatistics.IsWorkName(chosen.Name)
+                && !string.IsNullOrWhiteSpace(row.Supplier)
+                && row.Supplier != chosen.Supplier
+                && (overwrite || string.IsNullOrWhiteSpace(chosen.Supplier))
+                && (changes.Any(c => c.Field == RateFields.PurchasePrice)
+                    || chosen.Rate(RateFields.PurchasePrice) == row.Rate(RateFields.PurchasePrice))
+                    ? row.Supplier : null;
             string final;
             if (changes.Count > 0)
             {
@@ -258,7 +274,9 @@ public static class RateTransfer
                     : zeroReview ? "Проверить 0 ₽"
                     : filled ? "Уже есть расценки" : "Нет расценок";
             }
-            result.Add(new TransferRow(row, chosen, changes.ToImmutableArray(), final, exact, zeroReview));
+            if (supplierChange is not null) final = changes.Count == 0 ? "Заполнить поставщика" : final + " · поставщик";
+            result.Add(new TransferRow(row, chosen, changes.ToImmutableArray(), final, exact, zeroReview)
+                { SupplierChange = supplierChange });
         }
         return result;
     }

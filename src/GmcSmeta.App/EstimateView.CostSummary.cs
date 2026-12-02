@@ -894,6 +894,8 @@ public partial class EstimateView
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if (SummaryColumnKey(e.Column) == "supplier")
+            SupplierCompletion.Attach(e.EditingElement, SummaryRecs.Select(p => p.Supplier));
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 

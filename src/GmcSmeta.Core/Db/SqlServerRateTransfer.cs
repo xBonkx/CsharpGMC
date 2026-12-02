@@ -103,12 +103,13 @@ public static class SqlServerRateTransfer
         if (!fresh.Equals(data))
             throw new InvalidOperationException("КП изменились после проверки. Обновите совпадения и проверьте цены ещё раз.");
         var rows = RateTransfer.MakePreview(fresh, fields, overwrite, manual, excluded, allowZero)
-            .Where(r => r.Changes.Length > 0).ToList();
+            .Where(r => r.HasChanges).ToList();
         if (rows.Count == 0)
             throw new InvalidOperationException("Нет расценок для переноса.");
 
         var changes = rows.Where(r => r.Target is not null).ToDictionary(
             r => r.Target!.Id, r => r.Changes);
+        var supplierRows = rows.Where(r => r.SupplierChange is not null).ToDictionary(r => r.Target!.Id);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
@@ -181,10 +182,26 @@ public static class SqlServerRateTransfer
                     update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = node.ToJsonString();
                 }
                 update.Parameters.Add("@target", SqlDbType.BigInt).Value = data.Target.Id;
-                update.CommandText = $"UPDATE dbo.positions SET {string.Join(", ", set)} WHERE id=@id " +
-                    "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@target)";
-                if (update.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Строка исчезла во время переноса.");
+                if (set.Count > 0)
+                {
+                    update.CommandText = $"UPDATE dbo.positions SET {string.Join(", ", set)} WHERE id=@id " +
+                        "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@target)";
+                    if (update.ExecuteNonQuery() != 1)
+                        throw new DBConcurrencyException("Строка исчезла во время переноса.");
+                }
+            }
+            if (supplierRows.TryGetValue(positionId, out var supplierRow))
+            {
+                using var supplier = new SqlCommand(
+                    "UPDATE dbo.procurement SET supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user WHERE position_id=@id; " +
+                    "IF NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=@id) " +
+                    "INSERT dbo.procurement(position_id,supplier_id,source,stage,order_ref,invoice_ref,responsible,replacement,direct_to_site,note,buy_name,updated_at,updated_by) " +
+                    "SELECT id,@supplier,N'buy',N'plan',N'',N'',N'',N'',0,N'',name,SYSDATETIME(),@user FROM dbo.positions WHERE id=@id", conn, tx);
+                supplier.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
+                supplier.Parameters.Add("@supplier", SqlDbType.BigInt).Value = supplierRow.Source.SupplierId
+                    ?? throw new InvalidOperationException("Поставщик источника не найден.");
+                supplier.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+                supplier.ExecuteNonQuery();
             }
             count += changeList.Length;
         }
@@ -197,7 +214,7 @@ public static class SqlServerRateTransfer
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = data.Target.Id;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                $"Расценки из «{data.Source.Title}»: {count} цен, {rows.Count} позиций";
+                $"Расценки из «{data.Source.Title}»: {count} цен, {supplierRows.Count} поставщиков, {rows.Count} позиций";
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = data.Target.Id;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = DBNull.Value;
             log.ExecuteNonQuery();
@@ -271,8 +288,9 @@ public static class SqlServerRateTransfer
         var all = new List<(RateRow Row, int SystemId, int? ParentId, bool OutOfKp)>();
         using (var read = new SqlCommand(
             "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.basis, p.catalog_item_id, " +
-            "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src " +
+            "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src, sp.name, pr.supplier_id " +
             "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id " +
             "WHERE sy.contract_id=@id ORDER BY p.id", conn))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
@@ -299,7 +317,8 @@ public static class SqlServerRateTransfer
                     r.IsDBNull(7) ? null : SqlInteger.ReadInt32(r, 7),
                     r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture)),
                     ImmutableArray.Create(Dec(9), Dec(10), Dec(11), Dec(12)),
-                    r.IsDBNull(13) ? "" : r.GetString(13));
+                    r.IsDBNull(13) ? "" : r.GetString(13))
+                    { Supplier = r.IsDBNull(16) ? "" : r.GetString(16), SupplierId = r.IsDBNull(17) ? null : SqlInteger.RequireInt64(r.GetValue(17)) };
                 all.Add((row, systemId, parentId,
                     !r.IsDBNull(14) && SqlFlag.Read(r, 14)));
             }

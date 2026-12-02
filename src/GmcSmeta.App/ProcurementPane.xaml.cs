@@ -824,6 +824,12 @@ public partial class ProcurementPane : UserControl
         string Revision, int Attachment, int Generation, string Text, decimal? Cost, DateTime? Due, string Stage);
     private BuyEditSnapshot? _buyEditSnapshot;
 
+    private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
+    {
+        if (Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier));
+        GridEditInteraction.FocusTextEditor(BuyGrid, e);
+    }
+
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _buyEditSnapshot = null;

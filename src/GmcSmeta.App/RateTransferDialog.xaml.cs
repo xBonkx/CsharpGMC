@@ -237,14 +237,14 @@ public partial class RateTransferDialog : Window
         }
         PreviewGrid.ItemsSource = items;
         var count = _rows.Sum(r => r.Changes.Length);
-        ApplyButton.IsEnabled = count > 0;
+        ApplyButton.IsEnabled = _rows.Any(r => r.HasChanges);
         if (_data is null)
             InfoText.Text = "Выберите источник и проверьте совпадения.";
         else
         {
             var all = _rows;
             InfoText.Text =
-                $"Точных совпадений: {all.Count(r => r.Exact)} · К переносу цен: {count} · " +
+                $"Точных совпадений: {all.Count(r => r.Exact)} · К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
                 $"Не найдено: {all.Count(r => r.Status == "Не найдено")} · " +
                 $"На проверку: {all.Count(r => RateTransfer.NeedsReview(r.Status) || r.ZeroReview)}";
@@ -255,7 +255,8 @@ public partial class RateTransferDialog : Window
 
     private static string Prices(RateRow row, int[] fields) =>
         string.Join("\n", fields.Select(f =>
-            $"{RateFields.Short[f]}: {(row.Rate(f) is { } v ? Money.Format(v) : "—")}"));
+            $"{RateFields.Short[f]}: {(row.Rate(f) is { } v ? Money.Format(v) : "—")}"))
+        + (fields.Contains(RateFields.PurchasePrice) ? "\nПоставщик: " + (string.IsNullOrWhiteSpace(row.Supplier) ? "—" : row.Supplier) : "");
 
     private sealed record ComboItem(int? Id, string Title)
     {

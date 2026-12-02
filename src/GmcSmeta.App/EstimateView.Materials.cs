@@ -701,6 +701,8 @@ public partial class EstimateView
 
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if (e.Column.Header?.ToString() == "Поставщик")
+            SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier));
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 

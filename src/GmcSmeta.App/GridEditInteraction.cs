@@ -8,7 +8,7 @@ using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
-/// <summary>One consistent double-click entry point; WPF still owns edit/commit/validation.</summary>
+/// <summary>Shared edit entry: supplier cells use one click; WPF owns edit/commit/validation.</summary>
 internal static class GridEditInteraction
 {
     internal static void Install() =>
@@ -18,7 +18,7 @@ internal static class GridEditInteraction
     private static void BeginOnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled ||
-            e.ChangedButton != MouseButton.Left || e.ClickCount != 2 || Keyboard.Modifiers != ModifierKeys.None)
+            e.ChangedButton != MouseButton.Left || e.ClickCount is not (1 or 2) || Keyboard.Modifiers != ModifierKeys.None)
             return;
         // Don't intercept header resize, scrolling, nested controls or interactive cell content.
         DataGridCell? cell = null;
@@ -32,9 +32,11 @@ internal static class GridEditInteraction
         if (cell is null || cell.IsEditing || cell.IsReadOnly || !cell.IsEnabled ||
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
-        // Let the first click select the cell normally; the second explicitly enters edit.
+        if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier") return;
+        // Supplier cells enter edit on the first click; WPF still applies BeginningEdit guards.
         // Focus may commit an earlier edit, so re-check identity after it.
         if (!cell.IsKeyboardFocusWithin && !cell.Focus()) return;
+        if (e.ClickCount == 1) grid.CurrentCell = new DataGridCellInfo(row.Item, column);
         if (!ReferenceEquals(row.Item, grid.CurrentCell.Item) || grid.CurrentCell.Column != column ||
             !ReferenceEquals(row.Item, cell.DataContext) || cell.IsEditing) return;
         // BeginEdit raises BeginningEdit and honors read-only/lock/revision guards.

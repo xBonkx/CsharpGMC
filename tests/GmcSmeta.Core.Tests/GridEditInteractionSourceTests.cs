@@ -17,7 +17,8 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("GridEditInteraction.Install();", Source("App.xaml.cs"));
         var code = Source("GridEditInteraction.cs");
         Assert.Contains("RegisterClassHandler(typeof(DataGrid), Mouse.PreviewMouseDownEvent", code);
-        Assert.Contains("e.ClickCount != 2", code);
+        Assert.Contains("e.ClickCount is not (1 or 2)", code);
+        Assert.Contains("column.SortMemberPath != \"supplier\"", code);
         Assert.Contains("Keyboard.Modifiers != ModifierKeys.None", code);
         Assert.Contains("grid.IsReadOnly", code);
         Assert.Contains("cell.IsEditing || cell.IsReadOnly", code);

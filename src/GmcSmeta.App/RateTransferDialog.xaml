@@ -62,7 +62,7 @@
         <WrapPanel Grid.Row="2" Margin="0,10,0,0">
             <CheckBox x:Name="SmrCheck" TabIndex="3" Style="{StaticResource PythonFilterChip}" Content="СМР" IsChecked="True" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
             <CheckBox x:Name="MaterialsCheck" TabIndex="4" Style="{StaticResource PythonFilterChip}" Content="Материалы" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,12,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="OverwriteCheck" TabIndex="5" Content="Заменять заполненные цены" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,20,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="OverwriteCheck" TabIndex="5" Content="Заменять заполненные цены и поставщиков" Checked="Invalidate_Changed" Unchecked="Invalidate_Changed" Margin="0,0,20,0" VerticalAlignment="Center"/>
             <Button x:Name="CheckButton" TabIndex="6" Content="Проверить совпадения" ContentTemplate="{StaticResource IconLabelSearch}" Click="Check_Click" Padding="12,4" Style="{StaticResource PythonToolbarButton}"/>
         </WrapPanel>
         <DataGrid local:TableColumnMenu.Key="rate-transfer" local:TableColumnMenu.Protect="Позиция из источника|Позиция в смете|Результат" MinRowHeight="27"
