@@ -25,7 +25,7 @@ public static partial class SqlServerCostOperations
             "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
             "WHERE sy.contract_id=@contract", conn);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        var states = new Dictionary<string, (decimal Total, int Rows, int Missing)>(
+        var states = new Dictionary<string, (double Total, int Rows, int Missing)>(
             StringComparer.Ordinal);
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -35,17 +35,17 @@ public static partial class SqlServerCostOperations
             if (EstimateStatistics.IsWorkName(name) ||
                 (parent is not null && EstimateStatistics.IsWorkName(parent)))
                 continue;
-            decimal Dec(int i) => r.IsDBNull(i) ? 0m :
-                Convert.ToDecimal(r.GetValue(i), CultureInfo.InvariantCulture);
+            double Number(int i) => r.IsDBNull(i) ? 0d :
+                Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
             var supplier = r.IsDBNull(5) ? "" : r.GetString(5).Trim();
             var current = states.GetValueOrDefault(supplier);
             var hasFact = !r.IsDBNull(4);
             var hasPlan = !r.IsDBNull(3);
-            var qty = Dec(2);
+            var qty = Number(2);
             if (hasFact || hasPlan)
-                current = (current.Total + qty * (hasFact ? Dec(4) : Dec(3)),
+                current = (current.Total + qty * (hasFact ? Number(4) : Number(3)),
                     current.Rows + 1, current.Missing);
-            else if (parent is null && (r.IsDBNull(7) || !Convert.ToBoolean(r.GetValue(7), CultureInfo.InvariantCulture)) && qty * Dec(6) != 0m)
+            else if (parent is null && (r.IsDBNull(7) || !Convert.ToBoolean(r.GetValue(7), CultureInfo.InvariantCulture)) && qty * Number(6) != 0d)
                 current = (current.Total, current.Rows, current.Missing + 1);
             states[supplier] = current;
         }
@@ -53,9 +53,9 @@ public static partial class SqlServerCostOperations
             .Where(x => x.Value.Rows != 0 || x.Value.Missing != 0)
             .Select(x => new SupplierCost(
                 x.Key.Length == 0 ? "Поставщик не указан" : x.Key,
-                decimal.Round(x.Value.Total, 2, MidpointRounding.ToEven),
+                (decimal)FinanceReader.PythonRound(x.Value.Total, 2),
                 x.Value.Rows, x.Value.Missing, x.Key.Length == 0))
             .OrderBy(x => x.None ? 1 : 0).ThenByDescending(x => x.Total)
-            .ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            .ThenBy(x => x.Name.ToLowerInvariant(), StringComparer.Ordinal).ToList();
     }
 }

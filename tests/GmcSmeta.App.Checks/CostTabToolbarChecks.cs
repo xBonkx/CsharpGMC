@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -111,14 +112,55 @@ internal static class CostTabToolbarChecks
             dialog.DialogResult = false;
         });
         Wait(() => Ready(materialsReady), "close supplier request");
-        OpenModal<CostTransportDialog>(() => Click(Named<Button>(materials, "MatTileTrans")), dialog =>
+        void OpenTransport(Action<CostTransportDialog> check) =>
+            OpenModal(() => Click(Named<Button>(materials, "MatTileTrans")), check);
+        TextBox TransportField(CostTransportDialog dialog, string name) =>
+            (TextBox)typeof(CostTransportDialog).GetField(name, Private)!.GetValue(dialog)!;
+        var totalsBeforeTransport = SqlServerCostTotals.SummaryAndTotals(sql, document).Totals;
+        OpenTransport(dialog =>
         {
-            ((TextBox)typeof(CostTransportDialog).GetField("_cost", Private)!.GetValue(dialog)!).Text = "120";
+            var calculate = ButtonBy(dialog, "Вписать в «Нам»");
+            Require(!calculate.IsEnabled, "Transport calculation starts disabled without suppliers or percent");
+            foreach (var supplier in Walk<CheckBox>(dialog).Where(box =>
+                (box.Content as TextBlock)?.Text is "123 Поставка" or "Склад В" ||
+                box.Content is "123 Поставка" or "Склад В"))
+                supplier.IsChecked = true;
+            TransportField(dialog, "_customer").Text = "=2400+100";
+            TransportField(dialog, "_percent").Text = "5+5";
+            Click(calculate);
+            Require(NumberText.Parse(TransportField(dialog, "_cost").Text) == 11.50m,
+                "Transport uses both supplier totals and evaluates the percent formula");
             Click(ButtonBy(dialog, "Сохранить"));
         });
         Wait(() => Ready(materialsReady), "save materials transport");
-        Require(SqlServerCostSummary.MaterialsData(sql, document).TransportCost == 120m &&
+        var savedTransport = SqlServerCostSummary.MaterialsData(sql, document);
+        Require(savedTransport is { TransportCost: 11.50m, TransportAmount: 2500m } &&
+            savedTransport.TransportNoteJson.Length > 0 &&
             ReferenceEquals(materialSource, matGrid.ItemsSource), "Transport updates without resetting Materials");
+        var transportTotals = SqlServerCostTotals.SummaryAndTotals(sql, document).Totals;
+        Require(transportTotals.Lines.Single(r => r.Key == "trans") is { Cost: 11.50m, Sell: 2500m },
+            "Transport flows to exactly one totals article");
+        Require(transportTotals.Total - totalsBeforeTransport.Total == 2500m &&
+            transportTotals.Lines.Sum(r => r.Cost ?? 0m) - totalsBeforeTransport.Lines.Sum(r => r.Cost ?? 0m) == 11.50m,
+            "Transport increments customer and supplier totals exactly once");
+        var transportRevision = page.ServerRevision;
+        OpenTransport(dialog =>
+        {
+            Require(NumberText.Parse(TransportField(dialog, "_percent").Text) == 10m &&
+                ButtonBy(dialog, "Вписать в «Нам»").IsEnabled, "Transport restores saved supplier selection and percent");
+            Click(ButtonBy(dialog, "Сохранить"));
+        });
+        Wait(() => Ready(materialsReady), "verify reopened transport");
+        Require(page.ServerRevision == transportRevision &&
+            SqlServerCostSummary.MaterialsData(sql, document).TransportNoteJson == savedTransport.TransportNoteJson,
+            "Saving reopened transport preserves calculation and revision");
+        OpenTransport(dialog =>
+        {
+            TransportField(dialog, "_cost").Text = "90";
+            Click(ButtonBy(dialog, "Отмена"));
+        });
+        Wait(() => Ready(materialsReady), "cancel transport");
+        Require(page.ServerRevision == transportRevision, "Canceled transport does not write");
         CancelFilePicker(() => Click(materialButton("Export")));
         Console.WriteLine("PASS Materials: palette, sorting, grouping, reset, filters, search, markup, supplier, catalog, request, transport, export picker, undo/redo.");
 
@@ -207,12 +249,40 @@ internal static class CostTabToolbarChecks
             Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource), "Summary markup does not replace the table");
         });
         Wait(() => Ready(summaryReady), "summary markup saved");
+        Named<TextBox>(summary, "SummarySearch").Text = "Клапан";
+        Wait(() => Ready(summaryReady) && summaryGrid.Items.OfType<EstimateView.SummaryRow>().Count(r => r.Kind == "pos") == 1,
+            "hide another system before confirming SMR");
         var beforeTransfer = SqlServerUndo.Snapshot(sql, null, document)!;
-        OpenModal<Window>(() => Click(Named<Button>(summary, "SummaryTransferSmrButton")),
+        var beforeTransferRevision = page.ServerRevision;
+        var transfer = Named<Button>(summary, "SummaryTransferSmrButton");
+        OpenModal<SummaryTransferConfirmDialog>(() => Click(transfer), dialog => Click(ButtonBy(dialog, "Отмена")));
+        Require(page.ServerRevision == beforeTransferRevision && beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)),
+            "Cancel SMR leaves SQL unchanged");
+        summarySource = summaryGrid.ItemsSource;
+        OpenModal<SummaryTransferConfirmDialog>(() => Click(transfer),
             dialog => Click(ButtonBy(dialog, "Продолжить")));
         Wait(() => Ready(summaryReady), "summary transfer saved");
         Require(!beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)) &&
             ReferenceEquals(summarySource, summaryGrid.ItemsSource), "Transfer writes without replacing Summary");
+        using (var read = new SqlCommand("SELECT sy.name,sy.smr_amount,c.smr_mode FROM dbo.systems sy " +
+            "JOIN dbo.contracts c ON c.id=sy.contract_id WHERE c.id=@doc AND sy.name IN (N'Другая система',N'Система без цен СМР')", sql))
+        {
+            read.Parameters.AddWithValue("@doc", document);
+            using var rows = read.ExecuteReader();
+            var checkedSystems = 0;
+            while (rows.Read())
+            {
+                var expected = rows.GetString(0) == "Другая система" ? 24.68 : 77;
+                Require(Math.Abs(rows.GetDouble(1) - expected) < .001 && rows.GetString(2) == "systems",
+                    "Transfer includes the hidden system and preserves a system without SMR prices");
+                checkedSystems++;
+            }
+            Require(checkedSystems == 2, "Both SMR systems have been checked");
+        }
+        var afterTransferRevision = page.ServerRevision;
+        OpenModal<SummaryTransferConfirmDialog>(() => Click(transfer), dialog => Click(ButtonBy(dialog, "Продолжить")));
+        Wait(() => Ready(summaryReady), "repeat SMR transfer");
+        Require(page.ServerRevision == afterTransferRevision, "Repeating the same SMR transfer does not create another write");
         Undo(summaryReady, () => Require(beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)),
             "Undo reverses the confirmed transfer"));
         Console.WriteLine("PASS Summary: supplier, all sort/group options, reset, missing/system filters, search, all three Excel pickers, markup, SMR transfer and undo.");
@@ -241,6 +311,20 @@ internal static class CostTabToolbarChecks
         Click(Named<Button>(page, "RedoButton"));
         Wait(() => Ready(totalsReady) && ReferenceEquals(totalsSource, totalsGrid.ItemsSource), "redo totals");
         Console.WriteLine($"PASS Totals: {editable.Length} editable cells, immediate rows/cards, background writes and undo/redo with the same ItemsSource.");
+
+        var connection = sql.ConnectionString;
+        var actualTransport = SqlServerCostOperations.ReadTransport(connection, document);
+        Require(SqlServerWorkspace.SetContractLocked(connection, document, true, SqlServerDatabase.Revision(sql)),
+            "Sign the isolated estimate for the transport guard check");
+        var lockedRevision = SqlServerDatabase.Revision(sql);
+        var rejected = SqlServerCostOperations.SaveTransport(connection, document, null, actualTransport.Customer + 1m, "", lockedRevision);
+        Require(!rejected.Saved && SqlServerDatabase.Revision(sql) == lockedRevision, "Signed transport amount for the customer cannot change");
+        var expense = SqlServerCostOperations.SaveTransport(connection, document, null, actualTransport.Customer, "", lockedRevision);
+        Require(expense.Saved && SqlServerCostOperations.ReadTransport(connection, document) == (null, actualTransport.Customer, ""),
+            "Signed estimate allows clearing the internal transport expense");
+        var lockedTransfer = SqlServerCostSummary.TransferSmrToSystemsWithOutcome(connection, document, expense.Revision);
+        Require(!lockedTransfer.Changed && SqlServerDatabase.Revision(sql) == expense.Revision, "Signed SMR transfer does not write");
+        Console.WriteLine("PASS Signed estimate: customer transport and SMR are protected, internal transport can be cleared.");
     }
 
     private static void SelectDifferentSystem(ComboBox combo, DataGrid grid)

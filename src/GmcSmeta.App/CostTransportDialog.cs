@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -17,23 +19,16 @@ public sealed class CostTransportDialog : Window
     private readonly TextBox _percent;
     private readonly TextBlock _calculation;
     private readonly List<(SqlServerCostOperations.SupplierCost Source, CheckBox Check)> _suppliers = new();
-    private decimal? _putValue;
-    private decimal _putBase;
-    private decimal _putPercent;
-    private string[] _putSuppliers = Array.Empty<string>();
+    private readonly Button _put;
+    private bool _hasAppliedCalculation;
+    private sealed record Calculation(decimal Base, decimal Percent, decimal Amount, string[] Suppliers);
+    private Calculation? _result;
 
     public decimal? OurCost { get; private set; }
     public decimal CustomerAmount { get; private set; }
     public string CalculationNote { get; private set; } = "";
 
-    private static string Number(decimal value) => value.ToString("0.######", CultureInfo.CurrentCulture);
-    private static decimal? Parse(string text)
-    {
-        var clean = text.Trim().Replace(" ", "").Replace("\u00a0", "");
-        return clean.Length == 0 ? null : decimal.TryParse(
-            clean.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture,
-            out var value) ? value : null;
-    }
+    private static string Number(decimal value) => NumberText.QtyText(value);
 
     public CostTransportDialog((decimal? Cost, decimal Customer, string Note) current,
         IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked)
@@ -50,7 +45,7 @@ public sealed class CostTransportDialog : Window
         intro.TextWrapping = TextWrapping.Wrap;
         intro.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogIntroGap");
         root.Children.Add(intro);
-        void AddField(string caption, TextBox input)
+        Grid AddField(string caption, TextBox input)
         {
             var row = new Grid();
             row.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
@@ -65,9 +60,10 @@ public sealed class CostTransportDialog : Window
             row.Children.Add(label);
             row.Children.Add(input);
             root.Children.Add(row);
+            return row;
         }
         _customer = new TextBox {
-            Text = Number(current.Customer), IsReadOnly = locked,
+            Text = current.Customer == 0m ? "" : Number(current.Customer), IsReadOnly = locked,
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
         AddField("Клиенту (в смете), ₽:", _customer);
@@ -91,65 +87,65 @@ public sealed class CostTransportDialog : Window
         try
         {
             using var json = JsonDocument.Parse(current.Note);
-            if (json.RootElement.TryGetProperty("sup", out var array) &&
-                array.ValueKind == JsonValueKind.Array)
+            if (json.RootElement.ValueKind == JsonValueKind.Object)
             {
-                foreach (var name in array.EnumerateArray())
-                    if (name.ValueKind == JsonValueKind.String && name.GetString() is { } text)
-                        oldNames.Add(text);
+                if (json.RootElement.TryGetProperty("sum", out var sum) && sum.ValueKind == JsonValueKind.Number)
+                    _hasAppliedCalculation = sum.TryGetDecimal(out _);
+                if (json.RootElement.TryGetProperty("pct", out var pct) &&
+                    pct.ValueKind == JsonValueKind.Number && pct.TryGetDecimal(out var p))
+                    oldPct = p;
+                if (json.RootElement.TryGetProperty("sup", out var array) &&
+                array.ValueKind == JsonValueKind.Array)
+                    foreach (var name in array.EnumerateArray())
+                        if (name.ValueKind == JsonValueKind.String && name.GetString() is { } text)
+                            oldNames.Add(text);
             }
-            if (json.RootElement.TryGetProperty("pct", out var pct) &&
-                pct.ValueKind == JsonValueKind.Number && pct.TryGetDecimal(out var p))
-                oldPct = p;
         }
         catch (JsonException) { /* manual calculation, no remembered inputs */ }
 
+        var supplierRows = new StackPanel();
+        if (suppliers.Count > 0)
+            root.Children.Add(SupplierLine(new TextBlock { Text = "Поставщик" }, "Строк", "Наш закуп, ₽"));
         foreach (var supplier in suppliers)
         {
             var check = new CheckBox {
-                Content = supplier.Name + " — " + supplier.Total.ToString("N2", CultureInfo.CurrentCulture) +
-                    " ₽ (" + supplier.Rows + " поз." +
-                    (supplier.Missing > 0 ? ", без закупа " + supplier.Missing : "") + ")",
+                Content = supplier.Name,
                 IsChecked = oldNames.Contains(supplier.Name),
             };
-            check.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogListItemGap");
             DynamicFormLayout.WrapCaption(check);
             check.Checked += (_, _) => Recalculate();
             check.Unchecked += (_, _) => Recalculate();
             _suppliers.Add((supplier, check));
-            root.Children.Add(check);
+            supplierRows.Children.Add(SupplierLine(check,
+                supplier.Rows + (supplier.Missing == 0 ? "" : $" (+{supplier.Missing} без закупа)"),
+                supplier.Total.ToString("N2", CultureInfo.CurrentCulture)));
         }
+        if (suppliers.Count > 0)
+            root.Children.Add(new ScrollViewer { Content = supplierRows, MaxHeight = 270,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         _percent = new TextBox {
             Text = oldPct == 0m ? "" : Number(oldPct),
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
-        AddField("× процент:", _percent);
+        var percentRow = AddField("× процент:", _percent);
         _percent.TextChanged += (_, _) => Recalculate();
         _calculation = DynamicFormLayout.Secondary("", "LayoutDialogIntroGap");
         root.Children.Add(_calculation);
-        var put = new Button {
-            Content = "Вписать расчёт в «Нам»", HorizontalAlignment = HorizontalAlignment.Left
+        _put = new Button {
+            Content = "Вписать в «Нам»", HorizontalAlignment = HorizontalAlignment.Left
         };
-        WorkspaceWindowUi.StyleButton(put);
-        put.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogIntroGap");
-        put.Click += (_, _) =>
+        WorkspaceWindowUi.StyleButton(_put);
+        _put.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogIntroGap");
+        _put.Click += (_, _) => ApplyCalculation();
+        _percent.PreviewKeyDown += (_, e) =>
         {
-            var checkedSuppliers = _suppliers.Where(x => x.Check.IsChecked == true).ToArray();
-            var pct = Parse(_percent.Text);
-            if (pct is null || pct < 0m || pct > 10000m || checkedSuppliers.Length == 0)
-            {
-                MessageBox.Show(this, "Выберите поставщиков и впишите корректный процент.",
-                    "Транспорт", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            _putSuppliers = checkedSuppliers.Select(x => x.Source.Name).ToArray();
-            _putBase = decimal.Round(checkedSuppliers.Sum(x => x.Source.Total), 2);
-            _putPercent = pct.Value;
-            _putValue = SqlServerCostOperations.TransportFromSuppliers(
-                checkedSuppliers.Select(x => x.Source.Total), pct.Value);
-            _cost.Text = Number(_putValue.Value);
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            ApplyCalculation();
         };
-        root.Children.Add(put);
+        root.Children.Add(_put);
+        if (suppliers.Count == 0)
+            percentRow.Visibility = _put.Visibility = _calculation.Visibility = Visibility.Collapsed;
         var buttons = new WrapPanel {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right
         };
@@ -159,8 +155,8 @@ public sealed class CostTransportDialog : Window
         var save = new Button { Content = "Сохранить" };
         save.Click += (_, _) =>
         {
-            var sell = Parse(_customer.Text);
-            var cost = Parse(_cost.Text);
+            var sell = locked ? current.Customer : NumberText.Parse(_customer.Text);
+            var cost = NumberText.Parse(_cost.Text);
             if ((_customer.Text.Trim().Length != 0 && sell is null) ||
                 (_cost.Text.Trim().Length != 0 && cost is null) ||
                 cost < 0m || sell < 0m)
@@ -171,9 +167,10 @@ public sealed class CostTransportDialog : Window
             }
             CustomerAmount = sell ?? 0m;
             OurCost = cost;
-            if (cost is not null && _putValue == cost && _putSuppliers.Length > 0)
+            if (_hasAppliedCalculation && _result is { } result && cost is decimal expense &&
+                Math.Abs(expense - result.Amount) <= 0.005m)
                 CalculationNote = JsonSerializer.Serialize(new {
-                    sup = _putSuppliers, pct = _putPercent, @base = _putBase, sum = _putValue
+                    sup = result.Suppliers, pct = result.Percent, @base = result.Base, sum = result.Amount
                 });
             DialogResult = true;
         };
@@ -184,24 +181,59 @@ public sealed class CostTransportDialog : Window
         Recalculate();
         Loaded += (_, _) =>
         {
-            var initial = locked ? _cost : _customer;
+            var initial = _cost;
             initial.Focus();
             initial.SelectAll();
         };
     }
 
+    private static Grid SupplierLine(FrameworkElement name, string rows, string total)
+    {
+        var line = new Grid();
+        line.SetResourceReference(MarginProperty, "LayoutDialogListItemGap");
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new(140) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new(120) });
+        line.Children.Add(name);
+        var count = new TextBlock { Text = rows, TextAlignment = TextAlignment.Right };
+        var sum = new TextBlock { Text = total, TextAlignment = TextAlignment.Right };
+        Grid.SetColumn(count, 1);
+        Grid.SetColumn(sum, 2);
+        line.Children.Add(count);
+        line.Children.Add(sum);
+        return line;
+    }
+
+    private void ApplyCalculation()
+    {
+        if (_result is not { } result) return;
+        _hasAppliedCalculation = true;
+        _cost.Text = Number(result.Amount);
+    }
+
     private void Recalculate()
     {
-        if (_calculation is null || _percent is null) return;
+        if (_calculation is null || _percent is null || _put is null) return;
         var selected = _suppliers.Where(x => x.Check.IsChecked == true).ToArray();
-        var pct = Parse(_percent.Text);
-        var sum = selected.Sum(x => x.Source.Total);
+        var pct = NumberText.Parse(_percent.Text);
+        var totals = selected.Select(x => x.Source.Total).ToArray();
+        var sum = SqlServerCostOperations.TransportSupplierBase(totals);
+        _result = null;
+        if (selected.Length > 0 && pct is decimal percent)
+        {
+            try
+            {
+                var amount = SqlServerCostOperations.TransportFromSuppliers(totals, percent);
+                _result = new(sum, percent, amount, selected.Select(x => x.Source.Name).ToArray());
+            }
+            catch (OverflowException) { }
+        }
+        _put.IsEnabled = _result is not null;
         var missing = selected.Sum(x => x.Source.Missing);
         _calculation.Text = selected.Length == 0 ? "Отметьте поставщика" :
             "Выбрано " + sum.ToString("N2", CultureInfo.CurrentCulture) +
-            (pct is >= 0m and <= 10000m ?
-                " → " + SqlServerCostOperations.TransportFromSuppliers(
-                    selected.Select(x => x.Source.Total), pct.Value).ToString("N2",
+            (_result is { } result ?
+                " → " + result.Amount.ToString("N2",
                     CultureInfo.CurrentCulture) + " ₽" : " (укажите процент)") +
             (missing != 0 ? " · без закупа " + missing : "");
     }

@@ -40,12 +40,16 @@ public static partial class SqlServerCostOperations
 
     public static decimal TransportFromSuppliers(IEnumerable<decimal> supplierTotals, decimal percent)
     {
-        if (percent < 0m || percent > 10000m)
+        if (Math.Abs(percent) > NumberText.MaxNumber)
             throw new ArgumentOutOfRangeException(nameof(percent));
+        return (decimal)FinanceReader.PythonRound((double)TransportSupplierBase(supplierTotals) * (double)percent / 100d, 2);
+    }
+
+    public static decimal TransportSupplierBase(IEnumerable<decimal> supplierTotals)
+    {
         double sum = 0d;
         foreach (var total in supplierTotals) sum += (double)total;
-        var baseAmount = FinanceReader.PythonRound(sum, 2);
-        return (decimal)FinanceReader.PythonRound(baseAmount * (double)percent / 100d, 2);
+        return (decimal)FinanceReader.PythonRound(sum, 2);
     }
 
     private static SqlConnection OpenWrite(string connectionString)
@@ -280,8 +284,11 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         bool locked;
         decimal oldCustomer;
+        decimal? oldCost;
+        string oldNote;
         using (var read = new SqlCommand(
-            "SELECT locked,ISNULL(transport_amount,0) FROM dbo.contracts WITH(UPDLOCK,HOLDLOCK) WHERE id=@id",
+            "SELECT locked,ISNULL(transport_amount,0),transport_cost,ISNULL(transport_note,N'') " +
+            "FROM dbo.contracts WITH(UPDLOCK,HOLDLOCK) WHERE id=@id",
             conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -289,9 +296,13 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
             if (!r.Read()) return SqlServerDatabase.SaveResult.Fail("Договор не найден.", rev);
             locked = SqlFlag.Read(r, 0);
             oldCustomer = Convert.ToDecimal(r.GetValue(1), CultureInfo.InvariantCulture);
+            oldCost = r.IsDBNull(2) ? null : Convert.ToDecimal(r.GetValue(2), CultureInfo.InvariantCulture);
+            oldNote = r.GetString(3);
         }
         if (locked && customerAmount != oldCustomer)
             return SqlServerDatabase.SaveResult.Fail("Подписанный договор: сумму клиенту менять нельзя.", rev);
+        if (customerAmount == oldCustomer && ourCost == oldCost && note == oldNote)
+            return new SqlServerDatabase.SaveResult(true, null, rev);
         using (var cmd = new SqlCommand(
             "UPDATE dbo.contracts SET transport_cost=@cost, transport_amount=@sell, transport_note=@note " +
             "WHERE id=@id", conn, tx))

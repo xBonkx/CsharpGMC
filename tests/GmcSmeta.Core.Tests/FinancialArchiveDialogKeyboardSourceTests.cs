@@ -39,7 +39,7 @@ public sealed class FinancialArchiveDialogKeyboardSourceTests
     {
         var code = Source("CostTransportDialog.cs");
         Assert.Contains("IsCancel = true", code);
-        Assert.Contains("var initial = locked ? _cost : _customer;", code);
+        Assert.Contains("var initial = _cost;", code);
         Assert.Contains("initial.SelectAll();", code);
         Assert.Contains("cancel.Click += (_, _) => DialogResult = false;", code);
     }

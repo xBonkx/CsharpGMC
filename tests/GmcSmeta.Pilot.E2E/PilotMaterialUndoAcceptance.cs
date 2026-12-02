@@ -28,6 +28,13 @@ internal static class PilotMaterialUndoAcceptance
                 PilotRunner.Execute(c, "ALTER TABLE dbo.companies ADD [order] int NOT NULL DEFAULT 0;" +
                     "INSERT dbo.positions(system_id,name,qty,price) VALUES(@sys,N'Тестовая группа',2,60),(@sys,N'Тестовая группа',3,90);",
                     ("@sys", p.SmallSystem));
+            if (scenario == "cost-tabs-toolbar")
+                PilotRunner.Execute(c,
+                    "UPDATE p SET qty=2,work_sell=12.34 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+                    "WHERE sy.contract_id=@doc AND p.name=N'Другая позиция';" +
+                    "INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount) " +
+                    "VALUES(@doc,N'Система без цен СМР',101,N'',N'',77);",
+                    ("@doc",p.SmallContract));
         }
         PilotRunner.Check(SqlServerSuppliers.ReadNames(p.PilotConnection).Contains("123 Поставка"), "Shared supplier directory independent of current document");
         RunWpf(p, p.FirstPosition, scenario);
