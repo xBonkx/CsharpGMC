@@ -124,8 +124,11 @@ try
             Environment.ExitCode = 2;
             return;
         }
-        // No validated local copy exists: do not run a partially extracted package.
-        throw new InvalidOperationException("Установка программы ещё не завершена. Откройте программу после завершения установки.");
+        // The original foreground installer owns the first launch. Do not
+        // display a second error or run a partially extracted package.
+        ui.Warn("Установка продолжается в другом окне. Повторный запуск пропущен.");
+        Environment.ExitCode = 2;
+        return;
     }
 
     // A detached updater is never responsible for a first installation.
