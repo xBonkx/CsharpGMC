@@ -37,8 +37,12 @@ internal static class PilotMaterialUndoAcceptance
                     "UPDATE p SET qty=2,work_sell=12.34 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
                     "WHERE sy.contract_id=@doc AND p.name=N'Другая позиция';" +
                     "INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount) " +
-                    "VALUES(@doc,N'Система без цен СМР',101,N'',N'',77);",
-                    ("@doc",p.SmallContract));
+                    "VALUES(@doc,N'Система без цен СМР',0,N'',N'',77);" +
+                    "DECLARE @section bigint=SCOPE_IDENTITY();" +
+                    "UPDATE dbo.systems SET parent_id=@section WHERE id=@sys;" +
+                    "INSERT dbo.positions(system_id,name,qty,price,out_of_kp) " +
+                    "VALUES(@section,N'Вне КП в родительском разделе',1,111,1);",
+                    ("@doc",p.SmallContract),("@sys",p.SmallSystem));
         }
         PilotRunner.Check(SqlServerSuppliers.ReadNames(p.PilotConnection).Contains("123 Поставка"), "Shared supplier directory independent of current document");
         RunWpf(p, p.FirstPosition, scenario);

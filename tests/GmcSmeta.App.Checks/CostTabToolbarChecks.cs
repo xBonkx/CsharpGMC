@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -6,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
+using ClosedXML.Excel;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -306,27 +308,45 @@ internal static class CostTabToolbarChecks
         Require(!customerMenu.Items.OfType<MenuItem>().Single(item => item.Header is string title &&
             title.StartsWith("Excel — по позициям", StringComparison.Ordinal)).IsEnabled, "Transferred systems disable positional export");
         customerMenu.IsOpen = false;
-        CancelFilePicker(() => Choose(customerExport, "Excel — КП для заказчика"));
-        CancelFilePicker(() => Choose(customerExport, "PDF — КП для заказчика"));
-        Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) &&
-            (string?)Field("_publishedEstimateRevision") != afterTransferRevision, "Export opens directly without refreshing Summary or Estimate");
-        var loadPrint = typeof(MainWindow).GetMethod("LoadKpPrintData", BindingFlags.Static | BindingFlags.NonPublic,
-            null, new[] { typeof(string), typeof(int), typeof(string) }, null)!;
-        var print = loadPrint.Invoke(null, new object[] { sql.ConnectionString, document, afterTransferRevision })!;
-        T PrintProperty<T>(string name) => (T)print.GetType().GetProperty(name)!.GetValue(print)!;
-        var printed = PrintProperty<EstimateDocument>("Estimate");
-        var printedHeader = PrintProperty<DocRow>("Header");
-        var printedSmr = PrintProperty<IReadOnlyDictionary<int, decimal>>("SystemSmr");
-        Require(printed.SmrMode == "systems" && printed.Totals.Smr == 176.68m, "Print reader uses the transferred system figures");
-        using (var workbook = KpExcelForms.Create(printed, printedHeader, smrBySystem: printedSmr))
+        var exportWindow = Window.GetWindow(page);
+        bool ExportFinished() => !(bool)typeof(MainWindow).GetField("_kpExportInProgress", Private)!.GetValue(exportWindow)!;
+        var exportPath = Path.Combine(Path.GetTempPath(), $"gmc-transfer-{Guid.NewGuid():N}.xlsx");
+        try
         {
+            SaveThroughFilePicker(() => Choose(customerExport, "Excel — КП для заказчика"), exportPath);
+            Wait(ExportFinished, "customer Excel export finished");
+            Require(File.Exists(exportPath), "Customer Excel file exists after transfer");
+            using var workbook = new XLWorkbook(exportPath);
             var sheet = workbook.Worksheet("КП");
-            var total = sheet.Column(2).CellsUsed().Single(cell => cell.GetString() == "ИТОГО СМР:");
-            Require(Math.Abs(sheet.Cell(total.Address.RowNumber, 6).GetDouble() - 176.68) < .001,
+            var labels = sheet.Column(2).CellsUsed().ToDictionary(cell => cell.Address.RowNumber, cell => cell.GetString());
+            var root = labels.Single(pair => pair.Value == "Система без цен СМР").Key;
+            Require(labels[root + 1] == "СМР:" && sheet.Cell(root + 1, 6).GetDouble() == 77 &&
+                labels[root + 2] != "ИТОГО:" && !labels.ContainsValue("Вне КП в родительском разделе"),
+                "The parent section keeps its own SMR before its nested system and omits excluded positions");
+            var materialSubtotals = labels.Where(pair => pair.Value == "МАТЕРИАЛ:").Select(pair => pair.Key).ToArray();
+            Require(materialSubtotals.Length == 2, "Both systems have a printed material subtotal");
+            foreach (var row in materialSubtotals)
+            {
+                Require(labels[row + 1] == "СМР:" && labels[row + 2] == "ИТОГО:" &&
+                    sheet.Cell(row + 2, 6).FormulaA1 == $"F{row}+F{row + 1}",
+                    "Each system prints material, SMR and the combined subtotal");
+            }
+            var total = labels.Single(pair => pair.Value == "ИТОГО СМР:").Key;
+            Require(Math.Abs(sheet.Cell(total, 6).GetDouble() - 176.68) < .001,
                 "Customer Excel sums the transferred figures, including hidden and retained systems");
         }
-        Require(KpPdfForms.Create(printed, printedHeader).AsSpan().StartsWith("%PDF-"u8),
-            "Customer PDF is generated from the same confirmed snapshot");
+        finally { File.Delete(exportPath); }
+        var pdfPath = Path.ChangeExtension(exportPath, ".pdf");
+        try
+        {
+            SaveThroughFilePicker(() => Choose(customerExport, "PDF — КП для заказчика"), pdfPath);
+            Wait(ExportFinished, "customer PDF export finished");
+            Require(File.ReadAllBytes(pdfPath).AsSpan().StartsWith("%PDF-"u8),
+                "Customer PDF file exists after transfer");
+        }
+        finally { File.Delete(pdfPath); }
+        Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) &&
+            (string?)Field("_publishedEstimateRevision") != afterTransferRevision, "Export opens directly without refreshing Summary or Estimate");
         Undo(summaryReady, () => Require(beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)),
             "Undo reverses the confirmed transfer"));
         Console.WriteLine("PASS Summary: supplier, all sort/group options, reset, missing/system filters, search, all three Excel pickers, markup, SMR transfer and undo.");
@@ -423,7 +443,28 @@ internal static class CostTabToolbarChecks
         finally { timer.Stop(); }
     }
 
-    internal static void CancelFilePicker(Action open)
+    internal static void CancelFilePicker(Action open) =>
+        UseFilePicker(open, window => PostMessage(window, 0x0111, 2, 0));
+
+    private static void SaveThroughFilePicker(Action open, string path) =>
+        UseFilePicker(open, window =>
+        {
+            nint input = 0;
+            EnumChildWindows(window, (child, _) =>
+            {
+                var name = new StringBuilder(16);
+                GetClassName(child, name, name.Capacity);
+                if (GetDlgCtrlID(child) != 1001 || name.ToString() != "Edit") return true;
+                input = child;
+                return false;
+            }, 0);
+            if (input != 0 && SetWindowText(input, path) && PostMessage(window, 0x0111, 1, 0))
+                return true; // WM_COMMAND, IDOK
+            PostMessage(window, 0x0111, 2, 0);
+            return false;
+        });
+
+    private static void UseFilePicker(Action open, Func<nint, bool> submit)
     {
         var handled = false;
         var thread = GetCurrentThreadId();
@@ -433,18 +474,21 @@ internal static class CostTabToolbarChecks
             var className = new StringBuilder(32);
             if (!IsWindowVisible(window) || GetClassName(window, className, className.Capacity) == 0 ||
                 className.ToString() != "#32770") return true;
-            handled = PostMessage(window, 0x0111, 2, 0); // WM_COMMAND, IDCANCEL
+            handled = submit(window);
             timer.Stop();
             return false;
         }, 0);
         timer.Start();
-        try { open(); Wait(() => handled, "open and cancel the Windows file picker"); }
+        try { open(); Require(handled, "The Windows file picker accepted the test action"); }
         finally { timer.Stop(); }
     }
 
     private delegate bool WindowVisitor(nint window, nint state);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, WindowVisitor visit, nint state);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint window, WindowVisitor visit, nint state);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetWindowText(nint window, string text);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(nint window, StringBuilder buffer, int capacity);

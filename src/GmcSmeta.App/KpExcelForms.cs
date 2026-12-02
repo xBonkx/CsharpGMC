@@ -91,6 +91,12 @@ public static class KpExcelForms
         var excludedParents = doc.Rows.Where(x => !x.IsSystem && x.OutOfKp)
             .Select(x => x.Id).ToHashSet();
         var skippedSystems = HiddenSystems(doc.Rows, hiddenSubParents, excludedParents);
+        if (bySystem)
+        {
+            // A section can carry its own SMR even when it has no printable material rows.
+            foreach (var system in doc.Rows.Where(x => x.IsSystem && smrBySystem!.GetValueOrDefault(x.SystemId) != 0m))
+                skippedSystems.Remove(system.SystemId);
+        }
         var nextNumber = 1;
 
         int Total(string label, string? formula = null, decimal? amount = null,
@@ -201,8 +207,9 @@ public static class KpExcelForms
 
         string MaterialTotal(int col)
         {
-            if (bySystem && col == total && systemMaterialRows.Count > 0)
-                return "SUM(" + string.Join(",", systemMaterialRows.Select(x => totalLetter + x)) + ")";
+            if (bySystem && col == total)
+                return systemMaterialRows.Count == 0 ? "0" :
+                    "SUM(" + string.Join(",", systemMaterialRows.Select(x => totalLetter + x)) + ")";
             var letter = XLHelper.GetColumnLetterFromNumber(col);
             return lastItem >= firstItem ? "SUM(" + letter + firstItem + ":" + letter + lastItem + ")" : "0";
         }

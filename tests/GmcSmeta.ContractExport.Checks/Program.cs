@@ -96,6 +96,20 @@ internal static class Program
         using var bySystem = KpExcelForms.Create(systems, header, smrBySystem: smr);
         Assert(bySystem.Worksheet("КП").CellsUsed().Any(c => c.Value.ToString() == "МАТЕРИАЛ:"),
             "per-system material subtotal");
+        var excluded = systems.Rows.First(row => !row.IsSystem && !row.IsSub) with { OutOfKp = true };
+        var section = systems.Rows.Single(row => row.IsSystem && row.SystemId == excluded.SystemId);
+        var workOnly = systems with { Rows = new[] { section, excluded }, PositionsInOrder = new[] { excluded } };
+        foreach (var internalPrices in new[] { false, true })
+        {
+            using var book = KpExcelForms.Create(workOnly, header, internalPrices: internalPrices,
+                smrBySystem: new Dictionary<int, decimal> { [section.SystemId] = 77m });
+            var worksheet = book.Worksheet("КП");
+            double Value(string label) => worksheet.Cell(worksheet.Column(2).CellsUsed()
+                .Single(cell => cell.GetString() == label).Address.RowNumber, internalPrices ? 8 : 6).GetDouble();
+            Assert(Value("СМР:") == 77 && Value("ИТОГО СМР:") == 77 &&
+                Value("ИТОГО ЗА МАТЕРИАЛ:") == 0,
+                "SMR-only section stays visible and its amount is counted once, under SMR");
+        }
 
         var percentMode = estimate with { SmrMode = "percent" };
         using var percent = KpExcelForms.Create(percentMode, header, smrPercent: 7.5m);
