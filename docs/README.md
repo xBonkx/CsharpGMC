@@ -27,6 +27,7 @@
 | Экспорт | [КС](KS_EXPORT_PARITY.md), [Golden КС](KS_FORMS_GOLDEN_ACCEPTANCE.md), [Golden документы](DOCUMENTS_GOLDEN_ACCEPTANCE.md), [DOCX](DOCX_PARITY_ACCEPTANCE.md), [договоры](CONTRACT_EXPORT_ACCEPTANCE_20261121.md) |
 | Будущие улучшения | [контрагенты](COUNTERPARTIES_TODO_20261127.md) — отложено, не блокирует релиз |
 | КС-2/КС-3 2.0 | [Единое рабочее пространство](KS_WORKSPACE_V2_TODO.md) — активная реализация по указанию пользователя, без отдельного реестра; [UX TODO v1.19](KS_WORKSPACE_UX_TODO_20261130.md) |
+| ГРАНД-Смета → КС-2/КС-3 | [GRAND-KS-01](GRAND_KS_IMPORT_TODO_20261202.md) — отдельное P1-направление, PLANNED / NOT STARTED |
 | Выпуски и подтверждённая приёмка | [CHANGELOG](CHANGELOG.md) |
 
 Прочие `*_PARITY*`, `*_ACCEPTANCE*`, `DESIGN_PASS_*` и профильные аудиты — адресные критерии и доказательства, не второй активный TODO. Сохраняются, поскольку на них ссылаются задания и история; не перечитывать целиком и не копировать в MASTER/CURRENT_TASK. `ROADMAP`, `SMALL_TASKS`, старые SQL/переносные документы — исторический контекст, не самостоятельный счётчик новых задач. Исторический план зачистки файлового backend не означает разрешение его поддерживать.
