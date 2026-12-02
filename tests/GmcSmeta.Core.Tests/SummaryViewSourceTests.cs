@@ -49,6 +49,37 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void ExplicitSummarySortRebindsOnceAndBlocksDuringEditOrWrite()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        var helper = source.IndexOf("private bool SummaryViewChangeAllowed()", StringComparison.Ordinal);
+        var sort = source.IndexOf("internal void SummarySort_Click", StringComparison.Ordinal);
+        var reset = source.IndexOf("internal void SummaryResetView_Click", StringComparison.Ordinal);
+        Assert.True(helper >= 0 && sort > helper && reset > sort);
+        Assert.Contains("if (HasGridEdit(SummaryGrid))", source[helper..sort]);
+        Assert.Contains("_summaryLoading || _summaryBusy || _summaryCellWorkerActive", source[helper..sort]);
+        Assert.Contains("if (!SummaryViewChangeAllowed() || sender is not Button button) return;", source[sort..reset]);
+        Assert.Contains("SummaryRebuild(forceRebind: true);", source[sort..reset]);
+        Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[reset..]);
+        Assert.Contains("private void SummaryRebuild(bool forceRebind = false)", source);
+        Assert.Contains("SummaryReplaceRows(built, forceRebind);", source);
+        Assert.Contains("if (source is not null && !forceRebind)", source);
+        Assert.Contains("var firstBind = source is null;", source);
+    }
+
+    [Fact]
+    public void ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned()
+    {
+        var source = SummarySource("GridSortInteraction.cs");
+        var handled = source.IndexOf("e.Handled = true;", StringComparison.Ordinal);
+        var dispatch = source.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.DataBind", StringComparison.Ordinal);
+        var clear = source.IndexOf("view.SortDescriptions.Clear();", StringComparison.Ordinal);
+        Assert.True(handled >= 0 && dispatch > handled && clear > dispatch);
+        Assert.Contains("ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view)", source);
+        Assert.Contains("current.PropertyName != sortMemberPath", source);
+    }
+
+    [Fact]
     public void SummaryTransferUsesRevisionFencedNoOpAwareWriterAndTracksButtonReadiness()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");

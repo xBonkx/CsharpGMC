@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Threading;
 using System.Windows.Input;
 
 namespace GmcSmeta.App;
@@ -34,9 +35,24 @@ internal static class GridSortInteraction
         if (descriptor.Direction != ListSortDirection.Descending ||
             descriptor.PropertyName != e.Column.SortMemberPath) return;
 
-        // Only the collection view changes; the underlying list is untouched.
+        // WPF raises Sorting while the view is still inside its sort transaction.
+        // Defer the third-click reset to avoid re-entering ListCollectionView refresh.
+        var sortMemberPath = e.Column.SortMemberPath;
         e.Handled = true;
-        view.SortDescriptions.Clear();
-        foreach (var column in grid.Columns) column.SortDirection = null;
+        grid.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+        {
+            if (!grid.IsLoaded || grid.ItemsSource is null ||
+                !ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view) ||
+                view.SortDescriptions.Count != 1)
+                return;
+
+            var current = view.SortDescriptions[0];
+            if (current.Direction != ListSortDirection.Descending ||
+                current.PropertyName != sortMemberPath)
+                return;
+
+            view.SortDescriptions.Clear();
+            foreach (var column in grid.Columns) column.SortDirection = null;
+        }));
     }
 }

@@ -349,7 +349,7 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ build
-    private void SummaryRebuild()
+    private void SummaryRebuild(bool forceRebind = false)
     {
         _summarySearchDebounce?.Stop();
         var data = _costSummaryData;
@@ -489,7 +489,7 @@ public partial class EstimateView
             WorkMarginNeg = workMargin.Negative,
         });
 
-        SummaryReplaceRows(built);
+        SummaryReplaceRows(built, forceRebind);
         SummarySyncViewButtons();
         SummaryFillTiles(totMCost, totMSell, totWCost, totWSell, data, filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost), shownRows: rows.Count, totalRows: recs.Count);
@@ -559,7 +559,7 @@ public partial class EstimateView
             scroll?.HorizontalOffset ?? 0, currentAnchor, topAnchor);
     }
 
-    private void SummaryReplaceRows(List<SummaryRow> built)
+    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false)
     {
         var grid = SummaryGrid;
         // Never skip an authoritative replacement or interfere with an active editor.
@@ -572,7 +572,7 @@ public partial class EstimateView
         var state = grid.ItemsSource is not null ? CaptureSummaryView(grid) : _summaryPendingView;
         _summaryPendingView = null;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
-        if (source is not null)
+        if (source is not null && !forceRebind)
         {
             var structural = SummaryRowSequence.Patch(source, built, allowStructure: !HasGridEdit(grid));
             if (HasGridEdit(grid) && structural) { _summaryDeferredRows = built; return; }
@@ -580,9 +580,13 @@ public partial class EstimateView
         }
         else
         {
+            // Explicit sorting changes the order of many live DataGrid items.
+            // Replace the projection once and restore selection/viewport below;
+            // avoid a burst of ObservableCollection.Move notifications mid-view.
+            var firstBind = source is null;
             source = new ObservableCollection<SummaryRow>(built);
             grid.ItemsSource = source;
-            TableColumnMenu.RequestSummaryFit(grid);
+            if (firstBind) TableColumnMenu.RequestSummaryFit(grid);
         }
         if (state is null) return;
 
@@ -845,9 +849,24 @@ public partial class EstimateView
         menu.IsOpen = true;
     }
 
+    private bool SummaryViewChangeAllowed()
+    {
+        if (HasGridEdit(SummaryGrid))
+        {
+            SetStatus("Завершите редактирование ячейки перед изменением вида сводной.", true);
+            return false;
+        }
+        if (_summaryLoading || _summaryBusy || _summaryCellWorkerActive)
+        {
+            SetStatus("Дождитесь завершения текущей операции со сводной перед изменением вида.", true);
+            return false;
+        }
+        return true;
+    }
+
     internal void SummarySort_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button) return;
+        if (!SummaryViewChangeAllowed() || sender is not Button button) return;
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         menu.Items.Add(new MenuItem { Header = "Как сортировать", IsEnabled = false });
         var sorts = new (string Key, string Title)[]
@@ -866,7 +885,7 @@ public partial class EstimateView
             {
                 if (_summarySort == key) return;
                 _summarySort = key;
-                SummaryRebuild();
+                SummaryRebuild(forceRebind: true);
             };
             menu.Items.Add(item);
         }
@@ -876,9 +895,10 @@ public partial class EstimateView
     internal void SummaryResetView_Click(object sender, RoutedEventArgs e)
     {
         if (_summaryMode == "kp" && _summarySort == "kp") return;
+        if (!SummaryViewChangeAllowed()) return;
         _summaryMode = "kp";
         _summarySort = "kp";
-        SummaryRebuild();
+        SummaryRebuild(forceRebind: true);
     }
 
     // ------------------------------------------------------------------ collapse
