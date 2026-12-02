@@ -41,7 +41,6 @@ public sealed class MainMenuPopupIconParitySourceTests
             "Item(\"Журнал ошибок (для разработчика)\", OpenWorkspaceErrorLog, \"File\", local: true)",
             "Item(\"Сведения о подключении SQL Server\", ShowConnectionDetails, local: true)",
             "Item(\"Резервные копии SQL Server\", ShowServerBackupInfo, local: true)",
-            "Item(\"Показать подсказки снова\", ShowHintsAgain, local: true)",
             "Item(\"О программе\", ShowAbout, local: true)",
             "settings.Items.Add(PtoModeToggle);",
             "settings.Items.Add(fontMenu);",
@@ -49,6 +48,8 @@ public sealed class MainMenuPopupIconParitySourceTests
         })
             Assert.Contains(expected, menu);
         Assert.DoesNotContain("ShowConnectionDetails, \"Database\"", menu);
+        Assert.DoesNotContain("ShowHintsAgain", menu);
+        Assert.DoesNotContain("Показать подсказки снова", menu);
         Assert.DoesNotContain("ShowServerBackupInfo, \"Download\"", menu);
     }
 

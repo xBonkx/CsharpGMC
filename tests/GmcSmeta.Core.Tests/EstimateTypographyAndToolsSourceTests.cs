@@ -127,7 +127,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
     }
 
     [Fact]
-    public void EstimateToolbarSearchHintAndGlyphsKeepTheirExactRoles()
+    public void EstimateToolbarSearchAndGlyphsKeepTheirExactRoles()
     {
         var doc = XDocument.Parse(Source("EstimateView.xaml"));
         var app = XDocument.Parse(Source("App.xaml"));
@@ -153,12 +153,25 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Equal("30,0,32,0", (string?)Assert.Single(Key(app, "PythonIconSearch").Descendants(W + "ScrollViewer")).Attribute("Margin"));
         Assert.Contains(search.Parent.Elements(W + "TextBlock"), e => (string?)e.Attribute("Text") == "Найти в смете…");
         Assert.Contains(search.Parent.Elements(W + "Button"), e => (string?)e.Attribute("Click") == "ClearEstimateSearch_Click");
-        Assert.Equal("Collapsed", (string?)Named(doc, "HintBar").Attribute("Visibility"));
-        var header = Source("EstimateView.Header.cs");
-        Assert.Contains("HintBar.Visibility = Visibility.Collapsed;", header);
-        Assert.Contains("_uiSettings.EstimateHintHidden = true;", header);
-        Assert.Contains("SaveEstimateUiSettings();", header);
-        Assert.Contains("_uiSettings.EstimateHintHidden ? Visibility.Collapsed : Visibility.Visible", Source("EstimateView.xaml.cs"));
+    }
+
+    [Fact]
+    public void TutorialHintBannersAreRemovedFromAllWorkspaces()
+    {
+        foreach (var file in new[] { "EstimateView.xaml", "EstimateMaterialsPanel.xaml", "ContractActsWorkspace.xaml" })
+        {
+            var xaml = Source(file);
+            _ = XDocument.Parse(xaml);
+            Assert.DoesNotContain("HintBar", xaml);
+            Assert.DoesNotContain("Content=\"Понятно\"", xaml);
+        }
+
+        Assert.DoesNotContain("ShowHintsAgain", Source("MainWindow.Navigation.cs"));
+        Assert.DoesNotContain("ShowHintsAgain", Source("MainWindow.xaml.cs"));
+        Assert.DoesNotContain("ShowHintsAgain", Source("EstimateView.xaml.cs"));
+        Assert.DoesNotContain("ShowHintsAgain", Source("ContractActsWorkspace.xaml.cs"));
+        Assert.DoesNotContain("HintClose_Click", Source("EstimateView.Header.cs"));
+        Assert.DoesNotContain("MaterialsHintClose_Click", Source("EstimateView.Materials.cs"));
     }
 
     [Fact]

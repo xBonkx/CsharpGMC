@@ -394,8 +394,8 @@ internal static class Program
     }
 
     /// <summary>
-    /// Регрессия S-15: подменю «Настройки» содержит масштаб шрифта (FONT_SCALES эталона)
-    /// и «Показать подсказки снова»; ApplyFontScale меняет LayoutTransform корневого layout.
+    /// Регрессия S-15: подменю «Настройки» содержит масштаб шрифта (FONT_SCALES эталона);
+    /// обучающие плашки удалены по запросу владельца. ApplyFontScale меняет LayoutTransform.
     /// </summary>
     private static void CheckSettingsMenu(MainWindow window)
     {
@@ -418,8 +418,8 @@ internal static class Program
         var scales = font.Items.OfType<MenuItem>().Select(m => (double)m.Tag!).ToList();
         if (!scales.SequenceEqual(new[] { 1.0, 1.1, 1.2 }))
             throw new Exception("Font scale options do not match Python FONT_SCALES.");
-        if (!settings.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Показать подсказки снова"))
-            throw new Exception("Missing 'Показать подсказки снова'.");
+        if (settings.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "Показать подсказки снова"))
+            throw new Exception("Obsolete hint-reset command must not be present.");
         if (!top.Items.OfType<MenuItem>().Any(m => (m.Header as string) == "О программе"))
             throw new Exception("Missing 'О программе'.");
 
