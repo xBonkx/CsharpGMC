@@ -80,6 +80,7 @@ public sealed class GrandSmetaXmlParserTests
         Assert.Equal(6.43m, estimate.Indexes[1].Components["MT"].DecimalValue);
         Assert.Equal(0.93396499m, estimate.CommonIndex?.Formula.DecimalValue);
         Assert.Equal("22", estimate.AdditionalCharges.Single().Charge.Attributes["Value"]);
+        Assert.Equal(22m, estimate.AdditionalCharges.Single().Charge.ScalarAttributes["Value"].DecimalValue);
 
         var normative = estimate.Chapters[0].Positions[0];
         Assert.Equal("114", normative.Number);
@@ -92,6 +93,7 @@ public sealed class GrandSmetaXmlParserTests
         Assert.Equal(1898.04m, normative.BasePriceComponents["PZ"].DecimalValue);
         Assert.Equal(1345.96m, normative.BasePriceComponents["OZ"].DecimalValue);
         Assert.Equal("154", normative.Resources.Single().Attributes["Quantity"]);
+        Assert.Equal(154m, normative.Resources.Single().ScalarAttributes["Quantity"].DecimalValue);
         Assert.Equal("Монтаж воздуховодов", normative.Works.Single().Attributes["Caption"]);
         Assert.Equal(4, normative.SourceChildren.Count);
 

@@ -202,7 +202,7 @@ public static class GrandSmetaXmlParser
         elements?.Select(ReadElement).ToArray() ?? Array.Empty<GrandSmetaXmlElement>();
 
     private static GrandSmetaXmlElement ReadElement(XElement element) =>
-        new(element.Name.LocalName, ReadAttributes(element), ReadElements(element.Elements()));
+        new(element.Name.LocalName, ReadAttributes(element), ReadScalarAttributes(element), ReadElements(element.Elements()));
 
     private static IReadOnlyDictionary<string, GrandSmetaXmlScalar> ReadScalarAttributes(XElement? element)
     {
@@ -338,6 +338,7 @@ public sealed record GrandSmetaXmlAdditionalCharge(
 public sealed record GrandSmetaXmlElement(
     string Name,
     IReadOnlyDictionary<string, string> Attributes,
+    IReadOnlyDictionary<string, GrandSmetaXmlScalar> ScalarAttributes,
     IReadOnlyList<GrandSmetaXmlElement> Children);
 
 public sealed record GrandSmetaXmlScalar(
