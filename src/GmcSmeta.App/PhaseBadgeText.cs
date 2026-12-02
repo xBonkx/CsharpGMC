@@ -45,12 +45,17 @@ public sealed class PhaseBadgeText : Control
             return;
 
         var text = FormatText();
-        var ink = text.BuildGeometry(new Point()).Bounds;
+        var geometry = text.BuildGeometry(new Point());
+        var ink = geometry.Bounds;
         if (ink.IsEmpty)
             return;
 
-        drawingContext.DrawText(text, new Point(
+        // Draw the exact geometry measured above; DrawText can re-snap glyph
+        // origins to the font grid, shifting narrow digits at fractional DPI.
+        drawingContext.PushTransform(new TranslateTransform(
             (RenderSize.Width - ink.Width) / 2 - ink.X,
             (RenderSize.Height - ink.Height) / 2 - ink.Y));
+        drawingContext.DrawGeometry(Foreground, null, geometry);
+        drawingContext.Pop();
     }
 }

@@ -1008,7 +1008,7 @@ public static partial class SqlServerWorkspace
 
     /// <summary>Удалить документ: полная копия в корзину, журнал и явное удаление зависимых записей — одна транзакция (services.delete_contract).</summary>
     public static void DeleteContract(string connectionString, long contractId, string expectedRevision,
-        long? expectedObjectId = null)
+        long? expectedObjectId = null, string? confirmedDiscard = null)
     {
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -1016,7 +1016,7 @@ public static partial class SqlServerWorkspace
         CheckRevision(conn, tx, expectedRevision);
         var info = DescribeContractForDelete(conn, tx, contractId);
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
-        SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId);
+        SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);
 
         // Порядок как в Python delete_sql_document_tree: строки актов раньше позиций

@@ -33,6 +33,19 @@ public sealed class WorkspaceDeletePreviewSourceTests
         Assert.Contains("new ConfirmDeleteDialog(label, info.Details, \"карточка\")", ui);
         Assert.Contains("new ConfirmDeleteDialog(label, details, \"документ\")", ui);
         Assert.Contains("!Current() || !DeletionDocumentsSettled(preview.DocumentIds)", ui);
-        Assert.Contains("MessageBoxImage.Question, MessageBoxResult.No", ui);
+        Assert.Contains("WorkspaceDeletionDialog.Confirm", ui);
+        Assert.Contains("WorkspaceDeletionDialog.Warn", ui);
+        Assert.DoesNotContain("MessageBox.Show", ui);
+        var dialog = Source("GmcSmeta.App/WorkspaceDeletionDialog.cs");
+        Assert.Contains("IsCancel = true, IsDefault = true", dialog);
+        Assert.Contains("IsDefault = false", dialog);
+        Assert.Contains("Всё равно удалить", dialog);
+        Assert.Contains("info.DiscardToken", ui);
+        Assert.Contains("info.DiscardLosses", ui);
+        var discard = Source("GmcSmeta.Core/Db/SqlServerTrash.ContractDiscard.cs");
+        Assert.Contains("TrashRestoreSafety.ValidateSnapshot(snapshot", discard);
+        Assert.Contains("RequireNoExternalDependencies(conn, tx, snapshot)", discard);
+        Assert.Contains("SHA256.HashData", discard);
+        Assert.Contains("preview.Token != confirmedDiscard", Source("GmcSmeta.Core/Db/SqlServerTrash.cs"));
     }
 }

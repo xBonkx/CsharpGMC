@@ -98,6 +98,8 @@ public sealed class SidebarAgreementSourceTests
         Assert.Contains("(RenderSize.Width - ink.Width) / 2 - ink.X", badgeRenderer);
         Assert.Contains("(RenderSize.Height - ink.Height) / 2 - ink.Y", badgeRenderer);
         Assert.Contains("VisualTreeHelper.GetDpi(this).PixelsPerDip", badgeRenderer);
+        Assert.Contains("drawingContext.DrawGeometry(Foreground, null, geometry)", badgeRenderer);
+        Assert.Equal("Normal", (string?)badgeText.Attribute("FontStyle"));
         var date = Assert.Single(doc.Descendants(w + "TextBlock").Where(e => (string?)e.Attribute("Text") == "{Binding Document.NavigationDate}"));
         Assert.Equal("76", (string?)date.Attribute("MaxWidth"));
         Assert.Equal("{Binding Document.NavigationDate}", (string?)date.Attribute("ToolTip"));

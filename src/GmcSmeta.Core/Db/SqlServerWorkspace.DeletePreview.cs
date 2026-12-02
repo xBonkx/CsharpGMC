@@ -8,7 +8,11 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerWorkspace
 {
     public sealed record ContractDeleteInfo(string Title, string ObjectName, int Acts, int Movements,
-        IReadOnlyList<string> Details);
+        IReadOnlyList<string> Details)
+    {
+        public IReadOnlyList<string> DiscardLosses { get; init; } = Array.Empty<string>();
+        public string? DiscardToken { get; init; }
+    }
 
     public sealed record ObjectDeleteInfo(string Name, IReadOnlyList<string> Details);
 
@@ -133,6 +137,19 @@ public static partial class SqlServerWorkspace
         var rows = SqlServerTrash.ValidateContractDeletion(conn, tx, id, objectId);
         var info = DescribeContractForDelete(conn, tx, id);
         return info with { Details = info.Details.Concat(rows).ToArray() };
+    }
+
+    public static ContractDeleteInfo PrepareContractDeleteWithDiscard(string connection, long id, long objectId, string revision)
+    {
+        RequirePilotDatabase(connection);
+        using var conn = SqlServerDatabase.Open(connection);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        CheckRevision(conn, tx, revision);
+        SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, id);
+        var preview = SqlServerTrash.PreviewContractDiscard(conn, tx, id, objectId);
+        var info = DescribeContractForDelete(conn, tx, id);
+        return info with { Details = info.Details.Concat(preview.Details).ToArray(),
+            DiscardLosses = preview.Losses, DiscardToken = preview.Token };
     }
 
     internal static long[] ReadDeletionDocumentIds(SqlConnection conn, SqlTransaction tx, long objectId)

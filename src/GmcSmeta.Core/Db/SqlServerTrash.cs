@@ -70,7 +70,7 @@ public static partial class SqlServerTrash
 
     /// <summary>Полная копия документа перед удалением (trash.keep_contract). Возвращает id записи корзины.</summary>
     public static long KeepContract(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage = false,
-        long? expectedObjectId = null)
+        long? expectedObjectId = null, string? confirmedDiscard = null)
     {
         string title, objectName;
         using (var cmd = new SqlCommand(
@@ -85,7 +85,18 @@ public static partial class SqlServerTrash
             objectName = Text(4);
         }
 
-        var dump = BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId);
+        Dictionary<string, object?> dump;
+        if (confirmedDiscard is null)
+            dump = BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId);
+        else
+        {
+            if (allowStage || expectedObjectId is null)
+                throw new InvalidOperationException("Подтверждённое удаление доступно только отдельному КП.");
+            var preview = BuildContractDiscardPreview(conn, tx, contractId, expectedObjectId.Value);
+            if (preview.Token != confirmedDiscard)
+                throw new InvalidOperationException("Состав удаляемых данных изменился. Повторите проверку.");
+            dump = preview.Dump;
+        }
         return Store(conn, tx, "contract", title, objectName, dump);
     }
 

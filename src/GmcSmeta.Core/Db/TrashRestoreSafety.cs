@@ -33,11 +33,12 @@ public static class TrashRestoreSafety
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
 
-        foreach (var section in ProtectedSections)
-            if (Rows(root, section).Count != 0)
-                throw new InvalidOperationException(
-                    "Восстановление с актами, выдачами, закупками, вложениями или внешними связями " +
-                    "требует отдельной подтверждённой процедуры.");
+        var protectedRows = ProtectedSections.Select(section => (Section: section, Count: Rows(root, section).Count))
+            .Where(item => item.Count > 0).ToArray();
+        if (protectedRows.Length > 0)
+            throw new InvalidOperationException("Нельзя восстановить связанные данные: " +
+                string.Join("; ", protectedRows.Select(item => $"{ProtectedSectionLabel(item.Section)} — {item.Count}")) +
+                ". Требуется отдельная процедура удаления.");
 
         // Forward schema changes must never be dropped silently by the restore loop.
         // Only explicitly supported, independent table groups may contain rows.
@@ -137,6 +138,18 @@ public static class TrashRestoreSafety
         ValidateParentGraph(systems);
         ValidateParentGraph(positions);
     }
+
+    private static string ProtectedSectionLabel(string key) => key switch
+    {
+        "acts" => "акты КС", "act_lines" => "строки актов КС",
+        "shipments" => "ведомости выдачи", "shipment_lines" => "строки выдачи",
+        "movements" => "движения материалов", "procurement" => "закупки",
+        "smr_costs" => "себестоимость СМР", "spec_revisions" => "редакции спецификаций",
+        "attachments" => "вложения", "access_lists" => "допуски",
+        "contract_links" => "ссылки других документов", "price_links" => "ссылки истории цен",
+        "metal_links" => "связи металла", "agreement_files" => "файлы договора",
+        _ => key
+    };
 
     // A child can have an older ID than its parent (e.g. after regrouping).
     // Topological order, independent of ID assignment; fail closed on missing

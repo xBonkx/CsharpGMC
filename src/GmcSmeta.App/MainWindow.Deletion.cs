@@ -49,14 +49,12 @@ public partial class MainWindow
             if ((_openDocumentId is int open && affected.Contains(open)) ||
                 (wholeObject && _selectedObject?.Id == objectId))
                 ShowEmptyPage();
-            MessageBox.Show(this, ex.Message +
-                "\nНе повторяйте удаление. Проверьте карточку и корзину; для следующей операции откройте программу заново.",
-                "Результат удаления неизвестен", MessageBoxButton.OK, MessageBoxImage.Warning);
+            WorkspaceDeletionDialog.Warn(this, "Результат удаления неизвестен", ex.Message +
+                "\nНе повторяйте удаление. Проверьте карточку и корзину; для следующей операции откройте программу заново.");
             _ = ReloadNavigationAfterWriteAsync(rebuildTree: true);
             return;
         }
-        MessageBox.Show(this, ex.Message, writeAttempted ? "Не удалось удалить" : "Удаление недоступно",
-            MessageBoxButton.OK, MessageBoxImage.Warning);
+        WorkspaceDeletionDialog.Warn(this, writeAttempted ? "Не удалось удалить" : "Удаление недоступно", ex.Message);
     }
 
     private async void DeleteSqlServerObjectFlow(ObjectRow obj)
@@ -94,8 +92,7 @@ public partial class MainWindow
             var question = $"Удалить карточку «{label}» и все её документы?\n\n" +
                 (bullets.Length > 0 ? bullets : "Карточка пуста.") +
                 "\n\nКопия сохранится в корзине. Если работы завершены — лучше отправить карточку в архив.";
-            if (MessageBox.Show(this, question, "Удаление карточки", MessageBoxButton.YesNo,
-                    MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!WorkspaceDeletionDialog.Confirm(this, "Удаление карточки", question)) return;
             if (new ConfirmDeleteDialog(label, info.Details, "карточка") { Owner = this }.ShowDialog() != true ||
                 !Current() || !DeletionDocumentsSettled(preview.DocumentIds)) return;
 
@@ -142,7 +139,7 @@ public partial class MainWindow
                 (expectedRevision is not null && captured.Revision != expectedRevision))
                 throw new InvalidOperationException("Документ изменился. Обновите список.");
             StatusText.Text = "Проверка возможности восстановления документа…";
-            var info = await ReadOrDeleteAsync(() => SqlServerWorkspace.PrepareContractDelete(
+            var info = await ReadOrDeleteAsync(() => SqlServerWorkspace.PrepareContractDeleteWithDiscard(
                 captured.Connection, doc.Id, doc.ObjectId, captured.Revision));
             if (!Current()) return;
 
@@ -152,8 +149,14 @@ public partial class MainWindow
             var bullets = string.Join("\n", details.Select(d => "• " + d));
             var question = $"Удалить «{label}»?\n\n{bullets}\n\n" +
                 "Все системы и позиции документа будут удалены. Копия сохранится в корзине.";
-            if (MessageBox.Show(this, question, "Удаление", MessageBoxButton.YesNo,
-                    MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (info.DiscardToken is not null)
+            {
+                question = $"Удалить «{label}»?\n\nОбычное удаление недоступно: корзина не восстановит следующие данные:\n• " +
+                    string.Join("\n• ", info.DiscardLosses) +
+                    "\n\nСмета сохранится в корзине, перечисленные данные — нет.";
+                details = details.Concat(info.DiscardLosses.Select(loss => "без восстановления: " + loss)).ToArray();
+            }
+            if (!WorkspaceDeletionDialog.Confirm(this, "Удаление", question, discard: info.DiscardToken is not null)) return;
             if (new ConfirmDeleteDialog(label, details, "документ") { Owner = this }.ShowDialog() != true ||
                 !Current()) return;
 
@@ -161,7 +164,7 @@ public partial class MainWindow
             StatusText.Text = "Удаление документа…";
             await ReadOrDeleteAsync(() =>
             {
-                SqlServerWorkspace.DeleteContract(captured.Connection, doc.Id, captured.Revision, doc.ObjectId);
+                SqlServerWorkspace.DeleteContract(captured.Connection, doc.Id, captured.Revision, doc.ObjectId, info.DiscardToken);
                 return true;
             });
             InvalidateDeletedDocuments(new[] { (long)doc.Id });
