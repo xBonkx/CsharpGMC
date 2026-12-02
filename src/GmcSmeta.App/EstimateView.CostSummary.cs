@@ -342,7 +342,7 @@ public partial class EstimateView
                 _summarySelectedSystems.Clear();
                 _summarySelectedSystems.UnionWith(selected);
                 SummarySyncSystemFilter();
-                SummaryRebuild();
+                SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
                 return true;
             });
         popup.Open();
@@ -770,7 +770,7 @@ public partial class EstimateView
             {
                 if (_detached || _visibleEstimateMode != "summary") { _summarySearchDebounce.Stop(); return; }
                 if (_summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid)) return;
-                SummaryRebuild();
+                SummaryRebuild(forceRebind: true);
             };
         }
         _summarySearchDebounce.Stop();
@@ -788,7 +788,7 @@ public partial class EstimateView
         var enabled = SummaryMissingToggle?.IsChecked == true;
         if (_summaryMissingOn == enabled) return;
         _summaryMissingOn = enabled;
-        SummaryRebuild();
+        SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
     }
 
     internal void SummaryMissingMenu_Click(object sender, RoutedEventArgs e)
@@ -814,7 +814,7 @@ public partial class EstimateView
                 var changed = item.IsChecked
                     ? _summaryMissingChecked.Add(key) : _summaryMissingChecked.Remove(key);
                 if (!changed) return;
-                if (_summaryMissingOn) SummaryRebuild();
+                if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
                 else SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(
                     CostMissingPrice.None, (mask, kind) => mask | SummaryFlag(kind)));
             };
@@ -840,9 +840,9 @@ public partial class EstimateView
             var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = _summaryMode == key };
             item.Click += (_, _) =>
             {
-                if (_summaryMode == key) return;
+                if (_summaryMode == key || !SummaryViewChangeAllowed()) return;
                 _summaryMode = key;
-                SummaryRebuild();
+                SummaryRebuild(forceRebind: true);
             };
             menu.Items.Add(item);
         }
@@ -856,7 +856,7 @@ public partial class EstimateView
             SetStatus("Завершите редактирование ячейки перед изменением вида сводной.", true);
             return false;
         }
-        if (_summaryLoading || _summaryBusy || _summaryCellWorkerActive)
+        if (_summaryLoading || _summaryBusy || _costSummaryData is null)
         {
             SetStatus("Дождитесь завершения текущей операции со сводной перед изменением вида.", true);
             return false;
@@ -883,7 +883,6 @@ public partial class EstimateView
             var item = new MenuItem { Header = title, IsCheckable = true, IsChecked = _summarySort == key };
             item.Click += (_, _) =>
             {
-                if (_summarySort == key) return;
                 if (!SummaryViewChangeAllowed()) return;
                 _summarySort = key;
                 SummaryRebuild(forceRebind: true);
@@ -915,7 +914,7 @@ public partial class EstimateView
             if (!_collapsedSummarySuppliers.Add(supplierKey)) _collapsedSummarySuppliers.Remove(supplierKey);
         }
         else if (!_collapsedSummarySystems.Add(row.SystemId)) _collapsedSummarySystems.Remove(row.SystemId);
-        SummaryRebuild();
+        SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
         e.Handled = true;
     }
 
@@ -1324,12 +1323,13 @@ public partial class EstimateView
             return;
         }
         var percent = dialog.Percent;
-        await RunSummaryWriteAsync(revision, async expected =>
+        var selected = ids.ToHashSet();
+        await QueueSummaryEditAsync(revision, data => SqlServerCostSummary.PreviewSmrMarkup(data, selected, percent), async expected =>
         {
             var result = await Task.Run(() => SqlServerCostSummary.ApplySmrMarkupWithRevision(
                 _sqlConnectionString, _contractId, ids, percent, expected));
-            return (result.Revision, $"Наценка СМР: изменено {result.Changed}, пропущено {result.Skipped}.");
-        });
+            return new CostTabReceipt(result.Revision, $"Наценка СМР: изменено {result.Changed}, пропущено {result.Skipped}.");
+        }, _cellRecovery.Begin(ids, "work_sell", NumberText.QtyText(percent) + " %", "Наценка СМР"));
     }
 
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
@@ -1368,12 +1368,12 @@ public partial class EstimateView
             return;
         }
 
-        await RunSummaryWriteAsync(revision, async expected =>
+        await QueueSummaryEditAsync(revision, data => data, async expected =>
         {
             var result = await Task.Run(() => SqlServerCostSummary.TransferSmrToSystemsWithOutcome(
                 _sqlConnectionString, _contractId, expected));
-            return new SummaryWriteReceipt(result.Revision, result.Message, result.Changed);
-        });
+            return new CostTabReceipt(result.Revision, result.Message);
+        }, _cellRecovery.BeginContract(_contractId, "smr_mode", "По системам", "Перенос СМР"));
     }
 
 

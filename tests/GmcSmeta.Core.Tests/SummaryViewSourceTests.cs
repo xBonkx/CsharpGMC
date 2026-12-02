@@ -39,17 +39,17 @@ public sealed class SummaryViewSourceTests
     public void MissingOptionsRefreshOnlyCaptionWhenFilterIsOff()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("if (_summaryMissingOn) SummaryRebuild();", source);
+        Assert.Contains("if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));", source);
         Assert.Contains("else SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(", source);
         Assert.Contains("if (_summaryMissingOn == enabled) return;", source);
-        Assert.Contains("if (_summaryMode == key) return;", source);
+        Assert.Contains("if (_summaryMode == key || !SummaryViewChangeAllowed()) return;", source);
         Assert.Contains("if (_summarySelectedSystems.SetEquals(selected)) return true;", source);
-        Assert.Contains("if (_summarySort == key) return;", source);
+        Assert.Contains("_summarySort = key;", source);
         Assert.Contains("ReferenceEquals(_summaryMissingItems, menuItems)", source);
     }
 
     [Fact]
-    public void ExplicitSummarySortRebindsOnceAndBlocksDuringEditOrWrite()
+    public void ExplicitSummarySortRebindsOnceAndAllowsTheBackgroundQueue()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
         var helper = source.IndexOf("private bool SummaryViewChangeAllowed()", StringComparison.Ordinal);
@@ -57,7 +57,8 @@ public sealed class SummaryViewSourceTests
         var reset = source.IndexOf("internal void SummaryResetView_Click", StringComparison.Ordinal);
         Assert.True(helper >= 0 && sort > helper && reset > sort);
         Assert.Contains("if (HasGridEdit(SummaryGrid))", source[helper..sort]);
-        Assert.Contains("_summaryLoading || _summaryBusy || _summaryCellWorkerActive", source[helper..sort]);
+        Assert.Contains("_summaryLoading || _summaryBusy || _costSummaryData is null", source[helper..sort]);
+        Assert.DoesNotContain("_summaryCellWorkerActive", source[helper..sort]);
         Assert.Contains("if (!SummaryViewChangeAllowed() || sender is not Button button) return;", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[sort..reset]);
         Assert.Contains("SummaryRebuild(forceRebind: true);", source[sort..reset]);
@@ -89,7 +90,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;", source);
         Assert.Contains("if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)", source);
         Assert.Contains("TransferSmrToSystemsWithOutcome", source);
-        Assert.Contains("new SummaryWriteReceipt(result.Revision, result.Message, result.Changed)", source);
+        Assert.Contains("return new CostTabReceipt(result.Revision, result.Message);", source);
         Assert.Contains("if (result.Changed)", source);
         Assert.Contains("A clean no-op", source);
         var queue = SummarySource("EstimateView.CostSummary.Queue.cs").ReplaceLineEndings("\n");

@@ -8,7 +8,9 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, string> Write,
+    private sealed record CostTabReceipt(string Revision, string? Message = null);
+
+    private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, CostTabReceipt> Write,
         CellEditRecoveryLedger.Attempt Recovery, TaskCompletionSource<bool> Completion);
 
     private string? _costTabSavingMode;
@@ -26,6 +28,13 @@ public partial class EstimateView
 
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
+        Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read) =>
+        QueueCostTabEdit(mode, caption, queue, current, preview,
+            (connection, contract, revision) => new CostTabReceipt(write(connection, contract, revision)),
+            recovery, publish, setRevision, read);
+
+    private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
+        Func<T, T> preview, Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery,
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read)
     {
         var projected = preview(current);
@@ -56,6 +65,7 @@ public partial class EstimateView
         var undo = MainWindow.Undo;
         var revision = _serverRevision;
         var readbackNeeded = false;
+        string? message = null;
         CostTabEdit<T>? writing = null;
         var sqlStarted = false;
         var acknowledged = false;
@@ -86,12 +96,13 @@ public partial class EstimateView
                 var edit = writing;
                 sqlStarted = true;
                 var receipt = await Task.Run(() => edit.Write(connection, contract, revision));
-                if (string.IsNullOrWhiteSpace(receipt))
+                if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил запись.");
                 acknowledged = true;
                 CheckContext();
-                _serverRevision = revision = receipt;
-                setRevision(receipt);
+                _serverRevision = revision = receipt.Revision;
+                setRevision(revision);
+                message = receipt.Message;
                 confirmed = projected;
                 readbackNeeded = true;
                 var after = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
@@ -128,7 +139,7 @@ public partial class EstimateView
             {
                 if (mode != "materials") _materialsRevision = "";
                 if (mode != "totals") _totalsRevision = "";
-                _summaryRevision = "";
+                if (mode != "summary") _summaryRevision = "";
                 _costTabDocumentReadbackPending = true;
             }
         }
@@ -163,7 +174,7 @@ public partial class EstimateView
             _costTabSavingMode = null;
             Interlocked.Decrement(ref _pendingWrites);
             UpdateUndoButtons();
-            SetStatus(failed ? _saveError! : $"{caption}: изменения сохранены и проверены.", failed);
+            SetStatus(failed ? _saveError! : message ?? $"{caption}: изменения сохранены и проверены.", failed);
             if (failed) RequestRefresh();
             if (_costTabAfterSaveMode is { } nextMode)
             {
@@ -182,9 +193,9 @@ public partial class EstimateView
 
     private void FlushCostTabDocumentReadback(string mode)
     {
-        // The visible cost tab already has a verified projection. Refresh the
-        // rest of the estimate when the user leaves that projection.
-        if (!_costTabDocumentReadbackPending || mode == _visibleEstimateMode) return;
+        // Each cost tab reads its own projection against the new revision.
+        // Refresh the estimate itself only when it is needed on screen.
+        if (!_costTabDocumentReadbackPending || mode != "estimate") return;
         _costTabDocumentReadbackPending = false;
         RequestRefresh();
     }

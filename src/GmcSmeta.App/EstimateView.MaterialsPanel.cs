@@ -33,10 +33,8 @@ public partial class EstimateView
         view.MaterialsColorButton.Click += MaterialsColor_Click;
         view.MaterialsGroupingButton.Click += MaterialsGrouping_Click;
         view.MaterialsSortingButton.Click += MaterialsSorting_Click;
-        view.MaterialsNoCostToggle.Click += MaterialsFilter_Click;
         view.MaterialsNoCostToggle.Checked += MaterialsFilter_Click;
         view.MaterialsNoCostToggle.Unchecked += MaterialsFilter_Click;
-        view.MaterialsNoPriceToggle.Click += MaterialsFilter_Click;
         view.MaterialsNoPriceToggle.Checked += MaterialsFilter_Click;
         view.MaterialsNoPriceToggle.Unchecked += MaterialsFilter_Click;
         view.MaterialsResetViewButton.Click += MaterialsResetView_Click;

@@ -54,7 +54,8 @@ public partial class EstimateView
             _ => p
         }), (connection, contract, revision) => field switch
         {
-            "supplier" => SqlServerCostOperations.SetSupplierBatch(connection, contract, ids, text, revision).Revision,
+            "supplier" => SqlServerCostOperations.SetSupplierBatch(connection, contract, ids, text, revision,
+                includeComponents: true).Revision,
             "cost_note" => SqlServerCostOperations.SetCostFormatting(connection, contract, ids,
                 field, text, revision).Revision,
             "cost_price" => RequireCostTabSaved(SqlServerProcurement.SetProc(connection, contract, ids,
@@ -75,6 +76,14 @@ public partial class EstimateView
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
         Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery)
+    {
+        return QueueCostTabEdit("materials", "Материалы", _materialEdits, _materialsData!,
+            preview, write, recovery, PublishMaterialsCellProjection, revision => _materialsRevision = revision,
+            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract));
+    }
+
+    private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
+        Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery)
     {
         return QueueCostTabEdit("materials", "Материалы", _materialEdits, _materialsData!,
             preview, write, recovery, PublishMaterialsCellProjection, revision => _materialsRevision = revision,

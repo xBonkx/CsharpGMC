@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.IO;
 using System.Collections.ObjectModel;
 using System.Windows.Threading;
 using System.Windows.Media;
@@ -13,7 +14,7 @@ internal static class MaterialUndoAcceptanceChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run()
+    internal static void Run(bool toolbarOnly = false)
     {
         Require(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1", "Separate desktop required");
         var cs = Environment.GetEnvironmentVariable("GMC_MATERIAL_UNDO_CONNECTION") ?? throw new Exception("Owned fixture required");
@@ -29,6 +30,8 @@ internal static class MaterialUndoAcceptanceChecks
             Require(Convert.ToInt32(guard.ExecuteScalar()) == 1, "Nonce/server/catalog provenance");
         }
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", cs);
+        if (toolbarOnly)
+            TableColumnMenu.TestProfileDirectory = Path.Combine(Path.GetTempPath(), "GmcCostTabChecks-" + nonce);
         var host = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false, ShowInTaskbar = false };
         host.InitializeWorkspaceNavigation();
         var startup = host.InitializeWorkspaceAsync(offerRetry: false);
@@ -48,6 +51,11 @@ internal static class MaterialUndoAcceptanceChecks
         try
         {
             Program.PumpUntil(() => page.IsLoaded && Field("_estimate") is not null && Idle(), "load live estimate");
+            if (toolbarOnly)
+            {
+                CostTabToolbarChecks.Run(page, c, doc, position);
+                return;
+            }
             ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked = true;
             bool MaterialsReady() => Idle() && !(bool)Field("_materialsLoading")! && !(bool)Field("_materialsBusy")! &&
                 (bool)typeof(EstimateView).GetProperty("MaterialsSnapshotReady", Private)!.GetValue(page)!;
@@ -307,7 +315,7 @@ internal static class MaterialUndoAcceptanceChecks
         return null;
     }
 
-    private static void EditCell(DataGrid grid, object item, Func<DataGridColumn, bool> match, string text)
+    internal static void EditCell(DataGrid grid, object item, Func<DataGridColumn, bool> match, string text)
     {
         var column = grid.Columns.Single(match);
         grid.ScrollIntoView(item, column);

@@ -16,7 +16,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.True(start >= 0 && end > start);
         var method = code[start..end];
         Assert.Contains("_materialsOrder.Reset();", method);
-        Assert.Contains("MaterialsRebuild();", method);
+        Assert.Contains("MaterialsRebuild(preserveRows: true);", method);
         var order = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsOrder.cs"));
         Assert.Contains("_materialsFrozenKeys.TryGetValue(p.Id, out var frozen)", order);
         Assert.Contains("_materialsFrozenDoc = null;", order);

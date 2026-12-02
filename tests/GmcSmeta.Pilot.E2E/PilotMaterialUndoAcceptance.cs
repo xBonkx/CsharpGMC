@@ -4,23 +4,40 @@ internal static class PilotMaterialUndoAcceptance
 {
     internal static void Run(PilotRunner p)
     {
+        var toolbarOnly = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "cost-tabs-toolbar";
         using (var c = p.Conn())
         {
             PilotRunner.Execute(c, "UPDATE dbo.positions SET name=N'Клапан',unit=N'шт',qty=1,purchase_price=100,price=200 WHERE id=@id;" +
                 "INSERT dbo.positions(system_id,name,unit,qty,purchase_price,price) SELECT TOP(2500) @sys,N'Материал '+CONVERT(nvarchar(20),ROW_NUMBER() OVER(ORDER BY (SELECT NULL))),N'шт',1,10,20 FROM sys.all_objects a CROSS JOIN sys.all_objects b;" +
                 "INSERT dbo.suppliers(name,note) VALUES(N'123 Поставка',N'Из другого документа')", ("@id",p.FirstPosition),("@sys",p.SmallSystem));
+            if (toolbarOnly)
+                PilotRunner.Execute(c,
+                    "ALTER TABLE dbo.companies ADD legal_full nvarchar(max) NOT NULL DEFAULT N'';" +
+                    "UPDATE dbo.positions SET work_cost=50,work_sell=60 WHERE id=@id;" +
+                    "INSERT dbo.catalog_items([key],name,unit) VALUES(N'qa-toolbar',N'Каталожная ставка',N'шт');" +
+                    "DECLARE @catalog bigint=SCOPE_IDENTITY();" +
+                    "INSERT dbo.positions(system_id,catalog_item_id,name,qty,price,purchase_price) VALUES" +
+                    "(@sys,@catalog,N'Каталожная ставка (пустая строка)',1,0,NULL)," +
+                    "(@sys,@catalog,N'Каталожная ставка (источник)',1,70,37);" +
+                    "INSERT dbo.positions(system_id,name,price) VALUES(@sys,N'Без закупочной цены',45);" +
+                    "INSERT dbo.positions(system_id,parent_id,name,purchase_price) VALUES(@sys,@id,N'Тестовый компонент',15);" +
+                    "INSERT dbo.systems(contract_id,name,[order],heading,source_num) VALUES(@doc,N'Другая система',100,N'',N'');" +
+                    "INSERT dbo.positions(system_id,name,price,purchase_price) VALUES(SCOPE_IDENTITY(),N'Другая позиция',500,150);",
+                    ("@id",p.FirstPosition),("@sys",p.SmallSystem),("@doc",p.SmallContract));
         }
         PilotRunner.Check(SqlServerSuppliers.ReadNames(p.PilotConnection).Contains("123 Поставка"), "Shared supplier directory independent of current document");
-        RunWpf(p, p.FirstPosition);
+        RunWpf(p, p.FirstPosition, toolbarOnly);
     }
-    private static void RunWpf(PilotRunner p, long position)
+    private static void RunWpf(PilotRunner p, long position, bool toolbarOnly)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
         PilotRunner.Check(root is not null, "Repository root");
         var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--material-undo-check", "-Log", "material-undo-wpf.log" })
+            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode",
+            toolbarOnly ? "--cost-tabs-toolbar-check" : "--material-undo-check", "-Log",
+            toolbarOnly ? "cost-tabs-toolbar-wpf.log" : "material-undo-wpf.log" })
             start.ArgumentList.Add(arg);
         start.Environment["GMC_MATERIAL_UNDO_CONNECTION"] = p.PilotConnection;
         start.Environment["GMC_MATERIAL_UNDO_NONCE"] = p.Token;

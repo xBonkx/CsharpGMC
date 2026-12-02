@@ -39,7 +39,7 @@ public sealed class MaterialsWriteLifecycleTests
         Assert.Equal(allowed, MaterialsEditPolicy.CellAllowed(field, sub, locked));
 
     [Fact]
-    public void ClearConsumesReceiptBeforeForcedReadbackAndNeverReplaysMutation()
+    public void ClearUsesTheBackgroundQueueAndNeverReplaysMutation()
     {
         var source = Source();
         var start = source.IndexOf("private async Task ClearMaterialsAsync", StringComparison.Ordinal);
@@ -47,9 +47,10 @@ public sealed class MaterialsWriteLifecycleTests
         Assert.True(start >= 0 && end > start);
         var clear = source[start..end];
         var write = clear.IndexOf("SqlServerCostOperations.ClearMaterialCells(", StringComparison.Ordinal);
-        var receipt = clear.IndexOf("RecordMaterialsWriteReceipt(revision, result.Revision);", StringComparison.Ordinal);
-        var readback = clear.IndexOf("await LoadMaterialsAsync(force: true);", StringComparison.Ordinal);
-        Assert.True(write >= 0 && receipt > write && readback > receipt);
+        var queue = clear.IndexOf("await QueueMaterialsChange(", StringComparison.Ordinal);
+        Assert.True(queue >= 0 && write > queue);
+        Assert.Contains("return new CostTabReceipt(result.Revision", clear);
+        Assert.DoesNotContain("ReloadDocumentAsync()", clear);
         Assert.Contains("!CanContinueMaterialsWrite(revision)", clear);
         Assert.Equal(1, clear.Split("SqlServerCostOperations.ClearMaterialCells(", StringSplitOptions.None).Length - 1);
     }
@@ -59,15 +60,15 @@ public sealed class MaterialsWriteLifecycleTests
     {
         var source = Source();
         var start = source.IndexOf("private async void MaterialsRequest_Click", StringComparison.Ordinal);
-        var end = source.IndexOf("private void MaterialsExport_Click", start, StringComparison.Ordinal);
+        var end = source.IndexOf("private async void MaterialsExport_Click", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var request = source[start..end];
-        Assert.Contains("revision != expectedRevision", request);
+        Assert.Contains("ProcurementRequestPlanner.ReportKind.Supplier, expectedRevision", request);
         var dialog = request.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
-        var guard = request.IndexOf("!CanContinueMaterialsWrite(snapshot.revision) || MaterialsLocked", StringComparison.Ordinal);
+        var guard = request.IndexOf("!CanContinueMaterialsWrite(snapshot.Revision) || MaterialsLocked", StringComparison.Ordinal);
         var write = request.IndexOf("SqlServerProcurement.SetProc(", StringComparison.Ordinal);
         Assert.True(dialog >= 0 && guard > dialog && write > guard);
-        Assert.Contains("RecordMaterialsWriteReceipt(snapshot.revision, saved.Revision)", request);
+        Assert.Contains("RecordMaterialsWriteReceipt(snapshot.Revision, saved.Revision)", request);
         Assert.Contains("Excel сохранён, но строки НЕ отмечены заказанными", request);
     }
 

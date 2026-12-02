@@ -11,7 +11,7 @@ public static partial class SqlServerCostOperations
     /// Implemented in the cost module; procurement panels remain owned by P0 #1.
     /// </summary>
     public static BatchResult SetSupplierBatch(string connectionString, int contractId,
-        IReadOnlyList<long> positionIds, string name, string expectedRevision)
+        IReadOnlyList<long> positionIds, string name, string expectedRevision, bool includeComponents = false)
     {
         if (name.Length > 255) throw new ArgumentException("Слишком длинное имя поставщика.");
         var ids = GmcSmeta.Core.Domain.SummaryCommandPolicy.SupplierSelection(positionIds);
@@ -21,7 +21,7 @@ public static partial class SqlServerCostOperations
         var rev = LockRevision(conn, tx, expectedRevision);
         if (!SqlServerCostSummary.SummaryDocumentWritable(conn, tx, contractId, "supplier"))
             throw new InvalidOperationException("Документ архивирован, является расчётным остатком или не найден.");
-        var sources = Sources(conn, tx, contractId, ids);
+        var sources = Sources(conn, tx, contractId, ids, includeComponents);
         if (sources.Count != ids.Length || !new HashSet<long>(ids).SetEquals(sources.Select(x => x.Id)))
             throw new InvalidOperationException("Не все позиции принадлежат договору; изменения отменены.");
 

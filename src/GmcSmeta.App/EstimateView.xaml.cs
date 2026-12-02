@@ -244,6 +244,8 @@ public partial class EstimateView : UserControl
         _deletePreviewIndex = null;
         _deleteMoneyPending = false;
         _estimate = est;
+        _summaryDocumentReadbackPending = false;
+        _costTabDocumentReadbackPending = false;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
         InvalidateCostSummary();
         InvalidateCostTotals();
@@ -612,7 +614,7 @@ public partial class EstimateView : UserControl
         }
         FlushCostTabDocumentReadback(mode);
         if (_summaryCellWorkerActive && mode != "summary") { _summaryAfterSaveMode = mode; return; }
-        if (_summaryDocumentReadbackPending && mode != "summary")
+        if (_summaryDocumentReadbackPending && mode == "estimate")
         {
             _summaryDocumentReadbackPending = false;
             RequestRefresh();

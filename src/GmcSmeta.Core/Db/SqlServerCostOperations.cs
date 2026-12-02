@@ -83,7 +83,7 @@ public static partial class SqlServerCostOperations
         decimal Retail, string Formulas, bool Locked, bool IsWork);
 
     private static List<PriceSource> Sources(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> ids)
+        long contractId, IReadOnlyList<long> ids, bool includeComponents = false)
     {
         var result = new List<PriceSource>();
         foreach (var chunk in ids.Distinct().Chunk(400))
@@ -103,7 +103,7 @@ public static partial class SqlServerCostOperations
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "JOIN dbo.contracts c ON c.id=sy.contract_id " +
                 "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-                "WHERE sy.contract_id=@contract AND p.parent_id IS NULL " +
+                "WHERE sy.contract_id=@contract " + (includeComponents ? "" : "AND p.parent_id IS NULL ") +
                 "AND ISNULL(p.out_of_kp,0)=0 AND p.id IN (" + string.Join(",", parameters) + ")";
             using var reader = read.ExecuteReader();
             while (reader.Read())
@@ -338,7 +338,7 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx, expectedRevision);
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
-        var sources = Sources(conn, tx, contractId, ids);
+        var sources = Sources(conn, tx, contractId, ids, includeComponents: true);
         if (ids.Any(id => id <= 0) || sources.Count != ids.Distinct().Count())
             throw new DBConcurrencyException("Не все выбранные позиции принадлежат текущей смете.");
         var changed = 0;

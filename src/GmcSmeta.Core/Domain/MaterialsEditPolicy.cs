@@ -72,6 +72,8 @@ public static class MaterialsEditPolicy
                 if (pct > 10000m) return new(true, false, "Наценка не может превышать 10 000 %.");
                 return new(true, true, null);
             case "Поставщик":
+                return trimmed.Length > 255
+                    ? new(true, false, "Слишком длинное имя поставщика.") : new(true, true, null);
             case "Пометки":
                 return new(true, true, null);
             default:

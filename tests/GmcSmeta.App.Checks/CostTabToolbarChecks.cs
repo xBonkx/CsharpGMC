@@ -1,0 +1,380 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class CostTabToolbarChecks
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static void Run(EstimateView page, SqlConnection sql, int document, long position)
+    {
+        object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
+        bool Ready(string property) => (int)Field("_pendingWrites")! == 0 &&
+            (bool)typeof(EstimateView).GetProperty(property, Private)!.GetValue(page)!;
+        var gate = Field("_writeLock")!;
+        void WhileSqlBlocked(Action run)
+        {
+            ((Task)gate.GetType().GetMethod("WaitWithoutBaselineAsync")!.Invoke(gate, null)!).GetAwaiter().GetResult();
+            try { run(); }
+            finally { gate.GetType().GetMethod("Release")!.Invoke(gate, null); }
+        }
+        void Tab(string name) => Named<RadioButton>(page, name + "ModeTab").IsChecked = true;
+        void Undo(string ready, Action verify)
+        {
+            Click(Named<Button>(page, "UndoButton"));
+            Wait(() => Ready(ready) && Named<Button>(page, "RedoButton").IsEnabled, "undo " + ready);
+            verify();
+        }
+
+        Tab("Materials");
+        const string materialsReady = "MaterialsSnapshotReady";
+        Wait(() => Ready(materialsReady), "materials ready");
+        var materials = (EstimateMaterialsPanel)Named<Border>(page, "MaterialsPanel").Child;
+        var matGrid = Named<DataGrid>(materials, "MaterialsGrid");
+        var materialButton = (string name) => Named<Button>(materials, "Materials" + name + "Button");
+        EstimateView.MaterialsRow Material() => matGrid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == position);
+        CostMaterialsPosition MaterialSql() => SqlServerCostSummary.MaterialsData(sql, document).Positions.Single(r => r.Id == position);
+        var materialRow = Material();
+        var materialSource = matGrid.ItemsSource;
+        SelectCell(matGrid, materialRow);
+        WhileSqlBlocked(() =>
+        {
+            Choose(materialButton("Color"), "Жёлтый");
+            Wait(() => materialRow.RowBackground == "#FFF1A8", "color visible while SQL is blocked");
+            Require(ReferenceEquals(materialSource, matGrid.ItemsSource) && MaterialSql().CostColor.Length == 0,
+                "Color preview preserves the live grid and precedes SQL");
+            Choose(materialButton("Color"), "Зелёный");
+            Wait(() => materialRow.RowBackground == "#D4F0C8", "second color visible while SQL is blocked");
+            Choose(materialButton("Sorting"), "По цвету");
+            Require((string?)Field("_materialsSort") == "color" && ReferenceEquals(matGrid.CurrentCell.Item, materialRow),
+                "Material sorting works during color save and keeps selection");
+        });
+        Wait(() => Ready(materialsReady), "material colors saved");
+        Require(MaterialSql().CostColor == "#D4F0C8", "Both color choices saved in order");
+        materialSource = matGrid.ItemsSource;
+        Undo(materialsReady, () => Require(Material().RowBackground == "#FFF1A8" &&
+            ReferenceEquals(materialSource, matGrid.ItemsSource), "Undo repaints the existing Materials table"));
+        Click(Named<Button>(page, "RedoButton"));
+        Wait(() => Ready(materialsReady) && Material().RowBackground == "#D4F0C8", "redo material color");
+        Click(materialButton("ResetView"));
+        foreach (var sort in new[] { "По названию", "По закупу — дешёвые", "По закупу — дорогие",
+            "По сумме закупа", "По наценке", "По цвету", "Как в КП" })
+            Choose(materialButton("Sorting"), sort);
+        foreach (var mode in new[] { "Одинаковые вместе", "По поставщику", "По поставщику, одинаковые", "Как в КП" })
+            Choose(materialButton("Grouping"), mode);
+        Choose(materialButton("Grouping"), "Свернуть все вложенные");
+        Require(!matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials collapse hides components");
+        Choose(materialButton("Grouping"), "Развернуть всё");
+        Require(matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials expand shows components again");
+        var matSystem = Named<ComboBox>(materials, "MaterialsSystemFilter");
+        SelectDifferentSystem(matSystem, matGrid);
+        foreach (var name in new[] { "MaterialsNoCostToggle", "MaterialsNoPriceToggle" })
+            ToggleFilter(Named<ToggleButton>(materials, name), matGrid);
+        SearchAndClear(materials, Named<TextBox>(materials, "MaterialsSearch"), matGrid, "Каталожная ставка");
+        materialRow = Material();
+        SelectCell(matGrid, materialRow);
+        WhileSqlBlocked(() =>
+        {
+            OpenModal<MaterialsMarkupDialog>(() => Click(materialButton("Markup")), dialog => Click(ButtonBy(dialog, "Применить")));
+            Wait(() => materialRow.Price == 144m, "material markup visible while SQL is blocked");
+            Require(MaterialSql().Price == 200m, "Markup waits for the SQL gate");
+        });
+        Wait(() => Ready(materialsReady), "material markup saved");
+        Require(MaterialSql().Price == 144m, "Markup is confirmed");
+        MaterialUndoAcceptanceChecks.EditCell(matGrid, Material(), col => Equals(col.Header, "Поставщик"), "123 Поставка");
+        Wait(() => Ready(materialsReady) && Material().Supplier == "123 Поставка", "supplier saved");
+        var component = matGrid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.Name == "Тестовый компонент");
+        MaterialUndoAcceptanceChecks.EditCell(matGrid, component, col => Equals(col.Header, "Поставщик"), "Склад В");
+        MaterialUndoAcceptanceChecks.EditCell(matGrid, component, col => Equals(col.Header, "Пометки"), "Приёмка");
+        SelectCell(matGrid, component);
+        Choose(materialButton("Color"), "Жёлтый");
+        Wait(() => Ready(materialsReady), "component edits and color saved");
+        Require(SqlServerCostSummary.MaterialsData(sql, document).Positions.Single(r => r.Id == component.PositionId)
+            is { Supplier: "Склад В", CostNote: "Приёмка", CostColor: "#FFF1A8" }, "Components support their advertised edits");
+        SelectCell(matGrid, Material());
+        materialSource = matGrid.ItemsSource;
+        Click(materialButton("Catalog"));
+        Wait(() => Ready(materialsReady) && matGrid.Items.OfType<EstimateView.MaterialsRow>()
+            .Any(r => r.Name == "Каталожная ставка (пустая строка)" && r.Plan == 37m), "catalog price applied");
+        Require(ReferenceEquals(materialSource, matGrid.ItemsSource), "Catalog patches the existing grid");
+        OpenModal<ProcurementRequestDialog>(() => Click(materialButton("Request")), dialog =>
+        {
+            Require(Walk<DataGrid>(dialog).Single().Items.Count > 0, "Request renders the supplier preview");
+            dialog.DialogResult = false;
+        });
+        Wait(() => Ready(materialsReady), "close supplier request");
+        OpenModal<CostTransportDialog>(() => Click(Named<Button>(materials, "MatTileTrans")), dialog =>
+        {
+            ((TextBox)typeof(CostTransportDialog).GetField("_cost", Private)!.GetValue(dialog)!).Text = "120";
+            Click(ButtonBy(dialog, "Сохранить"));
+        });
+        Wait(() => Ready(materialsReady), "save materials transport");
+        Require(SqlServerCostSummary.MaterialsData(sql, document).TransportCost == 120m &&
+            ReferenceEquals(materialSource, matGrid.ItemsSource), "Transport updates without resetting Materials");
+        CancelFilePicker(() => Click(materialButton("Export")));
+        Console.WriteLine("PASS Materials: palette, sorting, grouping, reset, filters, search, markup, supplier, catalog, request, transport, export picker, undo/redo.");
+
+        Tab("Summary");
+        const string summaryReady = "SummarySnapshotReady";
+        Wait(() => Ready(summaryReady), "summary ready");
+        var summary = (EstimateSummaryPanel)Named<Border>(page, "SummaryPanel").Child;
+        var summaryGrid = Named<DataGrid>(summary, "SummaryGrid");
+        var columnsMenu = new ContextMenu();
+        TableColumnMenu.AppendDynamicMenu(summaryGrid, columnsMenu);
+        var columns = columnsMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Столбцы"));
+        var showSupplier = columns.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Поставщик"));
+        showSupplier.IsChecked = true;
+        showSupplier.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var sumButton = (string name) => Named<Button>(summary, "Summary" + name + "Button");
+        EstimateView.SummaryRow Summary() => summaryGrid.Items.OfType<EstimateView.SummaryRow>().Single(r => r.PositionId == position);
+        var summaryRow = Summary();
+        var summarySource = summaryGrid.ItemsSource;
+        SelectCell(summaryGrid, summaryRow);
+        WhileSqlBlocked(() =>
+        {
+            MaterialUndoAcceptanceChecks.EditCell(summaryGrid, summaryRow, col => col.SortMemberPath == "supplier", "Склад В");
+            Wait(() => summaryRow.SupplierText == "Склад В", "summary supplier visible before SQL");
+            Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) && MaterialSql().Supplier == "123 Поставка",
+                "Summary supplier preserves table and is shown before SQL");
+            Choose(sumButton("Sort"), "По рознице");
+            Require((string?)Field("_summarySort") == "sell" && summaryGrid.CurrentCell.Item is EstimateView.SummaryRow { PositionId: var id } && id == position,
+                "Summary sorts while supplier is saving and keeps the current position");
+        });
+        Wait(() => Ready(summaryReady), "summary supplier saved");
+        foreach (var sort in new[] { "По названию", "По рознице", "По закупу", "По марже —", "По марже, %", "Как в КП" })
+            Choose(sumButton("Sort"), sort);
+        foreach (var grouping in new[] { "Одинаковые вместе", "По поставщику", "Как в КП" })
+            Choose(sumButton("Group"), grouping);
+        Choose(sumButton("Sort"), "По названию");
+        Click(sumButton("ResetView"));
+        ToggleFilter(Named<ToggleButton>(summary, "SummaryMissingToggle"), summaryGrid);
+        var missing = Walk<Button>(summary).Single(b => Equals(b.ToolTip, "Какие пропуски цен искать"));
+        var missingMenu = OpenMenu(missing, () => Click(missing), Named<Border>(summary, "SummaryMissingChrome"));
+        Require(missingMenu.Items.OfType<MenuItem>().Count() == 4,
+            "Four missing-price filter choices");
+        var rowCount = summaryGrid.Items.Count;
+        foreach (var option in missingMenu.Items.OfType<MenuItem>())
+        {
+            var wasChecked = option.IsChecked;
+            option.IsChecked = !wasChecked;
+            option.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            option.IsChecked = wasChecked;
+            option.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        Require(summaryGrid.Items.Count == rowCount, "Missing options update without changing unfiltered rows");
+        missingMenu.IsOpen = false;
+        SearchAndClear(summary, Named<TextBox>(summary, "SummarySearch"), summaryGrid, "Каталожная ставка");
+        Click(Named<Button>(summary, "SummarySystemFilter"));
+        var systemDone = PopupElements<Button>().Single(b => Equals(b.Content, "Готово"));
+        var systemChoice = PopupElements<CheckBox>().Single(b => Equals(b.ToolTip, "Другая система"));
+        systemChoice.IsChecked = true;
+        Click(systemChoice);
+        Require(summaryGrid.Items.OfType<EstimateView.SummaryRow>().Count(r => r.Kind == "pos") == 1, "Summary system filter changes visible rows");
+        Click(PopupElements<Button>().Single(b => Equals(b.Content, "Все системы")));
+        Click(systemDone);
+        var systemRow = summaryGrid.Items.OfType<EstimateView.SummaryRow>().First(r => r.CanCollapseSystem);
+        Button SummaryDisclosure()
+        {
+            summaryGrid.ScrollIntoView(systemRow);
+            summaryGrid.UpdateLayout();
+            return Walk<Button>(summaryGrid).Single(b => ReferenceEquals(b.DataContext, systemRow) &&
+                System.Windows.Automation.AutomationProperties.GetName(b) == "Свернуть или развернуть систему");
+        }
+        Click(SummaryDisclosure());
+        Require(summaryGrid.Items.Count < rowCount, "Summary collapses a selected system immediately");
+        systemRow = summaryGrid.Items.OfType<EstimateView.SummaryRow>().First(r => r.CanCollapseSystem);
+        Click(SummaryDisclosure());
+        Require(summaryGrid.Items.Count == rowCount, "Summary expands the same system immediately");
+        var excel = OpenMenu(sumButton("Excel"), () => Click(sumButton("Excel")));
+        Require(excel.Items.OfType<MenuItem>().Count(item => item.IsEnabled) == 3, "All three Summary Excel commands are available");
+        excel.IsOpen = false;
+        foreach (var command in new[] { "Выгрузить сводную", "Загрузить изменения", "Выгрузить текущий вид" })
+            CancelFilePicker(() => Choose(sumButton("Excel"), command));
+        summarySource = summaryGrid.ItemsSource;
+        WhileSqlBlocked(() =>
+        {
+            OpenModal<SummaryMarkupDialog>(() => Click(sumButton("MarkupAll")), dialog => Click(ButtonBy(dialog, "Применить")));
+            Wait(() => ((CostSummaryData)Field("_costSummaryData")!).Rows.Single(r => r.Id == position).UWsell != 60m,
+                "Summary markup visible while SQL is blocked");
+            Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource), "Summary markup does not replace the table");
+        });
+        Wait(() => Ready(summaryReady), "summary markup saved");
+        var beforeTransfer = SqlServerUndo.Snapshot(sql, null, document)!;
+        OpenModal<Window>(() => Click(Named<Button>(summary, "SummaryTransferSmrButton")),
+            dialog => Click(ButtonBy(dialog, "Продолжить")));
+        Wait(() => Ready(summaryReady), "summary transfer saved");
+        Require(!beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)) &&
+            ReferenceEquals(summarySource, summaryGrid.ItemsSource), "Transfer writes without replacing Summary");
+        Undo(summaryReady, () => Require(beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)),
+            "Undo reverses the confirmed transfer"));
+        Console.WriteLine("PASS Summary: supplier, all sort/group options, reset, missing/system filters, search, all three Excel pickers, markup, SMR transfer and undo.");
+
+        Tab("Totals");
+        const string totalsReady = "TotalsSnapshotReady";
+        Wait(() => Ready(totalsReady), "totals ready");
+        var totals = (EstimateTotalsPanel)Named<Border>(page, "TotalsPanel").Child;
+        var totalsGrid = Named<DataGrid>(totals, "TotalsGrid");
+        var totalsSource = totalsGrid.ItemsSource;
+        var editable = totalsGrid.Items.OfType<EstimateView.TotalsRow>()
+            .SelectMany(row => new[] { "cost", "sell" }.Where(row.CanEdit).Select(column => (row, column))).ToArray();
+        var value = 410;
+        WhileSqlBlocked(() =>
+        {
+            foreach (var (row, column) in editable)
+            {
+                var text = (++value).ToString();
+                MaterialUndoAcceptanceChecks.EditCell(totalsGrid, row, col => col.SortMemberPath == column, text);
+                Wait(() => (column == "cost" ? row.CostRaw : row.SellRaw) == text, "totals preview " + row.Key + " " + column);
+            }
+        });
+        Wait(() => Ready(totalsReady), "save all editable totals");
+        Require(ReferenceEquals(totalsSource, totalsGrid.ItemsSource), "Totals queue leaves the table bound");
+        Undo(totalsReady, () => Require(ReferenceEquals(totalsSource, totalsGrid.ItemsSource), "Undo never empties or replaces Totals"));
+        Click(Named<Button>(page, "RedoButton"));
+        Wait(() => Ready(totalsReady) && ReferenceEquals(totalsSource, totalsGrid.ItemsSource), "redo totals");
+        Console.WriteLine($"PASS Totals: {editable.Length} editable cells, immediate rows/cards, background writes and undo/redo with the same ItemsSource.");
+    }
+
+    private static void SelectDifferentSystem(ComboBox combo, DataGrid grid)
+    {
+        var before = grid.Items.Count;
+        combo.SelectedItem = combo.Items.Cast<object>().Single(o => o.ToString() == "Другая система");
+        Require(grid.Items.Count < before, "Materials system filter changes visible rows");
+        combo.SelectedIndex = 0;
+        Require(grid.Items.Count == before, "All systems restores the grid");
+    }
+
+    private static void SearchAndClear(FrameworkElement panel, TextBox search, DataGrid grid, string query)
+    {
+        var before = grid.Items.Count;
+        search.Text = query;
+        Wait(() => grid.Items.Count < before, "search");
+        Click(Walk<Button>(panel).Single(b => b.IsVisible && Equals(b.ToolTip, "Очистить поиск")));
+        Wait(() => grid.Items.Count == before, "clear search");
+    }
+
+    private static void ToggleFilter(ToggleButton button, DataGrid grid)
+    {
+        var before = grid.Items.Count;
+        button.IsChecked = true;
+        Require(grid.Items.Count < before, "Missing price filter narrows the rows");
+        button.IsChecked = false;
+        Require(grid.Items.Count == before, "Clearing missing price filter restores the rows");
+    }
+
+    private static void SelectCell(DataGrid grid, object item)
+    {
+        grid.CurrentCell = new DataGridCellInfo(item, grid.Columns.First(col => col.Visibility == Visibility.Visible));
+        grid.SelectedCells.Clear();
+        grid.SelectedCells.Add(grid.CurrentCell);
+    }
+
+    private static void OpenModal<T>(Action open, Action<T> act) where T : Window
+    {
+        var handled = false;
+        var previous = Application.Current.Windows.Cast<Window>().ToHashSet();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.Current.Windows.OfType<T>().FirstOrDefault(w => w.IsVisible && !previous.Contains(w));
+            if (dialog is null) return;
+            timer.Stop();
+            handled = true;
+            act(dialog);
+        };
+        timer.Start();
+        try { open(); Wait(() => handled, "open " + typeof(T).Name); }
+        finally { timer.Stop(); }
+    }
+
+    private static void CancelFilePicker(Action open)
+    {
+        var handled = false;
+        var thread = GetCurrentThreadId();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
+        timer.Tick += (_, _) => EnumThreadWindows(thread, (window, _) =>
+        {
+            var className = new StringBuilder(32);
+            if (!IsWindowVisible(window) || GetClassName(window, className, className.Capacity) == 0 ||
+                className.ToString() != "#32770") return true;
+            handled = PostMessage(window, 0x0111, 2, 0); // WM_COMMAND, IDCANCEL
+            timer.Stop();
+            return false;
+        }, 0);
+        timer.Start();
+        try { open(); Wait(() => handled, "open and cancel the Windows file picker"); }
+        finally { timer.Stop(); }
+    }
+
+    private delegate bool WindowVisitor(nint window, nint state);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, WindowVisitor visit, nint state);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint window, StringBuilder buffer, int capacity);
+    [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
+
+    private static void Choose(Button button, string prefix)
+    {
+        var menu = OpenMenu(button, () => Click(button));
+        var choice = menu.Items.OfType<MenuItem>().First(item => item.IsEnabled && item.Header is string header &&
+            header.StartsWith(prefix, StringComparison.Ordinal));
+        menu.IsOpen = false;
+        choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+    }
+
+    private static ContextMenu OpenMenu(Button button, Action open, FrameworkElement? anchor = null)
+    {
+        open();
+        anchor ??= button;
+        Wait(() => ActiveMenu(anchor) is not null, "open menu of " + button.Name);
+        return ActiveMenu(anchor)!;
+    }
+
+    private static ContextMenu? ActiveMenu(FrameworkElement anchor) =>
+        anchor.ContextMenu is { IsOpen: true } menu ? menu :
+            PopupElements<ContextMenu>().FirstOrDefault(m => m.IsOpen && ReferenceEquals(m.PlacementTarget, anchor));
+
+    private static IEnumerable<T> PopupElements<T>() where T : FrameworkElement =>
+        PresentationSource.CurrentSources.OfType<PresentationSource>()
+            .Where(s => s.RootVisual is not Window and not null).SelectMany(s => Walk<T>(s.RootVisual));
+
+    private static IEnumerable<T> Walk<T>(DependencyObject root) where T : FrameworkElement
+    {
+        if (root is T value) yield return value;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in Walk<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
+    }
+
+    private static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement =>
+        (T)(root.FindName(name) ?? throw new Exception("Missing " + name));
+
+    private static Button ButtonBy(Window window, string content) =>
+        Walk<Button>(window).Single(button => Equals(button.Content, content));
+
+    private static void Click(ButtonBase button)
+    {
+        Require(button.IsEnabled && button.IsVisible, "Button available: " + button.Name + " " + button.Content);
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+    }
+
+    private static void Wait(Func<bool> ready, string action)
+    {
+        var time = System.Diagnostics.Stopwatch.StartNew();
+        Program.PumpUntil(() => ready() || time.Elapsed > TimeSpan.FromSeconds(8), action);
+        Require(ready(), action);
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+}

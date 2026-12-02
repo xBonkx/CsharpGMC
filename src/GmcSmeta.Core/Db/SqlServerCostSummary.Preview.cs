@@ -4,6 +4,19 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerCostSummary
 {
+    public static CostSummaryData PreviewSmrMarkup(CostSummaryData data, IReadOnlySet<long> ids, decimal percent)
+    {
+        var rows = data.Rows.Select(row =>
+        {
+            if (!ids.Contains(row.Id) || row.UWcost is null or 0m) return row;
+            var price = SqlServerCostOperations.PriceFromMarkup(row.UWcost.Value, percent);
+            if (price < 0m || price > NumberText.MaxNumber)
+                throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
+            return FinalizeRows(new[] { row with { MCost = row.ComponentCost, UWsell = price } }).Single();
+        }).ToArray();
+        return data with { Rows = rows };
+    }
+
     /// <summary>Pending presentation only. SQL remains authoritative; use the same
     /// financial finalizer, actual invoice priority and component base as the reader.</summary>
     public static CostSummaryData PreviewCell(CostSummaryData data, IReadOnlyList<long> ids, string column, string text)

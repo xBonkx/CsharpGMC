@@ -7,7 +7,8 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record SummaryCellEdit(string Column, List<long> Ids, string Text,
+    private sealed record SummaryCellEdit(Func<CostSummaryData, CostSummaryData> Preview,
+        Func<string, Task<CostTabReceipt>> Write,
         TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery);
     private readonly Queue<SummaryCellEdit> _summaryCellQueue = new();
     private bool _summaryCellWorkerActive, _summaryProjectionScheduled, _summaryDocumentReadbackPending;
@@ -17,6 +18,20 @@ public partial class EstimateView
 
     private Task QueueSummaryCellAsync(string column, List<long> ids, string text, string revision)
     {
+        var targets = ids.ToList();
+        return QueueSummaryEditAsync(revision,
+            data => SqlServerCostSummary.PreviewCell(data, targets, column, text),
+            async expected =>
+            {
+                var result = await WriteSummaryCellSqlAsync(column, targets, text, expected);
+                return new CostTabReceipt(result.Revision);
+            }, targets.Count > 0 ? _cellRecovery.Begin(targets, column, text, "Сводная")
+                : _cellRecovery.BeginContract(_contractId, column, text, "Транспорт в сводной"));
+    }
+
+    private Task QueueSummaryEditAsync(string revision, Func<CostSummaryData, CostSummaryData> project,
+        Func<string, Task<CostTabReceipt>> write, CellEditRecoveryLedger.Attempt recovery)
+    {
         if (!SummaryWriteReady || revision != _summaryRevision || _costSummaryData is null)
         {
             SetStatus("Сводная ещё не подтверждена. Повторите ввод после обновления.", true);
@@ -24,12 +39,10 @@ public partial class EstimateView
         }
         try
         {
-            var preview = SqlServerCostSummary.PreviewCell(_costSummaryData, ids, column, text);
+            var preview = project(_costSummaryData);
             if (!_summaryCellWorkerActive) _summaryConfirmedData = _costSummaryData;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var recovery = ids.Count > 0 ? _cellRecovery.Begin(ids, column, text, "Сводная")
-                : _cellRecovery.BeginContract(_contractId, column, text, "Транспорт в сводной");
-            _summaryCellQueue.Enqueue(new SummaryCellEdit(column, ids.ToList(), text, completion, recovery));
+            _summaryCellQueue.Enqueue(new SummaryCellEdit(project, write, completion, recovery));
             _costSummaryData = preview;
             ScheduleSummaryProjection();
             if (!_summaryCellWorkerActive)
@@ -87,6 +100,7 @@ public partial class EstimateView
         var sqlStarted = false;
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
+        string? message = null;
         try
         {
             await _writeLock.WaitWithoutBaselineAsync();
@@ -102,11 +116,12 @@ public partial class EstimateView
                     ?? throw new InvalidOperationException("Сводная изменена другим сотрудником. Выполняется сверка.");
                 historyHead = before;
                 sqlStarted = true;
-                var result = await WriteSummaryCellSqlAsync(edit.Column, edit.Ids, edit.Text, revision);
+                var result = await edit.Write(revision);
                 if (string.IsNullOrWhiteSpace(result.Revision)) throw new InvalidOperationException("Нет подтверждения записи.");
                 acknowledged = true;
                 _serverRevision = _summaryRevision = revision = result.Revision;
-                _summaryConfirmedData = SqlServerCostSummary.PreviewCell(_summaryConfirmedData!, edit.Ids, edit.Column, edit.Text);
+                message = result.Message;
+                _summaryConfirmedData = edit.Preview(_summaryConfirmedData!);
                 var after = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
                     ?? throw new InvalidOperationException("Запись выполнена, но состояние для отмены не подтверждено.");
                 undo?.RecordChange(contract, before, after);
@@ -131,14 +146,14 @@ public partial class EstimateView
                 });
                 _summaryConfirmedData = observed;
                 foreach (var pending in _summaryCellQueue)
-                    observed = SqlServerCostSummary.PreviewCell(observed, pending.Ids, pending.Column, pending.Text);
+                    observed = pending.Preview(observed);
                 _costSummaryData = observed;
                 ScheduleSummaryProjection();
             }
             _materialsRevision = "";
             _totalsRevision = "";
             _summaryDocumentReadbackPending = true;
-            SetStatus("Изменения сводной сохранены и проверены.", false);
+            SetStatus(message ?? "Изменения сводной сохранены и проверены.", false);
         }
         catch (Exception ex)
         {

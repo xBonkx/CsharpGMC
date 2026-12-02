@@ -121,7 +121,7 @@ public partial class EstimateView
         _totalsSourceSummary = null;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
-        if (TotalsGrid is { } grid) grid.ItemsSource = null;
+        if (_detached && TotalsGrid is { } grid) grid.ItemsSource = null;
     }
 
     private async Task LoadCostTotalsAsync()
@@ -168,7 +168,7 @@ public partial class EstimateView
             using var bind = StartupTrace.Measure("embedded_totals_bind");
             _costTotalsData = result.Snapshot.Totals;
             _totalsSourceSummary = result.Snapshot.Summary;
-            TotalsShow();
+            TotalsShow(preserveRows: true);
             _totalsRevision = result.Revision;
         }
         catch (Exception) when (token.IsCancellationRequested)

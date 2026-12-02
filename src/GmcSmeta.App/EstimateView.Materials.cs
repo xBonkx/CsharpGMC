@@ -206,7 +206,7 @@ public partial class EstimateView
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
             MaterialsPrepareCache();
-            MaterialsRebuild();
+            MaterialsRebuild(preserveRows: true);
             _materialsRevision = snapshot.revision;
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -257,7 +257,7 @@ public partial class EstimateView
         _materialsVisibleRows = new MaterialsVisibleRows(_materialsBuilt);
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
-        if (!preserveRows) MaterialsFillSystemFilter();
+        MaterialsFillSystemFilter();
         MaterialsApplyViewFilter(deferWhileEditing: preserveRows);
         MaterialsSyncViewButtons();
     }
@@ -529,6 +529,9 @@ public partial class EstimateView
         var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
             cell.Item is MaterialsRow && cell.Column.Visibility == Visibility.Visible).ToArray();
         var current = grid.CurrentCell;
+        var scroll = SummaryScroll(grid);
+        var vertical = scroll?.VerticalOffset ?? 0;
+        var horizontal = scroll?.HorizontalOffset ?? 0;
         var visible = result.ToHashSet();
         grid.ItemsSource = new ObservableCollection<MaterialsRow>(result);
         foreach (var cell in selected)
@@ -537,6 +540,8 @@ public partial class EstimateView
         if (current.Item is MaterialsRow item && visible.Contains(item) &&
             current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             grid.CurrentCell = new DataGridCellInfo(item, column);
+        scroll?.ScrollToVerticalOffset(vertical);
+        scroll?.ScrollToHorizontalOffset(horizontal);
     }
 
     private void MaterialsSyncFilters((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
@@ -656,6 +661,11 @@ public partial class EstimateView
 
     private List<long> MaterialsSelectedIds() => MaterialsEditPolicy.SelectedIds(
         _materialsTop, GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().Select(SelectionRow));
+
+    private long[] MaterialsColorIds() => MaterialsSelectedIds().Concat(
+            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
+                .Where(row => row.IsSub && row.PositionId > 0).Select(row => row.PositionId))
+        .Distinct().Order().ToArray();
 
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -812,7 +822,7 @@ public partial class EstimateView
         _materialsOrder.Reset();
         _materialsMode = mode;
         _materialsSort = sort;
-        MaterialsRebuild();
+        MaterialsRebuild(preserveRows: true);
     }
 
     private void MaterialsGrouping_Click(object sender, RoutedEventArgs e)
@@ -897,17 +907,21 @@ public partial class EstimateView
 
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !MaterialsSnapshotReady) return;
-        var ids = MaterialsSelectedIds().OrderBy(id => id).ToArray();
-        if (ids.Length == 0) return;
+        if (sender is not Button button || !MaterialsCellReady) return;
+        var ids = MaterialsColorIds();
+        if (ids.Length == 0)
+        {
+            SetStatus("Выделите строки для изменения цвета.", true);
+            return;
+        }
         var revision = _materialsRevision;
         var contractId = _contractId;
         var connection = _sqlConnectionString;
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        bool CanExecute() => MaterialsSnapshotReady && !_detached && contractId == _contractId &&
+        bool CanExecute() => MaterialsCellReady && !_detached && contractId == _contractId &&
             connection == _sqlConnectionString && revision == _materialsRevision &&
             GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
-            MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids);
+            MaterialsColorIds().SequenceEqual(ids);
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         FillMaterialsColorItems(menu.Items, CanExecute);
         menu.IsOpen = true;
@@ -929,7 +943,8 @@ public partial class EstimateView
         var ids = MaterialsSelectedIds();
         var clearField = cell.IsValid ? MaterialsClearField(cell.Column?.Header?.ToString()) : null;
         var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field, cell.Column);
-        if (ids.Count == 0 && clearIds.Length == 0)
+        var colorIds = MaterialsColorIds();
+        if (ids.Count == 0 && clearIds.Length == 0 && colorIds.Length == 0)
         {
             e.Handled = true;
             return;
@@ -975,9 +990,12 @@ public partial class EstimateView
             Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building");
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
-            menu.Items.Add(new Separator());
+        }
+        if (colorIds.Length > 0)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             var colors = ContextMenuIcons.Create("Цвет строки", "Edit");
-            FillMaterialsColorItems(colors.Items, CanExecute);
+            FillMaterialsColorItems(colors.Items, () => CanExecute() && MaterialsColorIds().SequenceEqual(colorIds));
             menu.Items.Add(colors);
         }
         e.Handled = true;
@@ -1033,13 +1051,20 @@ public partial class EstimateView
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 !CanContinueMaterialsWrite(revision) || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 (field is "price" or "cost_price") && MaterialsLocked) return;
-            _materialsRevision = "";
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.ClearMaterialCells(
-                connectionString, contractId, ids, field, revision), savedReceipt => savedReceipt.Revision);
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus($"Очищено: {result.Changed}; пропущено: {result.Skipped}.", false);
-            await LoadMaterialsAsync(force: true);
-            _ = ReloadDocumentAsync();
+            _materialsBusy = false;
+            await QueueMaterialsChange(ProjectMaterialsRows(ids, p => field switch
+            {
+                "price" when !p.Work && p.ParentId is null => p with { Price = 0m },
+                "purchase_price" => p with { Plan = null },
+                "cost_price" => p with { Fact = null },
+                "supplier" => p with { Supplier = "" },
+                "cost_note" => p with { CostNote = "" },
+                _ => p
+            }), (connection, contract, expected) =>
+            {
+                var result = SqlServerCostOperations.ClearMaterialCells(connection, contract, ids, field, expected);
+                return new CostTabReceipt(result.Revision, $"Очищено: {result.Changed}; пропущено: {result.Skipped}.");
+            }, _cellRecovery.Begin(ids, field, "", "Очистка материалов"));
         }
         catch (Exception ex)
         {
@@ -1116,65 +1141,28 @@ public partial class EstimateView
 
     private async void MaterialsSetColor(string color)
     {
-        if (!MaterialsSnapshotReady) return;
-        var ids = MaterialsSelectedIds();
-        if (ids.Count == 0)
-        {
-            SetStatus("Выделите строки, которые покрасить (можно систему или группу)", true);
-            return;
-        }
-        _materialsBusy = true;
-        try
-        {
-            var revision = _materialsRevision;
-            if (string.IsNullOrWhiteSpace(revision))
-                throw new InvalidOperationException("Снимок материалов не подтверждён.");
-            _materialsRevision = "";
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetCostFormatting(
-                _sqlConnectionString, _contractId, ids, "cost_color", color, revision), savedReceipt => savedReceipt.Revision);
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus(color.Length == 0
-                ? $"Цвет снят: {result.Changed} строк"
-                : $"Покрашено строк: {result.Changed}", false);
-            await LoadMaterialsAsync(force: true);
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Материалы: цвет не сохранён — " + ex.Message, true);
-            await LoadMaterialsAsync(force: true);
-        }
-        finally { _materialsBusy = false; }
+        if (!MaterialsCellReady) return;
+        var ids = MaterialsColorIds();
+        if (ids.Length == 0) return;
+        await QueueMaterialsChange(ProjectMaterialsRows(ids, p => p with { CostColor = color }),
+            (connection, contract, expected) =>
+            {
+                var result = SqlServerCostOperations.SetCostFormatting(connection, contract, ids, "cost_color", color, expected);
+                return new CostTabReceipt(result.Revision, color.Length == 0
+                    ? $"Цвет снят: {result.Changed} строк" : $"Покрашено строк: {result.Changed}");
+            }, _cellRecovery.Begin(ids, "cost_color", color, "Цвет материалов"));
     }
 
     private async void MaterialsCatalog_Click(object sender, RoutedEventArgs e)
     {
         if (!MaterialsSnapshotReady || MaterialsLocked) return;
-        _materialsBusy = true;
-        try
+        await QueueMaterialsChange(data => data, (connection, contract, expected) =>
         {
-            var revision = _materialsRevision;
-            if (string.IsNullOrWhiteSpace(revision))
-                throw new InvalidOperationException("Снимок материалов не подтверждён.");
-            _materialsRevision = "";
-            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.FillPurchaseFromCatalog(
-                _sqlConnectionString, _contractId, revision), savedReceipt => savedReceipt.Revision);
-            RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus(result.Changed > 0
+            var result = SqlServerCostOperations.FillPurchaseFromCatalog(connection, contract, expected);
+            return new CostTabReceipt(result.Revision, result.Changed > 0
                 ? $"Закуп подставлен из справочника: {result.Changed} поз."
-                : "В справочнике нет закупочных цен для пустых строк", false);
-            await LoadMaterialsAsync(force: true);
-            if (result.Changed > 0) _ = ReloadDocumentAsync();
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Материалы: справочник — " + ex.Message, true);
-            await LoadMaterialsAsync(force: true);
-        }
-        finally
-        {
-            _materialsBusy = false;
-            UpdateUndoButtons();
-        }
+                : "В справочнике нет закупочных цен для пустых строк");
+        }, _cellRecovery.BeginContract(_contractId, "purchase_price", "Из справочника", "Материалы"));
     }
 
     private async void MaterialsMarkup_Click(object sender, RoutedEventArgs e)
@@ -1241,24 +1229,12 @@ public partial class EstimateView
         _materialsBusy = true;
         try
         {
-            var snapshot = await Task.Run(() =>
-            {
-                using var conn = SqlServerDatabase.Open(_sqlConnectionString);
-                var revision = SqlServerDatabase.Revision(conn);
-                if (revision != expectedRevision)
-                    throw new InvalidOperationException("Материалы изменились. Обновите таблицу.");
-                var rows = SqlServerProcurement.BuyRows(_sqlConnectionString, _contractId);
-                var children = ProcurementRequestPlanner.ChildPositionIds(_sqlConnectionString, _contractId);
-                var info = ProcurementRequestPlanner.ReadDocumentInfo(_sqlConnectionString, _contractId);
-                var number = ProcurementRequestPlanner.NextNumber(_sqlConnectionString);
-                if (string.IsNullOrWhiteSpace(revision) || revision != SqlServerDatabase.Revision(conn))
-                    throw new InvalidOperationException("Закупки изменились при чтении. Повторите формирование заявки.");
-                return (revision, rows, children, info, number);
-            });
+            SetStatus("Готовится заявка поставщику…", false);
+            var snapshot = await Task.Run(() => ProcurementRequestPlanner.ReadReport(
+                _sqlConnectionString, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, expectedRevision));
             if (!CanContinueMaterialsWrite(expectedRevision)) return;
             var dialog = new ProcurementRequestDialog(
-                snapshot.info, snapshot.rows, snapshot.children,
-                snapshot.number, supplier)
+                snapshot.Document, snapshot.Rows, snapshot.Children, snapshot.Number, supplier)
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true || !dialog.FileSaved)
             {
@@ -1267,7 +1243,7 @@ public partial class EstimateView
             }
             if (dialog.MarkedIds.Count > 0)
             {
-                if (!CanContinueMaterialsWrite(snapshot.revision) || MaterialsLocked)
+                if (!CanContinueMaterialsWrite(snapshot.Revision) || MaterialsLocked)
                 {
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: смета изменилась или заблокирована.", true);
                     return;
@@ -1278,19 +1254,19 @@ public partial class EstimateView
                 var saved = await RunMaterialsWriteWithUndoAsync(() => SqlServerProcurement.SetProc(
                     _sqlConnectionString, _contractId, markedIds, null, "ordered",
                     $"Заявка №{(string.IsNullOrWhiteSpace(requestNumber) ? "б/н" : requestNumber)}",
-                    null, null, null, null, null, null, snapshot.revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
+                    null, null, null, null, null, null, snapshot.Revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                 if (!saved.Saved)
                 {
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: " + saved.Error, true);
                     await LoadMaterialsAsync(force: true);
                     return;
                 }
-                RecordMaterialsWriteReceipt(snapshot.revision, saved.Revision);
-                SetStatus($"Заявка сохранена; отмечено «Заказано»: {dialog.MarkedIds.Count} позиций.", false);
+                RecordMaterialsWriteReceipt(snapshot.Revision, saved.Revision);
+                if (_serverRevision == saved.Revision) _materialsRevision = saved.Revision;
+                SetStatus($"Заявка сохранена; отмечено «Заказано»: {markedIds.Length} позиций.", false);
             }
             else
                 SetStatus("Заявка Excel сохранена без изменения статусов закупок.", false);
-            await LoadMaterialsAsync(force: true);
         }
         catch (Exception ex)
         {
@@ -1304,48 +1280,59 @@ public partial class EstimateView
         }
     }
 
-    private void MaterialsExport_Click(object sender, RoutedEventArgs e)
+    private async void MaterialsExport_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is not Button button) return;
         if (_costTabSavingMode == "materials" || _materialsProjectionScheduled ||
-            MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>) return;
-        // Disclosure changes the screen only. Keep the report's aggregate rows
-        // without duplicating their member quantities or hiding components.
+            MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>)
+        {
+            SetStatus("Дождитесь сохранения материалов перед выгрузкой.", false);
+            return;
+        }
+        // Capture the report before the picker and build the workbook off the UI thread.
         var rows = _materialsVisibleRows.Filter(MaterialsSearch?.Text,
             MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id, export: true);
-        var objectName = _estimate?.ObjectName ?? "";
-        var title = _estimate?.Title ?? "";
-        XlsxExport.Save(Window.GetWindow(this),
-            $"Закуп-розница {objectName} {title}".Trim(), sheet =>
+            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id, export: true)
+            .Select(r => (Bold: r.IsSystemHeader, Cells: new[]
             {
-                XlsxExport.Header(sheet, 1, new[]
+                r.Num, r.Name, r.Unit, r.QtyText, r.PriceText, r.AmountText, r.CostText,
+                r.CostSumText, r.MarkupText, r.MarginText, r.FactText, r.Supplier, r.NoteText
+            })).ToArray();
+        var title = $"Закуп-розница {_estimate?.ObjectName} {_estimate?.Title}".Trim();
+        button.IsEnabled = false;
+        try
+        {
+            await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title, () =>
+            {
+                var workbook = new ClosedXML.Excel.XLWorkbook();
+                try
                 {
-                    "№", "Наименование", "Ед.", "Кол-во", "Цена клиенту", "Сумма клиенту",
-                    "Закуп за ед.", "Закуп сумма", "Наценка, %", "Маржа", "Факт по счёту",
-                    "Поставщик", "Пометки",
-                });
-                var index = 2;
-                foreach (var r in rows)
-                {
-                    sheet.Cell(index, 1).Value = r.Num;
-                    sheet.Cell(index, 2).Value = r.Name;
-                    sheet.Cell(index, 3).Value = r.Unit;
-                    sheet.Cell(index, 4).Value = r.QtyText;
-                    sheet.Cell(index, 5).Value = r.PriceText;
-                    sheet.Cell(index, 6).Value = r.AmountText;
-                    sheet.Cell(index, 7).Value = r.CostText;
-                    sheet.Cell(index, 8).Value = r.CostSumText;
-                    sheet.Cell(index, 9).Value = r.MarkupText;
-                    sheet.Cell(index, 10).Value = r.MarginText;
-                    sheet.Cell(index, 11).Value = r.FactText;
-                    sheet.Cell(index, 12).Value = r.Supplier;
-                    sheet.Cell(index, 13).Value = r.NoteText;
-                    if (r.IsSystemHeader)
-                        sheet.Row(index).Style.Font.Bold = true;
-                    index++;
+                    var sheet = workbook.AddWorksheet("Лист1");
+                    XlsxExport.Header(sheet, 1, new[]
+                    {
+                        "№", "Наименование", "Ед.", "Кол-во", "Цена клиенту", "Сумма клиенту",
+                        "Закуп за ед.", "Закуп сумма", "Наценка, %", "Маржа", "Факт по счёту",
+                        "Поставщик", "Пометки",
+                    });
+                    for (var i = 0; i < rows.Length; i++)
+                    {
+                        var (bold, cells) = rows[i];
+                        for (var column = 0; column < cells.Length; column++)
+                            sheet.Cell(i + 2, column + 1).Value = cells[column];
+                        if (bold) sheet.Row(i + 2).Style.Font.Bold = true;
+                    }
+                    sheet.SheetView.FreezeRows(1);
+                    sheet.Columns().AdjustToContents(1, Math.Min(rows.Length + 1, 200));
+                    return workbook;
                 }
-                sheet.SheetView.FreezeRows(1);
+                catch
+                {
+                    workbook.Dispose();
+                    throw;
+                }
             });
+        }
+        finally { button.IsEnabled = true; }
     }
 
     private async void MatTileTrans_Click(object sender, RoutedEventArgs e)

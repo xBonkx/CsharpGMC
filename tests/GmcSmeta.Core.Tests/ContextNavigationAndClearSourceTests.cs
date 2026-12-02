@@ -40,7 +40,7 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.Contains("ContextMenuTarget.TargetCell(MaterialsGrid, e)", code);
         Assert.Contains("CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds)", code);
         Assert.Contains("contractId != _contractId || connectionString != _sqlConnectionString", code);
-        Assert.Contains("connectionString, contractId, ids, field, revision", code);
+        Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected)", code);
         Assert.Contains("MessageBoxResult.No", code);
     }
 }
