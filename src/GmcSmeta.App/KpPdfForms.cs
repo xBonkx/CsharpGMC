@@ -99,12 +99,9 @@ public static class KpPdfForms
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim())
             .ToList() ?? new List<string>();
-        if (companyLines.Count == 0)
-        {
-            var fallbackCompany = requisites?.CompanyName ?? document.Company;
-            if (!string.IsNullOrWhiteSpace(fallbackCompany))
-                companyLines.Add(fallbackCompany.Trim());
-        }
+        if (requisites is not null && companyLines.Count == 0 &&
+            !string.IsNullOrWhiteSpace(requisites.CompanyName))
+            companyLines.Add(requisites.CompanyName.Trim());
 
         List<string> Wrap(string value, double width, XFont font)
         {
@@ -213,7 +210,8 @@ public static class KpPdfForms
             var headerStart = top + rowHeight;
             var headerX = left + widths.Take(Math.Min(3, widths.Length)).Sum();
             var headerWidth = widths.Skip(Math.Min(3, widths.Length)).Sum();
-            var headerSlots = Math.Max(6, companyLines.Count);
+            var hasLetterhead = companyLines.Count > 0 || logo is not null;
+            var headerSlots = hasLetterhead ? Math.Max(6, companyLines.Count) : 0;
 
             if (logo is not null)
             {
@@ -231,7 +229,8 @@ public static class KpPdfForms
             }
 
             // One blank row after the six-line letterhead, as in both supplied XLSX files.
-            y = headerStart + headerSlots * rowHeight + rowHeight;
+            // Legacy exports without a selected legal company start directly at row 2.
+            y = headerStart + headerSlots * rowHeight + (hasLetterhead ? rowHeight : 0);
 
             var title = SqlServerKpRequisites.PrintTitle(
                 header.Kind, header.Number, header.Date, requisites);
