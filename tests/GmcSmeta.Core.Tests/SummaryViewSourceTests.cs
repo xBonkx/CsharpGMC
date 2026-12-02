@@ -49,6 +49,22 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SummaryTransferUsesRevisionFencedNoOpAwareWriterAndTracksButtonReadiness()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("SummaryUpdateTransferButton();", source);
+        Assert.Contains("private bool SummaryPilotWritable()", source);
+        Assert.Contains("button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;", source);
+        Assert.Contains("if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)", source);
+        Assert.Contains("TransferSmrToSystemsWithOutcome", source);
+        Assert.Contains("new SummaryWriteReceipt(result.Revision, result.Message, result.Changed)", source);
+        Assert.Contains("if (result.Changed)", source);
+        Assert.Contains("A clean no-op", source);
+        var queue = SummarySource("EstimateView.CostSummary.Queue.cs");
+        Assert.Contains("_summaryCellWorkerActive = false;\n            SummaryUpdateTransferButton();", queue);
+    }
+
+    [Fact]
     public void SummaryMarkupRechecksLockedAndRevisionAndUsesSetEquality()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");

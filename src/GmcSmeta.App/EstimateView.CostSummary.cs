@@ -201,6 +201,7 @@ public partial class EstimateView
         CancelSummaryRead();
         _summaryRevision = "";
         _costSummaryData = null;
+        SummaryUpdateTransferButton();
         _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
         _summarySearchIndex = null;
         if (SummaryGrid is { } grid)
@@ -232,6 +233,7 @@ public partial class EstimateView
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
         _summaryLoading = true;
         _summaryRevision = "";
+        SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
         using var cancellation = new CancellationTokenSource();
         _summaryLoadCancellation = cancellation;
@@ -275,8 +277,6 @@ public partial class EstimateView
             _summaryMissingIndex = snapshot.Missing!;
             _summaryLabels = snapshot.Labels!;
             _summarySearchIndex = snapshot.Search!;
-            if (SummaryTransferSmrButton is not null)
-                SummaryTransferSmrButton.IsEnabled = !_estimate.Locked;
             if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
             SummaryFillSystemFilter();
             SummaryRebuild();
@@ -297,6 +297,7 @@ public partial class EstimateView
             {
                 _summaryLoadCancellation = null;
                 _summaryLoading = false;
+                SummaryUpdateTransferButton();
             }
         }
     }
@@ -492,6 +493,7 @@ public partial class EstimateView
         SummarySyncViewButtons();
         SummaryFillTiles(totMCost, totMSell, totWCost, totWSell, data, filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost), shownRows: rows.Count, totalRows: recs.Count);
+        SummaryUpdateTransferButton();
     }
 
     private static string? SummarySelectionKey(SummaryRow row) =>
@@ -755,6 +757,7 @@ public partial class EstimateView
     {
         if (_costSummaryData is null || _detached) return;
         _summarySearchDirty = true;
+        SummaryUpdateTransferButton();
         if (_visibleEstimateMode != "summary") return;
         if (_summarySearchDebounce is null)
         {
@@ -905,6 +908,30 @@ public partial class EstimateView
         SummarySnapshotReady && !_summarySupplierDialogOpen && ActiveEstimateWriter() &&
         !_cellSaveQueue.Blocked && _saveError is null;
 
+    private bool SummaryPilotWritable()
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(_sqlConnectionString) &&
+                SummaryRoundTripUi.PilotWritable(_sqlConnectionString);
+        }
+        catch { return false; }
+    }
+
+    private void SummaryUpdateTransferButton()
+    {
+        if (SummaryTransferSmrButton is not { } button) return;
+        var pilot = SummaryPilotWritable();
+        button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;
+        button.ToolTip = !pilot
+            ? "Запись разрешена только в тестовой базе GmcSmetaPilot_*."
+            : _estimate?.Locked != false
+                ? "Смета подписана и заблокирована."
+                : button.IsEnabled
+                    ? "Перенести розницу СМР из «Сводной» в системы сметы."
+                    : "Сводная загружается, устарела или занята другой операцией. Повторите после обновления.";
+    }
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
         if (!SummaryWriteReady || _estimate is null ||
@@ -1020,16 +1047,29 @@ public partial class EstimateView
 
     // All writes use the revision of the displayed snapshot, never a newly read
     // revision. Share the estimate's write queue and close/readback guard.
+    private sealed record SummaryWriteReceipt(string Revision, string Message, bool Changed);
+
+    private Task RunSummaryWriteAsync(string revision,
+        Func<string, Task<(string Revision, string Message)>> write) =>
+        RunSummaryWriteAsync(revision, async expected =>
+        {
+            var result = await write(expected);
+            return new SummaryWriteReceipt(result.Revision, result.Message, true);
+        });
+
+    // All writes use the revision of the displayed snapshot, never a newly read
+    // revision. Share the estimate's write queue and close/readback guard.
     private async Task RunSummaryWriteAsync(string revision,
-        Func<string, Task<(string Revision, string Message)>> write)
+        Func<string, Task<SummaryWriteReceipt>> write)
     {
         if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)
         {
-            SetStatus("Сводная устарела. Обнови смету перед записью.", true);
+            SetStatus("Сводная устарела или сохраняется в фоне. Дождитесь окончания записи и повторите.", true);
             return;
         }
         _summaryBusy = true;
         _summaryRevision = "";
+        SummaryUpdateTransferButton();
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
@@ -1042,8 +1082,17 @@ public partial class EstimateView
                 throw new InvalidOperationException("Сводная изменилась до записи.");
             var result = await write(revision);
             _serverRevision = result.Revision;
-            _saveAwaitingReadback = true;
-            SetStatus(result.Message + " Выполняется сверка…", false);
+            if (result.Changed)
+            {
+                _saveAwaitingReadback = true;
+                SetStatus(result.Message + " Выполняется сверка…", false);
+            }
+            else
+            {
+                // A clean no-op (no prices / already equal / stages) is not an
+                // uncertain COMMIT and must not poison the editor's write state.
+                SetStatus(result.Message, false);
+            }
         }
         catch (Exception ex)
         {
@@ -1056,6 +1105,7 @@ public partial class EstimateView
         {
             _writeLock.Release();
             _summaryBusy = false;
+            SummaryUpdateTransferButton();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
                 _reloadTimer.Stop();
@@ -1263,20 +1313,45 @@ public partial class EstimateView
 
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
     {
-        if (!SummaryWriteReady || _estimate?.Locked != false) return;
+        if (!SummaryPilotWritable())
+        {
+            SetStatus("Перенос СМР доступен только в тестовой базе GmcSmetaPilot_*.", true);
+            SummaryUpdateTransferButton();
+            return;
+        }
+        if (_estimate?.Locked != false)
+        {
+            SetStatus("СМР сметы заблокирован: сначала снимите блокировку.", true);
+            SummaryUpdateTransferButton();
+            return;
+        }
+        if (!SummaryWriteReady || _summaryCellWorkerActive)
+        {
+            SetStatus("Сводная ещё загружается, устарела или сохраняется в фоне. Дождитесь обновления и повторите.", true);
+            SummaryUpdateTransferButton();
+            return;
+        }
+
         var revision = _summaryRevision;
-        var answer = MessageBox.Show(Window.GetWindow(this),
+        const string explanation =
             "Смета перейдёт в режим «По системам». Розница СМР по всем позициям, " +
             "включая скрытые фильтром, заменит суммы СМР соответствующих систем. " +
-            "Системы без рассчитанных цен сохранят свои суммы.",
-            "Перенести СМР в смету?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        if (answer != MessageBoxResult.Yes || !SummarySnapshotReady ||
-            _estimate?.Locked != false || revision != _summaryRevision) return;
+            "Системы без рассчитанных цен сохранят свои суммы.";
+        if (!SummaryTransferConfirmDialog.Confirm(Window.GetWindow(this), explanation)) return;
+
+        if (!SummarySnapshotReady || _summaryCellWorkerActive ||
+            _estimate?.Locked != false || revision != _summaryRevision)
+        {
+            SetStatus("Данные сводной изменились во время подтверждения. Обновите сводную и повторите перенос.", true);
+            SummaryUpdateTransferButton();
+            return;
+        }
+
         await RunSummaryWriteAsync(revision, async expected =>
         {
-            var result = await Task.Run(() => SqlServerCostSummary.TransferSmrToSystemsWithRevision(
+            var result = await Task.Run(() => SqlServerCostSummary.TransferSmrToSystemsWithOutcome(
                 _sqlConnectionString, _contractId, expected));
-            return (result.Revision, $"СМР перенесены в смету: {result.Systems} систем.");
+            return new SummaryWriteReceipt(result.Revision, result.Message, result.Changed);
         });
     }
 

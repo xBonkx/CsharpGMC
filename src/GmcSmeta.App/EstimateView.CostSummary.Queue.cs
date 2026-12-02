@@ -35,6 +35,7 @@ public partial class EstimateView
             if (!_summaryCellWorkerActive)
             {
                 _summaryCellWorkerActive = true;
+                SummaryUpdateTransferButton();
                 _reloadTimer.Stop();
                 AttachSaveCloseGuard();
                 Interlocked.Increment(ref _pendingWrites);
@@ -169,6 +170,7 @@ public partial class EstimateView
         {
             if (acquired) _writeLock.Release();
             _summaryCellWorkerActive = false;
+            SummaryUpdateTransferButton();
             Interlocked.Decrement(ref _pendingWrites);
             UpdateUndoButtons();
             if (failed) RequestRefresh();
