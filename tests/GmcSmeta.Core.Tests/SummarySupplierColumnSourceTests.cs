@@ -33,7 +33,7 @@ public sealed class SummarySupplierColumnSourceTests
         var stop = source.IndexOf("// ------------------------------------------------------------------ markup", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && stop > start);
         var commit = source[start..stop];
-        Assert.Contains("RunSummaryWriteAsync(revision", commit);
+        Assert.Contains("QueueSummaryCellAsync(column, ids, text, revision)", commit);
         Assert.Contains("SqlServerCostOperations.SetSupplierBatch(", commit);
         Assert.Contains("_sqlConnectionString, _contractId, ids, text.Trim(), expected", commit);
     }

@@ -35,6 +35,10 @@ public partial class EstimateView : UserControl
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || _saveAwaitingReadback || _saveError is not null;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
+    internal bool NestedCacheAsyncInProgress => _summaryBusy || _totalsBusy || _materialsBusy ||
+        _summaryLoading || _totalsLoading || _materialsLoading || _inlineStagesLoading ||
+        _contractProcurementPane?.HasCacheActivity == true ||
+        _contractShipmentsPane?.HasCacheActivity == true || ContractActsControl?.HasCacheActivity == true;
     internal bool HasNestedCacheActivity => _summaryBusy || _totalsBusy || _materialsBusy ||
         _summaryLoading || _totalsLoading || _materialsLoading || _inlineStagesLoading ||
         _contractProcurementPane?.HasCacheActivity == true ||
@@ -604,6 +608,12 @@ public partial class EstimateView : UserControl
 
     private void ApplyEstimateMode(string mode)
     {
+        if (_summaryCellWorkerActive && mode != "summary") { _summaryAfterSaveMode = mode; return; }
+        if (_summaryDocumentReadbackPending && mode != "summary")
+        {
+            _summaryDocumentReadbackPending = false;
+            RequestRefresh();
+        }
         if (EstimateTablePanel is null || MaterialsPanel is null ||
             SummaryPanel is null || TotalsPanel is null)
             return;

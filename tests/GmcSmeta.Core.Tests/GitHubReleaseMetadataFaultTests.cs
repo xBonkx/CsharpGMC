@@ -23,6 +23,34 @@ public sealed class GitHubReleaseMetadataFaultTests
             timeout ?? TimeSpan.FromSeconds(2), etag, out responseEtag, out unchanged, out error);
 
     [Fact]
+    public void FreshCacheStillDiscoversReleasePublishedImmediatelyAfterPreviousCheck()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        var key = new ReleaseCheckKey("test/fixture", "1.27.0", "fx", "app.exe", "now", "1.27.0", "fx", false);
+        try
+        {
+            ReleaseCheckCache.Save(path, key, "\"old-release\"", DateTimeOffset.UtcNow);
+            var cached = ReleaseCheckCache.Load(path, key)!;
+            var calls = 0;
+            using var client = new HttpClient(new ControlledTransport((request, _) =>
+            {
+                calls++;
+                Assert.Equal("\"old-release\"", Assert.Single(request.Headers.IfNoneMatch).ToString());
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"tag_name":"v1.28.0","draft":false,"assets":[]}""")
+                };
+            }));
+            var next = Read(client, cached.ETag, out _, out var unchanged, out var error);
+            Assert.Equal(1, calls);
+            Assert.Equal("1.28.0", next!.Version);
+            Assert.False(unchanged);
+            Assert.Null(error);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void OfflineThenFreshResponseRecoversWithoutFakeNotModified()
     {
         int calls = 0;

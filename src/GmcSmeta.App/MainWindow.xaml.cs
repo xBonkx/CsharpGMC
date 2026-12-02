@@ -1301,7 +1301,7 @@ public partial class MainWindow : Window
                 var waiting = System.Diagnostics.Stopwatch.StartNew();
                 while (true)
                 {
-                    while (cached.CacheReadOrWriteInProgress || cached.HasUnsettledCacheWrites)
+                    while (cached.CacheReadOrWriteInProgress || cached.HasUnsettledCacheWrites || cached.NestedCacheAsyncInProgress)
                     {
                         if (!IsCurrentEstimateOpen(request, contractId, cached)) return;
                         if (waiting.Elapsed > TimeSpan.FromSeconds(15))
@@ -1318,7 +1318,7 @@ public partial class MainWindow : Window
                     }, token);
                     if (!IsCurrentEstimateOpen(request, contractId, cached)) return;
                     // A scheduled readback may have started during revision I/O.
-                    if (cached.CacheReadOrWriteInProgress || cached.HasUnsettledCacheWrites)
+                    if (cached.CacheReadOrWriteInProgress || cached.HasUnsettledCacheWrites || cached.NestedCacheAsyncInProgress)
                         continue;
                     StartupTrace.Mark("estimate_cache_validation_end");
                     // Navigation metadata may have been refreshed during the revision probe.
@@ -1397,7 +1397,7 @@ public partial class MainWindow : Window
                 };
                 panel.Children.Add(new TextBlock
                 {
-                    Text = "Не удалось проверить актуальность сметы.\\n" + ex.Message,
+                    Text = "Не удалось проверить актуальность сметы.\n" + ex.Message,
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = 520,
                     TextAlignment = TextAlignment.Center,

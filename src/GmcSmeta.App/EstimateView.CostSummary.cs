@@ -28,77 +28,95 @@ public partial class EstimateView
     // ------------------------------------------------------------------ model
     /// <summary>Строка «Сводной»: позиция, свёрнутая группа (система/поставщик),
     /// «одинаковые вместе», extra-строка или ИТОГО (cost_summary_view._row_item / _money_item).</summary>
-    public sealed record SummaryRow
+    public sealed record SummaryRow : ObservablePresentationRow
     {
-        public string Kind { get; init; } = "pos";   // system | pos | extra | total
-        public long SystemId { get; init; }
-        public long PositionId { get; init; }
-        public long[] MemberIds { get; init; } = Array.Empty<long>();
-        public bool IsWork { get; init; }
-        public bool IsFact { get; init; }
-        public bool HasKids { get; init; }
-        public bool IsTransport { get; init; }
+        public string Kind { get; set; } = "pos";   // system | pos | extra | total
+        public long SystemId { get; set; }
+        public long PositionId { get; set; }
+        public long[] MemberIds { get; set; } = Array.Empty<long>();
+        public bool IsWork { get; set; }
+        public bool IsFact { get; set; }
+        public bool HasKids { get; set; }
+        public bool IsTransport { get; set; }
         public bool IsMerged => Kind == "pos" && MemberIds.Length > 1;
         public bool IsSystemHeader => Kind == "system";
         public bool IsTotalRow => Kind == "total";
         public bool IsPositionRow => Kind == "pos";
-        public bool IsIndented { get; init; }
-        public string? SupplierGroupKey { get; init; }
+        public bool IsIndented { get; set; }
+        public string? SupplierGroupKey { get; set; }
         public bool CanCollapseSystem => IsSystemHeader && (SystemId != 0 || SupplierGroupKey is not null);
         public bool IsExtraRow => Kind == "extra";
         /// <summary>▾ / ▸ у шапки системы (сворачивание, как в QTreeWidget эталона).</summary>
-        public string CollapseMark { get; init; } = "▾";
+        public string CollapseMark { get; set; } = "▾";
         public string MCostTip => IsTransport ? "Двойной щелчок — изменить транспорт вручную" : "";
-        public string Name { get; init; } = "";
-        public string Unit { get; init; } = "";
-        public string SupplierRaw { get; init; } = "";
-        public bool SupplierMixed { get; init; }
+        public string Name { get; set; } = "";
+        public string Unit { get; set; } = "";
+        public string SupplierRaw { get; set; } = "";
+        public bool SupplierMixed { get; set; }
         public string SupplierText => SupplierMixed ? "Разные" : SupplierRaw;
-        public string QtyText { get; init; } = "";
-        public string QtyRaw { get; init; } = "";
-        public string CostUnitText { get; init; } = "";
-        public string CostUnitRaw { get; init; } = "";
-        public string CostUnitTip { get; init; } = "";
-        public string PriceUnitText { get; init; } = "";
-        public string PriceUnitRaw { get; init; } = "";
-        public string PriceUnitTip { get; init; } = "";
-        public string WorkCostText { get; init; } = "";
-        public string WorkCostRaw { get; init; } = "";
-        public string WorkCostTip { get; init; } = "";
-        public string WorkSellText { get; init; } = "";
-        public string WorkSellRaw { get; init; } = "";
-        public string WorkSellTip { get; init; } = "";
-        public string MCostText { get; init; } = "";
-        public string MSellText { get; init; } = "";
-        public string WCostText { get; init; } = "";
-        public string WSellText { get; init; } = "";
-        public string TotalCostText { get; init; } = "";
-        public string TotalSellText { get; init; } = "";
-        public string MatMarginText { get; init; } = "";
-        public string WorkMarginText { get; init; } = "";
-        public string MarkupText { get; init; } = "";
+        public string QtyText { get; set; } = "";
+        public string QtyRaw { get; set; } = "";
+        public string CostUnitText { get; set; } = "";
+        public string CostUnitRaw { get; set; } = "";
+        public string CostUnitTip { get; set; } = "";
+        public string PriceUnitText { get; set; } = "";
+        public string PriceUnitRaw { get; set; } = "";
+        public string PriceUnitTip { get; set; } = "";
+        public string WorkCostText { get; set; } = "";
+        public string WorkCostRaw { get; set; } = "";
+        public string WorkCostTip { get; set; } = "";
+        public string WorkSellText { get; set; } = "";
+        public string WorkSellRaw { get; set; } = "";
+        public string WorkSellTip { get; set; } = "";
+        public string MCostText { get; set; } = "";
+        public string MSellText { get; set; } = "";
+        public string WCostText { get; set; } = "";
+        public string WSellText { get; set; } = "";
+        public string TotalCostText { get; set; } = "";
+        public string TotalSellText { get; set; } = "";
+        public string MatMarginText { get; set; } = "";
+        public string WorkMarginText { get; set; } = "";
+        public string MarkupText { get; set; } = "";
         // Legacy columns display the raw differences, as Python VAL_COLS.
-        public decimal MatLegacyMargin { get; init; }
-        public decimal WorkLegacyMargin { get; init; }
+        public decimal MatLegacyMargin { get; set; }
+        public decimal WorkLegacyMargin { get; set; }
         public string MatLegacyMarginText => SumText(MatLegacyMargin);
         public string WorkLegacyMarginText => SumText(WorkLegacyMargin);
         public string TotalLegacyMarginText => SumText(MatLegacyMargin + WorkLegacyMargin);
         public bool MatLegacyMarginNeg => MatLegacyMargin < -0.005m;
         public bool WorkLegacyMarginNeg => WorkLegacyMargin < -0.005m;
         public bool TotalLegacyMarginNeg => MatLegacyMargin + WorkLegacyMargin < -0.005m;
-        public bool MatMarginNeg { get; init; }
-        public bool WorkMarginNeg { get; init; }
+        public bool MatMarginNeg { get; set; }
+        public bool WorkMarginNeg { get; set; }
         // красные «—» на пропусках (CostMark — всегда; остальные — при включённом фильтре)
-        public bool CostMark { get; init; }
-        public bool PriceMark { get; init; }
-        public bool WorkCostMark { get; init; }
-        public bool WorkSellMark { get; init; }
+        public bool CostMark { get; set; }
+        public bool PriceMark { get; set; }
+        public bool WorkCostMark { get; set; }
+        public bool WorkSellMark { get; set; }
         // флаги пропусков для фильтра
-        public bool NoCost { get; init; }
-        public bool NoPrice { get; init; }
-        public bool NowCost { get; init; }
-        public bool NowSell { get; init; }
-        public bool IsOdd { get; init; }
+        public bool NoCost { get; set; }
+        public bool NoPrice { get; set; }
+        public bool NowCost { get; set; }
+        public bool NowSell { get; set; }
+        public bool IsOdd { get; set; }
+        // DataGrid keys must stay stable while amounts change in place.
+        public override int GetHashCode() => HashCode.Combine(Kind, SystemId, PositionId);
+
+        internal void ApplyPresentation(SummaryRow next)
+        {
+            var before = PresentationProperties.Select(p => p.GetValue(this)).ToArray();
+            foreach (var property in PresentationProperties)
+            {
+                if (property.SetMethod is null) continue;
+                var value = property.GetValue(next);
+                if (value is long[] ids && property.GetValue(this) is long[] current && current.SequenceEqual(ids)) continue;
+                if (!Equals(property.GetValue(this), value)) property.SetValue(this, value);
+            }
+            for (var i = 0; i < PresentationProperties.Length; i++)
+                if (!Equals(before[i], PresentationProperties[i].GetValue(this))) Notify(PresentationProperties[i].Name);
+        }
+        private static readonly System.Reflection.PropertyInfo[] PresentationProperties = typeof(SummaryRow)
+            .GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
     }
 
     /// <summary>Рек «Сводной» в памяти: верхняя строка КП или слитая «одинаковые вместе».</summary>
@@ -145,7 +163,8 @@ public partial class EstimateView
     private CancellationTokenSource? _summaryLoadCancellation;
     private string _summaryRevision = "";
     private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
-        !_serverConflict && Volatile.Read(ref _pendingWrites) == 0 &&
+        !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
+            _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1) &&
         !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision;
     private List<MenuItem> _summaryMissingItems = new();
 
@@ -189,7 +208,9 @@ public partial class EstimateView
             // Reload after a write clears the source before the asynchronous read.
             // Capture once, before that clear, not from an already empty grid.
             if (grid.ItemsSource is not null) _summaryPendingView = CaptureSummaryView(grid);
-            grid.ItemsSource = null;
+            // Keep the last presentation while an authoritative read is pending.
+            // Revision guards disable editing; the next result patches these rows.
+            if (_detached || _estimate is null) grid.ItemsSource = null;
         }
     }
 
@@ -332,6 +353,7 @@ public partial class EstimateView
         _summarySearchDebounce?.Stop();
         var data = _costSummaryData;
         if (data is null || SummaryGrid is null) return;
+        _summaryDeferredRows = null;
         _summarySearchDirty = false;
         using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
         var recs = SummaryRecs;
@@ -547,9 +569,19 @@ public partial class EstimateView
 
         var state = grid.ItemsSource is not null ? CaptureSummaryView(grid) : _summaryPendingView;
         _summaryPendingView = null;
-        var source = new ObservableCollection<SummaryRow>(built);
-        grid.ItemsSource = source;
-        TableColumnMenu.RequestSummaryFit(grid);
+        var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
+        if (source is not null)
+        {
+            var structural = SummaryRowSequence.Patch(source, built, allowStructure: !HasGridEdit(grid));
+            if (HasGridEdit(grid) && structural) { _summaryDeferredRows = built; return; }
+            if (!structural) return;
+        }
+        else
+        {
+            source = new ObservableCollection<SummaryRow>(built);
+            grid.ItemsSource = source;
+            TableColumnMenu.RequestSummaryFit(grid);
+        }
         if (state is null) return;
 
         // Use exact stable keys; duplicate/ambiguous keys must not carry selection.
@@ -895,12 +927,13 @@ public partial class EstimateView
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         if (SummaryColumnKey(e.Column) == "supplier")
-            SupplierCompletion.Attach(e.EditingElement, SummaryRecs.Select(p => p.Supplier));
+            SupplierCompletion.Attach(e.EditingElement, SummaryRecs.Select(p => p.Supplier), _sqlConnectionString);
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(FlushDeferredSummaryRows));
         if (e.EditAction != DataGridEditAction.Commit) return;
         if (!SummarySnapshotReady) { e.Cancel = true; return; }
         if (e.Row.Item is not SummaryRow row) return;
@@ -990,7 +1023,7 @@ public partial class EstimateView
     private async Task RunSummaryWriteAsync(string revision,
         Func<string, Task<(string Revision, string Message)>> write)
     {
-        if (!SummaryWriteReady || revision != _summaryRevision)
+        if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)
         {
             SetStatus("Сводная устарела. Обнови смету перед записью.", true);
             return;
@@ -1038,8 +1071,11 @@ public partial class EstimateView
     }
 
     private Task SummaryCommitAsync(string column, List<long> ids, string text, string revision) =>
-        RunSummaryWriteAsync(revision, async expected =>
-        {
+        QueueSummaryCellAsync(column, ids, text, revision);
+
+    private async Task<(string Revision, string Message)> WriteSummaryCellSqlAsync(
+        string column, List<long> ids, string text, string expected)
+    {
             if (column == "supplier")
             {
                 var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
@@ -1074,7 +1110,7 @@ public partial class EstimateView
             var saved = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
                 _sqlConnectionString, _contractId, edits, field, expected));
             return (RequireSummarySaved(saved), $"Записано: {ids.Count} поз.");
-        });
+    }
 
     // ------------------------------------------------------------------ markup / СМР в смету
     internal async void SummaryMarkupAll_Click(object sender, RoutedEventArgs e)
@@ -1149,6 +1185,7 @@ public partial class EstimateView
             $"Поставщик для {ids.Length} позиций (пусто — убрать поставщика):" +
             (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
         { Owner = Window.GetWindow(this) };
+        dialog.EnableSupplierCompletion(SummaryRecs.Select(p => p.Supplier), _sqlConnectionString);
         string value;
         _summarySupplierDialogOpen = true;
         try
@@ -1172,12 +1209,7 @@ public partial class EstimateView
             SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             return;
         }
-        await RunSummaryWriteAsync(revision, async expected =>
-        {
-            var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
-                _sqlConnectionString, contractId, ids, value, expected));
-            return (result.Revision, $"Поставщик изменён у {result.Changed} поз.");
-        });
+        await QueueSummaryCellAsync("supplier", ids.ToList(), value, revision);
     }
 
     private List<long> SummarySelectedIds()

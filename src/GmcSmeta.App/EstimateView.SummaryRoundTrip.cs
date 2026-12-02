@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool SummaryRoundTripCurrent(SummaryRoundTripUi.Target target) =>
-        _visibleEstimateMode == "summary" && SummarySnapshotReady &&
+        _visibleEstimateMode == "summary" && SummarySnapshotReady && !_summaryCellWorkerActive &&
         _sqlConnectionString == target.ConnectionString && _contractId == target.ContractId &&
         _summaryRevision == target.Revision;
 
@@ -18,7 +18,7 @@ public partial class EstimateView
 
     internal void SummaryExcelMenu_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || _summaryExcelCancellation is not null || !SummarySnapshotReady) return;
+        if (sender is not Button button || _summaryExcelCancellation is not null || !SummarySnapshotReady || _summaryCellWorkerActive) return;
         var target = new SummaryRoundTripUi.Target(_sqlConnectionString, _contractId, _summaryRevision);
         if (!SummaryRoundTripCurrent(target)) return;
         SummaryRoundTripUi.OpenMenu(button, SummaryRoundTripCanImport(target),

@@ -9,11 +9,6 @@ internal sealed record ReleaseCheckKey(string Repository, string Version, string
 
 internal sealed record ReleaseCheckCache(ReleaseCheckKey Key, string? ETag, DateTimeOffset CheckedUtc)
 {
-    internal static readonly TimeSpan Ttl = TimeSpan.FromMinutes(5);
-
-    public bool IsFresh(DateTimeOffset now) =>
-        now >= CheckedUtc && now - CheckedUtc < Ttl;
-
     public static EntityTagHeaderValue? ParseETag(string? value) =>
         !string.IsNullOrEmpty(value) && value.Length <= 1024 &&
         EntityTagHeaderValue.TryParse(value, out var parsed) && parsed.Tag != "*"

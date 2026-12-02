@@ -68,10 +68,11 @@ public sealed class SummaryViewSourceTests
         Assert.True(start >= 0);
         var dialog = source.IndexOf("dialog.ShowDialog()", start, StringComparison.Ordinal);
         var scope = source.IndexOf("if (!SummarySupplierScopeCurrent(contractId, revision, ids))", dialog, StringComparison.Ordinal);
-        var write = source.IndexOf("await RunSummaryWriteAsync(revision", scope, StringComparison.Ordinal);
+        var write = source.IndexOf("await QueueSummaryCellAsync(\"supplier\"", scope, StringComparison.Ordinal);
         Assert.True(start < dialog && dialog < scope && scope < write);
         Assert.Contains("MessageBoxResult.No", source[dialog..scope]);
-        Assert.Contains("SqlServerCostOperations.SetSupplierBatch(", source[write..]);
+        Assert.Contains("SqlServerCostOperations.SetSupplierBatch(", source);
+        Assert.Contains("await WriteSummaryCellSqlAsync", SummarySource("EstimateView.CostSummary.Queue.cs"));
     }
 
     [Fact]

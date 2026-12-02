@@ -1,0 +1,45 @@
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerCostSummary
+{
+    /// <summary>Pending presentation only. SQL remains authoritative; use the same
+    /// financial finalizer, actual invoice priority and component base as the reader.</summary>
+    public static CostSummaryData PreviewCell(CostSummaryData data, IReadOnlyList<long> ids, string column, string text)
+    {
+        var trimmed = text.Trim();
+        decimal? number = trimmed.Length == 0 ? null : NumberText.Parse(trimmed);
+        if (column is "m_mcost" or "m_msell" or "t_cost" or "t_sell")
+        {
+            var extra = data.Extra.ToList();
+            var index = extra.FindIndex(e => e.Kind == "transport");
+            var old = index >= 0 ? extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "transport");
+            var next = column is "m_mcost" or "t_cost"
+                ? (old.Name, number ?? 0m, old.Sell, old.Kind)
+                : (old.Name, old.Cost, number ?? 0m, old.Kind);
+            if (index >= 0) extra[index] = next; else extra.Add(next);
+            return data with { Extra = extra };
+        }
+        var chosen = ids.ToHashSet();
+        var rows = data.Rows.Select(previous =>
+        {
+            if (!chosen.Contains(previous.Id)) return previous;
+            var raw = previous with { MCost = previous.ComponentCost };
+            raw = column switch
+            {
+                "name" => raw with { Name = trimmed, Work = EstimateStatistics.IsWorkName(trimmed) },
+                "unit" => raw with { Unit = trimmed },
+                "supplier" => raw with { Supplier = trimmed },
+                "qty" => raw with { Qty = number ?? throw new InvalidOperationException("Количество не может быть пустым.") },
+                "m_ucost" => raw with { Plan = number, UCost = EffectiveUnitCost(raw.FactPrice, number) },
+                "m_uprice" => raw with { UPrice = number ?? 0m },
+                "w_ucost" => raw with { UWcost = number },
+                "w_usell" => raw with { UWsell = number },
+                _ => throw new InvalidOperationException("Неизвестное поле сводной.")
+            };
+            return FinalizeRows(new[] { raw }).Single();
+        }).ToArray();
+        return data with { Rows = rows };
+    }
+}

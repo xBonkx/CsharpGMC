@@ -11,6 +11,9 @@ public sealed class PromptDialog : Window
     public string Value => Box.Text.Trim();
     private readonly TextBox Box;
 
+    internal void EnableSupplierCompletion(IEnumerable<string> names, string? connectionString = null) =>
+        SupplierCompletion.Attach(Box, names, connectionString);
+
     public PromptDialog(string title, string label, string value, bool allowDefault = true)
     {
         Title = title;

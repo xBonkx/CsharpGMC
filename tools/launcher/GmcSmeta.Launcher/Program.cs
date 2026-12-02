@@ -114,11 +114,8 @@ try
         Environment.GetEnvironmentVariable("GMC_SMETA_NO_SELF_UPDATE") == "1");
     var cached = options.BackgroundUpdate && installed is not null
         ? ReleaseCheckCache.Load(cachePath, Key(installed)) : null;
-    if (cached?.IsFresh(DateTimeOffset.UtcNow) == true)
-    {
-        StartupTrace.Mark("launcher_release_check_ttl_hit");
-        return;
-    }
+    // Every launch revalidates the release in the background. The cache supplies
+    // only an ETag; it must not hide a release published seconds after the last check.
 
     StartupTrace.Mark("launcher_auth_begin");
     var tokenSource = "";

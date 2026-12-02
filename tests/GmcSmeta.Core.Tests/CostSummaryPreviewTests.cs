@@ -1,0 +1,34 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class CostSummaryPreviewTests
+{
+    private static CostSummaryData Data(bool fact = false, decimal qty = 2m, decimal cost = 10m, decimal child = 3m)
+    {
+        var raw = new CostSummaryRow(1, 1, "Клапан", "шт", qty, "Первый", child, 0, 0, 0,
+            false, false, false, false, fact ? 30m : cost, 20, 2, 4, fact, cost, child != 0, false,
+            FactPrice: fact ? 30m : null) { ComponentCost = child };
+        return new CostSummaryData(new[] { (1L, "Система", false) }, SqlServerCostSummary.FinalizeRows(new[] { raw }),
+            new[] { ("Транспорт", 5m, 10m, "transport") }, Array.Empty<string>(), 0);
+    }
+    [Fact] public void PurchasePreviewUpdatesAmountsAndPreservesComponents()
+    {
+        var original=Data(); var next=SqlServerCostSummary.PreviewCell(original, new long[]{1}, "m_ucost", "15");
+        Assert.Equal(33m,next.Rows[0].MCost); Assert.Equal(23m,original.Rows[0].MCost);
+        Assert.Equal(3m,next.Rows[0].ComponentCost);
+    }
+    [Fact] public void InvoiceCostKeepsPriorityWhenPlanChanges()
+    { var next=SqlServerCostSummary.PreviewCell(Data(true),new long[]{1},"m_ucost","15"); Assert.Equal(15,next.Rows[0].Plan); Assert.Equal(63,next.Rows[0].MCost); }
+    [Fact] public void QuantityRecomputesBothMaterialsAndWork()
+    { var next=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"qty","3"); Assert.Equal(33,next.Rows[0].MCost); Assert.Equal(60,next.Rows[0].MSell); Assert.Equal(6,next.Rows[0].WCost); Assert.Equal(12,next.Rows[0].WSell); }
+    [Fact] public void HalfCentComponentBaseIsNotGuessedFromRoundedTotal()
+    { var data=Data(qty:1,cost:0.005m,child:0.01m); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},"m_uprice","25"); Assert.Equal(0.02m,next.Rows[0].MCost); }
+    [Theory] [InlineData("name","Новое")] [InlineData("unit","м2")] [InlineData("supplier","Поставщик")]
+    public void TextEditsKeepMoney(string field,string value)
+    { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},field,value); Assert.Equal(data.TotalSell,next.TotalSell); Assert.Equal(data.TotalCost,next.TotalCost); }
+    [Fact] public void TransportChangesDoNotOverwriteOtherExtras()
+    { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,Array.Empty<long>(),"t_sell","99"); Assert.Equal(99,next.Extra[0].Sell); Assert.Equal(5,next.Extra[0].Cost); }
+    [Fact] public void SeveralPendingEditsOverlayInOrder()
+    { var a=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"m_ucost","15"); var b=SqlServerCostSummary.PreviewCell(a,new long[]{1},"m_uprice","50"); var c=SqlServerCostSummary.PreviewCell(b,new long[]{1},"w_usell","9"); Assert.Equal(33,c.Rows[0].MCost); Assert.Equal(100,c.Rows[0].MSell); Assert.Equal(18,c.Rows[0].WSell); }
+}

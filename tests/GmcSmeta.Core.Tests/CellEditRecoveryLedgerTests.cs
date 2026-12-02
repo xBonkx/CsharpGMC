@@ -5,6 +5,19 @@ namespace GmcSmeta.Core.Tests;
 public sealed class CellEditRecoveryLedgerTests
 {
     [Fact]
+    public void ContractFieldRetainsIdentityWithoutInventingPositionIds()
+    {
+        var ledger = new CellEditRecoveryLedger();
+        var edit = ledger.BeginContract(9, "t_sell", "123,45", "Транспорт");
+        ledger.RecordFailure(edit, false, "Not sent");
+        var failure = Assert.Single(ledger.Snapshot());
+        Assert.Equal(9, failure.Edit.ContractId);
+        Assert.Empty(failure.Edit.PositionIds);
+        Assert.False(failure.Edit.IsDraft);
+        Assert.Equal("123,45", failure.Edit.Input);
+    }
+
+    [Fact]
     public void OutOfOrderContinuationsPreserveExactInputAndSubmissionOrder()
     {
         var ledger = new CellEditRecoveryLedger();

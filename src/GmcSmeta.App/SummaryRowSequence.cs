@@ -26,6 +26,33 @@ internal static class SummaryRowSequence
         return true;
     }
 
+    internal static string Identity(Row row) =>
+        GmcSmeta.Core.Domain.SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds)
+            + (row.MemberIds.Length == 0 ? "|" + row.Name : "");
+
+    internal static bool Patch(System.Collections.ObjectModel.ObservableCollection<Row> current,
+        IReadOnlyList<Row> next, bool allowStructure = true)
+    {
+        var old = current.GroupBy(Identity).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        var unique = next.GroupBy(Identity).Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet();
+        var target = next.Select(row => unique.Contains(Identity(row)) && old.TryGetValue(Identity(row), out var prior)
+            ? prior : row).ToArray();
+        var structural = current.Count != target.Length || target.Where((row, i) => i >= current.Count || !ReferenceEquals(current[i], row)).Any();
+        for (var i = 0; i < next.Count; i++)
+            if (!ReferenceEquals(target[i], next[i]) &&
+                (target[i] with { MemberIds = next[i].MemberIds }) != next[i]) target[i].ApplyPresentation(next[i]);
+        if (!allowStructure && structural) return true;
+        for (var i = 0; i < target.Length; i++)
+        {
+            if (i < current.Count && ReferenceEquals(current[i], target[i])) continue;
+            var found = -1;
+            for (var j = i + 1; j < current.Count; j++) if (ReferenceEquals(current[j], target[i])) { found = j; break; }
+            if (found >= 0) current.Move(found, i); else current.Insert(i, target[i]);
+        }
+        while (current.Count > target.Length) current.RemoveAt(current.Count - 1);
+        return structural;
+    }
+
     internal static Dictionary<string, Row> RestoreCandidates(IEnumerable<Row> rows,
         IReadOnlySet<string> selected, params string?[] anchors)
     {

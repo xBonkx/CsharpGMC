@@ -8,6 +8,7 @@ public sealed class CellEditRecoveryLedger
         string Field, string Input, string Label)
     {
         public bool IsDraft { get; init; }
+        public int? ContractId { get; init; }
     }
     public sealed record Failure(Attempt Edit, bool UnknownCommit, string Error);
     private long _sequence;
@@ -21,6 +22,12 @@ public sealed class CellEditRecoveryLedger
         if (ids.Count == 0 || ids.Any(id => id <= 0))
             throw new ArgumentException("Recovery requires real position IDs.", nameof(ids));
         return new(checked(++_sequence), Array.AsReadOnly(ids.ToArray()), field, input, label);
+    }
+
+    public Attempt BeginContract(int contractId, string field, string input, string label)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        return new(checked(++_sequence), Array.Empty<long>(), field, input, label) { ContractId = contractId };
     }
 
     // Draft IDs are report-only and must never be treated as SQL targets.

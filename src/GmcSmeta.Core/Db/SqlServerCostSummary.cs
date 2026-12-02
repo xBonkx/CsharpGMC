@@ -15,6 +15,9 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
+    /// <summary>Exact component subtotal before adding the parent unit cost.</summary>
+    public decimal ComponentCost { get; init; }
+
     /// <summary>Маржа материалов: розница − закуп (включая «Монтаж …» в закупе).</summary>
     public decimal MatMargin => decimal.Round(MSell - MCost, 2);
 

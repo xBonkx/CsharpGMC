@@ -702,7 +702,7 @@ public partial class EstimateView
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         if (e.Column.Header?.ToString() == "Поставщик")
-            SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier));
+            SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 
@@ -778,8 +778,8 @@ public partial class EstimateView
                 {
                     var name = text.Trim();
                     var edits = ids.Select(id => (id, name)).ToArray();
-                    var result = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "name", revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
+                        _sqlConnectionString, _contractId, edits, "name", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                     if (!result.Saved)
                     {
                         SetStatus(result.Error ?? "Не сохранено", true);
@@ -795,8 +795,8 @@ public partial class EstimateView
                 case "Цена клиенту":
                 {
                     var edits = ids.Select(id => (id, text.Trim())).ToArray();
-                    var result = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "price", revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
+                        _sqlConnectionString, _contractId, edits, "price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                     if (!result.Saved)
                     {
                         SetStatus(result.Error ?? "Не сохранено", true);
@@ -809,8 +809,8 @@ public partial class EstimateView
                 case "Закуп за ед.":
                 {
                     var edits = ids.Select(id => (id, text.Trim())).ToArray();
-                    var result = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "purchase_price", revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
+                        _sqlConnectionString, _contractId, edits, "purchase_price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                     if (!result.Saved)
                     {
                         SetStatus(result.Error ?? "Не сохранено", true);
@@ -830,8 +830,8 @@ public partial class EstimateView
                         await LoadMaterialsAsync(force: true);
                         return;
                     }
-                    var result = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                        _sqlConnectionString, _contractId, edits, "price", revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostSummary.SaveSummaryCells(
+                        _sqlConnectionString, _contractId, edits, "price", revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                     if (!result.Saved)
                     {
                         SetStatus(result.Error ?? "Не сохранено", true);
@@ -844,9 +844,9 @@ public partial class EstimateView
                 case "Факт по счёту":
                 {
                     decimal? fact = text.Trim().Length == 0 ? null : NumberText.Parse(text);
-                    var result = await Task.Run(() => SqlServerProcurement.SetProc(
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerProcurement.SetProc(
                         _sqlConnectionString, _contractId, ids, null, null, null, null,
-                        fact, null, null, null, null, revision, clearCostPrice: fact is null));
+                        fact, null, null, null, null, revision, clearCostPrice: fact is null), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                     if (!result.Saved)
                     {
                         SetStatus(result.Error ?? "Не сохранено", true);
@@ -859,8 +859,8 @@ public partial class EstimateView
                 case "Поставщик":
                 {
                     // Тот же поставщик, что на вкладке «Закупки» (procurement.set_proc).
-                    var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
-                        _sqlConnectionString, _contractId, ids, text.Trim(), revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetSupplierBatch(
+                        _sqlConnectionString, _contractId, ids, text.Trim(), revision), savedReceipt => savedReceipt.Revision);
                     RecordMaterialsWriteReceipt(revision, result.Revision);
                     await LoadMaterialsAsync(force: true);
                     SetStatus(text.Trim().Length == 0
@@ -870,8 +870,8 @@ public partial class EstimateView
                 }
                 case "Пометки":
                 {
-                    var result = await Task.Run(() => SqlServerCostOperations.SetCostFormatting(
-                        _sqlConnectionString, _contractId, ids, "cost_note", text.Trim(), revision));
+                    var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetCostFormatting(
+                        _sqlConnectionString, _contractId, ids, "cost_note", text.Trim(), revision), savedReceipt => savedReceipt.Revision);
                     RecordMaterialsWriteReceipt(revision, result.Revision);
                     await LoadMaterialsAsync(force: true);
                     return;
@@ -890,6 +890,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 
@@ -1160,8 +1161,8 @@ public partial class EstimateView
                 !CanContinueMaterialsWrite(revision) || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 (field is "price" or "cost_price") && MaterialsLocked) return;
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.ClearMaterialCells(
-                connectionString, contractId, ids, field, revision));
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.ClearMaterialCells(
+                connectionString, contractId, ids, field, revision), savedReceipt => savedReceipt.Revision);
             RecordMaterialsWriteReceipt(revision, result.Revision);
             SetStatus($"Очищено: {result.Changed}; пропущено: {result.Skipped}.", false);
             await LoadMaterialsAsync(force: true);
@@ -1213,6 +1214,7 @@ public partial class EstimateView
         var dialog = new PromptDialog("Поставщик",
             $"Поставщик для {ids.Count} строк (можно ввести нового):", current)
         { Owner = Window.GetWindow(this) };
+        dialog.EnableSupplierCompletion(_materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
         var selectedRevision = _materialsRevision;
         _materialsBusy = true;
         try
@@ -1227,13 +1229,14 @@ public partial class EstimateView
             var revision = _materialsRevision;
             if (string.IsNullOrWhiteSpace(revision))
                 throw new InvalidOperationException("Снимок материалов не подтверждён.");
+            var supplierName = dialog.Value;
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
-                _sqlConnectionString, _contractId, ids, dialog.Value, revision));
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetSupplierBatch(
+                _sqlConnectionString, _contractId, ids, supplierName, revision), savedReceipt => savedReceipt.Revision);
             RecordMaterialsWriteReceipt(revision, result.Revision);
-            SetStatus(dialog.Value.Length == 0
+            SetStatus(supplierName.Length == 0
                 ? $"Поставщик убран — у {result.Changed} строк"
-                : $"Поставщик «{dialog.Value}» — у {result.Changed} строк", false);
+                : $"Поставщик «{supplierName}» — у {result.Changed} строк", false);
             await LoadMaterialsAsync(force: true);
         }
         catch (Exception ex)
@@ -1244,6 +1247,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 
@@ -1263,8 +1267,8 @@ public partial class EstimateView
             if (string.IsNullOrWhiteSpace(revision))
                 throw new InvalidOperationException("Снимок материалов не подтверждён.");
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.SetCostFormatting(
-                _sqlConnectionString, _contractId, ids, "cost_color", color, revision));
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SetCostFormatting(
+                _sqlConnectionString, _contractId, ids, "cost_color", color, revision), savedReceipt => savedReceipt.Revision);
             RecordMaterialsWriteReceipt(revision, result.Revision);
             SetStatus(color.Length == 0
                 ? $"Цвет снят: {result.Changed} строк"
@@ -1289,8 +1293,8 @@ public partial class EstimateView
             if (string.IsNullOrWhiteSpace(revision))
                 throw new InvalidOperationException("Снимок материалов не подтверждён.");
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.FillPurchaseFromCatalog(
-                _sqlConnectionString, _contractId, revision));
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.FillPurchaseFromCatalog(
+                _sqlConnectionString, _contractId, revision), savedReceipt => savedReceipt.Revision);
             RecordMaterialsWriteReceipt(revision, result.Revision);
             SetStatus(result.Changed > 0
                 ? $"Закуп подставлен из справочника: {result.Changed} поз."
@@ -1306,6 +1310,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 
@@ -1339,9 +1344,13 @@ public partial class EstimateView
             if (string.IsNullOrWhiteSpace(revision))
                 throw new InvalidOperationException("Снимок материалов не подтверждён.");
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.MarkupMaterials(
-                _sqlConnectionString, _contractId, ids, dialog.Factor, dialog.PriceFromCost,
-                dialog.OnlyEmpty, dialog.WholeRubles, revision));
+            var factor = dialog.Factor;
+            var fromCost = dialog.PriceFromCost;
+            var onlyEmpty = dialog.OnlyEmpty;
+            var wholeRubles = dialog.WholeRubles;
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.MarkupMaterials(
+                _sqlConnectionString, _contractId, ids, factor, fromCost,
+                onlyEmpty, wholeRubles, revision), savedReceipt => savedReceipt.Revision);
             RecordMaterialsWriteReceipt(revision, result.Revision);
             SetStatus($"Пересчитано строк: {result.Changed}" +
                 (result.Skipped > 0 ? $" · без закупа пропущено: {result.Skipped}" : ""), false);
@@ -1356,6 +1365,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 
@@ -1400,10 +1410,12 @@ public partial class EstimateView
                     return;
                 }
                 _materialsRevision = "";
-                var saved = await Task.Run(() => SqlServerProcurement.SetProc(
-                    _sqlConnectionString, _contractId, dialog.MarkedIds, null, "ordered",
-                    $"Заявка №{(string.IsNullOrWhiteSpace(dialog.RequestNumber) ? "б/н" : dialog.RequestNumber)}",
-                    null, null, null, null, null, null, snapshot.revision));
+                var markedIds = dialog.MarkedIds.ToArray();
+                var requestNumber = dialog.RequestNumber;
+                var saved = await RunMaterialsWriteWithUndoAsync(() => SqlServerProcurement.SetProc(
+                    _sqlConnectionString, _contractId, markedIds, null, "ordered",
+                    $"Заявка №{(string.IsNullOrWhiteSpace(requestNumber) ? "б/н" : requestNumber)}",
+                    null, null, null, null, null, null, snapshot.revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
                 if (!saved.Saved)
                 {
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: " + saved.Error, true);
@@ -1425,6 +1437,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 
@@ -1497,9 +1510,12 @@ public partial class EstimateView
             if (dialog.ShowDialog() != true || !CanContinueMaterialsWrite(revision) ||
                 !ReferenceEquals(data, _materialsData)) return;
             _materialsRevision = "";
-            var result = await Task.Run(() => SqlServerCostOperations.SaveTransport(
-                _sqlConnectionString, _contractId, dialog.OurCost, dialog.CustomerAmount,
-                dialog.CalculationNote, revision));
+            var ourCost = dialog.OurCost;
+            var customerAmount = dialog.CustomerAmount;
+            var calculationNote = dialog.CalculationNote;
+            var result = await RunMaterialsWriteWithUndoAsync(() => SqlServerCostOperations.SaveTransport(
+                _sqlConnectionString, _contractId, ourCost, customerAmount,
+                calculationNote, revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
             if (!result.Saved)
             {
                 SetStatus("Транспорт: " + result.Error, true);
@@ -1519,6 +1535,7 @@ public partial class EstimateView
         finally
         {
             _materialsBusy = false;
+            UpdateUndoButtons();
         }
     }
 

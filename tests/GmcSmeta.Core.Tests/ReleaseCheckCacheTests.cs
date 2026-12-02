@@ -8,17 +8,6 @@ public sealed class ReleaseCheckCacheTests
         "app.exe", "2026-11-28", "1.2.3", "fx", false);
 
     [Theory]
-    [InlineData(-1, false)]
-    [InlineData(0, true)]
-    [InlineData(299, true)]
-    [InlineData(300, false)]
-    public void TtlRejectsFutureAndExpiresAtFiveMinutes(int seconds, bool expected)
-    {
-        var now = DateTimeOffset.UtcNow;
-        Assert.Equal(expected, new ReleaseCheckCache(Key, null, now).IsFresh(now.AddSeconds(seconds)));
-    }
-
-    [Theory]
     [InlineData("\"abc\"", true)]
     [InlineData("W/\"abc\"", true)]
     [InlineData("*", false)]
@@ -79,7 +68,7 @@ public sealed class ReleaseCheckCacheTests
     }
 
     [Fact]
-    public void WorkerUsesTtlAndConditionalGetButExplicitUpdateDoesNot()
+    public void EveryWorkerRevalidatesWithConditionalGetAndDoesNotSkipFreshCache()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         const string relative = "tools/launcher/GmcSmeta.Launcher/";
@@ -91,8 +80,10 @@ public sealed class ReleaseCheckCacheTests
         Assert.Contains("options.BackgroundUpdate && installed is not null", program);
         Assert.Contains("TryGetLatest(cached?.ETag", program);
         Assert.Contains("if (launcherReady && installed is not null)", program);
-        Assert.True(program.IndexOf("launcher_release_check_ttl_hit", StringComparison.Ordinal) <
-            program.IndexOf("GitHubAuth.Resolve", StringComparison.Ordinal));
+        Assert.DoesNotContain("cached?.IsFresh", program);
+        Assert.DoesNotContain("launcher_release_check_ttl_hit", program);
+        Assert.True(program.IndexOf("installed.Launch", StringComparison.Ordinal) <
+            program.IndexOf("TryGetLatest(cached?.ETag", StringComparison.Ordinal));
         var metadata = File.ReadAllText(Path.Combine(root.FullName, relative, "GitHubReleaseMetadata.cs"));
         Assert.Contains("GitHubReleaseMetadata.TryGetLatest(_http, _repository, CreateRequest", http);
         Assert.Contains("request.Headers.IfNoneMatch.Add(conditional)", metadata);

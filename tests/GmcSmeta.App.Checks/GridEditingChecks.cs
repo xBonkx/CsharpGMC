@@ -17,7 +17,9 @@ internal static class GridEditingChecks
     {
         GridEditInteraction.Install();
         RunSupplierCompletion();
+        RunSupplierPromptAndLateNames();
         RunMaterialUnitPrices();
+        RunSummaryKeyboardEditing();
         RunSelectionAndSort();
         RunPreviewRangePaste();
         var row = new Row();
@@ -201,11 +203,116 @@ internal static class GridEditingChecks
         finally { host.Close(); }
     }
 
+    private static void RunSummaryKeyboardEditing()
+    {
+        var panel = new EstimateSummaryPanel();
+        var grid = (DataGrid)panel.FindName("SummaryGrid");
+        TableColumnMenu.SetKey(grid, "");
+        var row = new EstimateView.SummaryRow { Name = "Клапан", Unit = "шт", PositionId = 1,
+            MemberIds = new long[] { 1 }, QtyRaw = "1", CostUnitRaw = "10", PriceUnitRaw = "20",
+            WorkCostRaw = "2", WorkSellRaw = "3", SupplierRaw = "Прежний" };
+        var transport = new EstimateView.SummaryRow { Kind = "extra", Name = "Транспорт", IsTransport = true };
+        grid.ItemsSource = new System.Collections.ObjectModel.ObservableCollection<EstimateView.SummaryRow> { row, transport };
+        grid.EnableColumnVirtualization = false;
+        foreach (var column in grid.Columns) column.Visibility = Visibility.Visible;
+        var locked = false;
+        grid.BeginningEdit += (_, e) =>
+        {
+            var item = (EstimateView.SummaryRow)e.Row.Item;
+            e.Cancel = !GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit(item.Kind, e.Column.SortMemberPath,
+                item.IsTransport, item.IsWork, item.MemberIds.Length, item.PositionId, locked);
+        };
+        grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
+        string? saved = null;
+        grid.CellEditEnding += (_, e) => { if (e.EditAction == DataGridEditAction.Commit) saved = GridEditInteraction.FindTextEditor(e.EditingElement)?.Text; };
+        var host = new Window { Content = panel, Width = 1800, Height = 400, ShowInTaskbar = false, ShowActivated = false };
+        host.Show(); host.Activate();
+        try
+        {
+            foreach (var item in new[] { row, transport })
+            foreach (var column in grid.Columns.Where(col => !col.IsReadOnly &&
+                GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit(item.Kind, col.SortMemberPath,
+                    item.IsTransport, item.IsWork, item.MemberIds.Length, item.PositionId, false)))
+            {
+                column.Visibility = Visibility.Visible;
+                grid.ScrollIntoView(item, column); host.UpdateLayout(); Pump();
+                grid.CurrentCell = new DataGridCellInfo(item, column);
+                var matches = Descendants<DataGridCell>(grid).Where(c => c.Column == column && ReferenceEquals(c.DataContext, item)).ToArray();
+                if (matches.Length != 1) throw new Exception($"Summary cell not realized: {item.Kind}/{column.SortMemberPath}; visible={column.Visibility}; height={grid.ActualHeight}; rows={grid.Items.Count}; cells={Descendants<DataGridCell>(grid).Count()}");
+                var cell = matches[0];
+                cell.Focus();
+                var text = column.SortMemberPath is "name" or "unit" or "supplier" ? "Текст" : "123,50";
+                var input = new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, cell, text))
+                    { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+                cell.RaiseEvent(input); Pump();
+                var editor = GridEditInteraction.FindTextEditor(cell)!;
+                Require(input.Handled && cell.IsEditing && editor.Text == text && editor.IsKeyboardFocusWithin,
+                    "Summary first keyboard input: " + column.SortMemberPath);
+                editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
+                    { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
+                Require(!cell.IsEditing && saved == text, "Summary keyboard commit: " + column.SortMemberPath);
+            }
+            var price = grid.Columns.Single(c => c.SortMemberPath == "m_uprice");
+            grid.ScrollIntoView(row, price); host.UpdateLayout(); grid.CurrentCell = new DataGridCellInfo(row, price);
+            var guarded = Descendants<DataGridCell>(grid).Single(c => c.Column == price && ReferenceEquals(c.DataContext, row));
+            guarded.Focus(); locked = true;
+            guarded.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, guarded, "999"))
+                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent }); Pump();
+            Require(!guarded.IsEditing, "Keyboard entry retains signed-document guard");
+            var source = (System.Collections.ObjectModel.ObservableCollection<EstimateView.SummaryRow>)grid.ItemsSource;
+            var original = source[0]; var originalHash = original.GetHashCode(); var changed = new List<string?>();
+            original.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+            var resets = 0; source.CollectionChanged += (_, e) => { if(e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++; };
+            SummaryRowSequence.Patch(source, new[] { original with { PriceUnitRaw = "900", PriceUnitText = "900,00" }, transport });
+            Require(ReferenceEquals(source[0], original) && resets == 0 && original.GetHashCode() == originalHash,
+                "Summary patches stable row and collection identities without Reset");
+            Require(changed.Contains(nameof(row.PriceUnitText)) && !changed.Contains(nameof(row.SupplierRaw)), "Notify only changed presentation fields");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunSupplierPromptAndLateNames()
+    {
+        var prompt = new PromptDialog("Поставщик", "Поставщик для 3 строк", "");
+        prompt.ShowActivated = false;
+        prompt.EnableSupplierCompletion(new[] { "123 Поставка" });
+        prompt.Loaded += (_, _) => prompt.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var box = Descendants<TextBox>(prompt).Single(); box.Focus();
+            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, box, "123"));
+            Require(box.Text == "123 Поставка" && box.SelectedText == " Поставка", "Bulk supplier prompt must complete suffix");
+            var save = Descendants<Button>(prompt).Single(b => b.Content?.ToString() == "Сохранить");
+            Require(save.IsDefault, "Enter accepts the supplier through the default Save button");
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }));
+        Require(prompt.ShowDialog() == true && prompt.Value == "123 Поставка", "Bulk prompt returns completed supplier");
+        var editor = new TextBox();
+        var late = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SupplierCompletion.AttachAsync(editor, Array.Empty<string>(), () => late.Task);
+        var host = new Window { Content = editor, Width = 400, Height = 100, ShowInTaskbar = false, ShowActivated = false };
+        host.Show(); host.Activate(); editor.Focus();
+        try
+        {
+            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, "Вент"));
+            Require(editor.Text == "Вент", "Free input remains available before directory loads");
+            late.SetResult(new[] { "ВентСнаб" });
+            Program.PumpUntil(() => editor.Text == "ВентСнаб", "late shared supplier directory");
+            Require(editor.SelectedText == "Снаб", "Late suggestions select only the suffix");
+            var stale = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            SupplierCompletion.AttachAsync(editor, Array.Empty<string>(), () => stale.Task);
+            SupplierCompletion.Attach(editor, new[] { "Другой" });
+            editor.Text = "Новый"; editor.CaretIndex = editor.Text.Length;
+            stale.SetResult(new[] { "Новый неправильный" }); Pump();
+            Require(editor.Text == "Новый", "Recycled editor rejects previous supplier query");
+        }
+        finally { host.Close(); }
+    }
+
     private static void RunMaterialUnitPrices()
     {
         var panel = new EstimateMaterialsPanel();
         var grid = panel.MaterialsGrid;
-        var row = new EstimateView.MaterialsRow { PositionId = 1, Name = "Synthetic material", PriceRaw = "1350", CostRaw = "842" };
+        var row = new EstimateView.MaterialsRow { PositionId = 1, Name = "Synthetic material", PriceRaw = "1350", CostRaw = "842", MarkupRaw = "60" };
         grid.ItemsSource = new[] { row };
         grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
         var committed = new List<string>();
@@ -218,7 +325,7 @@ internal static class GridEditingChecks
         host.Show(); host.Activate();
         try
         {
-            foreach (var header in new[] { "Закуп за ед.", "Цена клиенту" })
+            foreach (var header in new[] { "Закуп за ед.", "Цена клиенту", "Наценка, %" })
             {
                 var column = grid.Columns.Single(c => c.Header?.ToString() == header);
                 grid.ScrollIntoView(row, column); host.UpdateLayout(); Pump();

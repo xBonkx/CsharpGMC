@@ -41,7 +41,10 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("!grid.IsKeyboardFocusWithin", shared);
         Assert.Contains("ReferenceEquals(grid.CurrentCell.Item, item)", shared);
         Assert.Contains("IsEditing: true", shared);
-        Assert.Equal(1, shared.Split("editor.SelectAll();", StringSplitOptions.None).Length - 1);
+        var focusStart = shared.IndexOf("internal static void FocusTextEditor", StringComparison.Ordinal);
+        var focusEnd = shared.IndexOf("internal static bool TryPasteInEditingCell", focusStart, StringComparison.Ordinal);
+        Assert.Equal(1, shared[focusStart..focusEnd].Split("editor.SelectAll();", StringSplitOptions.None).Length - 1);
+        Assert.Contains("private static void BeginOnTyping", shared);
     }
 
     [Fact]

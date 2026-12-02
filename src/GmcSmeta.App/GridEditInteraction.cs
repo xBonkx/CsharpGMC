@@ -11,9 +11,33 @@ namespace GmcSmeta.App;
 /// <summary>Shared edit entry: suppliers and material unit prices use one click; WPF owns commit/validation.</summary>
 internal static class GridEditInteraction
 {
-    internal static void Install() =>
+    internal static void Install()
+    {
         EventManager.RegisterClassHandler(typeof(DataGrid), Mouse.PreviewMouseDownEvent,
             new MouseButtonEventHandler(BeginOnDoubleClick));
+        EventManager.RegisterClassHandler(typeof(DataGrid), TextCompositionManager.PreviewTextInputEvent,
+            new TextCompositionEventHandler(BeginOnTyping));
+    }
+
+    private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
+    {
+        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid") ||
+            grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
+            IsEditorInput(e.OriginalSource as DependencyObject) ||
+            Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
+            grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
+        // BeginEdit still raises the original row/lock/revision guards. Explicitly
+        // deliver the first character to template editors instead of losing it on the cell.
+        if (!grid.BeginEdit()) return;
+        if (column.GetCellContent(current.Item) is ContentPresenter presenter) presenter.ApplyTemplate();
+        if (FindTextEditor(column.GetCellContent(current.Item)) is not { } editor || !editor.Focus()) return;
+        editor.SelectAll();
+        var forwarded = new TextCompositionEventArgs(e.Device, e.TextComposition)
+            { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+        editor.RaiseEvent(forwarded);
+        if (!forwarded.Handled) { editor.SelectedText = e.Text; editor.CaretIndex = e.Text.Length; }
+        e.Handled = true;
+    }
 
     private static void BeginOnDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -32,8 +56,8 @@ internal static class GridEditInteraction
         if (cell is null || cell.IsEditing || cell.IsReadOnly || !cell.IsEnabled ||
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
-        var singleClickPrice = grid.Name == "MaterialsGrid"
-            && (column.Header?.ToString() is "Закуп за ед." or "Цена клиенту");
+        var singleClickPrice = grid.Name == "SummaryGrid" || (grid.Name == "MaterialsGrid"
+            && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %");
         if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
         // These cells enter edit on the first click; WPF still applies BeginningEdit guards.
         // Focus may commit an earlier edit, so re-check identity after it.

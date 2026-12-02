@@ -13,7 +13,7 @@ public partial class EstimateView
     internal async void SummaryExcel_Click(object sender, RoutedEventArgs e)
     {
         if (_summaryExcelCancellation is not null) return;
-        if (!SummarySnapshotReady ||
+        if (!SummarySnapshotReady || _summaryCellWorkerActive ||
             SummaryGrid?.ItemsSource is not ObservableCollection<SummaryRow> rows)
         {
             SetStatus("Обновите сводную перед выгрузкой.", true);
@@ -21,7 +21,7 @@ public partial class EstimateView
         }
         // Capture the displayed report before the modal save dialog. A later
         // refresh cannot mix rows, totals or title from a different view.
-        var snapshot = rows.ToArray();
+        var snapshot = rows.Select(row => row with { MemberIds = row.MemberIds.ToArray() }).ToArray();
         var title = "Сводная — " + (_estimate?.Title ?? _contractId.ToString());
         using var cancellation = new CancellationTokenSource();
         _summaryExcelCancellation = cancellation;

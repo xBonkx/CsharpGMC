@@ -72,7 +72,8 @@ public static partial class SqlServerCostSummary
     }
 
     private static CostSummaryRow FoldSummaryComponent(CostSummaryRow owner, decimal qty, decimal cost) =>
-        owner with { MCost = decimal.Round(owner.MCost + qty * cost, 2), Kids = true };
+        owner with { MCost = decimal.Round(owner.MCost + qty * cost, 2),
+            ComponentCost = decimal.Round(owner.MCost + qty * cost, 2), Kids = true };
 
     public static CostSummaryData Summary(SqlConnection conn, int contractId) =>
         Summary(conn, contractId, out _, out _);

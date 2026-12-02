@@ -764,6 +764,7 @@ public partial class ProcurementPane : UserControl
         var dialog = new PromptDialog("Поставщик для выделенных",
             "Поставщик для выделенных строк (пустое значение очищает):",
             initial) { Owner = Window.GetWindow(this) };
+        dialog.EnableSupplierCompletion(_allRows.Select(r => r.Supplier), _connectionString);
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
@@ -826,7 +827,7 @@ public partial class ProcurementPane : UserControl
 
     private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
     {
-        if (Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier));
+        if (Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
         GridEditInteraction.FocusTextEditor(BuyGrid, e);
     }
 
