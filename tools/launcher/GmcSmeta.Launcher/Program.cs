@@ -88,16 +88,45 @@ try
     }
 
     // Install/state files must never be modified by two launcher instances at once.
-    using var updateLock = LauncherUpdateLock.TryAcquire();
-    if (updateLock is null)
-    {
-        if (options.BackgroundUpdate) return;
-        throw new InvalidOperationException("Обновление уже выполняется. Повторите --update-only позже.");
-    }
+    // Contention is normal: duplicate background checks are discarded, and a
+    // foreground first launch can join the installation already in progress.
+    using var immediateLock = LauncherUpdateLock.TryAcquire();
+    if (immediateLock is null && options.BackgroundUpdate) return;
+
+    if (immediateLock is null && !options.UpdateOnly)
+        ui.ShowUpdate("Подготавливаем программу", "Другой запуск уже устанавливает программу. Дожидаемся завершения установки.");
+
+    using var waitedLock = immediateLock is null
+        ? LauncherUpdateLock.TryAcquire(TimeSpan.FromMinutes(2))
+        : null;
 
     // Another worker may have finished between the fast-path state read
     // and lock acquisition. Never make install decisions using that old state.
     installed = InstalledApp.Load(paths);
+
+    // A validated package is safe to launch even if the updater is still
+    // finishing its work; packages are installed side-by-side.
+    if (!options.UpdateOnly && installed is not null)
+    {
+        ui.ShowUpdate("Открываем программу", $"Версия {installed.Version}");
+        StartupTrace.Mark("launcher_app_launch_begin");
+        installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+        StartupTrace.Mark("launcher_app_launch_returned");
+        return;
+    }
+
+    if (immediateLock is null && waitedLock is null)
+    {
+        StartupTrace.Mark("launcher_update_lock_timeout");
+        if (options.UpdateOnly)
+        {
+            ui.Warn("Другая проверка обновлений ещё выполняется. Повторная проверка не запущена.");
+            Environment.ExitCode = 2;
+            return;
+        }
+        // No validated local copy exists: do not run a partially extracted package.
+        throw new InvalidOperationException("Установка программы ещё не завершена. Откройте программу после завершения установки.");
+    }
 
     // A detached updater is never responsible for a first installation.
     if (options.BackgroundUpdate && installed is null) return;
@@ -387,12 +416,17 @@ internal sealed class LauncherUpdateLock : IDisposable
     private readonly Mutex _mutex;
     private LauncherUpdateLock(Mutex mutex) => _mutex = mutex;
 
-    public static LauncherUpdateLock? TryAcquire()
+    public static LauncherUpdateLock? TryAcquire(TimeSpan? timeout = null)
     {
         var mutex = new Mutex(false, @"Local\GmcSmetaNextLauncherUpdate");
         bool acquired;
-        try { acquired = mutex.WaitOne(0); }
+        try { acquired = mutex.WaitOne(timeout ?? TimeSpan.Zero); }
         catch (AbandonedMutexException) { acquired = true; }
+        catch
+        {
+            mutex.Dispose();
+            throw;
+        }
         if (!acquired)
         {
             mutex.Dispose();
