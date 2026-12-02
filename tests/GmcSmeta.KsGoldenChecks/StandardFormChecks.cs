@@ -1,5 +1,6 @@
 using ClosedXML.Excel;
 using GmcSmeta.App;
+using GmcSmeta.Core.Db;
 
 internal static partial class Program
 {
@@ -140,6 +141,39 @@ internal static partial class Program
             "Customer signatory retained");
         MoneyEquals(package.Report.PeriodGross, (decimal)reopened.Worksheets.Last().Cell("G29").GetDouble(),
             "Signatures do not affect the financial total");
+    }
+
+    private static void CheckSelectedCompanyHeaders(string form)
+    {
+        var original = Fixture(form, 2, multiDs: true);
+        var companies = new Dictionary<long, SqlServerAgreements.Company>
+        {
+            [1] = new(1, "ООО «КОНСОЛЬ»", "ООО «КОНСОЛЬ», адрес 1", "Директор", "Иванов"),
+            [2] = new(2, "ООО «ГМЦ СТРОЙ»", "ООО «ГМЦ СТРОЙ», адрес 2", "Директор", "Петров")
+        };
+        foreach (var company in companies.Values)
+        {
+            var other = companies.Values.Single(c => c.Id != company.Id);
+            var card = new SqlServerAgreements.Values(101, 10, "42", "10.01.2026", company.Id,
+                "", "", "", other.FullName, company.Position, company.Signer, original.Requisites);
+            var package = original with { LegalAgreements = original.Scope.Documents.ToDictionary(d => d.Id,
+                d => KsLegalRequisites.FromLegalCard(d.Id, card, companies)) };
+            using var book = KsCustomerForms.Create(package);
+            using var stream = new System.IO.MemoryStream();
+            book.SaveAs(stream);
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            foreach (var sheet in reopened.Worksheets)
+            {
+                var text = string.Join("\n", sheet.CellsUsed().Where(c => c.Address.RowNumber <= 12)
+                    .Select(c => c.GetString()));
+                Assert(text.Contains(company.FullName), form + " correct selected company header");
+                Assert(!text.Contains(other.Name), form + " no stale contractor in header");
+            }
+            MoneyEquals(package.Report.PeriodGross,
+                (decimal)reopened.Worksheets.Last().Cell(form == "dns" ? "G32" : "G29").GetDouble(),
+                "Company identity does not alter KS3 gross");
+        }
     }
 
     private static void AssertCentered(IXLCell cell)

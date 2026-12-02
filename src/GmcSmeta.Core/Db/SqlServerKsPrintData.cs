@@ -274,7 +274,7 @@ public static partial class SqlServerKsPrintData
         {
             var objectId = scope.Documents[0].ObjectId;
             var cards = SqlServerAgreements.Read(conn, objectId, token: token).ToDictionary(c => c.Id);
-            var companies = SqlServerWorkspace.Companies(conn, token).ToDictionary(c => c.Id, c => c.Name);
+            var companies = SqlServerAgreements.Companies(conn, token: token).ToDictionary(c => c.Id);
             // Keep the full object's legal map for the completeness guard.
             // Report rows and money still use the original scope.
             using (var mapping = new SqlCommand("SELECT id,agreement_id FROM dbo.contracts WHERE object_id=@object AND kind IN (N'main',N'dop') AND agreement_id IS NOT NULL", conn))
@@ -288,9 +288,7 @@ public static partial class SqlServerKsPrintData
                     var id = Convert.ToInt64(reader.GetValue(0));
                     // Missing/archived cards are rejected by the guard only when relevant to this report.
                     if (!cards.TryGetValue(Convert.ToInt64(reader.GetValue(1)), out var legal)) continue;
-                    var companyName = legal.CompanyId is long companyId ? companies.GetValueOrDefault(companyId) ?? "" : "";
-                    var co = new Contractor(id, legal.Date, companyName, legal.ContractorFull, legal.ContractorPosition, legal.ContractorName);
-                    legalSources[id] = new(legal.Id, legal.Number, legal.Date, co);
+                    legalSources[id] = KsLegalRequisites.FromLegalCard(id, legal, companies);
                 }
             }
             var legalId = KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport);

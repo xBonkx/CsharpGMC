@@ -89,16 +89,21 @@ public static class SqlServerAgreements
         return result;
     }
 
-    internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null)
+    internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies ORDER BY [order],id", conn, tx);
-        using var r = cmd.ExecuteReader();
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Company>();
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             string S(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
             rows.Add(new(SqlInteger.ReadInt64(r, 0), S(1), S(2), S(3), S(4)));
         }
+        token.ThrowIfCancellationRequested();
         return rows;
     }
 

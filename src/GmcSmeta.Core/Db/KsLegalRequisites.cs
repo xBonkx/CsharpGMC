@@ -13,6 +13,21 @@ public static class KsLegalRequisites
         public string Label => FreeText ?? "№" + Number + (Date.Length == 0 ? "" : " от " + Date);
     }
 
+    /// <summary>The selected company ID owns the legal identity in every KS header.
+    /// Contract-specific signer fields remain explicit; never infer a company
+    /// from stale free-text contractor_full or from another agreement.</summary>
+    public static Agreement FromLegalCard(long documentId, SqlServerAgreements.Values legal,
+        IReadOnlyDictionary<long, SqlServerAgreements.Company> companies)
+    {
+        var company = legal.CompanyId is long companyId ? companies.GetValueOrDefault(companyId) : null;
+        var name = company?.Name.Trim() ?? "";
+        var full = company?.FullName.Trim() ?? "";
+        if (full.Length == 0) full = name;
+        var contractor = new SqlServerKsPrintData.Contractor(documentId, legal.Date, name, full,
+            company is null ? "" : legal.ContractorPosition, company is null ? "" : legal.ContractorName);
+        return new(legal.Id, legal.Number, legal.Date, contractor);
+    }
+
     public static Agreement ForDocument(SqlServerKsPrintData.Package package, long documentId)
     {
         if (package.LegalAgreements.TryGetValue(documentId, out var legal)) return legal;

@@ -252,6 +252,59 @@ public sealed class KsLegalRequisitesTests
             KsExportRequisitesAudit.Missing(p with { Requisites = r, Contractors = contractors }));
     }
 
+    [Theory]
+    [InlineData(1L, "ООО «КОНСОЛЬ»", "ООО «ГМЦ СТРОЙ»")]
+    [InlineData(2L, "ООО «ГМЦ СТРОЙ»", "ООО «КОНСОЛЬ»")]
+    public void LegalCompanyIdWinsOverStaleContractorText(long companyId, string expected, string stale)
+    {
+        var p = Fixture();
+        var companies = new Dictionary<long, SqlServerAgreements.Company>
+        {
+            [1] = new(1, "ООО «КОНСОЛЬ»", "ООО «КОНСОЛЬ», адрес 1", "Директор", "Подписант 1"),
+            [2] = new(2, "ООО «ГМЦ СТРОЙ»", "ООО «ГМЦ СТРОЙ», адрес 2", "Директор", "Подписант 2")
+        };
+        var card = new SqlServerAgreements.Values(101, 10, "Д-42", "23.01.2025", companyId,
+            "", "", "", stale, "Директор по договору", "Иванов И.И.", p.Requisites);
+        var agreement = KsLegalRequisites.FromLegalCard(2, card, companies);
+        Assert.Equal(expected, agreement.Contractor.CompanyName);
+        Assert.StartsWith(expected, agreement.Contractor.LegalName);
+        Assert.DoesNotContain(stale, agreement.Contractor.LegalName);
+        Assert.Equal("Иванов И.И.", agreement.Contractor.SignerName);
+        Assert.Equal("Д-42", agreement.Number);
+        Assert.Equal(101L, agreement.SourceId);
+        var print = p with { LegalAgreements = new Dictionary<long, KsLegalRequisites.Agreement> { [2] = agreement } };
+        Assert.Equal(agreement, KsLegalRequisites.ForSummary(print));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(999L)]
+    public void MissingLegalCompanyNeverFallsBackToStaleContractor(long? companyId)
+    {
+        var p = Fixture();
+        var card = new SqlServerAgreements.Values(101, 10, "Д-42", "23.01.2025", companyId,
+            "", "", "", "Чужая организация", "Директор", "Иванов", p.Requisites);
+        var agreement = KsLegalRequisites.FromLegalCard(2, card, new Dictionary<long, SqlServerAgreements.Company>());
+        Assert.Equal("", agreement.Contractor.CompanyName);
+        Assert.Equal("", agreement.Contractor.LegalName);
+        Assert.Equal("", agreement.Contractor.SignerName);
+        var print = p with { LegalAgreements = new Dictionary<long, KsLegalRequisites.Agreement> { [2] = agreement } };
+        Assert.Contains("Подрядчик: организация", KsExportRequisitesAudit.Missing(print));
+    }
+
+    [Fact]
+    public void BlankCompanyFullNameUsesOnlySelectedCompanyName()
+    {
+        var p = Fixture();
+        var card = new SqlServerAgreements.Values(101, 10, "Д-42", "23.01.2025", 1,
+            "", "", "", "Чужая организация", "", "", p.Requisites);
+        var company = new SqlServerAgreements.Company(1, "ООО «КОНСОЛЬ»", " ", "Директор", "Иванов");
+        var agreement = KsLegalRequisites.FromLegalCard(2, card,
+            new Dictionary<long, SqlServerAgreements.Company> { [1] = company });
+        Assert.Equal(company.Name, agreement.Contractor.LegalName);
+        Assert.Empty(agreement.Contractor.SignerName);
+    }
+
     private static Dictionary<long, KsLegalRequisites.Agreement> PrintAgreements(SqlServerKsPrintData.Package p) =>
         new()
         {
