@@ -55,6 +55,63 @@ internal static partial class Program
         Roundtrip(book, "standard_ORIGINAL_FORM.xlsx", writeArtifact: true);
     }
 
+    private static void CheckOptionalSupplementRows(string form)
+    {
+        foreach (var multiDs in new[] { false, true })
+        {
+            var package = Fixture(form, 2, multiDs: multiDs);
+            using var book = KsCustomerForms.Create(package);
+            using var stream = new System.IO.MemoryStream();
+            book.SaveAs(stream);
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            var main = reopened.Worksheets.First();
+            var summary = reopened.Worksheets.Last();
+            var last = form == "standard" ? 20 : 14;
+            for (var row = 13; row <= last; row++)
+                Assert(main.Row(row).IsHidden, form + " main act must omit unused DS row " + row);
+            Assert(!main.Row(12).IsHidden && !main.Row(last + 1).IsHidden,
+                "Main contract date and following header must stay visible");
+            var summaryLast = form == "standard" ? 15 : 16;
+            for (var row = 15; row <= summaryLast; row++)
+                Assert(summary.Row(row).IsHidden == !multiDs, form + " summary DS visibility " + row);
+            if (multiDs)
+            {
+                var supplement = reopened.Worksheets.ElementAt(1);
+                Assert(!supplement.Row(13).IsHidden && !supplement.Row(14).IsHidden,
+                    "Actual DS number and date must be visible");
+                Assert(supplement.Cell("F13").GetString() == "1", "Actual DS number is retained");
+                for (var row = 15; row <= last; row++)
+                    Assert(supplement.Row(row).IsHidden, "Unused DS slots are omitted: " + row);
+            }
+            MoneyEquals(package.Report.PeriodGross,
+                (decimal)summary.Cell(form == "dns" ? "G32" : "G29").GetDouble(),
+                "DS row visibility must not change KS3 gross");
+        }
+
+        // Multiple free-text DS entries share a compact wrapped field, not
+        // four empty numbered slots. Preserve all explicit entries.
+        if (form == "standard")
+        {
+            var original = Fixture(form, 2);
+            var act = original.Report.Acts[0] with { DsNo = "5", DsDate = "2026-04-08",
+                DsExtra = "Основание 2\nОснование 3" };
+            var package = original with { Report = original.Report with { Acts = new[] { act } } };
+            using var book = KsCustomerForms.Create(package);
+            using var stream = new System.IO.MemoryStream();
+            book.SaveAs(stream);
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            var sheet = reopened.Worksheets.First();
+            Assert(sheet.Cell("C13").GetString().Contains("№5 от 08.04.2026") &&
+                sheet.Cell("C13").GetString().Contains("Основание 2") &&
+                sheet.Cell("C13").GetString().Contains("Основание 3"), "All explicit DS are retained");
+            Assert(!sheet.Row(13).IsHidden && !sheet.Row(14).IsHidden, "Wrapped DS field is visible");
+            for (var row = 15; row <= 20; row++)
+                Assert(sheet.Row(row).IsHidden, "Unused rows after wrapped DS field");
+        }
+    }
+
     private static void AssertCentered(IXLCell cell)
     {
         Assert(cell.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Center &&

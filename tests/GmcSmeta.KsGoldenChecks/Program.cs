@@ -63,6 +63,8 @@ internal static partial class Program
         Check("v31: KS2/KS3 discount and fixed total formulas", CheckAdjustments);
         Check("v31: KS2 section amounts, duplicate names and remainder", CheckSectionAmounts);
         Check("standard: original form geometry, print, signatures and unchanged money", CheckStandardForm);
+        Check("standard: optional DS rows survive XLSX roundtrip", () => CheckOptionalSupplementRows("standard"));
+        Check("DNS: optional DS rows survive XLSX roundtrip", () => CheckOptionalSupplementRows("dns"));
         Check("R4: tagged original form, portrait KS3 and short signatories", CheckR4Form);
         Check("DNS: XLSX formulas preserve half-kopeck round_rows", CheckDnsRoundRows);
         Check("R4: positional SMR is printed as work rows", CheckR4PositionSmr);

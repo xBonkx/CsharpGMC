@@ -100,7 +100,18 @@ internal static class KsPrintedRequisites
     {
         foreach (var address in new[] { label, numberLabel, number, dateLabel, day, month, year })
             ws.Cell(address).Clear(XLClearOptions.Contents);
-        if (supplements.Count == 0) return;
+        // DNS reserves exactly two DS rows in its own template. Preserve
+        // physical addresses for monetary references, but omit empty rows in print.
+        var numberRow = ws.Row(ws.Cell(number).Address.RowNumber);
+        var dateRow = ws.Row(ws.Cell(dateLabel).Address.RowNumber);
+        if (supplements.Count == 0)
+        {
+            numberRow.Hide();
+            dateRow.Hide();
+            return;
+        }
+        numberRow.Unhide();
+        dateRow.Unhide();
         if (supplements.Count == 1 && supplements[0].FreeText is null)
         {
             ws.Cell(label).Value = "Дополнительное соглашение";

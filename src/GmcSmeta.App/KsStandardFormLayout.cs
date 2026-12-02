@@ -130,10 +130,12 @@ public static class KsStandardFormLayout
         foreach (var a in new[] { "A6", "A7", "A8", "F11" }) ws.Cell(a).Value = header[a];
         DateParts(ws, header["F12"], "F12", "G12", "H12");
         ws.Range("C13:H20").Clear(XLClearOptions.Contents);
+        var usedSupplementRows = 0;
         if (supplements is not null)
         {
             // Up to four DS fit the original form. Longer lists are kept in
             // one wrapped field rather than lost or allowed to overlap dates.
+            usedSupplementRows = Math.Min(4, supplements.Count) * 2;
             for (var i = 0; i < Math.Min(4, supplements.Count); i++)
             {
                 var row = 13 + i * 2;
@@ -146,13 +148,27 @@ public static class KsStandardFormLayout
             if (supplements.Count > 4 || supplements.Any(s => s.FreeText is not null))
             {
                 ws.Range("C13:H20").Clear(XLClearOptions.Contents);
-                ws.Range("C13:H20").Unmerge().Merge().Value = string.Join("; ", supplements.Select(s => s.Label));
+                ws.Range("C13:H20").Unmerge();
+                ws.Range("C13:H14").Merge().Value = string.Join("\n", supplements.Select(s => s.Label));
                 ws.Cell("C13").Style.Alignment.WrapText = true;
+                ws.Row(13).Height = Math.Max(ws.Row(13).Height, supplements.Count * 18);
+                usedSupplementRows = 2;
             }
         }
         else if (!string.IsNullOrWhiteSpace(header["A15"].ToString()))
         {
-            ws.Range("C13:H20").Unmerge().Merge().Value = header["A15"];
+            ws.Range("C13:H20").Unmerge();
+            ws.Range("C13:H14").Merge().Value = header["A15"];
+            ws.Cell("C13").Style.Alignment.WrapText = true;
+            ws.Row(13).Height = Math.Max(ws.Row(13).Height, 30);
+            usedSupplementRows = 2;
+        }
+        // Keep formula addresses, repeat-header rows and KS3 references stable.
+        // Hidden template rows consume no space in Excel or its printed output.
+        for (var row = 13; row <= 20; row++)
+        {
+            if (row < 13 + usedSupplementRows) ws.Row(row).Unhide();
+            else ws.Row(row).Hide();
         }
         // Supplements are already printed in the legal header (rows 13–20).
         // Keep the original blank line before the table, not a second source label.
@@ -225,6 +241,12 @@ public static class KsStandardFormLayout
             ws.Range("A15:I15").Unmerge().Merge().Value = header["A15"];
             ws.Cell("A15").Style.Alignment.WrapText = true;
             ws.Row(15).Height = 26;
+            ws.Row(15).Unhide();
+        }
+        else
+        {
+            ws.Range("A15:I15").Clear(XLClearOptions.Contents);
+            ws.Row(15).Hide();
         }
         // Keep raw output cells and financial formula addresses, including G29.
         // Only the template styles/merges are copied over the financial values.
