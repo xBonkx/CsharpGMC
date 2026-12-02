@@ -52,6 +52,10 @@ public sealed record CostSummaryData(
     public decimal TotalSell => Rows.Sum(r => r.TotalSell) + Extra.Sum(e => e.Sell);
 }
 
+/// <summary>Результат переноса СМР; Changed=false означает штатный отказ без записи и без новой ревизии.</summary>
+public sealed record CostSummarySmrTransferOutcome(
+    bool Changed, int Systems, decimal Total, string Revision, string Message);
+
 /// <summary>
 /// Себестоимость документа — перенос cost_summary_view.summary: по каждой верхней
 /// строке закуп материалов (факт из закупок, иначе plan) + закуп комплектующих,
@@ -389,7 +393,19 @@ public static partial class SqlServerCostSummary
         return (result.Systems, result.Total);
     }
 
+    /// <summary>
+    /// Compatibility wrapper: older callers keep the original exception contract for no-op cases.
+    /// The WPF route uses TransferSmrToSystemsWithOutcome to show Python-equivalent status messages.
+    /// </summary>
     public static (int Systems, decimal Total, string Revision) TransferSmrToSystemsWithRevision(
+        string connectionString, int contractId, string expectedRevision)
+    {
+        var result = TransferSmrToSystemsWithOutcome(connectionString, contractId, expectedRevision);
+        if (!result.Changed) throw new InvalidOperationException(result.Message);
+        return (result.Systems, result.Total, result.Revision);
+    }
+
+    public static CostSummarySmrTransferOutcome TransferSmrToSystemsWithOutcome(
         string connectionString, int contractId, string expectedRevision)
     {
         RequirePilotWrite(connectionString);
@@ -412,7 +428,9 @@ public static partial class SqlServerCostSummary
             stageOf = r.IsDBNull(1) ? null : SqlInteger.ReadInt32(r, 1);
             smrMode = r.IsDBNull(2) ? "sum" : r.GetString(2);
         }
-        if (locked) throw new InvalidOperationException("СМР сметы заблокирован или рассчитывается по этапам");
+        if (locked)
+            return new(false, 0, 0m, rev, "СМР сметы заблокирован или рассчитывается по этапам");
+
         bool fromStages;
         using (var stages = new SqlCommand(
             "SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id AND stage_sum IS NOT NULL " +
@@ -422,7 +440,7 @@ public static partial class SqlServerCostSummary
             fromStages = stages.ExecuteScalar() is not null;
         }
         if (stageOf is null && fromStages)
-            throw new InvalidOperationException("СМР сметы заблокирован или рассчитывается по этапам");
+            return new(false, 0, 0m, rev, "СМР сметы заблокирован или рассчитывается по этапам");
 
         // Сумма розницы СМР по позициям системы (Position.work_sell × qty, верхние строки).
         var amounts = new List<(long SystemId, decimal Amount)>();
@@ -442,9 +460,9 @@ public static partial class SqlServerCostSummary
                         Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture), 2))));
         }
         if (amounts.Count == 0)
-            throw new InvalidOperationException("В «Сводной» нет рассчитанных цен СМР для переноса");
+            return new(false, 0, 0m, rev, "В «Сводной» нет рассчитанных цен СМР для переноса");
 
-        // Уже перенесены: режим «по системам» и все суммы совпадают.
+        // Python: повторный перенос совпадающих сумм — понятное сообщение, без новой записи.
         if (smrMode == "systems")
         {
             var same = true;
@@ -461,7 +479,7 @@ public static partial class SqlServerCostSummary
                     if (!current.TryGetValue(systemId, out var value) || value != amount) same = false;
             }
             if (same)
-                throw new InvalidOperationException("Суммы СМР в смете уже совпадают со «Сводной»");
+                return new(false, 0, 0m, rev, "Суммы СМР в смете уже совпадают со «Сводной»");
         }
 
         foreach (var (systemId, amount) in amounts)
@@ -496,7 +514,8 @@ public static partial class SqlServerCostSummary
         }
         var committedRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return (amounts.Count, total, committedRevision);
+        return new(true, amounts.Count, total, committedRevision,
+            $"СМР перенесены в смету: {amounts.Count} систем.");
     }
 
     /// <summary>
