@@ -42,7 +42,14 @@ internal static class PilotSmrAcceptance
         foreach (var (system, expected) in new[] { (p.SmallSystem, 1d), (second, 1.85d), (empty, 77d) })
             PilotRunner.Check(PilotRunner.Double(verify, "SELECT smr_amount FROM dbo.systems WHERE id=@id", ("@id", system)) == expected,
                 "Python reference or no-price preservation");
-        Reject(p, () => SqlServerCostSummary.TransferSmrToSystemsWithRevision(cs, id, p.Revision()), "repeat transfer");
+        var beforeRepeat = State(p);
+        var repeatedOutcome = SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, id, p.Revision());
+        PilotRunner.Check(!repeatedOutcome.Changed && repeatedOutcome.Systems == 0 &&
+            repeatedOutcome.Revision == p.Revision() &&
+            repeatedOutcome.Message.Contains("совпадают", StringComparison.OrdinalIgnoreCase) &&
+            State(p) == beforeRepeat, "Repeat transfer is a non-mutating Python-equivalent no-op");
+        Reject(p, () => SqlServerCostSummary.TransferSmrToSystemsWithRevision(cs, id, p.Revision()),
+            "legacy repeat transfer wrapper");
     }
 
     internal static void Batches(PilotRunner p)
