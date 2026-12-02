@@ -12,7 +12,8 @@ internal static class GitHubReleaseMetadata
 {
     internal static ReleaseInfo? TryGetLatest(HttpClient http, string repository,
         Func<HttpMethod, string, string, HttpRequestMessage> createRequest, TimeSpan timeout,
-        string? etag, out string? responseEtag, out bool notModified, out string? error)
+        string? etag, out string? responseEtag, out bool notModified, out string? error,
+        CancellationToken cancellation = default)
     {
         error = null;
         responseEtag = null;
@@ -20,7 +21,7 @@ internal static class GitHubReleaseMetadata
         try
         {
             using var document = GetJson(http, createRequest, $"https://api.github.com/repos/{repository}/releases/latest", timeout,
-                etag, out responseEtag, out notModified);
+                etag, out responseEtag, out notModified, cancellation);
             if (notModified) return null;
             if (document is null) throw new InvalidOperationException("GitHub не вернул сведения о выпуске.");
             var root = document.RootElement;
@@ -77,11 +78,12 @@ internal static class GitHubReleaseMetadata
     private static JsonDocument? GetJson(HttpClient http,
         Func<HttpMethod, string, string, HttpRequestMessage> createRequest,
         string url, TimeSpan timeout, string? etag,
-        out string? responseEtag, out bool notModified)
+        out string? responseEtag, out bool notModified, CancellationToken cancellation)
     {
         responseEtag = null;
         notModified = false;
-        using var cts = new CancellationTokenSource(timeout);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        cts.CancelAfter(timeout);
         using var request = createRequest(HttpMethod.Get, url, "application/vnd.github+json");
         var conditional = ReleaseCheckCache.ParseETag(etag);
         if (conditional is not null) request.Headers.IfNoneMatch.Add(conditional);

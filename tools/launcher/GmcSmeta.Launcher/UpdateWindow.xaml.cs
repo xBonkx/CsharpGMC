@@ -26,7 +26,9 @@ internal sealed class UpdateCard : IDisposable
     private readonly Dispatcher _dispatcher;
     private UpdateWindow? _window;
 
-    public UpdateCard(string status, string details)
+    private bool _disposing;
+
+    public UpdateCard(string status, string details, Action? cancel = null)
     {
         var ready = new TaskCompletionSource<Dispatcher>();
         _thread = new Thread(() =>
@@ -37,7 +39,16 @@ internal sealed class UpdateCard : IDisposable
                 var window = new UpdateWindow();
                 _window = window;
                 window.SetStatus(status, details);
-                window.Closed += (_, _) => _window = null;
+                if (cancel is not null)
+                {
+                    window.CloseButton.ToolTip = "Остановить загрузку. При следующем запуске она продолжится.";
+                    System.Windows.Automation.AutomationProperties.SetName(window.CloseButton, "Остановить обновление");
+                }
+                window.Closed += (_, _) =>
+                {
+                    _window = null;
+                    if (!_disposing) cancel?.Invoke();
+                };
                 if (StartupTrace.Enabled)
                 {
                     EventHandler? rendered = null;
@@ -74,6 +85,7 @@ internal sealed class UpdateCard : IDisposable
     {
         _dispatcher.BeginInvoke(() =>
         {
+            _disposing = true;
             _window?.Close();
             _dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
         });

@@ -59,6 +59,32 @@ public sealed class LauncherDownloadSafetyTests
         Assert.Empty(target.ToArray());
     }
 
+    [Fact]
+    public void ResumedDownloadHashesEntirePackageAndReportsTotal()
+    {
+        using var source = new MemoryStream(Bytes[2..]);
+        using var target = new MemoryStream();
+        target.Write(Bytes[..2]);
+        var expected = Convert.ToHexString(SHA256.HashData(Bytes));
+        var progress = new List<long>();
+        Assert.Equal(expected, ReleaseDownloadTransfer.CopyVerified(source, target,
+            Bytes.Length, expected, CancellationToken.None, Idle, progress.Add, resumeOffset: 2));
+        Assert.Equal(Bytes, target.ToArray());
+        Assert.Equal(2L, progress[0]);
+        Assert.Equal(4L, progress[^1]);
+    }
+
+    [Fact]
+    public void CorruptedResumePrefixCannotPassFullPackageHash()
+    {
+        using var source = new MemoryStream(Bytes[2..]);
+        using var target = new MemoryStream();
+        target.Write(new byte[] { 9, 2 });
+        var expected = Convert.ToHexString(SHA256.HashData(Bytes));
+        Assert.Throws<InvalidOperationException>(() => ReleaseDownloadTransfer.CopyVerified(source,
+            target, Bytes.Length, expected, CancellationToken.None, Idle, resumeOffset: 2));
+    }
+
     private sealed class StalledStream : MemoryStream
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer,

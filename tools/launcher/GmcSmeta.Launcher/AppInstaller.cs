@@ -105,7 +105,14 @@ internal sealed class AppInstaller
         // Each attempt owns its files; a failed retry must not touch a live
         // installation or another attempt's temporary files.
         var attempt = Guid.NewGuid().ToString("N");
-        var zip = Path.Combine(_paths.Downloads, attempt + "-" + asset.Name);
+        // A verified release hash identifies an immutable package. Ordinary
+        // launches serialize access with the update mutex; demo attempts retain
+        // their separate temporary files and validation flow.
+        var resume = !_paths.IsDemo && asset.Size > 0;
+        var zip = Path.Combine(_paths.Downloads, resume
+            ? expected!.ToUpperInvariant() + "-" + flavor + ".partial.zip"
+            : attempt + "-" + asset.Name);
+        var published = false;
         var target = Path.Combine(_paths.Apps, $"{release.Version}-{flavor}");
         var staging = target + "." + attempt + ".staging";
         try
@@ -113,7 +120,8 @@ internal sealed class AppInstaller
             _ui.Info($"Файл: {asset.Name}" + (asset.Size > 0 ? $", {asset.Size / 1048576.0:0.0} МБ" : ""));
             string hash;
             using (StartupTrace.MeasureElapsed("launcher_archive_download"))
-                hash = _releases.Download(asset, zip, expected);
+                hash = _releases.Download(asset, zip, expected, resume);
+            _ui.Cancellation.ThrowIfCancellationRequested();
 
             Directory.CreateDirectory(staging);
             _ui.UpdatePhase($"Подготавливаем версию {release.Version}", "Распаковываем проверенный пакет.");
@@ -145,6 +153,7 @@ internal sealed class AppInstaller
                     seal = PackageIntegrity.Seal(staging, release.Version);
             }
 
+            _ui.Cancellation.ThrowIfCancellationRequested();
             // Move only to a previously unused folder, then publish the pointer.
             // Never recursively delete an installed version: even a failed
             // deletion can remove DLLs that a running process has not loaded yet.
@@ -169,6 +178,7 @@ internal sealed class AppInstaller
                 else
                     installed.Save(_paths);
             }
+            published = true;
             return installed;
         }
         finally
@@ -177,7 +187,7 @@ internal sealed class AppInstaller
             // are retained for running sessions and rollback; offline cleanup
             // is intentionally separate from updating.
             TryDeleteDirectory(staging);
-            try { File.Delete(zip); }
+            try { if (!resume || published) File.Delete(zip); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

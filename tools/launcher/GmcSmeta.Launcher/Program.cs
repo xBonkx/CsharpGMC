@@ -87,47 +87,23 @@ try
         return;
     }
 
-    // Install/state files must never be modified by two launcher instances at once.
-    // Contention is normal: duplicate background checks are discarded, and a
-    // foreground first launch can join the installation already in progress.
-    using var immediateLock = LauncherUpdateLock.TryAcquire();
-    if (immediateLock is null && options.BackgroundUpdate) return;
-
-    if (immediateLock is null && !options.UpdateOnly)
-        ui.ShowUpdate("Подготавливаем программу", "Другой запуск уже устанавливает программу. Дожидаемся завершения установки.");
-
-    using var waitedLock = immediateLock is null
-        ? LauncherUpdateLock.TryAcquire(TimeSpan.FromMinutes(2))
-        : null;
-
-    // Another worker may have finished between the fast-path state read
-    // and lock acquisition. Never make install decisions using that old state.
+    // Never let two workers publish the same installation. A short handoff
+    // covers the race between cancelling an old worker and reopening the EXE.
+    // The installed application has already been launched on the fast path.
+    using var updateLock = LauncherUpdateLock.TryAcquire(TimeSpan.FromSeconds(1));
     installed = InstalledApp.Load(paths);
-
-    // A validated package is safe to launch even if the updater is still
-    // finishing its work; packages are installed side-by-side.
     if (!options.UpdateOnly && installed is not null)
     {
-        ui.ShowUpdate("Открываем программу", $"Версия {installed.Version}");
-        StartupTrace.Mark("launcher_app_launch_begin");
         installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
-        StartupTrace.Mark("launcher_app_launch_returned");
         return;
     }
-
-    if (immediateLock is null && waitedLock is null)
+    if (updateLock is null)
     {
-        StartupTrace.Mark("launcher_update_lock_timeout");
-        if (options.UpdateOnly)
-        {
-            ui.Warn("Другая проверка обновлений ещё выполняется. Повторная проверка не запущена.");
-            Environment.ExitCode = 2;
-            return;
-        }
-        // The original foreground installer owns the first launch. Do not
-        // display a second error or run a partially extracted package.
-        ui.Warn("Установка продолжается в другом окне. Повторный запуск пропущен.");
-        Environment.ExitCode = 2;
+        StartupTrace.Mark("launcher_update_already_running");
+        // The original updater is still responsible; no duplicate download,
+        // no modal error and no two-minute startup wait.
+        if (options.UpdateOnly && !options.BackgroundUpdate)
+            ui.Info("Обновление уже выполняется.");
         return;
     }
 
@@ -190,6 +166,7 @@ try
         ui.Step($"1/3  Проверяю обновления на GitHub ({repository})…");
         StartupTrace.Mark("launcher_release_check_begin");
         release = releases.TryGetLatest(cached?.ETag, out responseEtag, out var notModified, out updateError);
+        ui.Cancellation.ThrowIfCancellationRequested();
         StartupTrace.Mark("launcher_release_check_end");
         if (updateError is not null) StartupTrace.Mark("launcher_release_check_failed");
         if (notModified && cached is not null && installed is not null)
@@ -248,7 +225,9 @@ try
         }
 
         StartupTrace.Mark("launcher_self_update_begin");
+        ui.Cancellation.ThrowIfCancellationRequested();
         var launcherReady = LauncherSelfUpdate.TryUpdate(releases, release, ui);
+        ui.Cancellation.ThrowIfCancellationRequested();
         StartupTrace.Mark("launcher_self_update_end");
         if (launcherReady && installed is not null)
             ReleaseCheckCache.Save(cachePath, Key(installed), responseEtag, DateTimeOffset.UtcNow);
@@ -285,6 +264,11 @@ try
             (updateError ?? "GitHub Releases не вернул подходящий выпуск."));
     ui.Warn("Готовой сборки нет. Пробую собрать локальный git-клон.");
     RunDevBuild();
+}
+catch (Exception) when (ui.Cancellation.IsCancellationRequested)
+{
+    StartupTrace.Mark("launcher_update_cancelled");
+    // The next launch can take the lock and reuse the partial archive.
 }
 catch (Exception ex)
 {

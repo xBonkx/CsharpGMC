@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using GmcSmeta.Core;
 
@@ -130,7 +131,7 @@ internal sealed class GitHubReleases : IDisposable
 
     public ReleaseInfo? TryGetLatest(string? etag, out string? responseEtag, out bool notModified, out string? error)
         => GitHubReleaseMetadata.TryGetLatest(_http, _repository, CreateRequest,
-            TimeSpan.FromSeconds(30), etag, out responseEtag, out notModified, out error);
+            TimeSpan.FromSeconds(30), etag, out responseEtag, out notModified, out error, _ui.Cancellation);
 
     public string? TryGetChecksums(ReleaseInfo release)
     {
@@ -139,7 +140,8 @@ internal sealed class GitHubReleases : IDisposable
         if (asset is null) return null;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_ui.Cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
             using var request = CreateRequest(HttpMethod.Get, asset.ApiUrl, "application/octet-stream");
             using var response = _http.Send(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
@@ -171,23 +173,79 @@ internal sealed class GitHubReleases : IDisposable
     }
 
     /// <summary>Скачивает вложение и, если известна, сверяет SHA-256. Возвращает фактический хеш.</summary>
-    public string Download(ReleaseAsset asset, string destination, string? expectedSha256)
+    public string Download(ReleaseAsset asset, string destination, string? expectedSha256, bool resume = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(60));
-        using var request = CreateRequest(HttpMethod.Get, asset.ApiUrl, "application/octet-stream");
-        using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-        headerTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-        using var headers = StartupTrace.MeasureElapsed("launcher_asset_http_headers");
-        using var response = _http.Send(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token);
-        headers?.Dispose();
-        headerTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
+        // Only a package with a published size and trusted hash can be resumed.
+        resume = resume && asset.Size > 0 && PackageIntegrity.IsHash(expectedSha256);
+        _ui.Cancellation.ThrowIfCancellationRequested();
+        if (resume && File.Exists(destination) &&
+            (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Кэш загрузки не может быть перенаправленным файлом.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_ui.Cancellation);
+        timeout.CancelAfter(TimeSpan.FromMinutes(60));
+        using var target = new FileStream(destination, resume ? FileMode.OpenOrCreate : FileMode.CreateNew,
+            resume ? FileAccess.ReadWrite : FileAccess.Write, FileShare.None);
+        long offset = resume ? target.Length : 0;
+        if (offset >= asset.Size && offset > 0)
+        {
+            if (offset == asset.Size)
+            {
+                target.Position = 0;
+                var cachedHash = Convert.ToHexString(SHA256.HashData(target));
+                if (string.Equals(cachedHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    Report(offset, offset);
+                    return cachedHash;
+                }
+            }
+            target.SetLength(0);
+            target.Position = 0;
+            offset = 0;
+        }
+
+        HttpResponseMessage SendAsset(long from)
+        {
+            using var request = CreateRequest(HttpMethod.Get, asset.ApiUrl, "application/octet-stream");
+            if (from > 0) request.Headers.Range = new RangeHeaderValue(from, null);
+            using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            headerTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var headers = StartupTrace.MeasureElapsed("launcher_asset_http_headers");
+            return _http.Send(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token);
+        }
+
+        HttpResponseMessage OpenAsset()
+        {
+            var result = SendAsset(offset);
+            if (offset == 0) return result;
+            var range = result.Content.Headers.ContentRange;
+            bool validRange = result.StatusCode == HttpStatusCode.PartialContent &&
+                range is not null && range.Unit == "bytes" && range.From == offset &&
+                range.To == asset.Size - 1 && range.Length == asset.Size &&
+                (result.Content.Headers.ContentLength is null ||
+                 result.Content.Headers.ContentLength == asset.Size - offset);
+            if (validRange) return result;
+            if (result.StatusCode != HttpStatusCode.OK &&
+                result.StatusCode != HttpStatusCode.PartialContent &&
+                result.StatusCode != HttpStatusCode.RequestedRangeNotSatisfiable)
+                return result; // Keep the prefix on transient HTTP failures.
+            // A server/proxy that ignores Range can still serve the entire file.
+            target.SetLength(0);
+            target.Position = 0;
+            offset = 0;
+            if (result.StatusCode == HttpStatusCode.OK) return result;
+            result.Dispose();
+            return SendAsset(0);
+        }
+
+        using var response = OpenAsset();
         if (response.StatusCode == HttpStatusCode.NotFound)
             throw new InvalidOperationException(
                 "вложение не найдено или нет доступа. Для закрытого репозитория нужен токен GitHub.");
         response.EnsureSuccessStatusCode();
-
-        var total = response.Content.Headers.ContentLength ?? asset.Size;
+        if (offset == 0 && response.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException("GitHub вернул неполное вложение вместо полного файла.");
+        var total = offset > 0 ? asset.Size : response.Content.Headers.ContentLength ?? asset.Size;
         if (asset.Size > 0 && total != asset.Size)
             throw new InvalidOperationException("Размер вложения не совпадает с опубликованным.");
         using var source = response.Content.ReadAsStream(timeout.Token);
@@ -196,17 +254,17 @@ internal sealed class GitHubReleases : IDisposable
         string actual;
         try
         {
-            using var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            target.Position = offset;
             using var transfer = StartupTrace.MeasureElapsed("launcher_asset_transfer_with_hash");
             actual = ReleaseDownloadTransfer.CopyVerified(source, target, total, expectedSha256,
-                timeout.Token, TimeSpan.FromSeconds(60), done =>
+                timeout.Token, TimeSpan.FromSeconds(15), done =>
                 {
-                    if (started.ElapsedMilliseconds - lastReport > 250 || done == total)
+                    if (started.ElapsedMilliseconds - lastReport > 250 || done == total || done == offset)
                     {
                         lastReport = started.ElapsedMilliseconds;
                         Report(done, total);
                     }
-                });
+                }, resumeOffset: offset);
             transfer?.Dispose();
             using (StartupTrace.MeasureElapsed("launcher_asset_flush"))
                 target.Flush(flushToDisk: true);
@@ -214,7 +272,13 @@ internal sealed class GitHubReleases : IDisposable
         catch (OperationCanceledException ex)
         {
             StartupTrace.Mark("launcher_asset_transfer_timeout");
-            throw new IOException("Истекло время скачивания вложения. Повторите запуск.", ex);
+            throw new IOException("Скачивание остановлено. Повторите запуск.", ex);
+        }
+        catch (InvalidOperationException) when (resume && target.Length >= asset.Size)
+        {
+            // A full file that failed validation must never be reused.
+            target.SetLength(0);
+            throw;
         }
         Console.WriteLine();
 

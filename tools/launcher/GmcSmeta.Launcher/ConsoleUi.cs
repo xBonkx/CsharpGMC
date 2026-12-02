@@ -8,6 +8,9 @@ internal sealed class ConsoleUi : IDisposable
 {
     private readonly bool _silent;
     private readonly bool _commandLine;
+    private readonly bool _cancelOnClose;
+    private readonly CancellationTokenSource _cancellation = new();
+    public CancellationToken Cancellation => _cancellation.Token;
     private UpdateCard? _card;
     private string _status = "";
     private string _details = "";
@@ -17,6 +20,7 @@ internal sealed class ConsoleUi : IDisposable
     public ConsoleUi(LaunchOptions options)
         : this(options.BackgroundUpdate)
     {
+        _cancelOnClose = true;
         _commandLine = !options.BackgroundUpdate &&
             (options.Help || options.Check || options.Dev || options.UpdateOnly);
         if (_commandLine)
@@ -37,7 +41,7 @@ internal sealed class ConsoleUi : IDisposable
         try
         {
             if (_card is null)
-                _card = new UpdateCard(status, details);
+                _card = new UpdateCard(status, details, _cancelOnClose ? () => _cancellation.Cancel() : null);
             else
                 _card.Report(status, details);
         }
