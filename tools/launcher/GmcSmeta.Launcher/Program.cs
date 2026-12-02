@@ -99,6 +99,29 @@ try
     // and lock acquisition. Never make install decisions using that old state.
     installed = InstalledApp.Load(paths);
 
+    // A detached updater is never responsible for a first installation.
+    if (options.BackgroundUpdate && installed is null) return;
+
+    // A trusted release bundle can be copied to a computer without internet.
+    // Never use it to replace an existing or damaged installation pointer.
+    if (installed is null && !options.UpdateOnly &&
+        !File.Exists(paths.StateFile) && !Directory.Exists(paths.StateFile) &&
+        !File.Exists(paths.PreviousStateFile) && !Directory.Exists(paths.PreviousStateFile))
+    {
+        var source = options.OfflinePackageDirectory ?? Path.GetDirectoryName(Environment.ProcessPath);
+        if (source is not null && OfflineReleasePackage.HasBundleFiles(source))
+        {
+            ui.ShowUpdate("Устанавливаем программу без интернета", "Проверяем локальный комплект выпуска.");
+            installed = OfflineReleasePackage.Install(source, paths.Apps,
+                RuntimeProbe.HasDesktopRuntime10(), office ? "0.1.6" : null);
+            installed.Save(paths);
+            StartupTrace.Mark("launcher_offline_install_end");
+            ui.ShowUpdate("Открываем программу", $"Версия {installed.Version}");
+            installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+            return;
+        }
+    }
+
     LauncherSelfUpdate.CleanupOld();
 
     var repository = Environment.GetEnvironmentVariable("GMC_SMETA_RELEASES");
@@ -225,7 +248,9 @@ try
 
     // Ни релиза, ни установленной копии — пробуем локальную сборку.
     if (office || options.UpdateOnly)
-        throw new InvalidOperationException("Не удалось установить готовую сборку из GitHub Releases. " + updateError);
+        throw new InvalidOperationException("На этом компьютере нет установленной версии ГМЦ-Сметы. " +
+            "Для первого запуска без интернета скопируйте рядом с актуальным лаунчером архив программы и SHA256SUMS.txt из одного выпуска. " +
+            (updateError ?? "GitHub Releases не вернул подходящий выпуск."));
     ui.Warn("Готовой сборки нет. Пробую собрать локальный git-клон.");
     RunDevBuild();
 }
@@ -283,6 +308,7 @@ internal sealed class LaunchOptions
     public bool UpdateOnly { get; private init; }
     public bool BackgroundUpdate { get; private init; }
     public bool Rollback { get; private init; }
+    public string? OfflinePackageDirectory { get; private init; }
 
     public static LaunchOptions Parse(string[] args)
     {
@@ -293,8 +319,14 @@ internal sealed class LaunchOptions
         var updateOnly = false;
         var backgroundUpdate = false;
         var rollback = false;
+        string? offlinePackageDirectory = null;
         foreach (var argument in args)
         {
+            if (argument.StartsWith("--offline-package-dir=", StringComparison.OrdinalIgnoreCase))
+            {
+                offlinePackageDirectory = Path.GetFullPath(argument["--offline-package-dir=".Length..]);
+                continue;
+            }
             switch (argument.Trim().ToLowerInvariant())
             {
                 case "--no-update":
@@ -324,7 +356,7 @@ internal sealed class LaunchOptions
                     break;
             }
         }
-        return new LaunchOptions { NoUpdate = noUpdate, Dev = dev, Check = check, Help = help, UpdateOnly = updateOnly, BackgroundUpdate = backgroundUpdate, Rollback = rollback };
+        return new LaunchOptions { NoUpdate = noUpdate, Dev = dev, Check = check, Help = help, UpdateOnly = updateOnly, BackgroundUpdate = backgroundUpdate, Rollback = rollback, OfflinePackageDirectory = offlinePackageDirectory };
     }
 
     public static void PrintHelp()
@@ -332,7 +364,7 @@ internal sealed class LaunchOptions
         Console.WriteLine("ГМЦ-Смета — обновление и запуск");
         Console.WriteLine();
         Console.WriteLine("Без параметров: сразу запускает установленную версию, а обновление готовит в фоне.");
-        Console.WriteLine("Если программа не установлена, скачивает релиз GitHub Releases.");
+        Console.WriteLine("Если программа не установлена, использует локальный комплект выпуска или скачивает релиз GitHub Releases.");
         Console.WriteLine();
         Console.WriteLine("  --check       показать версии и ничего не запускать");
         Console.WriteLine("  --no-update   запустить уже установленную версию без обращения к GitHub");

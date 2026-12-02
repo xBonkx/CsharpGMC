@@ -25,6 +25,7 @@
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\AppVersion.cs" Link="LauncherAppVersion.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\LauncherUpdatePolicy.cs" Link="LauncherUpdatePolicy.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\InstalledApp.cs" Link="LauncherInstalledApp.cs" />
+    <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\OfflineReleasePackage.cs" Link="OfflineReleasePackage.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\PackageIntegrity.cs" Link="LauncherPackageIntegrity.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\AppPaths.cs" Link="LauncherAppPaths.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\DemoReleasePolicy.cs" Link="DemoReleasePolicy.cs" />

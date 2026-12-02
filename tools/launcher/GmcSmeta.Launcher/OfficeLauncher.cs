@@ -54,6 +54,11 @@ internal static class OfficeLauncher
         };
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
+        // Keep the distribution folder when the launcher copies itself to LocalAppData.
+        var source = Path.GetDirectoryName(Path.GetFullPath(executable))!;
+        if (!arguments.Any(a => a.StartsWith("--offline-package-dir=", StringComparison.OrdinalIgnoreCase)) &&
+            OfflineReleasePackage.HasBundleFiles(source))
+            start.ArgumentList.Add("--offline-package-dir=" + source);
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Локальный запуск не удался.");
         CreateDesktopShortcut(local);
         return true;
