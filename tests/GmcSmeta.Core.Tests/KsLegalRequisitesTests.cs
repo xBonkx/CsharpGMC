@@ -319,7 +319,7 @@ public sealed class KsLegalRequisitesTests
         var act = new SqlServerActs.ActInfo(1, "1", new DateTime(2026, 11, 27), null, null, false, 0, 0, 2);
         var scope = new SqlServerKsContractScope.Scope(2, "Д-42", new[] { main, ds }, new[] { act });
         var report = KsGroupReport.Calculate(scope, "1");
-        var requisites = new SqlServerKsRequisites.Values(10, "Стройка", "Заказчик", "", "", "", "", "", "", "", "", "", "", "");
+        var requisites = new SqlServerKsRequisites.Values(10, "Стройка", "", "Заказчик", "", "", "", "", "", "", "", "", "", "");
         return new(scope, report, requisites, Array.Empty<SqlServerKsPrintData.Line>(), new Dictionary<long, SqlServerKsPrintData.Contractor>
         {
             [1] = new(1, "2025-01-23 12:00:00", "Подрядчик", "ООО Подрядчик", "Директор", "Иванов"),
