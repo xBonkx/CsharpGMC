@@ -104,6 +104,27 @@ internal static class GoldenChecks
         VerifyPdf(KpPdfForms.Create(positional, header, positional: true),
             "golden-positional-cents.pdf", true, "Радиатор", "12,39", "76,75");
 
+        // Both supplied Excel blanks share one body; only the selected company's
+        // right-aligned letterhead changes.
+        var kpHeader = header with { Kind = "kp", Number = "", Date = "" };
+        var consoleRequisites = new GmcSmeta.Core.Db.SqlServerKpRequisites.Values(
+            new[] { "ООО «КОНСОЛЬ»", "г. Владивосток, ул. Выселковая 118",
+                "ИНН 2539076349 / КПП 53901001",
+                "тел./факс: 8(423) 2701-306, 277-19-06", "e-mail:konsol@inbox.ru" },
+            null, "ООО «КОНСОЛЬ»", "", "", "", "", "", "", "");
+        var gmcRequisites = new GmcSmeta.Core.Db.SqlServerKpRequisites.Values(
+            new[] { "ООО «ГМЦ СТРОЙ»", "690911, Приморский край, г. Владивосток,",
+                "ул. Адмирала Горшкова, д. 85, кв. 28",
+                "ИНН 2537101261 / КПП 253601001",
+                "тел./факс: 8(423) 2701-306, 277-19-06", "e-mail:konsol@inbox.ru" },
+            null, "ООО «ГМЦ СТРОЙ»", "", "", "", "", "", "", "");
+        VerifyPdf(KpPdfForms.Create(estimate, kpHeader, requisites: consoleRequisites),
+            "golden-kp-console.pdf", false, "Коммерческое предложение",
+            "ООО «КОНСОЛЬ»", "ИНН 2539076349 / КПП 53901001");
+        VerifyPdf(KpPdfForms.Create(estimate, kpHeader, requisites: gmcRequisites),
+            "golden-kp-gmc-stroy.pdf", false, "Коммерческое предложение",
+            "ООО «ГМЦ СТРОЙ»", "ИНН 2537101261 / КПП 253601001");
+
         // Python 0.67.1: discount is a separate formula, never a price mutation.
         var discounted = estimate with
         {
@@ -245,6 +266,12 @@ internal static class GoldenChecks
             foreach (var expected in requiredText)
                 Expect(compact.Contains(Compact(expected), StringComparison.Ordinal),
                     name + " PDF text missing: " + expected);
+            if (name != "golden-shipment.pdf")
+            {
+                Expect(!compact.Contains("Подрядчик", StringComparison.Ordinal) &&
+                    !compact.Contains("Заказчик", StringComparison.Ordinal),
+                    name + " must not contain the removed bottom signer block");
+            }
             if (name == "golden-internal-cents.pdf")
             {
                 // Both the material row and the summary must carry each total.
