@@ -312,7 +312,8 @@ internal static class GridEditingChecks
     {
         var panel = new EstimateMaterialsPanel();
         var grid = panel.MaterialsGrid;
-        var row = new EstimateView.MaterialsRow { PositionId = 1, Name = "Synthetic material", PriceRaw = "1350", CostRaw = "842", MarkupRaw = "60" };
+        var row = new EstimateView.MaterialsRow { PositionId = 1, Name = "Synthetic material", PriceRaw = "1350",
+            CostRaw = "842", MarkupRaw = "60", Unit = "шт", QtyRaw = "1,5", QtyText = "1,5" };
         grid.ItemsSource = new[] { row };
         grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
         var committed = new List<string>();
@@ -325,7 +326,7 @@ internal static class GridEditingChecks
         host.Show(); host.Activate();
         try
         {
-            foreach (var header in new[] { "Закуп за ед.", "Цена клиенту", "Наценка, %" })
+            foreach (var header in new[] { "Закуп за ед.", "Цена клиенту", "Наценка, %", "Ед.", "Кол-во" })
             {
                 var column = grid.Columns.Single(c => c.Header?.ToString() == header);
                 grid.ScrollIntoView(row, column); host.UpdateLayout(); Pump();
@@ -334,11 +335,12 @@ internal static class GridEditingChecks
                 Require(cell.IsEditing, header + ": one click must open actual material editor");
                 var editor = GridEditInteraction.FindTextEditor(cell)!;
                 Require(editor.IsKeyboardFocusWithin && editor.SelectionLength == editor.Text.Length, header + ": first digits replace previous price");
-                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, "842,50")); Pump();
-                Require(editor.Text == "842,50", header + ": first input must reach editor immediately");
+                var input = header == "Ед." ? "м²" : "842,50";
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, input)); Pump();
+                Require(editor.Text == input, header + ": first input must reach editor immediately");
                 editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
                     { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
-                Require(!cell.IsEditing && committed.LastOrDefault() == "842,50", header + ": Enter commits price");
+                Require(!cell.IsEditing && committed.LastOrDefault() == input, header + ": Enter commits value");
                 var before = committed.Count;
                 Click(cell, 1); Pump();
                 editor = GridEditInteraction.FindTextEditor(cell)!; editor.Text = "999";

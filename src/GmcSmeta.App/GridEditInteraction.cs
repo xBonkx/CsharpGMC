@@ -57,7 +57,7 @@ internal static class GridEditInteraction
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
         var singleClickPrice = grid.Name == "SummaryGrid" || (grid.Name == "MaterialsGrid"
-            && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %");
+            && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %" or "Ед." or "Кол-во");
         if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
         // These cells enter edit on the first click; WPF still applies BeginningEdit guards.
         // Focus may commit an earlier edit, so re-check identity after it.

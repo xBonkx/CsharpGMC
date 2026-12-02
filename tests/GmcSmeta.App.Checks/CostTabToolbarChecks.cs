@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class CostTabToolbarChecks
@@ -66,6 +67,22 @@ internal static class CostTabToolbarChecks
         Click(Named<Button>(page, "RedoButton"));
         Wait(() => Ready(materialsReady) && Material().RowBackground == "#D4F0C8", "redo material color");
         Click(materialButton("ResetView"));
+        materialRow = Material();
+        materialSource = matGrid.ItemsSource;
+        WhileSqlBlocked(() =>
+        {
+            MaterialUndoAcceptanceChecks.EditCell(matGrid, materialRow, col => Equals(col.Header, "Ед."), "м²");
+            MaterialUndoAcceptanceChecks.EditCell(matGrid, materialRow, col => Equals(col.Header, "Кол-во"), "2+1,5");
+            Wait(() => materialRow.Unit == "м²" && NumberText.Parse(materialRow.QtyRaw) == 3.5m &&
+                NumberText.Parse(materialRow.AmountText) == 700m && NumberText.Parse(materialRow.CostSumText) == 350m,
+                "Material units, quantity, retail and purchase sums update before SQL");
+            Require(ReferenceEquals(materialSource, matGrid.ItemsSource) && MaterialSql() is { Unit: "шт", Qty: 1m },
+                "Both edits use the same grid and wait on the SQL gate");
+        });
+        Wait(() => Ready(materialsReady), "save material units and quantity");
+        Require(MaterialSql() is { Unit: "м²", Qty: 3.5m }, "SQL stores both edits in the original estimate position");
+        Undo(materialsReady, () => Require(MaterialSql().Qty == 1m, "Undo material quantity"));
+        Undo(materialsReady, () => Require(MaterialSql().Unit == "шт", "Undo material unit"));
         foreach (var sort in new[] { "По названию", "По закупу — дешёвые", "По закупу — дорогие",
             "По сумме закупа", "По наценке", "По цвету", "Как в КП" })
             Choose(materialButton("Sorting"), sort);
@@ -283,6 +300,33 @@ internal static class CostTabToolbarChecks
         OpenModal<SummaryTransferConfirmDialog>(() => Click(transfer), dialog => Click(ButtonBy(dialog, "Продолжить")));
         Wait(() => Ready(summaryReady), "repeat SMR transfer");
         Require(page.ServerRevision == afterTransferRevision, "Repeating the same SMR transfer does not create another write");
+        Require((string?)Field("_publishedEstimateRevision") != afterTransferRevision, "Export tested before returning to Estimate");
+        var customerExport = Named<Button>(page, "ExportButton");
+        var customerMenu = OpenMenu(customerExport, () => Click(customerExport));
+        Require(!customerMenu.Items.OfType<MenuItem>().Single(item => item.Header is string title &&
+            title.StartsWith("Excel — по позициям", StringComparison.Ordinal)).IsEnabled, "Transferred systems disable positional export");
+        customerMenu.IsOpen = false;
+        CancelFilePicker(() => Choose(customerExport, "Excel — КП для заказчика"));
+        CancelFilePicker(() => Choose(customerExport, "PDF — КП для заказчика"));
+        Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) &&
+            (string?)Field("_publishedEstimateRevision") != afterTransferRevision, "Export opens directly without refreshing Summary or Estimate");
+        var loadPrint = typeof(MainWindow).GetMethod("LoadKpPrintData", BindingFlags.Static | BindingFlags.NonPublic,
+            null, new[] { typeof(string), typeof(int), typeof(string) }, null)!;
+        var print = loadPrint.Invoke(null, new object[] { sql.ConnectionString, document, afterTransferRevision })!;
+        T PrintProperty<T>(string name) => (T)print.GetType().GetProperty(name)!.GetValue(print)!;
+        var printed = PrintProperty<EstimateDocument>("Estimate");
+        var printedHeader = PrintProperty<DocRow>("Header");
+        var printedSmr = PrintProperty<IReadOnlyDictionary<int, decimal>>("SystemSmr");
+        Require(printed.SmrMode == "systems" && printed.Totals.Smr == 176.68m, "Print reader uses the transferred system figures");
+        using (var workbook = KpExcelForms.Create(printed, printedHeader, smrBySystem: printedSmr))
+        {
+            var sheet = workbook.Worksheet("КП");
+            var total = sheet.Column(2).CellsUsed().Single(cell => cell.GetString() == "ИТОГО СМР:");
+            Require(Math.Abs(sheet.Cell(total.Address.RowNumber, 6).GetDouble() - 176.68) < .001,
+                "Customer Excel sums the transferred figures, including hidden and retained systems");
+        }
+        Require(KpPdfForms.Create(printed, printedHeader).AsSpan().StartsWith("%PDF-"u8),
+            "Customer PDF is generated from the same confirmed snapshot");
         Undo(summaryReady, () => Require(beforeTransfer.Equals(SqlServerUndo.Snapshot(sql, null, document)),
             "Undo reverses the confirmed transfer"));
         Console.WriteLine("PASS Summary: supplier, all sort/group options, reset, missing/system filters, search, all three Excel pickers, markup, SMR transfer and undo.");

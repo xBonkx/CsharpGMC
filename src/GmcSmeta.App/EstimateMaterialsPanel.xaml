@@ -205,12 +205,25 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Binding="{Binding Unit}" Width="48"
-                                IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}"
-                                ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}"/>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="QtyText" Header="Кол-во" Binding="{Binding QtyText}" Width="64"
-                                IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}"
-                                ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}"/>
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding Unit}" local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Width="48"
+                                    CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
+                <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding Unit}" Style="{StaticResource CompactCostCenter}"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
+                    <TextBox Text="{Binding Unit, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"/>
+                </DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding QtyText}" local:TableColumnMenu.FitDisplayPath="QtyText" Header="Кол-во" Width="64"
+                                    CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
+                <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <TextBlock Text="{Binding QtyText}" Style="{StaticResource CompactCostCenter}"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
+                    <TextBox Text="{Binding QtyRaw, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"
+                             ToolTip="Можно формулой: 12*1,15"/>
+                </DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding PriceText}" local:TableColumnMenu.FitDisplayPath="PriceText" Header="Цена клиенту" Width="112"
                                     CellStyle="{StaticResource MaterialsCellBlue}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>

@@ -15,7 +15,7 @@ public partial class EstimateView
     private Task MaterialsCommitAsync(string column, MaterialsRow row, List<long> ids, string text)
     {
         if (!MaterialsCellReady || MaterialsGrid?.Items.Contains(row) != true ||
-            !MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked))
+            !MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked, row.IsGroup))
             return Task.CompletedTask;
         return QueueMaterialsCells(column, ids, text);
     }
@@ -27,6 +27,8 @@ public partial class EstimateView
         var field = column switch
         {
             "Наименование" => "name",
+            "Ед." => "unit",
+            "Кол-во" => "qty",
             "Цена клиенту" or "Наценка, %" => "price",
             "Закуп за ед." => "purchase_price",
             "Факт по счёту" => "cost_price",
@@ -46,6 +48,8 @@ public partial class EstimateView
         return QueueMaterialsChange(ProjectMaterialsRows(values.Keys, p => field switch
         {
             "name" => p with { Name = text, Work = EstimateStatistics.IsWorkName(text) },
+            "unit" => p with { Unit = text },
+            "qty" => p with { Qty = number ?? 0m },
             "price" => p with { Price = NumberText.Parse(values[p.Id]) ?? 0m },
             "purchase_price" => p with { Plan = number },
             "cost_price" => p with { Fact = number },

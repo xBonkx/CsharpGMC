@@ -245,6 +245,7 @@ public partial class EstimateView : UserControl
         _deleteMoneyPending = false;
         _estimate = est;
         _summaryDocumentReadbackPending = false;
+        _summaryTransferredSystemsRevision = null;
         _costTabDocumentReadbackPending = false;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
         InvalidateCostSummary();

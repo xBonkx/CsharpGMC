@@ -30,6 +30,10 @@ internal static class PilotMaterialUndoAcceptance
                     ("@sys", p.SmallSystem));
             if (scenario == "cost-tabs-toolbar")
                 PilotRunner.Execute(c,
+                    "ALTER TABLE dbo.companies ADD address nvarchar(max) NULL,inn_kpp nvarchar(255) NULL," +
+                    "phone nvarchar(255) NULL,email nvarchar(255) NULL,logo varbinary(max) NULL," +
+                    "signer_post nvarchar(255) NULL,signer_name nvarchar(255) NULL;" +
+                    "UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id=@doc;" +
                     "UPDATE p SET qty=2,work_sell=12.34 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
                     "WHERE sy.contract_id=@doc AND p.name=N'Другая позиция';" +
                     "INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount) " +

@@ -255,17 +255,26 @@ public partial class EstimateView
     private void ExportExcelPdf_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { } snapshot || Window.GetWindow(this) is not MainWindow main) return;
-        var revision = _publishedEstimateRevision;
+        var revision = _serverRevision;
         var document = _doc;
+        // A confirmed transfer changes the mode and financial totals. The exporter
+        // reads that exact revision directly, even while the estimate tab is unopened.
+        bool TransferConfirmed() => _summaryDocumentReadbackPending && _summaryTransferredSystemsRevision == revision;
         bool Current() => !_detached && IsLoaded && IsEnabled && !_serverConflict &&
             CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
             !string.IsNullOrWhiteSpace(revision) && revision == _serverRevision &&
-            revision == _publishedEstimateRevision && main.IsCurrentEstimatePage(_contractId, _objectId, this);
-        if (!Current()) return;
+            (revision == _publishedEstimateRevision || TransferConfirmed()) &&
+            main.IsCurrentEstimatePage(_contractId, _objectId, this);
+        if (!Current())
+        {
+            SetStatus("Дождитесь сохранения и сверки перед экспортом КП.", false);
+            return;
+        }
         var menu = new ContextMenu { PlacementTarget = sender as Button, Placement = PlacementMode.Bottom };
         void Item(string header, bool pdf, bool internalPrices = false, bool positional = false)
         {
-            var item = new MenuItem { Header = header, IsEnabled = !positional || snapshot.SmrMode == "pos" };
+            var item = new MenuItem { Header = header,
+                IsEnabled = !positional || !TransferConfirmed() && snapshot.SmrMode == "pos" };
             item.Click += (_, _) =>
             {
                 if (!Current()) { SetStatus("Смета изменилась. Откройте меню экспорта снова.", true); return; }

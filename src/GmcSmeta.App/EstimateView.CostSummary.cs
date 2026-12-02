@@ -1332,6 +1332,8 @@ public partial class EstimateView
         }, _cellRecovery.Begin(ids, "work_sell", NumberText.QtyText(percent) + " %", "Наценка СМР"));
     }
 
+    private string? _summaryTransferredSystemsRevision;
+
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
     {
         if (!SummaryPilotWritable())
@@ -1372,6 +1374,7 @@ public partial class EstimateView
         {
             var result = await Task.Run(() => SqlServerCostSummary.TransferSmrToSystemsWithOutcome(
                 _sqlConnectionString, _contractId, expected));
+            if (result.Changed) _summaryTransferredSystemsRevision = result.Revision;
             return new CostTabReceipt(result.Revision, result.Message);
         }, _cellRecovery.BeginContract(_contractId, "smr_mode", "По системам", "Перенос СМР"));
     }

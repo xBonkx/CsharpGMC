@@ -46,9 +46,10 @@ public static class MaterialsEditPolicy
         !string.IsNullOrWhiteSpace(expected) && !string.IsNullOrWhiteSpace(receipt) &&
         (current == expected || current == receipt);
 
-    public static bool CellAllowed(string column, bool sub, bool locked) =>
+    public static bool CellAllowed(string column, bool sub, bool locked, bool group = false) =>
         column is "Наименование" or "Цена клиенту" or "Наценка, %" ? !sub && !locked :
-        column == "Факт по счёту" ? !locked : true;
+        column is "Факт по счёту" or "Ед." ? !locked :
+        column == "Кол-во" ? !locked && !group : true;
 
     public readonly record struct Validation(bool Handled, bool Allowed, string? Error);
 
@@ -57,6 +58,11 @@ public static class MaterialsEditPolicy
         var trimmed = text.Trim();
         switch (column)
         {
+            case "Ед.":
+            case "Кол-во":
+                var error = SqlServerDatabase.ValidateCellInput(column == "Ед." ? "unit" : "qty",
+                    text, out _, out _, out _);
+                return new(true, error is null, error);
             case "Наименование":
                 return trimmed.Length == 0 ? new(true, false, "Наименование не может быть пустым") : new(true, true, null);
             case "Цена клиенту":

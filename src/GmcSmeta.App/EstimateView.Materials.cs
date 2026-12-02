@@ -60,6 +60,7 @@ public partial class EstimateView
         public string Name { get; init; } = "";
         public string Unit { get; init; } = "";
         public string QtyText { get; init; } = "";
+        public string QtyRaw { get; init; } = "";
         public string PriceText { get; init; } = "";
         public string PriceRaw { get; init; } = "";
         public string AmountText { get; init; } = "";
@@ -336,6 +337,7 @@ public partial class EstimateView
             Name = p.Name,
             Unit = p.Unit,
             QtyText = NumberText.QtyText(p.Qty),
+            QtyRaw = p.Qty.ToString("0.############################", Ru),
             PriceText = priceText,
             PriceRaw = !sub && p.Price != 0m ? NumberText.QtyText(p.Price) : "",
             AmountText = sub ? "" : MatMoney(amount),
@@ -684,6 +686,12 @@ public partial class EstimateView
         var locked = MaterialsLocked;
         switch (column)
         {
+            case "Ед.":
+            case "Кол-во":
+                e.Cancel = !MaterialsEditPolicy.CellAllowed(column, row.IsSub, locked, row.IsGroup);
+                if (e.Cancel) SetStatus(locked ? "Смета подписана и заблокирована." :
+                    "Раскройте группу и измените количество нужной позиции.", true);
+                return;
             case "Наименование":
                 if (row.IsSub) { e.Cancel = true; return; }
                 if (locked)
@@ -742,7 +750,7 @@ public partial class EstimateView
         if (editor is null) return;
         var column = e.Column.Header?.ToString() ?? "";
         var text = editor.Text;
-        if (!MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked))
+        if (!MaterialsEditPolicy.CellAllowed(column, row.IsSub, MaterialsLocked, row.IsGroup))
         {
             SetStatus("Редактирование недоступно: проверьте блокировку сметы.", true);
             e.Cancel = true;
@@ -752,6 +760,8 @@ public partial class EstimateView
         if (text == (column switch
         {
             "Наименование" => row.Name,
+            "Ед." => row.Unit,
+            "Кол-во" => row.QtyRaw,
             "Цена клиенту" => row.PriceRaw,
             "Закуп за ед." => row.CostRaw,
             "Наценка, %" => row.MarkupRaw,
