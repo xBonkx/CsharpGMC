@@ -8,23 +8,20 @@ using PdfSharp.Pdf;
 namespace GmcSmeta.App;
 
 /// <summary>
-/// Multi-page КП PDF using the supplied Excel КП blank as the visual reference.
-/// Data, totals and legal requisites remain sourced from the same SQL snapshot as XLSX.
+/// Multi-page КП PDF using the supplied Excel КП blanks as the visual reference.
+/// Company letterhead is read from the selected legal entity in the same SQL snapshot.
 /// </summary>
 public static class KpPdfForms
 {
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
-    // The regular six-column form follows БЛАНК КП.xlsx: Times New Roman,
-    // 12 pt table text, white header, black grid and the Excel column proportions.
     private static readonly XFont Normal = new("Times New Roman", 12, XFontStyleEx.Regular);
     private static readonly XFont Bold = new("Times New Roman", 12, XFontStyleEx.Bold);
     private static readonly XFont Italic = new("Times New Roman", 12, XFontStyleEx.Italic);
     private static readonly XFont BoldItalic = new("Times New Roman", 12, XFontStyleEx.BoldItalic);
-    private static readonly XFont Header = new("Arial", 10, XFontStyleEx.Bold);
+    private static readonly XFont CompanyHeaderFont = new("Arial", 10, XFontStyleEx.Bold);
     private static readonly XFont Title = new("Calibri", 14, XFontStyleEx.Bold);
     private static readonly XFont Subtitle = new("Calibri", 11, XFontStyleEx.Regular);
-    private static readonly XFont Signature = new("Arial", 10, XFontStyleEx.Regular);
 
     private static readonly XPen GridPen = new(XColors.Black, .5);
     private static readonly XBrush ChildSystemFill =
@@ -46,7 +43,8 @@ public static class KpPdfForms
         var landscape = internalPrices || positional;
         var widths = positional ? new[] { 34d, 309d, 59d, 65d, 68d, 75d, 70d, 82d }
             : internalPrices ? new[] { 32d, 285d, 45d, 55d, 62d, 70d, 62d, 70d, 80d }
-            : new[] { 34d, 264d, 41d, 46d, 74d, 85d };
+            // Excel columns A:F: 6 / 47.5703 / 7.5703 / 8.4258 / 13.1406 / 15.1406.
+            : new[] { 35.25d, 253.5d, 43.5d, 48d, 72.75d, 83.25d };
         var heads = positional
             ? new[] { "Поз.", "Наименование и техническая характеристика", "Ед. изм.",
                 "Коли-чество", "Мат./ед.", "Мат. всего", "Раб./ед.", "Раб. всего" }
@@ -58,13 +56,13 @@ public static class KpPdfForms
         var totalCol = positional ? 5 : internalPrices ? 7 : 5;
         var pageWidth = landscape ? 842d : 595d;
         var pageHeight = landscape ? 595d : 842d;
-        var left = landscape ? 40d : 14d;
-        var bottom = landscape ? 535d : 814d;
-        const double top = 33d;
+        var left = landscape ? 40d : 14.2d;
+        var bottom = landscape ? 535d : 813.65d;
+        const double top = 28.35d;
+        const double rowHeight = 15.75d;
+        const double titleHeight = 18.75d;
         const double tableHeaderHeight = 31.5d;
-        const double bodyLineHeight = 15.75d;
         const double totalRowHeight = 21d;
-        const double signatureHeight = 55d;
 
         using var pdf = new PdfDocument();
         pdf.Info.Title = header.Title;
@@ -76,7 +74,9 @@ public static class KpPdfForms
         var pageNumber = 0;
         var y = 0d;
         var tableWidth = widths.Sum();
-        var titleWidth = widths.Take(Math.Min(4, widths.Length)).Sum();
+        var amountColumns = positional ? new HashSet<int> { 5, 7 }
+            : internalPrices ? new HashSet<int> { 5, 7, 8 }
+            : new HashSet<int> { 5 };
 
         if (requisites?.CompanyLogo is { Length: > 16 } logoBytes)
         {
@@ -93,6 +93,17 @@ public static class KpPdfForms
                 logo = null;
                 logoStream = null;
             }
+        }
+
+        var companyLines = requisites?.CompanyHeader
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .ToList() ?? new List<string>();
+        if (companyLines.Count == 0)
+        {
+            var fallbackCompany = requisites?.CompanyName ?? document.Company;
+            if (!string.IsNullOrWhiteSpace(fallbackCompany))
+                companyLines.Add(fallbackCompany.Trim());
         }
 
         List<string> Wrap(string value, double width, XFont font)
@@ -138,7 +149,7 @@ public static class KpPdfForms
         }
 
         void DrawText(string value, XFont font, XRect rect, XStringFormat format,
-            double lineHeight = bodyLineHeight)
+            double lineHeight = rowHeight)
         {
             if (string.IsNullOrEmpty(value)) return;
             var lines = Wrap(value, Math.Max(1, rect.Width), font);
@@ -173,9 +184,16 @@ public static class KpPdfForms
 
             for (var column = 0; column < widths.Length; column++)
             {
-                var format = column == 1 && !systemRow && !headerRow
-                    ? XStringFormats.CenterLeft
-                    : XStringFormats.Center;
+                XStringFormat format;
+                if (headerRow || systemRow || column == 0 || column == 2 || column == 3)
+                    format = XStringFormats.Center;
+                else if (column == 1)
+                    format = XStringFormats.CenterLeft;
+                else if (amountColumns.Contains(column))
+                    format = XStringFormats.CenterRight;
+                else
+                    format = XStringFormats.Center;
+
                 DrawCell(values[column], x, widths[column], height, font, format, fill);
                 x += widths[column];
             }
@@ -189,64 +207,70 @@ public static class KpPdfForms
 
         void DrawFirstPageHeader()
         {
-            y = top;
+            // Excel row 1 is blank. The six-row letterhead area is kept at a fixed
+            // height so both Console (5 lines) and GMC STROY (6 lines) start the
+            // title and table at the same vertical position.
+            var headerStart = top + rowHeight;
+            var headerX = left + widths.Take(Math.Min(3, widths.Length)).Sum();
+            var headerWidth = widths.Skip(Math.Min(3, widths.Length)).Sum();
+            var headerSlots = Math.Max(6, companyLines.Count);
+
             if (logo is not null)
             {
                 const double logoHeight = 78d;
-                var naturalWidth = logoHeight * logo.PixelWidth / Math.Max(1d, logo.PixelHeight);
-                var maxWidth = widths.Take(Math.Min(2, widths.Length)).Sum() - 6;
-                gfx!.DrawImage(logo, left, y, Math.Min(naturalWidth, maxWidth), logoHeight);
+                var logoWidth = logoHeight * logo.PixelWidth / Math.Max(1d, logo.PixelHeight);
+                gfx!.DrawImage(logo, left, headerStart, logoWidth, logoHeight);
             }
 
-            if (requisites is { CompanyHeader.Count: > 0 })
+            for (var index = 0; index < companyLines.Count; index++)
             {
-                var headerX = left + widths.Take(Math.Min(3, widths.Length)).Sum();
-                var headerWidth = widths.Skip(Math.Min(3, widths.Length)).Sum();
-                foreach (var line in requisites.CompanyHeader)
-                {
-                    DrawText(line, Header,
-                        new XRect(headerX, y, headerWidth, 15),
-                        XStringFormats.CenterRight, 12.5);
-                    y += 15;
-                }
+                DrawText(companyLines[index], CompanyHeaderFont,
+                    new XRect(headerX, headerStart + index * rowHeight,
+                        headerWidth, rowHeight),
+                    XStringFormats.CenterRight, 12.5d);
             }
 
-            if (logo is not null)
-                y = Math.Max(y, top + 78);
+            // One blank row after the six-line letterhead, as in both supplied XLSX files.
+            y = headerStart + headerSlots * rowHeight + rowHeight;
 
             var title = SqlServerKpRequisites.PrintTitle(
                 header.Kind, header.Number, header.Date, requisites);
-            gfx!.DrawString(title, Title, XBrushes.Black,
-                new XRect(left, y, titleWidth, 24), XStringFormats.Center);
-            y += 24;
+            DrawText(title, Title,
+                new XRect(left, y, tableWidth, titleHeight),
+                XStringFormats.Center, titleHeight);
+            y += titleHeight;
 
             if (header.Kind == "dop" && requisites?.BaseContractNumber.Length > 0)
             {
                 var baseContract = "к Договору подряда № " + requisites.BaseContractNumber +
                     (requisites.BaseContractDate.Length > 0
                         ? " от " + requisites.BaseContractDate + " г." : "");
-                DrawText(baseContract, Subtitle,
-                    new XRect(left, y, titleWidth, 18), XStringFormats.Center, 14);
-                y += 18;
+                DrawText(baseContract, Normal,
+                    new XRect(left, y, tableWidth, 20d),
+                    XStringFormats.Center, rowHeight);
+                y += 20d;
             }
 
+            // Same optional object/name line as KpExcelForms.WriteTitle.
             var objectTitle = document.ObjectName +
                 (header.Name.Length > 0 ? " — " + header.Name : "");
             DrawText(objectTitle, Subtitle,
-                new XRect(left, y, titleWidth, 23), XStringFormats.Center, 14);
-            y += 23;
+                new XRect(left, y, tableWidth, 23d),
+                XStringFormats.Center, rowHeight);
+            y += 23d;
 
-            // Match KpExcelForms.WriteTitle: the legacy document company is printed
-            // only when there are no separate legal requisites/header lines.
-            if (document.Company.Length > 0 && requisites is null)
+            // Company is already represented by the selected legal-entity letterhead.
+            // Preserve the legacy fallback only when no requisites snapshot was supplied.
+            if (requisites is null && document.Company.Length > 0)
             {
                 DrawText(document.Company, Subtitle,
-                    new XRect(left, y, tableWidth, 15), XStringFormats.CenterRight, 14);
-                y += 15;
+                    new XRect(left, y, tableWidth, 21d),
+                    XStringFormats.CenterRight, rowHeight);
+                y += 21d;
             }
 
-            // The supplied blank has one empty row between the title block and table.
-            y += 15;
+            // Excel has one empty row between the title block and the table.
+            y += rowHeight;
             DrawTableHeader();
         }
 
@@ -274,14 +298,17 @@ public static class KpPdfForms
         double BodyHeight(IReadOnlyList<string> values, bool italic)
         {
             var font = italic ? Italic : Normal;
-            var lines = Wrap(values[1], widths[1] - 8, font).Count;
-            return Math.Min(94.5d, Math.Max(bodyLineHeight, lines * bodyLineHeight));
+            var lines = 1;
+            for (var column = 0; column < values.Count; column++)
+                lines = Math.Max(lines, Wrap(values[column],
+                    Math.Max(1, widths[column] - 8), font).Count);
+            return Math.Max(rowHeight, lines * rowHeight);
         }
 
         void Add(IReadOnlyList<string> cells, bool strong = false,
             XBrush? fill = null, bool italic = false, bool systemRow = false)
         {
-            var height = systemRow ? 23d : BodyHeight(cells, italic);
+            var height = systemRow ? rowHeight : BodyHeight(cells, italic);
             if (y + height > bottom)
                 NewPage();
             DrawGrid(cells, height, strong, fill, italic, systemRow);
@@ -331,12 +358,8 @@ public static class KpPdfForms
                 systemCells[0] = !positional && manualNumbering ? row.Num : number.ToString();
                 number++;
                 systemCells[1] = row.Name;
-                if (!positional)
-                {
-                    for (var column = 2; column < systemCells.Length; column++)
-                        systemCells[column] = "*";
-                }
 
+                // The provided blank has empty unit/quantity/price cells on system rows.
                 Add(systemCells, strong: true,
                     fill: row.ParentSystemId.HasValue ? ChildSystemFill : null,
                     systemRow: true);
@@ -391,8 +414,7 @@ public static class KpPdfForms
             Add(cells, fill: row.IsSub ? SubPositionFill : null, italic: row.IsSub);
         }
 
-        // Reserve the entire totals/signature block before drawing it. This prevents
-        // a nearly empty signature-only page at the end of an otherwise complete КП.
+        // Reserve only the totals block. The supplied КП blanks have no signer block.
         var totalRows = 1 + (document.Totals.Transport != 0m ? 1 : 0) +
             (document.Totals.Pnr != 0m ? 1 : 0) + 1;
         if (document.VatTop)
@@ -405,7 +427,7 @@ public static class KpPdfForms
             if (vatLine)
                 totalRows += 1;
         }
-        if (y + totalRows * totalRowHeight + signatureHeight > bottom)
+        if (y + totalRows * totalRowHeight > bottom)
             NewPage();
 
         void Total(string name, decimal? material, decimal? work = null, bool bold = true,
@@ -421,9 +443,8 @@ public static class KpPdfForms
             DrawTotalRow(values, bold);
         }
 
-        // Python export_pdf.py prints three monetary subtotals for internal KP:
-        // known purchase costs, full retail, and retail minus known purchase.
-        // Missing purchase prices remain blank and are not treated as zero.
+        // Preserve the internal form's three subtotals: known purchase costs,
+        // full retail and retail minus known purchase. Missing purchase prices stay blank.
         Total(positional ? "ИТОГО материалы" : "ИТОГО ЗА МАТЕРИАЛ:",
             internalPrices ? printedMaterialTotal : document.Totals.Materials,
             positional ? document.Totals.Smr : null, true,
@@ -445,7 +466,7 @@ public static class KpPdfForms
         else
         {
             var totals = document.Totals;
-            Total("ИТОГО, с учетом НДС " + Rate(document.VatRate) + "%:",
+            Total("ИТОГО с учётом НДС " + Rate(document.VatRate) + "%:",
                 totals.Total + totals.DiscountAmount, bold: true);
             if (totals.DiscountPercent != 0m)
             {
@@ -458,21 +479,7 @@ public static class KpPdfForms
                     document.Totals.Vat, bold: false);
         }
 
-        y += 14;
-        gfx!.DrawString("Подрядчик: _____________________ " +
-            string.Join(" ", new[] { requisites?.CompanySignerPost,
-                requisites?.CompanyName ?? document.Company, requisites?.CompanySignerName }
-                .Where(x => !string.IsNullOrWhiteSpace(x))),
-            Signature, XBrushes.Black,
-            new XRect(left, y, tableWidth, 14), XStringFormats.CenterLeft);
-        y += 24;
-        gfx.DrawString("Заказчик: _____________________ " +
-            string.Join(" ", new[] { requisites?.CustomerPost, requisites?.Customer,
-                requisites?.CustomerName }.Where(x => !string.IsNullOrWhiteSpace(x))),
-            Signature, XBrushes.Black,
-            new XRect(left, y, tableWidth, 14), XStringFormats.CenterLeft);
-
-        gfx.Dispose();
+        gfx!.Dispose();
         using var stream = new MemoryStream();
         pdf.Save(stream, false);
         logo?.Dispose();
