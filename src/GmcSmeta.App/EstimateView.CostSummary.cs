@@ -725,6 +725,7 @@ public partial class EstimateView
     {
         if (_costSummaryData is null || _detached) return;
         _summarySearchDirty = true;
+        SummaryUpdateTransferButton();
         if (_visibleEstimateMode != "summary") return;
         if (_summarySearchDebounce is null)
         {
@@ -897,6 +898,7 @@ public partial class EstimateView
                 : button.IsEnabled
                     ? "Перенести розницу СМР из «Сводной» в системы сметы."
                     : "Сводная загружается, устарела или занята другой операцией. Повторите после обновления.";
+    }
 
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
