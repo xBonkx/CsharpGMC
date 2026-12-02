@@ -103,7 +103,10 @@ try
         // The original updater is still responsible; no duplicate download,
         // no modal error and no two-minute startup wait.
         if (options.UpdateOnly && !options.BackgroundUpdate)
+        {
             ui.Info("Обновление уже выполняется.");
+            Environment.ExitCode = 2; // The requested independent check did not run.
+        }
         return;
     }
 
