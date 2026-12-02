@@ -165,7 +165,8 @@ public static class KsPdfForms
         if(pdf.Y>pdf.Bottom-(totals.Count*22+88))StartPage(true);
         foreach(var (caption,sum) in totals)
             pdf.Total(KsColumns.Sum(),caption,Amount(sum),22,
-                caption.StartsWith("ВСЕГО",StringComparison.Ordinal));
+                caption.StartsWith("ВСЕГО",StringComparison.Ordinal) ||
+                caption.StartsWith("В том числе НДС",StringComparison.Ordinal));
         pdf.Y+=17;
         pdf.Text("Сдал: "+contractor.SignerPosition+" "+contractor.SignerName+"    ____________________",0,pdf.Y,750,18);
         pdf.Y+=25;

@@ -328,7 +328,7 @@ public static class KsExcelForms
             var nominal=act.VatRate==0m ? 0m :
                 decimal.Round(act.Total*act.VatRate/(100m+act.VatRate),2,MidpointRounding.AwayFromZero);
             vatRow=TotalLine(ws,ref row,"в том числе НДС "+rate+"%:",
-                "ROUND(H"+grossRow+"*"+rate+"/(100+"+rate+"),2)"+Delta(act.Vat-nominal),false);
+                "ROUND(H"+grossRow+"*"+rate+"/(100+"+rate+"),2)"+Delta(act.Vat-nominal));
         }
 
         row+=2;

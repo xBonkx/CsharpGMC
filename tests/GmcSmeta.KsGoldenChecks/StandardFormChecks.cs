@@ -23,6 +23,12 @@ internal static partial class Program
         Assert(act.Cell("E25").GetString() == "№1.1", "Act number is preserved");
         foreach (var sheet in book.Worksheets.Take(package.Report.Acts.Count))
         {
+            var includedVat = sheet.Column(3).CellsUsed().Single(c =>
+                c.GetString().StartsWith("в том числе НДС ", StringComparison.Ordinal));
+            var vatAmount = sheet.Cell(includedVat.Address.RowNumber, 8);
+            Assert(includedVat.Style.Font.Bold && vatAmount.Style.Font.Bold,
+                "Included VAT caption and amount must be bold like the gross total");
+            Assert(!string.IsNullOrEmpty(vatAmount.FormulaA1), "Included VAT retains its formula");
             Assert(sheet.Cell("A28").IsEmpty(XLCellsUsedOptions.Contents),
                 "No duplicated source or DS label above the table");
             foreach (var cell in sheet.Column(1).CellsUsed().Where(c =>
