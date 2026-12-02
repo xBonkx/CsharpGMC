@@ -864,9 +864,8 @@ public partial class EstimateView : UserControl
             if (moving || bulk || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: deleteReadback || _deletePreview is not null || moving || bulk,
-                    selectNeighbor: _deletePreview is not null, reuseSource: deleteReadback || _deletePreview is not null || moving || bulk,
-                    preserveAllSelection: moving || bulk);
+                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: true,
+                    selectNeighbor: _deletePreview is not null, reuseSource: true, preserveAllSelection: moving || bulk);
         }
 
         RefreshTemporaryViewControls();

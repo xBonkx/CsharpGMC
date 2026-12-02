@@ -277,7 +277,7 @@ internal static class CostTabToolbarChecks
         grid.SelectedCells.Add(grid.CurrentCell);
     }
 
-    private static void OpenModal<T>(Action open, Action<T> act) where T : Window
+    internal static void OpenModal<T>(Action open, Action<T> act) where T : Window
     {
         var handled = false;
         var previous = Application.Current.Windows.Cast<Window>().ToHashSet();
@@ -295,7 +295,7 @@ internal static class CostTabToolbarChecks
         finally { timer.Stop(); }
     }
 
-    private static void CancelFilePicker(Action open)
+    internal static void CancelFilePicker(Action open)
     {
         var handled = false;
         var thread = GetCurrentThreadId();
@@ -322,7 +322,7 @@ internal static class CostTabToolbarChecks
     private static extern int GetClassName(nint window, StringBuilder buffer, int capacity);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
 
-    private static void Choose(Button button, string prefix)
+    internal static void Choose(Button button, string prefix)
     {
         var menu = OpenMenu(button, () => Click(button));
         var choice = menu.Items.OfType<MenuItem>().First(item => item.IsEnabled && item.Header is string header &&
@@ -331,7 +331,7 @@ internal static class CostTabToolbarChecks
         choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
     }
 
-    private static ContextMenu OpenMenu(Button button, Action open, FrameworkElement? anchor = null)
+    internal static ContextMenu OpenMenu(Button button, Action open, FrameworkElement? anchor = null)
     {
         open();
         anchor ??= button;
@@ -347,33 +347,33 @@ internal static class CostTabToolbarChecks
         PresentationSource.CurrentSources.OfType<PresentationSource>()
             .Where(s => s.RootVisual is not Window and not null).SelectMany(s => Walk<T>(s.RootVisual));
 
-    private static IEnumerable<T> Walk<T>(DependencyObject root) where T : FrameworkElement
+    internal static IEnumerable<T> Walk<T>(DependencyObject root) where T : FrameworkElement
     {
         if (root is T value) yield return value;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
             foreach (var child in Walk<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
     }
 
-    private static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement =>
+    internal static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement =>
         (T)(root.FindName(name) ?? throw new Exception("Missing " + name));
 
     private static Button ButtonBy(Window window, string content) =>
         Walk<Button>(window).Single(button => Equals(button.Content, content));
 
-    private static void Click(ButtonBase button)
+    internal static void Click(ButtonBase button)
     {
         Require(button.IsEnabled && button.IsVisible, "Button available: " + button.Name + " " + button.Content);
         button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
     }
 
-    private static void Wait(Func<bool> ready, string action)
+    internal static void Wait(Func<bool> ready, string action)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
         Program.PumpUntil(() => ready() || time.Elapsed > TimeSpan.FromSeconds(8), action);
         Require(ready(), action);
     }
 
-    private static void Require(bool condition, string message)
+    internal static void Require(bool condition, string message)
     {
         if (!condition) throw new Exception(message);
     }

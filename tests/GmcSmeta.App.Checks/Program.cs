@@ -19,10 +19,11 @@ internal static class Program
     {
         try
         {
-            if (args.Length == 1 && args[0] is "--material-undo-check" or "--cost-tabs-toolbar-check")
+            if (args.Length == 1 && args[0] is "--material-undo-check" or "--cost-tabs-toolbar-check" or "--estimate-toolbar-check")
             {
                 var materialApp = CreateApplication();
-                MaterialUndoAcceptanceChecks.Run(toolbarOnly: args[0] == "--cost-tabs-toolbar-check");
+                MaterialUndoAcceptanceChecks.Run(toolbarOnly: args[0] == "--cost-tabs-toolbar-check",
+                    estimateOnly: args[0] == "--estimate-toolbar-check");
                 materialApp.Shutdown();
                 return 0;
             }

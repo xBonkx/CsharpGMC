@@ -42,6 +42,25 @@ public partial class EstimateView
         }
     }
 
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input)
+    {
+        if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
+        try
+        {
+            if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
+                _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
+            else
+                _cellMoneyUnknown = true;
+            _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn || _deletePreview is not null || _moveReadbackPending;
+            RequestCellMoneyPreview();
+        }
+        catch (Exception)
+        {
+            _cellMoneyUnknown = true;
+            StartupTrace.Mark("estimate_group_edit_preview_failed");
+        }
+    }
+
     // Immutable draft sources are captured on the dispatcher. The worker
     // must not read WPF models or infer values from formatted editor text.
     private IEnumerable<EditableEstimateRow> MoneyDraftRows()
@@ -128,6 +147,14 @@ public partial class EstimateView
                 }
                 foreach (var section in result.Rows.Where(r => r.IsSystem))
                     RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                var groups = EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup).ToArray();
+                if (groups.Length > 0)
+                {
+                    var amounts = result.PositionsInOrder.ToDictionary(row => (long)row.Id, row => row.Amount);
+                    foreach (var group in groups)
+                        if (group.GroupMemberIds.All(amounts.ContainsKey))
+                            group.SetEditAmountPreview(false, group.GroupMemberIds.Sum(id => amounts[id]));
+                }
                 var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
                     .ToDictionary(row => row.Id);
                 foreach (var draft in draftModels)
@@ -184,6 +211,8 @@ public partial class EstimateView
         {
             foreach (var row in _rows)
                 if (row.IsSystem) row.SetEditAmountPreview(false);
+            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
+                if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(false);
             foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
         _cellMoneyEdits.Clear();

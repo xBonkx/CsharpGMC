@@ -12,9 +12,10 @@ internal static class PilotCases
     public static void RunAll(PilotRunner p)
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
-        if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") is "material-undo" or "cost-tabs-toolbar")
+        var caseName = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE");
+        if (caseName is "material-undo" or "cost-tabs-toolbar" or "estimate-toolbar")
         {
-            p.RunCase("material-undo-2501-rows-live-wpf", () => PilotMaterialUndoAcceptance.Run(p));
+            p.RunCase(caseName + "-2500-plus-rows-live-wpf", () => PilotMaterialUndoAcceptance.Run(p));
             return;
         }
         if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "supplier-transfer")

@@ -144,8 +144,8 @@ public partial class EstimateView
         if (deletionProjection) _estimateMeasuredMinimums = null;
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
             EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
-                preserveViewport: deletionProjection, selectNeighbor: _deletePreview is not null,
-                reuseSource: deletionProjection, preserveAllSelection: moving);
+                preserveViewport: true, selectNeighbor: _deletePreview is not null,
+                reuseSource: true, preserveAllSelection: moving);
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.
@@ -168,7 +168,7 @@ public partial class EstimateView
         var count = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Групповое сохранение ({count})…", false);
-        InvalidateCellMoneyPreview();
+        TrackGroupMoneyEdit(ids, field, input);
         var acquired = false;
         var dispatched = false;
         try
@@ -177,6 +177,7 @@ public partial class EstimateView
             acquired = true;
             if (_serverConflict)
             {
+                InvalidateCellMoneyPreview();
                 _saveError ??= "Данные на сервере изменились. Обнови смету.";
                 _cellRecovery.RecordFailure(recovery, false, "Не отправлено: " + _saveError);
                 return;
@@ -187,6 +188,7 @@ public partial class EstimateView
                 field, input, _serverRevision));
             if (!result.Saved)
             {
+                InvalidateCellMoneyPreview();
                 _saveError ??= result.Error ?? "Не удалось сохранить группу";
                 _cellRecovery.RecordFailure(recovery, false, result.Error);
                 _serverConflict = true;
@@ -200,6 +202,7 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            InvalidateCellMoneyPreview();
             _cellRecovery.RecordFailure(recovery, dispatched, ex.Message);
             _serverConflict = true;
             _saveAwaitingReadback = true;
