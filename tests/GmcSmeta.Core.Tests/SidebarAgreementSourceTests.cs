@@ -87,6 +87,17 @@ public sealed class SidebarAgreementSourceTests
         Assert.Equal("17", (string?)Named("PhaseBadge").Attribute("MinHeight"));
         Assert.Null(Named("PhaseBadge").Attribute("Width"));
         Assert.Null(Named("PhaseBadge").Attribute("Height"));
+        XNamespace local = "clr-namespace:GmcSmeta.App";
+        var badgeText = Assert.Single(Named("PhaseBadge").Elements(local + "PhaseBadgeText"));
+        Assert.Equal("{Binding Document.PhaseNumber}", (string?)badgeText.Attribute("Text"));
+        Assert.Equal("Stretch", (string?)badgeText.Attribute("HorizontalAlignment"));
+        Assert.Equal("Stretch", (string?)badgeText.Attribute("VerticalAlignment"));
+        Assert.Equal("False", (string?)badgeText.Attribute("IsHitTestVisible"));
+        var badgeRenderer = File.ReadAllText(Path.Combine(app, "PhaseBadgeText.cs"));
+        Assert.Contains("text.BuildGeometry(new Point()).Bounds", badgeRenderer);
+        Assert.Contains("(RenderSize.Width - ink.Width) / 2 - ink.X", badgeRenderer);
+        Assert.Contains("(RenderSize.Height - ink.Height) / 2 - ink.Y", badgeRenderer);
+        Assert.Contains("VisualTreeHelper.GetDpi(this).PixelsPerDip", badgeRenderer);
         var date = Assert.Single(doc.Descendants(w + "TextBlock").Where(e => (string?)e.Attribute("Text") == "{Binding Document.NavigationDate}"));
         Assert.Equal("76", (string?)date.Attribute("MaxWidth"));
         Assert.Equal("{Binding Document.NavigationDate}", (string?)date.Attribute("ToolTip"));

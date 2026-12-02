@@ -393,8 +393,9 @@
                 <!-- Python NavDelegate: 10pt body × 0.88 = 8.8pt (11.733 DIP). -->
                 <Border x:Name="PhaseBadge" Grid.Column="2" Background="{Binding Document.PhaseColor}" CornerRadius="9" MinWidth="17" MinHeight="17"
                         Padding="2,0" Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="{Binding Document.NavigationTip}">
-                    <TextBlock Text="{Binding Document.PhaseNumber}" FontSize="{StaticResource UiNavigationDetailSize}"
-                               Foreground="White" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <local:PhaseBadgeText Text="{Binding Document.PhaseNumber}" FontSize="{StaticResource UiNavigationDetailSize}"
+                                          Foreground="White" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                          Focusable="False" IsHitTestVisible="False"/>
                 </Border>
                 <TextBlock Grid.Column="3" Text="{Binding Document.NavigationDate}" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiNavigationDetailSize}"
                            VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,4,0"
