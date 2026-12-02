@@ -1,10 +1,12 @@
+02.12.2026 — BUG-F59 добавлен в CODE READY для фактической приёмки сортировки сводных; BAR-15 удалён из очереди, поскольку владелец отменил обучающие плашки и запросил их полное удаление. Build/xUnit/WPF не запускались. [Отчёт](BUG_F59_SUMMARY_SORT_20261202.md).
+
 01.12.2026 — Область активного TODO: АОСР/ПТО, его сертификаты/реестры, паспорта, склад и учёт/реестр металла отложены по прямому решению владельца. Их отдельные задачи сняты с активных списков; из смешанных критериев исключены эти механики. Не брать их в работу и не возвращать до отдельного запроса. Прежние статусы и критерии: [архив области](DEFERRED_PTO_METAL_20261201.md). Исторические упоминания ниже не являются новым поручением.
 
 30.11.2026 — Новый порядок владельца: небольшие связанные блоки обычно по 2–3 задачи до фактического DONE; прежние квоты ниже имеют историческое значение и отменены. Полные критерии и защита рабочих данных сохраняются. См. AGENTS.md.
 
 # ACCEPTANCE TODO — приёмка старых CODE READY
 
-Срез четырёх основных разделов [MASTER_TODO](MASTER_TODO.md) на `508b323c6a8cfa73d0da9017bb7e43314d59534f`: 380 уникальных родительских ID CODE READY. Это список практической приёмки, не новые дефекты и не новые ID. Строки AGR/ARCH и исторический повтор SMALL_TASKS не входят в этот срез: их вести по действующим профильным критериям и EXECUTION_TODO. Исходные требования — MASTER_TODO и профильный TODO; колонка «Остаток приёмки» перенесена из MASTER на момент среза, не заменяет полный критерий. [Исходный снимок](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md).
+Срез четырёх основных разделов [MASTER_TODO](MASTER_TODO.md) на `508b323c6a8cfa73d0da9017bb7e43314d59534f` содержал 380 CODE READY ID; текущая очередь после семи отложенных ID содержит 373 строки. Это список практической приёмки, не новые дефекты и не новые ID. Строки AGR/ARCH и исторический повтор SMALL_TASKS не входят в этот срез: их вести по действующим профильным критериям и EXECUTION_TODO. Исходные требования — MASTER_TODO и профильный TODO; колонка «Остаток приёмки» перенесена из MASTER на момент среза, не заменяет полный критерий. [Исходный снимок](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md).
 
 ## Как работать
 
@@ -22,10 +24,10 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 246 | 246 | 0 | 0 | 0 | 0 |
+| Дизайн | 245 | 245 | 0 | 0 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 50 | 8 | 0 | 42 | 0 | 0 |
+| Функциональные дефекты | 51 | 9 | 0 | 42 | 0 | 0 |
 | **Всего** | 373 | 310 | 0 | 62 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
@@ -96,7 +98,6 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BAR-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L105) | P1 | Выровнять высоты кнопок/ComboBox/поиска. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
 | [BAR-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L106) | P2 | Ширина поиска, padding, placeholder. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
 | [BAR-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L107) | P2 | Интервалы внутри и между группами. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L108) | P1 | Сохранять закрытие подсказки Понятно, не занимать лишнюю полосу после закрытия. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
 | [BAR-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L109) | P1 | На 1920×1080 не переносить тулбар, если Python помещается в одну строку. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
 | [GRID-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L110) | P1 | Деньги вправо. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
 | [GRID-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L111) | P1 | Количество по центру. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
@@ -429,4 +430,5 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F56](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L488) | P1 | Страница 0 и лишний номер при печати ВОР | Windows build/golden, Excel single/multi-page preview, regenerate XLSX | DONE | [6 print-файлов → PDF, 20 страниц проверены визуально: «Страница 0» нет, стр.1 без номера, нумерация со 2, «из N» совпадает, DNS/одностраничные без номера](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F57](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L489) | P1 | Сохранение отчётов без повреждения предыдущего файла | Windows/xUnit, existing/locked destination, disk/network errors, Excel/PDF reopen, other direct exporters audit | DONE | [ExportFilePublicationTests 25/25; живое переоткрытие: xlsx в Excel COM без ремонта, PDF разобран Windows-парсером без исключений](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F58](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L490) | P1 | SQL Server: зарезервированное имя file в истории допусков/приказов | Windows/xUnit/SQL Pilot, открыть допуск/приказы, проверить историю | DONE | [Разрешённая тестовая запись RegisterExport (list/order) на демо-базе → PASS BUG-F58 list/order: file/JSON совпали с прямым SQL ([file]/[data]), roundtrip непустой](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
+| [BUG-F59](FUNCTIONAL_BUG_TODO_20261124.md#bug-f59--p1--code-ready-падение-при-сортировке-в-сводной) | P1 | Падение при сортировке в сводных таблицах | Release build/xUnit/App.Checks; Windows/WPF: все варианты сортировки/группировки, третий щелчок, выделение и прокрутка, активный edit/write, большая сводная | CODE READY | [BUG-F59](BUG_F59_SUMMARY_SORT_20261202.md) |
 
