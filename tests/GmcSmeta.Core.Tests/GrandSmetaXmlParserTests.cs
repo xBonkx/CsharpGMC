@@ -16,7 +16,11 @@ public sealed class GrandSmetaXmlParserTests
             <Profit_Info RegNumber="376" />
           </FRSN_Info>
           <RegionalK Options="Percent Base" />
-          <Parameters MatDigits="4" BlockRoundMode="Smart" />
+          <Parameters MatDigits="4" BlockRoundMode="Smart">
+            <CommonNK ActiveItems="Vk Ck Mk" />
+            <CommonPK ActiveItems="Vk Ck Mk" />
+            <MtsnNPZpm />
+          </Parameters>
           <Indexes IndexesMode="PosOne" IndexesLinkMode="Vrs">
             <IndexesPos>
               <Index Code="SMR" Caption="Индекс СМР" OZ="61,16" EM="18,01" ZM="61,16" MT="11,03" />
@@ -69,6 +73,8 @@ public sealed class GrandSmetaXmlParserTests
         Assert.Equal("377", methods.Children.Single(x => x.Name == "Overhd_Info").Attributes["RegNumber"]);
         Assert.Equal("376", methods.Children.Single(x => x.Name == "Profit_Info").Attributes["RegNumber"]);
         Assert.Equal("Percent Base", estimate.CalculationSections.Single(x => x.Name == "RegionalK").Attributes["Options"]);
+        Assert.Equal("Vk Ck Mk", estimate.ParameterSections.Single(x => x.Name == "CommonNK").Attributes["ActiveItems"]);
+        Assert.Equal(3, estimate.ParameterSections.Count);
         Assert.Equal(61.16m, estimate.Indexes[0].Components["OZ"].DecimalValue);
         Assert.Equal(18.01m, estimate.Indexes[0].Components["EM"].DecimalValue);
         Assert.Equal(6.43m, estimate.Indexes[1].Components["MT"].DecimalValue);
@@ -87,6 +93,7 @@ public sealed class GrandSmetaXmlParserTests
         Assert.Equal(1345.96m, normative.BasePriceComponents["OZ"].DecimalValue);
         Assert.Equal("154", normative.Resources.Single().Attributes["Quantity"]);
         Assert.Equal("Монтаж воздуховодов", normative.Works.Single().Attributes["Caption"]);
+        Assert.Equal(4, normative.SourceChildren.Count);
 
         var commercial = estimate.Chapters[0].Positions[1];
         Assert.Equal(89.18m, commercial.BasePriceComponents["PZ"].DecimalValue);

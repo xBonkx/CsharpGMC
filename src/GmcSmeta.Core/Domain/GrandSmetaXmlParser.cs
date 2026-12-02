@@ -91,6 +91,7 @@ public static class GrandSmetaXmlParser
             DocumentDates: ReadAttributes(Child(root, "DocDates")),
             RegionInfo: ReadAttributes(Child(root, "RegionInfo")),
             Parameters: ReadAttributes(Child(root, "Parameters")),
+            ParameterSections: ReadElements(Child(root, "Parameters")?.Elements()),
             IndexSettings: ReadAttributes(Child(root, "Indexes")),
             CalculationSections: ReadCalculationSections(root),
             Indexes: indexes,
@@ -155,6 +156,7 @@ public static class GrandSmetaXmlParser
             BasePriceExpressions: ReadElements(priceBase?.Elements().Where(e => NameIs(e, "Fx"))),
             Resources: ReadElements(resources?.Elements()),
             Works: ReadElements(works?.Elements()),
+            SourceChildren: ReadElements(element.Elements()),
             Attributes: ReadAttributes(element));
     }
 
@@ -281,6 +283,7 @@ public sealed record GrandSmetaXmlEstimate(
     IReadOnlyDictionary<string, string> DocumentDates,
     IReadOnlyDictionary<string, string> RegionInfo,
     IReadOnlyDictionary<string, string> Parameters,
+    IReadOnlyList<GrandSmetaXmlElement> ParameterSections,
     IReadOnlyDictionary<string, string> IndexSettings,
     IReadOnlyList<GrandSmetaXmlElement> CalculationSections,
     IReadOnlyList<GrandSmetaXmlIndex> Indexes,
@@ -314,6 +317,7 @@ public sealed record GrandSmetaXmlPosition(
     IReadOnlyList<GrandSmetaXmlElement> BasePriceExpressions,
     IReadOnlyList<GrandSmetaXmlElement> Resources,
     IReadOnlyList<GrandSmetaXmlElement> Works,
+    IReadOnlyList<GrandSmetaXmlElement> SourceChildren,
     IReadOnlyDictionary<string, string> Attributes);
 
 public sealed record GrandSmetaXmlIndex(
