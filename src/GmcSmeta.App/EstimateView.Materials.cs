@@ -1539,10 +1539,4 @@ public partial class EstimateView
         }
     }
 
-    private void MaterialsHintClose_Click(object sender, RoutedEventArgs e)
-    {
-        _uiSettings.MaterialsHintHidden = true;
-        _uiSettings.Save();
-        MaterialsHintBar.Visibility = Visibility.Collapsed;
-    }
 }

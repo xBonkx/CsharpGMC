@@ -252,23 +252,6 @@
         </local:ResponsiveToolbarPanel>
 
         <StackPanel Grid.Row="3">
-            <!-- Python help.py HintBar("estimate"): a soft blue line with a tip, closed per user. -->
-            <Border x:Name="HintBar" Background="#E8F0FE" CornerRadius="8" Margin="24,10,24,0"
-                    Padding="12,7,6,7" Visibility="Collapsed">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Viewbox Grid.Column="0" Width="18" Height="18" Stretch="Uniform" IsHitTestVisible="False" VerticalAlignment="Top" Margin="0,0,10,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphAlert}" Stroke="#2563EB"/></Canvas></Viewbox>
-                    <TextBlock Grid.Column="1" x:Name="HintText" Foreground="#1E40AF" TextWrapping="Wrap"
-                               VerticalAlignment="Center"
-                               Text="«+ Строка» — новая строка, стрелка ▾ — система и всё остальное. Правый щелчок по строке — действия с ней, «Действия» вверху — с документом целиком."/>
-                    <Button Grid.Column="2" Content="Понятно" Click="HintClose_Click" Margin="10,0,0,0"
-                            Style="{StaticResource PythonToolbarButton}" MinHeight="28" Padding="10,3"/>
-                </Grid>
-            </Border>
             <Border x:Name="LockedBar" Background="#E7F6EC" BorderBrush="#86C993" BorderThickness="1"
                     CornerRadius="7" Margin="24,10,24,0" Padding="12,6" Visibility="Collapsed">
                 <TextBlock Text="Подписано — смета заблокирована. Цены, количество и строки не меняются случайно."

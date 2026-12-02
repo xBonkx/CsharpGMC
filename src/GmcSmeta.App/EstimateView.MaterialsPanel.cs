@@ -1,4 +1,3 @@
-using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 
@@ -15,7 +14,6 @@ public partial class EstimateView
     private Button MaterialsResetViewButton => MaterialsView?.MaterialsResetViewButton!;
     private ComboBox MaterialsSystemFilter => MaterialsView?.MaterialsSystemFilter!;
     private TextBox MaterialsSearch => MaterialsView?.MaterialsSearch!;
-    private Border? MaterialsHintBar => MaterialsView?.MaterialsHintBar;
     private DataGrid? MaterialsGrid => MaterialsView?.MaterialsGrid;
     private TextBlock MatTileRevCaption => MaterialsView?.MatTileRevCaption!;
     private TextBlock MatTileRevValue => MaterialsView?.MatTileRevValue!;
@@ -45,15 +43,12 @@ public partial class EstimateView
         view.MaterialsSystemFilter.SelectionChanged += MaterialsSystemFilter_Changed;
         view.MaterialsSearch.TextChanged += MaterialsSearch_TextChanged;
         view.MaterialsExportButton.Click += MaterialsExport_Click;
-        view.MaterialsHintCloseButton.Click += MaterialsHintClose_Click;
         view.MaterialsGrid.BeginningEdit += MaterialsGrid_BeginningEdit;
         view.MaterialsGrid.PreparingCellForEdit += MaterialsGrid_PreparingCellForEdit;
         view.MaterialsGrid.CellEditEnding += MaterialsGrid_CellEditEnding;
         view.MaterialsGrid.ContextMenuOpening += MaterialsGrid_ContextMenuOpening;
         view.MaterialsGrid.PreviewKeyDown += MaterialsGrid_PreviewKeyDown;
         view.MatTileTrans.Click += MatTileTrans_Click;
-        view.MaterialsHintBar.Visibility = _uiSettings.MaterialsHintHidden
-            ? Visibility.Collapsed : Visibility.Visible;
         MaterialsPanel.Child = view;
     }
 }

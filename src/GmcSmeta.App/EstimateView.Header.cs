@@ -10,19 +10,11 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// Шапка и действия документа (kp_editor.py): кнопка «Изменить» (свойства), фаза подготовки КП,
-/// «Скопировать расценки», «Сохранить в Excel / PDF», блокировка, подсказка и правка итоговых карточек.
+/// «Скопировать расценки», «Сохранить в Excel / PDF», блокировка и правка итоговых карточек.
 /// </summary>
 public partial class EstimateView
 {
-    // ---------------------------------------------------------------- подсказка (help.py HintBar)
-    private void HintClose_Click(object sender, RoutedEventArgs e)
-    {
-        HintBar.Visibility = Visibility.Collapsed;
-        _uiSettings.EstimateHintHidden = true;
-        SaveEstimateUiSettings();
-    }
 
-    // ---------------------------------------------------------------- свойства документа (pencil / Свойства)
     private async void EditTitle_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { } snapshot || !CanChangeHeader(snapshot, _serverRevision, false))

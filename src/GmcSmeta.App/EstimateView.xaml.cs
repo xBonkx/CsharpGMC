@@ -150,7 +150,6 @@ public partial class EstimateView : UserControl
         TableColumnMenu.InstallHeaderMenu(EstimateGrid, header => ShowEstimateColumns(header, PlacementMode.MousePoint, includePurchase: true));
         KpDocumentTabs.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
         ContractDocumentTabs.Visibility = _isContract ? Visibility.Visible : Visibility.Collapsed;
-        HintBar.Visibility = _uiSettings.EstimateHintHidden ? Visibility.Collapsed : Visibility.Visible;
         PhaseButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
 
         _reloadTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -514,8 +513,6 @@ public partial class EstimateView : UserControl
         TotalsPanel.Visibility = Visibility.Collapsed;
         EstimateToolsBar.Visibility = estimate ? Visibility.Visible : Visibility.Collapsed;
         TotalsFooterPanel.Visibility = estimate ? Visibility.Visible : Visibility.Collapsed;
-        HintBar.Visibility = estimate && !_uiSettings.EstimateHintHidden
-            ? Visibility.Visible : Visibility.Collapsed;
         LockedBar.Visibility = estimate && _estimate.Locked
             ? Visibility.Visible : Visibility.Collapsed;
 
@@ -626,18 +623,13 @@ public partial class EstimateView : UserControl
         // плитки сметы своими (cost_view mat_page: bar + hint + tiles).
         var estimateChrome = _visibleEstimateMode == "estimate";
         EstimateToolsBar.Visibility = estimateChrome ? Visibility.Visible : Visibility.Collapsed;
-        if (MaterialsHintBar is not null)
-            MaterialsHintBar.Visibility = _visibleEstimateMode == "materials" && !_uiSettings.MaterialsHintHidden
-                ? Visibility.Visible : Visibility.Collapsed;
         if (_visibleEstimateMode != "estimate")
         {
-            HintBar.Visibility = Visibility.Collapsed;
             LockedBar.Visibility = Visibility.Collapsed;
             TotalsFooterPanel.Visibility = Visibility.Collapsed;
         }
         else
         {
-            HintBar.Visibility = _uiSettings.EstimateHintHidden ? Visibility.Collapsed : Visibility.Visible;
             LockedBar.Visibility = _estimate is { Locked: true } ? Visibility.Visible : Visibility.Collapsed;
             TotalsFooterPanel.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -1463,26 +1455,7 @@ public partial class EstimateView : UserControl
     private void EstimateView_Unloaded(object sender, RoutedEventArgs e) =>
         SaveEstimateUiSettings();
 
-    /// <summary>
-    /// Меню «Настройки → Показать подсказки снова» (reset_hints эталона):
-    /// подсказки сметы и «Материалов» возвращаются с учётом активной вкладки.
-    /// </summary>
-    internal void ShowHintsAgain()
-    {
-        _uiSettings.EstimateHintHidden = false;
-        _uiSettings.MaterialsHintHidden = false;
-        _uiSettings.KsHintHidden = false;
-        HintBar.Visibility = _visibleEstimateMode == "estimate"
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (MaterialsHintBar is not null)
-            MaterialsHintBar.Visibility = _visibleEstimateMode == "materials"
-                ? Visibility.Visible : Visibility.Collapsed;
-        ContractActsControl?.ShowHintsAgain();
-        _uiSettings.Save();
-    }
 
-
-    private void RestoreEstimateUiSettings()
     {
         RestoreEstimateColumnPreferences();
         ApplyPurchaseVisibility(null);
