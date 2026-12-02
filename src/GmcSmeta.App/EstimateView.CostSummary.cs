@@ -884,6 +884,7 @@ public partial class EstimateView
             item.Click += (_, _) =>
             {
                 if (_summarySort == key) return;
+                if (!SummaryViewChangeAllowed()) return;
                 _summarySort = key;
                 SummaryRebuild(forceRebind: true);
             };

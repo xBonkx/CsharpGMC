@@ -59,6 +59,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("if (HasGridEdit(SummaryGrid))", source[helper..sort]);
         Assert.Contains("_summaryLoading || _summaryBusy || _summaryCellWorkerActive", source[helper..sort]);
         Assert.Contains("if (!SummaryViewChangeAllowed() || sender is not Button button) return;", source[sort..reset]);
+        Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[sort..reset]);
         Assert.Contains("SummaryRebuild(forceRebind: true);", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[reset..]);
         Assert.Contains("private void SummaryRebuild(bool forceRebind = false)", source);
