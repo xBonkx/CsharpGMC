@@ -11,8 +11,13 @@ public sealed class GrandSmetaXmlParserTests
           <Properties Object="Тестовый объект" Description="Монтаж вентиляции" />
           <DocDates BasePriceDate="01.01.2001" CurrPriceDate="01.01.2026" />
           <RegionInfo RegionName="ГЭСН-2020, ФЕР-2020" AdmRegionCode="25" />
+          <FRSN_Info BaseType="GSN" BaseName="Тестовая методика">
+            <Overhd_Info RegNumber="377" />
+            <Profit_Info RegNumber="376" />
+          </FRSN_Info>
+          <RegionalK Options="Percent Base" />
           <Parameters MatDigits="4" BlockRoundMode="Smart" />
-          <Indexes>
+          <Indexes IndexesMode="PosOne" IndexesLinkMode="Vrs">
             <IndexesPos>
               <Index Code="SMR" Caption="Индекс СМР" OZ="61,16" EM="18,01" ZM="61,16" MT="11,03" />
               <Index Code="EQUIP" Caption="Индекс оборудования" MT="6,43" />
@@ -59,6 +64,11 @@ public sealed class GrandSmetaXmlParserTests
         Assert.Equal(1, estimate.Chapters.Count);
         Assert.Equal(2, estimate.PositionCount);
         Assert.Equal(2, estimate.Indexes.Count);
+        Assert.Equal("PosOne", estimate.IndexSettings["IndexesMode"]);
+        var methods = estimate.CalculationSections.Single(x => x.Name == "FRSN_Info");
+        Assert.Equal("377", methods.Children.Single(x => x.Name == "Overhd_Info").Attributes["RegNumber"]);
+        Assert.Equal("376", methods.Children.Single(x => x.Name == "Profit_Info").Attributes["RegNumber"]);
+        Assert.Equal("Percent Base", estimate.CalculationSections.Single(x => x.Name == "RegionalK").Attributes["Options"]);
         Assert.Equal(61.16m, estimate.Indexes[0].Components["OZ"].DecimalValue);
         Assert.Equal(18.01m, estimate.Indexes[0].Components["EM"].DecimalValue);
         Assert.Equal(6.43m, estimate.Indexes[1].Components["MT"].DecimalValue);

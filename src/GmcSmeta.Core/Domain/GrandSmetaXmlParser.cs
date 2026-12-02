@@ -15,6 +15,11 @@ public static class GrandSmetaXmlParser
 {
     private const int MaxInputBytes = 16 * 1024 * 1024;
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
+    private static readonly string[] CalculationSectionNames =
+    [
+        "RegionalK", "TerZoneK", "WinterCatalog", "CommonWinterK", "FRSN_Info",
+        "CommonNK", "CommonPK", "MtsnNPZpm", "Numbering", "ReportOptions"
+    ];
 
     static GrandSmetaXmlParser() =>
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -86,6 +91,8 @@ public static class GrandSmetaXmlParser
             DocumentDates: ReadAttributes(Child(root, "DocDates")),
             RegionInfo: ReadAttributes(Child(root, "RegionInfo")),
             Parameters: ReadAttributes(Child(root, "Parameters")),
+            IndexSettings: ReadAttributes(Child(root, "Indexes")),
+            CalculationSections: ReadCalculationSections(root),
             Indexes: indexes,
             CommonIndex: commonIndex,
             AdditionalCharges: ReadAdditionalCharges(Child(root, "AddZatrats")),
@@ -167,6 +174,12 @@ public static class GrandSmetaXmlParser
             Attributes: ReadAttributes(element));
     }
 
+    private static IReadOnlyList<GrandSmetaXmlElement> ReadCalculationSections(XElement root) =>
+        root.Elements()
+            .Where(e => CalculationSectionNames.Contains(e.Name.LocalName, StringComparer.Ordinal))
+            .Select(ReadElement)
+            .ToArray();
+
     private static IReadOnlyList<GrandSmetaXmlAdditionalCharge> ReadAdditionalCharges(XElement? element)
     {
         if (element is null)
@@ -187,7 +200,7 @@ public static class GrandSmetaXmlParser
         elements?.Select(ReadElement).ToArray() ?? Array.Empty<GrandSmetaXmlElement>();
 
     private static GrandSmetaXmlElement ReadElement(XElement element) =>
-        new(element.Name.LocalName, ReadAttributes(element));
+        new(element.Name.LocalName, ReadAttributes(element), ReadElements(element.Elements()));
 
     private static IReadOnlyDictionary<string, GrandSmetaXmlScalar> ReadScalarAttributes(XElement? element)
     {
@@ -268,6 +281,8 @@ public sealed record GrandSmetaXmlEstimate(
     IReadOnlyDictionary<string, string> DocumentDates,
     IReadOnlyDictionary<string, string> RegionInfo,
     IReadOnlyDictionary<string, string> Parameters,
+    IReadOnlyDictionary<string, string> IndexSettings,
+    IReadOnlyList<GrandSmetaXmlElement> CalculationSections,
     IReadOnlyList<GrandSmetaXmlIndex> Indexes,
     GrandSmetaXmlCommonIndex? CommonIndex,
     IReadOnlyList<GrandSmetaXmlAdditionalCharge> AdditionalCharges,
@@ -318,7 +333,8 @@ public sealed record GrandSmetaXmlAdditionalCharge(
 
 public sealed record GrandSmetaXmlElement(
     string Name,
-    IReadOnlyDictionary<string, string> Attributes);
+    IReadOnlyDictionary<string, string> Attributes,
+    IReadOnlyList<GrandSmetaXmlElement> Children);
 
 public sealed record GrandSmetaXmlScalar(
     string Raw,
