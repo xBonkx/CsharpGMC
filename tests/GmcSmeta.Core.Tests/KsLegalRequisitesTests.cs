@@ -232,6 +232,26 @@ public sealed class KsLegalRequisitesTests
         Assert.Throws<InvalidOperationException>(() => KsLegalScopePolicy.RequireReport(scope, report, mapping, false));
     }
 
+    [Fact]
+    public void ExportWarningsUsePrintSnapshotAndDoNotRequireOptionalSecondSigner()
+    {
+        var p = Fixture();
+        var missing = KsExportRequisitesAudit.Missing(p);
+        Assert.Contains("Заказчик: полное наименование и адрес", missing);
+        Assert.Contains("Заказчик: ФИО подписанта", missing);
+        Assert.DoesNotContain(missing, s => s.StartsWith("Второй подписант:"));
+        Assert.DoesNotContain(missing, s => s.StartsWith("Подрядчик:"));
+        var r = p.Requisites with { CustomerFull = "ООО Заказчик, адрес", CustomerOrganization = "ООО Заказчик",
+            CustomerPosition = "Директор", CustomerName = "Иванов И.И." };
+        Assert.Empty(KsExportRequisitesAudit.Missing(p with { Requisites = r }));
+        Assert.Contains("Второй подписант: ФИО", KsExportRequisitesAudit.Missing(p with
+            { Requisites = r with { SecondRole = "Техзаказчик" } }));
+        var contractors = p.Contractors.ToDictionary(x => x.Key, x => x.Value);
+        contractors[1] = contractors[1] with { SignerName = "" };
+        Assert.Contains("Подрядчик: ФИО подписанта",
+            KsExportRequisitesAudit.Missing(p with { Requisites = r, Contractors = contractors }));
+    }
+
     private static Dictionary<long, KsLegalRequisites.Agreement> PrintAgreements(SqlServerKsPrintData.Package p) =>
         new()
         {

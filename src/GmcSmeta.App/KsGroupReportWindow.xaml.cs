@@ -111,7 +111,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     {
         if (_package is not { } p) return;
         await ExportFileAsync(DraftPrefix + "КС-2 и КС-3 №" + p.Report.Key, false,
-            stream => SaveWorkbook(stream, () => KsCustomerForms.Create(p)));
+            stream => SaveWorkbook(stream, () => KsCustomerForms.Create(p)), p);
     }
 
     private async void Pdf_Click(object sender, RoutedEventArgs e)
@@ -123,7 +123,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             if (pdf.Length < 10 || pdf[0] != '%' || pdf[1] != 'P' || pdf[2] != 'D' || pdf[3] != 'F')
                 throw new InvalidDataException("PDF не сформирован.");
             stream.Write(pdf);
-        });
+        }, p);
     }
 
     private async void Vor_Click(object sender, RoutedEventArgs e)
@@ -210,7 +210,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     // The preview package and selected act are captured on the UI thread.
     // Rendering never touches the visual tree or re-reads a different act.
-    private async Task ExportFileAsync(string name, bool pdf, Action<Stream> render)
+    private async Task ExportFileAsync(string name, bool pdf, Action<Stream> render,
+        SqlServerKsPrintData.Package? printPackage = null)
     {
         if (_closed || _exportInProgress) return;
         _exportInProgress = true;
@@ -220,6 +221,14 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         var token = _lifetime.Token;
         try
         {
+            if (printPackage is not null && !KsExportRequisitesDialog.Confirm(this, _connectionString,
+                new[] { printPackage }, () => !_closed && IsLoaded && IsVisible &&
+                    !token.IsCancellationRequested && ReferenceEquals(printPackage, _package)))
+            {
+                if (!_closed) StatusText.Text = "Экспорт отменён. После заполнения реквизитов повторите выгрузку.";
+                return;
+            }
+            if (_closed) return;
             var invalid = Path.GetInvalidFileNameChars();
             var dialog = new SaveFileDialog
             {

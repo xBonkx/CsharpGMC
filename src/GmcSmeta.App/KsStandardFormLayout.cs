@@ -202,16 +202,44 @@ public static class KsStandardFormLayout
         var sign = signStart;
         foreach (var entry in signatures.OrderBy(s => s.Caption == "Принял:" ? 0 : s.Caption == "Сдал:" ? 2 : 1))
         {
-            Copy(source, "A90:H90", ws, "A" + sign);
-            ws.Range(sign, 1, sign, 8).Unmerge().Merge();
-            ws.Cell(sign, 1).Value = (entry.Caption == "Принял:" ? "Заказчик - " :
-                entry.Caption == "Сдал:" ? "Подрядчик - " : entry.Caption + " ") + entry.Text;
-            ws.Cell(sign, 1).Style.Alignment.WrapText = true;
-            ws.Row(sign).Height = 30;
+            WriteSignature(ws, sign, 1, 8, entry.Caption, entry.Text.ToString());
             sign += 3;
         }
         Print(ws, source, sign, 8);
         ws.PageSetup.SetRowsToRepeatAtTop(29, 31);
+    }
+
+    private static void WriteSignature(IXLWorksheet ws, int row, int firstColumn, int lastColumn,
+        string caption, string text)
+    {
+        // Use one physical signing line per party; discard template borders,
+        // underlined font and any duplicate placeholder runs from old exports.
+        var range = ws.Range(row, firstColumn, row, lastColumn);
+        range.Unmerge();
+        range.Clear();
+        range.Merge();
+        var seen = false;
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"_{2,}", _ =>
+        {
+            if (seen) return "";
+            seen = true;
+            return "____________";
+        });
+        text = System.Text.RegularExpressions.Regex.Replace(text.Trim(), @"\s+", " ");
+        if (!seen) text = (text + " ____________").Trim();
+        var label = caption == "Принял:" ? "Заказчик" :
+            caption == "Сдал:" ? "Подрядчик" : caption.TrimEnd(':');
+        var cell = range.FirstCell();
+        cell.Value = label + " - " + text;
+        range.Style.Font.FontName = "Times New Roman";
+        range.Style.Font.FontSize = 10;
+        range.Style.Font.Bold = true;
+        range.Style.Font.Underline = XLFontUnderlineValues.None;
+        range.Style.Border.OutsideBorder = XLBorderStyleValues.None;
+        range.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
+        range.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        range.Style.Alignment.WrapText = true;
+        ws.Row(row).Height = 32;
     }
 
     private static void CenterBodyCell(IXLCell cell)
@@ -274,11 +302,8 @@ public static class KsStandardFormLayout
         var sign = 31;
         foreach (var entry in signatures)
         {
-            Copy(source, "B36:I38", ws, "B" + sign);
-            ws.Cell(sign, 2).Value = entry.Caption;
-            ws.Cell(sign + 1, 2).Value = entry.Text;
-            ws.Row(sign + 1).Height = 28;
-            sign += 4;
+            WriteSignature(ws, sign, 2, 9, entry.Caption, entry.Text.ToString());
+            sign += 3;
         }
         Print(ws, source, sign - 1, 9);
     }

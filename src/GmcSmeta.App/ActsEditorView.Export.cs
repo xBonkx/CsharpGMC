@@ -46,7 +46,7 @@ public partial class ActsEditorView
             token => SqlServerKsPrintData.ReadForAct(target.ConnectionString, target.ContractId, target.ActId, target.Revision, token),
             (package, stream, token) => isPdf
                 ? SaveKsPdf(stream, () => KsPdfForms.Create(package), token)
-                : SaveKsWorkbook(stream, () => KsCustomerForms.Create(package), token));
+                : SaveKsWorkbook(stream, () => KsCustomerForms.Create(package), token), checkRequisites: true);
     }
 
     /// <summary>«Ведомость объёмов работ (ВОР) по этому акту…».</summary>
@@ -81,7 +81,8 @@ public partial class ActsEditorView
         if (dlg.ShowDialog() != true) return;
         await ExportActFileAsync(target, dlg.FileName, "всех актов",
             token => SqlServerKsPrintData.ReadAll(target.ConnectionString, target.ContractId, target.Revision, token),
-            (packages, stream, token) => SaveKsWorkbook(stream, () => KsCustomerForms.CreateAll(packages), token));
+            (packages, stream, token) => SaveKsWorkbook(stream, () => KsCustomerForms.CreateAll(packages), token),
+            checkRequisites: true);
     }
 
     private static (long BuildMs, long SaveMs) SaveKsWorkbook(Stream stream,
@@ -96,7 +97,7 @@ public partial class ActsEditorView
     // editor context after each await and publish only a complete staged file.
     private async Task ExportActFileAsync<T>(ActCommandTarget target, string destination,
         string label, Func<CancellationToken, T> read,
-        Func<T, Stream, CancellationToken, (long BuildMs, long SaveMs)> render)
+        Func<T, Stream, CancellationToken, (long BuildMs, long SaveMs)> render, bool checkRequisites = false)
     {
         if (_exportInProgress) return;
         // The SaveFileDialog pumps the dispatcher; reject the target captured before it.
@@ -131,6 +132,22 @@ public partial class ActsEditorView
             var snapshot = await Task.Run(() => read(token), token);
             var sqlMs = timings.ElapsedMilliseconds;
             RequireExportContext();
+            if (checkRequisites)
+            {
+                IReadOnlyList<SqlServerKsPrintData.Package> packages = snapshot switch
+                {
+                    SqlServerKsPrintData.Package single => new[] { single },
+                    IReadOnlyList<SqlServerKsPrintData.Package> many => many,
+                    _ => throw new InvalidOperationException("Не найден снимок реквизитов КС.")
+                };
+                if (!KsExportRequisitesDialog.Confirm(this, target.ConnectionString, packages,
+                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentActCommand(target)))
+                {
+                    if (IsSameView()) SetStatus("Экспорт отменён. После заполнения реквизитов повторите выгрузку.");
+                    return;
+                }
+                RequireExportContext();
+            }
 
             timings.Restart();
             var phases = (BuildMs: 0L, SaveMs: 0L);

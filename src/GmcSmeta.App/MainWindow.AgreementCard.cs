@@ -1,9 +1,23 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
+    internal bool TryOpenKsExportRequisites(string connection, SqlServerKsPrintData.Package package)
+    {
+        if (_sqlConnectionString != connection || !SqlWritesEnabled ||
+            _objects.FirstOrDefault(o => o.Id == package.Requisites.ObjectId && !o.Archived) is not { } target ||
+            package.Report.Acts.FirstOrDefault() is not { } act) return false;
+        // A legacy document ID is not a legal card ID. Only use the resolved
+        // schema-32 mapping; legacy cards open their existing source list.
+        long? legalId = package.LegalAgreements.TryGetValue(act.ContractId, out var legal)
+            ? legal.SourceId : null;
+        OpenAgreementCard(target, legalId);
+        return true;
+    }
+
     private void OpenAgreementCard(ObjectRow target, long? legalId = null)
     {
         if (_sqlConnectionString is not { } connection || !SqlWritesEnabled || target.Archived) return;

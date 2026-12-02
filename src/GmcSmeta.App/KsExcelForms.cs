@@ -392,7 +392,7 @@ public static class KsExcelForms
     {
         Merged(ws,row,2,7,caption,true);
         Merged(ws,row+1,2,7,
-            (title+" "+organization+"    ____________________    "+signer).Trim());
+            (title.Trim()+" "+organization.Trim()+"    ____________    "+signer.Trim()).Trim());
         ws.Row(row+1).Height=38;
         ws.Cell(row+1,2).Style.Alignment.WrapText=true;
         Text(ws,"C"+(row+2),"МП");

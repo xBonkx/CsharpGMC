@@ -112,6 +112,36 @@ internal static partial class Program
         }
     }
 
+    private static void CheckCompactSignatures()
+    {
+        var original = Fixture("standard", 2);
+        var package = original with { Requisites = original.Requisites with
+            { CustomerPosition = "Директор", CustomerOrganization = "ООО Заказчик",
+                CustomerName = "Иванов И.И.", SecondRole = "", SecondOrganization = "",
+                SecondPosition = "", SecondName = "" } };
+        using var book = KsCustomerForms.Create(package);
+        using var stream = new System.IO.MemoryStream();
+        book.SaveAs(stream);
+        stream.Position = 0;
+        using var reopened = new XLWorkbook(stream);
+        foreach (var sheet in reopened.Worksheets)
+        {
+            foreach (var label in new[] { "Заказчик - ", "Подрядчик - " })
+            {
+                var cell = sheet.CellsUsed().Single(c => c.GetString().StartsWith(label, StringComparison.Ordinal));
+                Assert(System.Text.RegularExpressions.Regex.Matches(cell.GetString(), @"_{2,}").Count == 1,
+                    "One signature line for " + label);
+                Assert(cell.Style.Font.Underline == XLFontUnderlineValues.None, "No extra text underline");
+                Assert(cell.Style.Border.BottomBorder == XLBorderStyleValues.None, "No extra signature border");
+                Assert(cell.IsMerged(), "Signature should span the printable width");
+            }
+        }
+        Assert(reopened.Worksheets.First().CellsUsed().Any(c => c.GetString().Contains("Иванов И.И.")),
+            "Customer signatory retained");
+        MoneyEquals(package.Report.PeriodGross, (decimal)reopened.Worksheets.Last().Cell("G29").GetDouble(),
+            "Signatures do not affect the financial total");
+    }
+
     private static void AssertCentered(IXLCell cell)
     {
         Assert(cell.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Center &&
