@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 using PdfSharp.Drawing;
@@ -31,7 +32,8 @@ public static class KpPdfForms
 
     public static byte[] Create(EstimateDocument document, DocRow header,
         bool internalPrices = false, bool positional = false, bool vatLine = false,
-        SqlServerKpRequisites.Values? requisites = null, bool manualNumbering = false)
+        SqlServerKpRequisites.Values? requisites = null, bool manualNumbering = false,
+        IReadOnlyDictionary<int, decimal>? smrBySystem = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(header);
@@ -39,6 +41,9 @@ public static class KpPdfForms
             throw new InvalidOperationException("Не совпадает документ в экспорте.");
         if (internalPrices && positional)
             throw new ArgumentException("Нельзя объединить две несовместимые формы.");
+        var bySystem = !positional && document.SmrMode == "systems";
+        if (bySystem && smrBySystem is null)
+            throw new InvalidOperationException("Не загружены суммы СМР по системам.");
 
         var landscape = internalPrices || positional;
         var widths = positional ? new[] { 34d, 309d, 59d, 65d, 68d, 75d, 70d, 82d }
@@ -313,36 +318,75 @@ public static class KpPdfForms
             DrawGrid(cells, height, strong, fill, italic, systemRow);
         }
 
-        void DrawTotalRow(IReadOnlyList<string> values, bool strong)
+        var labelEnd = internalPrices ? 3 : 4;
+        var totalLabelWidth = widths.Skip(1).Take(labelEnd).Sum();
+        var pendingTotals = new List<(string[] Values, bool Bold)>();
+
+        double TotalHeight(IReadOnlyList<string> values, XFont font)
         {
-            var font = strong ? Bold : Normal;
-            var labelEnd = internalPrices ? 3 : 4;
+            var lines = Wrap(values[1], totalLabelWidth - 6, font).Count;
+            for (var column = labelEnd + 1; column < widths.Length; column++)
+                lines = Math.Max(lines, Wrap(values[column], widths[column] - 6, font).Count);
+            return Math.Max(totalRowHeight, lines * rowHeight + 2);
+        }
+
+        void DrawTotalRow(IReadOnlyList<string> values, XFont font, double height)
+        {
             var x = left;
 
-            DrawCell(values[0], x, widths[0], totalRowHeight, font, XStringFormats.Center);
+            DrawCell(values[0], x, widths[0], height, font, XStringFormats.Center);
             x += widths[0];
 
-            var labelWidth = widths.Skip(1).Take(labelEnd).Sum();
-            DrawCell(values[1], x, labelWidth, totalRowHeight, font, XStringFormats.CenterRight);
-            x += labelWidth;
+            DrawCell(values[1], x, totalLabelWidth, height, font, XStringFormats.CenterRight);
+            x += totalLabelWidth;
 
             for (var column = labelEnd + 1; column < widths.Length; column++)
             {
-                DrawCell(values[column], x, widths[column], totalRowHeight, font,
+                DrawCell(values[column], x, widths[column], height, font,
                     XStringFormats.CenterRight);
                 x += widths[column];
             }
 
-            y += totalRowHeight;
+            y += height;
+        }
+
+        void DrawTotals()
+        {
+            var heights = pendingTotals.Select(total => TotalHeight(total.Values, total.Bold ? Bold : Normal)).ToArray();
+            if (y + heights.Sum() > bottom)
+                NewPage();
+            for (var i = 0; i < pendingTotals.Count; i++)
+            {
+                var (values, bold) = pendingTotals[i];
+                DrawTotalRow(values, bold ? Bold : Normal, heights[i]);
+            }
+            pendingTotals.Clear();
         }
 
         var areaRoots = document.Rows.Where(x => x.IsAreaSummary).Select(x => x.Id).ToHashSet();
         var excludedParents = document.Rows.Where(x => !x.IsSystem && x.OutOfKp)
             .Select(x => x.Id).ToHashSet();
-        var skippedSystems = KpExcelForms.HiddenSystems(document.Rows, areaRoots, excludedParents);
+        var skippedSystems = KpExcelForms.HiddenSystems(document.Rows, areaRoots, excludedParents,
+            bySystem ? smrBySystem : null);
         var number = 1;
         decimal printedPurchaseTotal = 0m;
         decimal printedMaterialTotal = 0m;
+        decimal printedSmrTotal = 0m;
+        var activeSystemId = 0;
+        var hasSystemPositions = false;
+        decimal systemMaterial = 0m;
+
+        void FinishSystem()
+        {
+            if (!bySystem || activeSystemId == 0) return;
+            var smr = smrBySystem!.GetValueOrDefault(activeSystemId);
+            if (!hasSystemPositions && smr == 0m) return;
+            if (hasSystemPositions) Total("МАТЕРИАЛ:", systemMaterial, bold: false);
+            Total("СМР:", smr, bold: false);
+            if (hasSystemPositions) Total("ИТОГО:", systemMaterial + smr);
+            printedSmrTotal += smr;
+            DrawTotals();
+        }
 
         NewPage();
 
@@ -350,7 +394,11 @@ public static class KpPdfForms
         {
             if (row.IsSystem)
             {
-                if (row.Name == "Без системы" || skippedSystems.Contains(row.SystemId))
+                FinishSystem();
+                activeSystemId = skippedSystems.Contains(row.SystemId) ? 0 : row.SystemId;
+                hasSystemPositions = false;
+                systemMaterial = 0m;
+                if (row.Name == "Без системы" || activeSystemId == 0)
                     continue;
 
                 var systemCells = new string[widths.Length];
@@ -382,9 +430,11 @@ public static class KpPdfForms
             cells[2] = row.Unit;
             cells[3] = Quantity(row.Qty);
 
+            hasSystemPositions = true;
             if (!row.IsSub)
             {
                 printedMaterialTotal += row.Qty * row.Price;
+                systemMaterial += row.Qty * row.Price;
                 if (positional)
                 {
                     cells[4] = Amount(row.Price);
@@ -412,22 +462,7 @@ public static class KpPdfForms
 
             Add(cells, fill: row.IsSub ? SubPositionFill : null, italic: row.IsSub);
         }
-
-        // Reserve only the totals block. The supplied КП blanks have no signer block.
-        var totalRows = 1 + (document.Totals.Transport != 0m ? 1 : 0) +
-            (document.Totals.Pnr != 0m ? 1 : 0) + 1;
-        if (document.VatTop)
-            totalRows += 3;
-        else
-        {
-            totalRows += 1;
-            if (document.Totals.DiscountPercent != 0m)
-                totalRows += 2;
-            if (vatLine)
-                totalRows += 1;
-        }
-        if (y + totalRows * totalRowHeight > bottom)
-            NewPage();
+        FinishSystem();
 
         void Total(string name, decimal? material, decimal? work = null, bool bold = true,
             decimal? purchase = null, decimal? margin = null)
@@ -439,13 +474,13 @@ public static class KpPdfForms
             if (positional && work.HasValue) values[7] = Amount(work.Value);
             if (internalPrices && purchase.HasValue) values[5] = Amount(purchase.Value);
             if (internalPrices && margin.HasValue) values[8] = Amount(margin.Value);
-            DrawTotalRow(values, bold);
+            pendingTotals.Add((values, bold));
         }
 
         // Preserve the internal form's three subtotals: known purchase costs,
         // full retail and retail minus known purchase. Missing purchase prices stay blank.
         Total(positional ? "ИТОГО материалы" : "ИТОГО ЗА МАТЕРИАЛ:",
-            internalPrices ? printedMaterialTotal : document.Totals.Materials,
+            internalPrices || bySystem ? printedMaterialTotal : document.Totals.Materials,
             positional ? document.Totals.Smr : null, true,
             purchase: internalPrices ? printedPurchaseTotal : null,
             margin: internalPrices ? printedMaterialTotal - printedPurchaseTotal : null);
@@ -454,29 +489,43 @@ public static class KpPdfForms
             Total("ТРАНСПОРТНЫЕ РАСХОДЫ:", document.Totals.Transport);
         if (document.Totals.Pnr != 0m)
             Total("ПУСКО-НАЛАДОЧНЫЕ РАБОТЫ:", document.Totals.Pnr);
-        Total("СМР:", document.Totals.Smr);
+        var totals = document.Totals;
+        Total(bySystem ? "ИТОГО СМР:" : "СМР:", bySystem ? printedSmrTotal : totals.Smr);
+        // The XLSX formulas add the subtotals of the rows actually printed in the КП.
+        var printedBase = printedMaterialTotal + printedSmrTotal + totals.Transport + totals.Pnr;
 
         if (document.VatTop)
         {
-            Total("ИТОГО без НДС:", document.Totals.Net);
-            Total("НДС " + Rate(document.VatRate) + "%:", document.Totals.Vat, bold: false);
-            Total("ИТОГО с НДС:", document.Totals.Total, bold: true);
+            var vat = bySystem ? Money.VatOnTop(printedBase, document.VatRate) : totals.Vat;
+            Total("ИТОГО без НДС:", bySystem ? printedBase : totals.Net);
+            Total("НДС " + Rate(document.VatRate) + "%:", vat, bold: false);
+            Total("ИТОГО с НДС:", bySystem ? printedBase + vat : totals.Total);
         }
         else
         {
-            var totals = document.Totals;
-            Total("ИТОГО с учётом НДС " + Rate(document.VatRate) + "%:",
-                totals.Total + totals.DiscountAmount, bold: true);
+            var gross = bySystem ? printedBase : totals.Total + totals.DiscountAmount;
+            Total("ИТОГО с учётом НДС " + Rate(document.VatRate) + "%:", gross);
+            var discounted = totals.Total;
             if (totals.DiscountPercent != 0m)
             {
+                var discount = bySystem
+                    ? Money.Round2(Money.Round2(gross) * totals.DiscountPercent / 100m)
+                    : totals.DiscountAmount;
+                if (bySystem) discounted = Money.Round2(gross - discount);
                 Total("Скидка " + totals.DiscountPercent.ToString("0.################", Ru) + "%:",
-                    -totals.DiscountAmount, bold: false);
-                Total("ИТОГО С УЧЁТОМ СКИДКИ:", totals.Total, bold: true);
+                    -discount, bold: false);
+                Total("ИТОГО С УЧЁТОМ СКИДКИ:", discounted);
             }
             if (vatLine)
+            {
+                var vat = bySystem
+                    ? Money.Round2(Money.VatIncluded(totals.DiscountPercent != 0m ? discounted : gross, document.VatRate))
+                    : totals.Vat;
                 Total("в т.ч. НДС " + Rate(document.VatRate) + "%:",
-                    document.Totals.Vat, bold: false);
+                    vat, bold: false);
+            }
         }
+        DrawTotals();
 
         gfx!.Dispose();
         using var stream = new MemoryStream();
@@ -486,7 +535,8 @@ public static class KpPdfForms
         return stream.ToArray();
     }
 
-    private static string Amount(decimal value) => value.ToString("#,##0.00", Ru) + " ₽";
+    private static string Amount(decimal value) => Money.Round2(value).ToString("#,##0.00", Ru)
+        .Replace(Ru.NumberFormat.NumberGroupSeparator, " ", StringComparison.Ordinal) + "\u00A0₽";
     private static string Quantity(decimal value) => value.ToString("0.###", Ru);
     private static string Rate(decimal value) => value.ToString("0.##", Ru);
 }

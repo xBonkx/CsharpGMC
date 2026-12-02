@@ -121,7 +121,8 @@ public partial class MainWindow
                         throw new InvalidOperationException("Позиционная форма доступна для режима СМР по позициям.");
                     return KpPdfForms.Create(snapshot.Estimate, snapshot.Header,
                         internalPrices, effectivePositional, vatLine,
-                        requisites: snapshot.Requisites, manualNumbering: snapshot.ManualNumbering);
+                        requisites: snapshot.Requisites, manualNumbering: snapshot.ManualNumbering,
+                        smrBySystem: snapshot.SystemSmr);
                 });
             }
             else

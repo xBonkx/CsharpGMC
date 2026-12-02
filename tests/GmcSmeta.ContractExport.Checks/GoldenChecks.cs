@@ -21,6 +21,7 @@ internal static class GoldenChecks
 {
     internal static void Run(EstimateDocument source, DocRow header)
     {
+        CheckSystemTotals(source, header);
         var system = source.Rows.First(x => x.IsSystem);
         var item = source.Rows.First(x => !x.IsSystem && x.Name == "Радиатор")
             with { Qty = 3m, Price = 17.19m, PurchasePrice = 11.07m, WorkPrice = 4.13m };
@@ -220,6 +221,52 @@ internal static class GoldenChecks
             ?? throw new InvalidDataException("Missing OOXML part: " + entryName);
         using var stream = entry.Open();
         return XDocument.Load(stream);
+    }
+
+    private static void CheckSystemTotals(EstimateDocument source, DocRow header)
+    {
+        var sections = source.Rows.Where(row => row.IsSystem)
+            .Select(row => row with { ParentSystemId = 100 }).ToArray();
+        var first = source.Rows.First(row => !row.IsSystem && !row.IsSub) with
+        {
+            Price = 1_234_567_890.12m
+        };
+        var second = first with { Id = 20, SystemId = 102, Name = "Отвод", Price = 75m };
+        var parent = sections[0] with { SystemId = 100, ParentSystemId = null, Name = "Родительский раздел" };
+        var excluded = first with { Id = 30, SystemId = 100, Name = "Позиция вне КП", OutOfKp = true };
+        var smr = new Dictionary<int, decimal> { [100] = 77m, [101] = 100m, [102] = 20m };
+        var estimate = source with
+        {
+            Rows = new[] { parent, excluded, sections[0], first, sections[1], second },
+            PositionsInOrder = new[] { excluded, first, second },
+            SmrMode = "systems",
+            Totals = source.Totals with { Transport = 10m, Pnr = 5m, DiscountPercent = 10m }
+        };
+        var expected = new[] { "Родительский раздел", "СМР: 77,00", "МАТЕРИАЛ: 2 469 135 780,24",
+            "СМР: 100,00", "ИТОГО: 2 469 135 880,24", "МАТЕРИАЛ: 150,00", "СМР: 20,00",
+            "ИТОГО: 170,00", "ИТОГО СМР: 197,00", "ИТОГО С УЧЁТОМ СКИДКИ: 2 222 222 528,02" };
+        foreach (var internalPrices in new[] { false, true })
+        {
+            var name = internalPrices ? "golden-systems-internal" : "golden-systems";
+            using var book = KpExcelForms.Create(estimate, header, internalPrices, smrBySystem: smr, vatLine: true);
+            var sheet = book.Worksheet("КП");
+            var total = sheet.Column(2).CellsUsed().Single(cell => cell.GetString() == "ИТОГО С УЧЁТОМ СКИДКИ:");
+            Expect((decimal)sheet.Cell(total.Address.RowNumber, internalPrices ? 8 : 6).GetDouble() ==
+                2_222_222_528.02m, "Excel: systems total after discount");
+            using var stream = new MemoryStream();
+            book.SaveAs(stream, new ClosedXML.Excel.SaveOptions { EvaluateFormulasBeforeSaving = true });
+            SaveSample(name + ".xlsx", stream.ToArray());
+            VerifyPdf(KpPdfForms.Create(estimate, header, internalPrices, vatLine: true, smrBySystem: smr),
+                name + ".pdf", internalPrices, expected);
+        }
+        var vatTop = estimate with { VatTop = true, Totals = estimate.Totals with { DiscountPercent = 0m } };
+        using var vatBook = KpExcelForms.Create(vatTop, header, smrBySystem: smr);
+        var vatSheet = vatBook.Worksheet("КП");
+        var vatGross = vatSheet.Column(2).CellsUsed().Single(cell => cell.GetString() == "ИТОГО с НДС:");
+        Expect((decimal)vatSheet.Cell(vatGross.Address.RowNumber, 6).GetDouble() == 2_962_963_370.69m,
+            "Excel: systems total with VAT on top");
+        VerifyPdf(KpPdfForms.Create(vatTop, header, smrBySystem: smr), "golden-systems-vat.pdf", false,
+            "ИТОГО без НДС: 2 469 136 142,24", "НДС 20%: 493 827 228,45", "ИТОГО с НДС: 2 962 963 370,69");
     }
 
     private static void VerifyPdf(byte[] bytes, string name, bool landscape,

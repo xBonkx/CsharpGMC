@@ -90,13 +90,8 @@ public static class KpExcelForms
         var hiddenSubParents = doc.Rows.Where(x => x.IsAreaSummary).Select(x => x.Id).ToHashSet();
         var excludedParents = doc.Rows.Where(x => !x.IsSystem && x.OutOfKp)
             .Select(x => x.Id).ToHashSet();
-        var skippedSystems = HiddenSystems(doc.Rows, hiddenSubParents, excludedParents);
-        if (bySystem)
-        {
-            // A section can carry its own SMR even when it has no printable material rows.
-            foreach (var system in doc.Rows.Where(x => x.IsSystem && smrBySystem!.GetValueOrDefault(x.SystemId) != 0m))
-                skippedSystems.Remove(system.SystemId);
-        }
+        var skippedSystems = HiddenSystems(doc.Rows, hiddenSubParents, excludedParents,
+            bySystem ? smrBySystem : null);
         var nextNumber = 1;
 
         int Total(string label, string? formula = null, decimal? amount = null,
@@ -456,11 +451,12 @@ public static class KpExcelForms
         return row + 1;
     }
 
-    /// <summary>Do not print system headers whose only positions are excluded or folded.</summary>
+    /// <summary>Hide sections whose positions are excluded or folded, retaining those with their own SMR.</summary>
     internal static HashSet<int> HiddenSystems(IReadOnlyList<EstimateRow> rows,
-        ISet<int> areaRoots, ISet<int> excludedParents)
+        ISet<int> areaRoots, ISet<int> excludedParents, IReadOnlyDictionary<int, decimal>? smrBySystem = null)
     {
         return rows.Where(x => !x.IsSystem).GroupBy(x => x.SystemId)
+            .Where(group => (smrBySystem?.GetValueOrDefault(group.Key) ?? 0m) == 0m)
             .Where(group => !group.Any(position =>
                 !position.OutOfKp &&
                 (!position.ParentPositionId.HasValue ||
