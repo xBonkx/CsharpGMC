@@ -13,6 +13,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="LauncherSourceHash" Value="$(LauncherSourceHash)" />
     <Resource Include="app.png" />
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />

@@ -53,6 +53,12 @@ internal static class AppVersion
         value.Length > 0 && value.All(c => char.IsAsciiDigit(c) || c == '.') &&
         Version.TryParse(value, out _);
 
+    public static string? CurrentLauncherSourceHash() =>
+        System.Reflection.Assembly.GetEntryAssembly()?
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "LauncherSourceHash")?.Value;
+
     public static string CurrentLauncher()
     {
         var assembly = System.Reflection.Assembly.GetEntryAssembly();

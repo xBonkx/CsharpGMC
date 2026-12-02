@@ -109,11 +109,13 @@ jobs:
       - name: Publish launcher (single self-contained EXE)
         shell: pwsh
         run: |
+          $launcherSourceHash = & ./tools/Get-LauncherSourceHash.ps1 -RepositoryRoot $PWD.Path
+          "LAUNCHER_SOURCE_HASH=$launcherSourceHash" >> $env:GITHUB_ENV
           dotnet publish tools/launcher/GmcSmeta.Launcher/GmcSmeta.Launcher.csproj `
             --configuration Release --runtime win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
             -p:Version=$env:VERSION -p:DebugType=None -p:DebugSymbols=false `
-            --output artifacts/launcher --nologo
+            -p:LauncherSourceHash=$launcherSourceHash --output artifacts/launcher --nologo
 
       - name: Pack archives and checksums
         shell: pwsh
@@ -139,17 +141,7 @@ jobs:
           Compress-Archive -Path (Join-Path 'artifacts/app-fx' '*') `
             -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64-fx.zip') -CompressionLevel Optimal
           Copy-Item $exe (Join-Path $out 'GmcSmeta.Launcher.exe')
-          Copy-Item $exe (Join-Path $out 'GMC-Smeta-CSharp-Start.exe')
-          Set-Content -Path (Join-Path $out 'version.txt') -Value $env:TAG -Encoding utf8
-          Set-Content -Path (Join-Path $out 'sql-schema-version.txt') -Value $env:SQL_SCHEMA_VERSION -Encoding utf8
-
-          $sums = Get-ChildItem $out -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            ForEach-Object {
-              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-              "$hash  $($_.Name)"
-            }
-          Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Value $sums -Encoding utf8
+          & ./tools/Write-ReleaseChecksums.ps1 -Directory $out -LauncherSourceHash $env:LAUNCHER_SOURCE_HASH
           Get-ChildItem $out -File | Select-Object Name, @{n='МБ';e={[math]::Round($_.Length/1MB,1)}}
 
       - name: Upload build artifacts (diagnostics)

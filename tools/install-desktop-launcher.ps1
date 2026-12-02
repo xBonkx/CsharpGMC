@@ -25,7 +25,8 @@ New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
 try {
     Write-Host '1/3  Собираю обновлённый лаунчер…' -ForegroundColor Cyan
     # Автономная сборка: EXE запускается даже там, где нет .NET SDK/среды выполнения.
-    & dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None --output $publishDir --nologo
+    $launcherSourceHash = & (Join-Path $PSScriptRoot 'Get-LauncherSourceHash.ps1')
+    & dotnet publish $project -p:LauncherSourceHash=$launcherSourceHash -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None --output $publishDir --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish завершился с кодом $LASTEXITCODE" }
     $builtExe = Join-Path $publishDir 'GmcSmeta.Launcher.exe'
     if (-not (Test-Path -LiteralPath $builtExe)) {

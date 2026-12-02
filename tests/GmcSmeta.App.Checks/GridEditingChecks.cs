@@ -17,6 +17,7 @@ internal static class GridEditingChecks
     {
         GridEditInteraction.Install();
         RunSupplierCompletion();
+        RunMaterialUnitPrices();
         RunSelectionAndSort();
         RunPreviewRangePaste();
         var row = new Row();
@@ -196,6 +197,60 @@ internal static class GridEditingChecks
                 "Paste attempt must not leave the grid in a stuck edit state");
             Require(rows[0].Value == "Б" && rows[2].Value == "В",
                 $"Paste attempt must not leak into other rows; got [{rows[0].Value}][{rows[1].Value}][{rows[2].Value}]");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunMaterialUnitPrices()
+    {
+        var panel = new EstimateMaterialsPanel();
+        var grid = panel.MaterialsGrid;
+        var row = new EstimateView.MaterialsRow { PositionId = 1, Name = "Synthetic material", PriceRaw = "1350", CostRaw = "842" };
+        grid.ItemsSource = new[] { row };
+        grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
+        var committed = new List<string>();
+        grid.CellEditEnding += (_, e) =>
+        {
+            if (e.EditAction == DataGridEditAction.Commit)
+                committed.Add(GridEditInteraction.FindTextEditor(e.EditingElement)!.Text);
+        };
+        var host = new Window { Content = panel, Width = 1800, Height = 400, ShowInTaskbar = false, ShowActivated = false };
+        host.Show(); host.Activate();
+        try
+        {
+            foreach (var header in new[] { "Закуп за ед.", "Цена клиенту" })
+            {
+                var column = grid.Columns.Single(c => c.Header?.ToString() == header);
+                grid.ScrollIntoView(row, column); host.UpdateLayout(); Pump();
+                var cell = Descendants<DataGridCell>(grid).Single(c => c.Column == column && ReferenceEquals(c.DataContext, row));
+                Click(cell, 1); Pump();
+                Require(cell.IsEditing, header + ": one click must open actual material editor");
+                var editor = GridEditInteraction.FindTextEditor(cell)!;
+                Require(editor.IsKeyboardFocusWithin && editor.SelectionLength == editor.Text.Length, header + ": first digits replace previous price");
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, "842,50")); Pump();
+                Require(editor.Text == "842,50", header + ": first input must reach editor immediately");
+                editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
+                    { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
+                Require(!cell.IsEditing && committed.LastOrDefault() == "842,50", header + ": Enter commits price");
+                var before = committed.Count;
+                Click(cell, 1); Pump();
+                editor = GridEditInteraction.FindTextEditor(cell)!; editor.Text = "999";
+                editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Escape)
+                    { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
+                Require(!cell.IsEditing && committed.Count == before, header + ": Escape cancels price");
+                EventHandler<DataGridBeginningEditEventArgs> reject = (_, e) => e.Cancel = true;
+                grid.BeginningEdit += reject; Click(cell, 1); Pump();
+                Require(!cell.IsEditing, header + ": single click respects lock/revision guard");
+                grid.BeginningEdit -= reject;
+                column.IsReadOnly = true; Click(cell, 1); Pump();
+                Require(!cell.IsEditing, header + ": read-only column remains protected");
+                column.IsReadOnly = false;
+            }
+            var name = grid.Columns.Single(c => c.Header?.ToString() == "Наименование");
+            grid.ScrollIntoView(row, name); host.UpdateLayout();
+            var nameCell = Descendants<DataGridCell>(grid).Single(c => c.Column == name && ReferenceEquals(c.DataContext, row));
+            Click(nameCell, 1); Pump();
+            Require(!nameCell.IsEditing, "Other material columns keep their edit gesture");
         }
         finally { host.Close(); }
     }

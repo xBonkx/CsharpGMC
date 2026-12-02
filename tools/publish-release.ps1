@@ -150,10 +150,11 @@ try {
         -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'app-fx') --nologo -v q
     if ($LASTEXITCODE -ne 0) { Fail 'Публикация приложения для .NET 10 не удалась.' }
 
+    $launcherSourceHash = & (Join-Path $PSScriptRoot 'Get-LauncherSourceHash.ps1') -RepositoryRoot $repoRoot
     Step '4/6  Публикация запускающего EXE…'
     & dotnet publish 'tools\launcher\GmcSmeta.Launcher\GmcSmeta.Launcher.csproj' -c Release -r win-x64 `
         --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
-        -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'launcher') --nologo -v q
+        -p:Version=$Version -p:LauncherSourceHash=$launcherSourceHash -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'launcher') --nologo -v q
     if ($LASTEXITCODE -ne 0) { Fail 'Публикация лаунчера не удалась.' }
 
     foreach ($dir in 'app-sc', 'app-fx') {
@@ -179,14 +180,7 @@ try {
     Compress-Archive -Path (Join-Path $work 'app-sc\*') -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64.zip') -CompressionLevel Optimal
     Compress-Archive -Path (Join-Path $work 'app-fx\*') -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64-fx.zip') -CompressionLevel Optimal
     Copy-Item (Join-Path $work 'launcher\GmcSmeta.Launcher.exe') (Join-Path $out 'GmcSmeta.Launcher.exe')
-    Copy-Item (Join-Path $work 'launcher\GmcSmeta.Launcher.exe') (Join-Path $out 'GMC-Smeta-CSharp-Start.exe')
-    Set-Content -Path (Join-Path $out 'version.txt') -Value $tag -Encoding utf8
-    Set-Content -Path (Join-Path $out 'sql-schema-version.txt') -Value $schemaVersion -Encoding utf8
-    $sums = Get-ChildItem $out -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $($_.Name)"
-    }
-    Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Value $sums -Encoding utf8
+    & (Join-Path $PSScriptRoot 'Write-ReleaseChecksums.ps1') -Directory $out -LauncherSourceHash $launcherSourceHash
     Get-ChildItem $out -File | Select-Object Name, @{n = 'МБ'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
 }
 finally {

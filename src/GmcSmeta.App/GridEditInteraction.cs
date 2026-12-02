@@ -8,7 +8,7 @@ using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
-/// <summary>Shared edit entry: supplier cells use one click; WPF owns edit/commit/validation.</summary>
+/// <summary>Shared edit entry: suppliers and material unit prices use one click; WPF owns commit/validation.</summary>
 internal static class GridEditInteraction
 {
     internal static void Install() =>
@@ -32,8 +32,10 @@ internal static class GridEditInteraction
         if (cell is null || cell.IsEditing || cell.IsReadOnly || !cell.IsEnabled ||
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
-        if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier") return;
-        // Supplier cells enter edit on the first click; WPF still applies BeginningEdit guards.
+        var singleClickPrice = grid.Name == "MaterialsGrid"
+            && (column.Header?.ToString() is "Закуп за ед." or "Цена клиенту");
+        if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
+        // These cells enter edit on the first click; WPF still applies BeginningEdit guards.
         // Focus may commit an earlier edit, so re-check identity after it.
         if (!cell.IsKeyboardFocusWithin && !cell.Focus()) return;
         if (e.ClickCount == 1) grid.CurrentCell = new DataGridCellInfo(row.Item, column);

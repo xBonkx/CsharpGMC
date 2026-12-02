@@ -213,9 +213,15 @@ internal static class LauncherSelfUpdate
 
         try
         {
+            var checksums = releases.TryGetChecksums(release);
+            if (!LauncherUpdatePolicy.NeedsDownload(AppVersion.CurrentLauncher(),
+                    AppVersion.CurrentLauncherSourceHash(), release.Version, checksums))
+            {
+                ui.Info("Лаунчер не изменился — повторная загрузка не нужна.");
+                return true;
+            }
             ui.UpdatePhase("Обновляем лаунчер", $"Версия {release.Version}");
             ui.Step($"Обновляю запускающий EXE до {release.Version}…");
-            var checksums = releases.TryGetChecksums(release);
             var expected = GitHubReleases.FindChecksum(checksums, asset.Name);
             // Executables must always have a published checksum, including
             // the non-office launcher.
