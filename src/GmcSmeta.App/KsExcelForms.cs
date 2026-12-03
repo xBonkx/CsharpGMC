@@ -133,6 +133,23 @@ public static class KsExcelForms
         var items=references.ToArray();
         return items.Length==0 ? "0" : "SUM("+string.Join(",",items)+")";
     }
+
+    private static string SumBody(IXLWorksheet sheet, List<string> references, int helperColumn)
+    {
+        const int maxExcelArguments = 255;
+        if (references.Count <= maxExcelArguments)
+            return Sum(references);
+
+        // Keep detailed references, including noncontiguous material and work rows,
+        // while limiting each formula and the size of the printed total formula.
+        var helperRow = 24;
+        var first = sheet.Cell(helperRow, helperColumn);
+        foreach (var chunk in references.Chunk(maxExcelArguments))
+            sheet.Cell(helperRow++, helperColumn).FormulaA1 = Sum(chunk);
+        sheet.Column(helperColumn).Hide();
+        return "SUM(" + first.Address + ":" + sheet.Cell(helperRow - 1, helperColumn).Address + ")";
+    }
+
     private static string SheetReference(string name) =>
         "'" + name.Replace("'","''") + "'!";
 
@@ -274,17 +291,17 @@ public static class KsExcelForms
 
         var parts=new List<string>();
         var matRow=TotalLine(ws,ref row,"ИТОГО СТОИМОСТЬ ОБОРУДОВАНИЯ:",
-            Sum(materialRefs)+Delta(act.Materials-materialInput));
+            SumBody(ws,materialRefs,9)+Delta(act.Materials-materialInput));
         parts.Add("H"+matRow);
         if (act.Smr!=0m || workRefs.Count>0)
         {
             var work=workRefs.Count==0 ? DecimalText(act.Smr) :
-                Sum(workRefs)+Delta(act.Smr-workInput);
+                SumBody(ws,workRefs,10)+Delta(act.Smr-workInput);
             parts.Add("H"+TotalLine(ws,ref row,"СТОИМОСТЬ РАБОТ:",work));
         }
         if(act.Transport!=0m||transportRefs.Count>0)
             parts.Add("H"+TotalLine(ws,ref row,transportRefs.Count>0?"ИТОГО ТРАНСПОРТНЫЕ РАСХОДЫ:":"ТРАНСПОРТНЫЕ РАСХОДЫ:",
-                transportRefs.Count>0?Sum(transportRefs)+Delta(act.Transport-transportInput):DecimalText(act.Transport)));
+                transportRefs.Count>0?SumBody(ws,transportRefs,11)+Delta(act.Transport-transportInput):DecimalText(act.Transport)));
         if(act.Pnr!=0m)
             parts.Add("H"+TotalLine(ws,ref row,"ПУСКО-НАЛАДОЧНЫЕ РАБОТЫ:",DecimalText(act.Pnr)));
 

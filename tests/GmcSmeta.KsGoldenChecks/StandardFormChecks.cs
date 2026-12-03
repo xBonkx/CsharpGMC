@@ -44,16 +44,6 @@ internal static partial class Program
         foreach (var sheet in book.Worksheets)
             Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
                 "Print the heading once, not on subsequent pages");
-        using (var stream = new System.IO.MemoryStream())
-        {
-            book.SaveAs(stream);
-            stream.Position = 0;
-            using var reopened = new XLWorkbook(stream);
-            CheckCompositionDateLabels(reopened);
-            foreach (var sheet in reopened.Worksheets)
-                Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
-                    "Saved workbook must not restore repeating print titles");
-        }
         Assert(act.PageSetup.PageOrientation == XLPageOrientation.Landscape, "KS2 landscape");
         Assert(summary.PageSetup.PageOrientation == XLPageOrientation.Portrait, "KS3 portrait");
         Assert(act.PageSetup.PagesWide == 1 && act.PageSetup.PagesTall == 0 &&
@@ -71,7 +61,13 @@ internal static partial class Program
         MoneyEquals(package.Report.PeriodGross, (decimal)summary.Cell("G29").GetDouble(), "Template gross");
         MoneyEquals(package.Report.PeriodVat, (decimal)summary.Cell("G28").GetDouble(), "Template VAT");
         MoneyEquals(package.Report.SinceStartNet, (decimal)summary.Cell("D25").GetDouble(), "Template cumulative");
-        Roundtrip(book, "standard_ORIGINAL_FORM.xlsx", writeArtifact: true);
+        Roundtrip(book, "standard_ORIGINAL_FORM.xlsx", writeArtifact: true, verifyReopened: reopened =>
+        {
+            CheckCompositionDateLabels(reopened);
+            foreach (var sheet in reopened.Worksheets)
+                Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
+                    "Saved workbook must not restore repeating print titles");
+        });
     }
 
     private static void CheckCompositionDateLabels(XLWorkbook book)

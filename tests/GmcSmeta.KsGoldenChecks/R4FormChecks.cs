@@ -31,10 +31,11 @@ internal static partial class Program
         Assert(act.Cell("B7").GetString().Contains("\nГенподрядчик:") &&
             act.Cell("B7").GetString().Contains("\nОбъект:"), "Approved R4 header roles");
         // Locate labels after the variable-length body has shifted the footer.
+        var approvalCaption = template.Worksheet(1).Cell("C104").GetString().Trim();
         foreach (var sheet in book.Worksheets.Take(book.Worksheets.Count - 1))
         {
             var technical = sheet.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Технический заказчик").Address.RowNumber;
-            var approval = sheet.Column(3).CellsUsed().Single(c => c.GetString().Trim() == "Расценки соответствуют сметному расчету").Address.RowNumber;
+            var approval = sheet.Column(3).CellsUsed().Single(c => c.GetString().Trim() == approvalCaption).Address.RowNumber;
             Assert(sheet.Cell(technical + 1, 3).GetString().Trim() == "Рекомендует к подписанию", "R4 approval label");
             Assert(sheet.Cell(technical + 2, 3).GetString().Replace('«', '"').Replace('»', '"').Trim() == "Руководитель проекта ООО \"ФОРМА\"", "R4 technical project lead role");
             Assert(sheet.Cell(technical + 2, 5).GetString().Trim() == "Цой К.А.", "R4 technical project lead name");

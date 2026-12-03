@@ -318,11 +318,21 @@ internal static partial class Program
             Assert(act.CellsUsed().Any(c =>
                 !string.IsNullOrEmpty(c.FormulaA1)),
                 "No KS2 monetary formula");
+            if (form == "standard" && count > 255)
+            {
+                var equipment = act.Column(3).CellsUsed().Single(c =>
+                    c.GetString() == "ИТОГО СТОИМОСТЬ ОБОРУДОВАНИЯ:");
+                var subtotal = act.Cell(equipment.Address.RowNumber, 8);
+                Assert(act.Column(9).IsHidden && subtotal.FormulaA1 == "SUM(I32:I33)",
+                    "Large KS2 equipment total must sum hidden batches within Excel's argument limit");
+                MoneyEquals(package.Report.Acts[0].Materials, (decimal)subtotal.GetDouble(),
+                    "Large KS2 equipment subtotal after applying the standard template");
+            }
             var totalCell = form == "dns" ? "G32" : "G29";
             MoneyEquals(package.Report.PeriodGross,
                 (decimal)summary.Cell(totalCell).GetDouble(),
                 "KS3 " + form + " period gross");
-            Roundtrip(book, form + "_KS2_KS3_" + count + ".xlsx", count == 2);
+            Roundtrip(book, form + "_KS2_KS3_" + count + ".xlsx", count == 2 || form == "standard");
         }
 
         using (var vor = KsVorForms.Create(package, package.Report.Acts[0].Id))
@@ -721,7 +731,8 @@ internal static partial class Program
         return Path.Combine(directory, name);
     }
 
-    private static void Roundtrip(XLWorkbook book, string artifactName, bool writeArtifact)
+    private static void Roundtrip(XLWorkbook book, string artifactName, bool writeArtifact,
+        Action<XLWorkbook>? verifyReopened = null)
     {
         using var data = new MemoryStream();
         book.SaveAs(data);
@@ -750,6 +761,7 @@ internal static partial class Program
             Assert(sheet.CellsUsed().Any(),
                 "Empty worksheet after XLSX save/reopen: " + sheet.Name);
         }
+        verifyReopened?.Invoke(reopened);
         if (writeArtifact)
         {
             var output = SamplePath(artifactName);
