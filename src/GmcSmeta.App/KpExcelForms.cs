@@ -111,8 +111,11 @@ public static class KpExcelForms
                 sheet.Cell(current, col).Style.NumberFormat.Format = MoneyFormat;
             sheet.Cell(current, total).Style.Font.Bold = bold;
             SetRow(sheet, current, lastCol, 21);
-            // SetRow centers the entire row; apply the merged subtotal label alignment last.
-            sheet.Cell(current, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            // SetRow centers the entire row; apply subtotal and footer alignment last.
+            sheet.Range(current, 2, current, internalPrices ? 4 : total - 1)
+                .Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            sheet.Range(current, 5, current, lastCol)
+                .Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
             return current;
         }
 
@@ -125,15 +128,15 @@ public static class KpExcelForms
             if (hasPositions)
             {
                 var mat = Total("МАТЕРИАЛ:", "SUM(" + totalLetter + activeFirst + ":" +
-                    totalLetter + (row - 1) + ")", bold: false);
+                    totalLetter + (row - 1) + ")");
                 systemMaterialRows.Add(mat);
-                var smr = Total("СМР:", amount: perSystem, bold: false);
+                var smr = Total("СМР:", amount: perSystem);
                 systemSmrRows.Add(smr);
                 Total("ИТОГО:", totalLetter + mat + "+" + totalLetter + smr);
             }
             else
             {
-                systemSmrRows.Add(Total("СМР:", amount: perSystem, bold: false));
+                systemSmrRows.Add(Total("СМР:", amount: perSystem));
             }
         }
 
