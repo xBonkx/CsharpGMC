@@ -33,3 +33,11 @@ Physical lines split by CRLF, LF or CR, removing the terminal empty element for 
 ## Boundary and downstream work
 
 Actual complete pinned WPF source scan and exclusion accounting completed using GitHub contents because the container cannot clone the repository. This is lexical inventory/classification, not a manual end-to-end semantic audit of each command, nor a substitute for CTX-047.03/CTX-048.02–03 command-by-command mapping or CTX-045 dialog behavior. Dynamic indirection, default WPF editor commands and incidental matches require semantic review in those tasks. Existing menu_inventory.py was not run against a full local clone. No runtime source, DB, SQL, WPF, test execution or release change. No DONE claim. Parent CTX-047 remains PARTIAL.
+
+## Контрольная приёмка CTX-047.01 и CTX-048.01 — 03.12.2026
+
+На checkout `3c19c02d` независимо сверены артефакты CTX-047.01 с исходным Git-деревом `1d7e4dbf`: **1173/1173** уникальных путей с совпадающими blob SHA и размером, 332 исходника UI, 841 исключение с причиной. По каждому из 332 исходников повторно вычислен набор совпадающих строк и категорий по опубликованным правилам. Совпало **2530/2530** кандидатов по номерам, категориям, тексту и итогам по ролям. Это приёмка инвентаризации, не семантическая классификация команд.
+
+CTX-048.01: `python3 -m unittest discover -s tools/local-qa -p 'test_menu_inventory.py' -v`, Python 3.12.16, **6/6 PASS**. Проверены схема и покрытие, повторные/неизвестные идентификаторы, ссылки revision/path/line/scope, обязательные реальные ссылки реализации для MATCH, запрет неполного покрытия в строгом режиме. Сканирование и валидация работали на временных Git-репозиториях тестов; это не подтверждает заполнение манифеста всех команд.
+
+Дочерние CTX-047.01 и CTX-048.01 приняты. Родители и прочие дочерние статусы не изменены; семантическое сопоставление, живой GUI, SQL и релиз не проверялись.
