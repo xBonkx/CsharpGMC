@@ -73,7 +73,7 @@ internal static class VisualAuditChecks
     }
 
     // Exercise the compiled shell templates without opening the real workspace.
-    private static void RunNavigationTreeLayoutChecks()
+    private static void RunNavigationTreeLayoutChecks(string? evidence = null)
     {
         var window = new MainWindow();
         try
@@ -125,6 +125,15 @@ internal static class VisualAuditChecks
             }
 
             root.IsEnabled = true;
+            if (evidence is not null)
+            {
+                window.WindowState = WindowState.Normal;
+                window.Width = 1366;
+                window.Height = 1000;
+                window.ShowActivated = false;
+                window.ShowInTaskbar = false;
+                window.Show();
+            }
             foreach (var (mode, expected) in new[]
             {
                 ("ContractsMode", new[] { 2, 3, 4, 5, 6, 7, 9, 10 }),
@@ -180,6 +189,17 @@ internal static class VisualAuditChecks
                         "Expanded stage group must show descendants");
                     Require(rest.FontStyle == FontStyles.Italic && stage.FontStyle == FontStyles.Normal,
                         "Only remainder uses italic presentation");
+                    if (evidence is not null && width == 420)
+                    {
+                        var dpi = (int)Math.Round(VisualTreeHelper.GetDpi(root).PixelsPerInchX);
+                        docNodes[6].IsSelected = true;
+                        Layout(root, 1366, 1000);
+                        Capture(root, evidence, $"navigation-expanded-{dpi}dpi", dpi);
+                        docNodes[6].IsSelected = false;
+                        parent.IsExpanded = false;
+                        Layout(root, 1366, 1000);
+                        Capture(root, evidence, $"navigation-collapsed-{dpi}dpi", dpi);
+                    }
                 }
             }
         }
@@ -287,8 +307,13 @@ internal static class VisualAuditChecks
                 key == "IconOnlyChevronDown" ? 12d : 18d;
             Require(view!.Width == expected && view.Height == expected &&
                 view.Stretch == Stretch.Uniform && !view.IsHitTestVisible, key + ": glyph role");
-            Require(view.Child is Canvas canvas && canvas.Width == 24 && canvas.Height == 24,
+            var canvas = view.Child as Canvas;
+            Require(canvas is not null && canvas.Width == 24 && canvas.Height == 24,
                 key + ": canvas size");
+            var outline = canvas!.Children.OfType<System.Windows.Shapes.Path>().Single();
+            Require(outline.Stretch == Stretch.None && outline.StrokeThickness == 1.9 &&
+                outline.StrokeStartLineCap == PenLineCap.Round && outline.StrokeEndLineCap == PenLineCap.Round &&
+                outline.StrokeLineJoin == PenLineJoin.Round, key + ": SVG coordinate-space stroke");
             if (key.StartsWith("IconLabel", StringComparison.Ordinal))
             {
                 Require(view.Margin == new Thickness(0, 0, 6, 0), key + ": caption gap");
@@ -303,10 +328,14 @@ internal static class VisualAuditChecks
                     Layout(content, content.DesiredSize.Width, Math.Max(40, content.DesiredSize.Height));
                     var a = view.TransformToAncestor(content).TransformBounds(new Rect(view.RenderSize));
                     var b = caption.TransformToAncestor(content).TransformBounds(new Rect(caption.RenderSize));
+                    Require(Math.Abs(a.Width - expected) < .01 && Math.Abs(a.Height - expected) < .01 &&
+                        Math.Abs(b.Left - a.Right - 6) < .01, key + ": rendered glyph size and caption gap");
                     Require(Math.Abs(a.Top + a.Height / 2 - b.Top - b.Height / 2) <= 1,
                         key + ": glyph and caption vertical center differ at font " + size);
                 }
             }
+            else
+                Require(view.Margin == new Thickness(0), key + ": extra spacing on an icon without a caption");
         }
         Console.WriteLine("Shared glyph geometry and all icon template metrics checked (no SQL).");
     }
@@ -690,9 +719,51 @@ internal static class VisualAuditChecks
         Layout(catalog, 960, catalogHeight);
         foreach (var dpi in new[] { 96, 120, 144, 192 })
             Capture(catalog, output, $"icons-raster-{dpi}dpi", dpi);
+        ExportSharedGlyphs(output);
+        RunNavigationTreeLayoutChecks(output);
 
         Console.WriteLine("Visual audit written to " + output);
-        Console.WriteLine("Synthetic offscreen layout only; actual monitor DPI and interactive states still require Windows acceptance.");
+        Console.WriteLine("Synthetic test data. Navigation and glyph samples use an HWND; the raster matrix does not change Windows DPI.");
+    }
+
+    private static void ExportSharedGlyphs(string output)
+    {
+        var catalog = new WrapPanel { Width = 384, Background = Brushes.White };
+        foreach (var key in ResourceKeys(Application.Current.Resources).OfType<string>()
+                     .Where(k => k.StartsWith("Glyph", StringComparison.Ordinal))
+                     .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            if (Application.Current.FindResource(key) is not Geometry geometry) continue;
+            var canvas = new Canvas { Width = 24, Height = 24 };
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Style = (Style)Application.Current.FindResource("SvgGlyphPath"),
+                Data = geometry,
+                Stroke = Brushes.Black
+            });
+            catalog.Children.Add(new Viewbox
+            {
+                Width = 48, Height = 48, Name = key,
+                Stretch = Stretch.Uniform, Child = canvas
+            });
+        }
+        var window = new Window
+        {
+            Content = catalog, Width = 440, Height = 420, ShowInTaskbar = false, ShowActivated = false
+        };
+        window.Show();
+        try
+        {
+            Program.PumpUntil(() => catalog.IsLoaded && PresentationSource.FromVisual(catalog) is not null,
+                "attach glyph catalog to Windows DPI source");
+            Layout(catalog, 384, Math.Ceiling(catalog.Children.Count / 8d) * 48);
+            var dpi = (int)Math.Round(VisualTreeHelper.GetDpi(catalog).PixelsPerInchX);
+            Capture(catalog, output, $"glyphs-window-{dpi}dpi", dpi);
+            foreach (var density in new[] { 96, 120, 144, 384 })
+                Capture(catalog, output, $"glyphs-raster-{density}dpi", density);
+            Console.WriteLine($"WPF glyph outlines: {catalog.Children.Count}, Windows DPI {dpi}.");
+        }
+        finally { window.Close(); }
     }
 
     private static void ExportMenuFixtures(string output)

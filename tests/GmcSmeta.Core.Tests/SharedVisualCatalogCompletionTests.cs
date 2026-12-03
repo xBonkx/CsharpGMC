@@ -77,6 +77,12 @@ public sealed class SharedVisualCatalogCompletionTests
     public void EveryXamlGlyphResourceAndCaptionTemplateResolves()
     {
         var catalog = Load("Theme/ToolbarIcons.xaml");
+        foreach (var geometry in catalog.Descendants(W + "PathGeometry"))
+        {
+            var figures = Tokens((string)geometry.Attribute("Figures")!);
+            Assert.Equal("M", figures[0]);
+            Assert.DoesNotContain("m", figures);
+        }
         var keys = catalog.Descendants().Select(e => (string?)e.Attribute(X + "Key"))
             .Where(s => s is not null).ToHashSet(StringComparer.Ordinal);
         foreach (var file in XamlFiles())
