@@ -101,7 +101,6 @@ public static class KpExcelForms
             sheet.Cell(current, 1).Value = nextNumber++;
             sheet.Cell(current, 2).Value = label;
             sheet.Range(current, 2, current, internalPrices ? 4 : total - 1).Merge();
-            sheet.Cell(current, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
             sheet.Cell(current, 2).Style.Font.Bold = bold;
             if (formula is not null) sheet.Cell(current, total).FormulaA1 = formula;
             else if (amount.HasValue) sheet.Cell(current, total).Value = (double)amount.Value;
@@ -112,6 +111,8 @@ public static class KpExcelForms
                 sheet.Cell(current, col).Style.NumberFormat.Format = MoneyFormat;
             sheet.Cell(current, total).Style.Font.Bold = bold;
             SetRow(sheet, current, lastCol, 21);
+            // SetRow centers the entire row; apply the merged subtotal label alignment last.
+            sheet.Cell(current, 2).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
             return current;
         }
 
