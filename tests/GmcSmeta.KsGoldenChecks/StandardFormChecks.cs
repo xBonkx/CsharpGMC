@@ -21,6 +21,7 @@ internal static partial class Program
         Assert(act.Cell("F12").GetDouble() == 8 && act.Cell("G12").GetDouble() == 4 && act.Cell("H12").GetDouble() == 2026,
             "Contract date is split into original day/month/year cells");
         Assert(act.Cell("E25").GetString() == "№1.1", "Act number is preserved");
+        CheckCompositionDateLabels(book);
         foreach (var sheet in book.Worksheets.Take(package.Report.Acts.Count))
         {
             var includedVat = sheet.Column(3).CellsUsed().Single(c =>
@@ -48,6 +49,7 @@ internal static partial class Program
             book.SaveAs(stream);
             stream.Position = 0;
             using var reopened = new XLWorkbook(stream);
+            CheckCompositionDateLabels(reopened);
             foreach (var sheet in reopened.Worksheets)
                 Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
                     "Saved workbook must not restore repeating print titles");
@@ -70,6 +72,15 @@ internal static partial class Program
         MoneyEquals(package.Report.PeriodVat, (decimal)summary.Cell("G28").GetDouble(), "Template VAT");
         MoneyEquals(package.Report.SinceStartNet, (decimal)summary.Cell("D25").GetDouble(), "Template cumulative");
         Roundtrip(book, "standard_ORIGINAL_FORM.xlsx", writeArtifact: true);
+    }
+
+    private static void CheckCompositionDateLabels(XLWorkbook book)
+    {
+        foreach (var act in book.Worksheets.Take(book.Worksheets.Count - 1))
+            Assert(act.Cell("F23").GetString() == "Дата составления", "KS2 composition date caption");
+        var summary = book.Worksheets.Last();
+        Assert(summary.Cell("D16").GetString() == "Дата" && summary.Cell("D17").GetString() == "составления",
+            "KS3 full composition date caption");
     }
 
     private static void CheckOptionalSupplementRows(string form)

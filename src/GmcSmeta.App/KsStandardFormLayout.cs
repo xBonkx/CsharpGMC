@@ -126,6 +126,7 @@ public static class KsStandardFormLayout
         signStart += 8;
         Columns(source, ws, 8);
         Copy(source, "A1:H31", ws, "A1");
+        ws.Cell("F23").Value = "Дата составления";
         ws.Cell("G5").Value = "0322005";
         foreach (var a in new[] { "A6", "A7", "A8", "F11" }) ws.Cell(a).Value = header[a];
         DateParts(ws, header["F12"], "F12", "G12", "H12");
@@ -258,6 +259,9 @@ public static class KsStandardFormLayout
         var end = ws.LastRowUsed()!.RowNumber();
         Columns(source, ws, 9);
         Copy(source, "A1:I24", ws, "A1");
+        // The sanitized template is missing the first half of this static caption.
+        ws.Cell("D16").Value = "Дата";
+        ws.Cell("D17").Value = "составления";
         ws.Cell("G5").Value = "0322001";
         foreach (var a in new[] { "A7", "A8", "A9", "G12", "C18", "D18", "F18", "G18" })
             ws.Cell(a).Value = header[a];
