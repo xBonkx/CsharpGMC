@@ -24,3 +24,7 @@ Reviewed module groups include main/tree/tray and card navigation, estimate and 
 ## Boundary of result
 
 Full pinned file and candidate inventory completed via GitHub contents reads because this runtime cannot clone the repository. This is classification for the inventory (lexical family and source role), not semantic proof of each command, no claim of manual end-to-end command traversal or one-to-one C#/Python parity. In particular indirect/dynamic calls, standard editors and false positives in UI literals must be resolved at command-level mapping in CTX-047.03 / CTX-048; a zero-hit source is not proof of no menu. The existing `menu_inventory.py` was not executed against a local clone, no Python reference source changed. No runtime GUI, xUnit, SQL, database, app code or release changes. Parent CTX-047 remains PARTIAL. The inventory can serve as the pinned candidate source for the separate mapping and acceptance tasks.
+
+## Контрольная приёмка 03.12.2026
+
+Независимо получено полное Git-дерево закреплённой ревизии `90df9b26` (truncated=false), сверены все **163/163** Python-файла по пути, blob SHA и размеру (**2 460 765 байт**). Затем из каждого файла на той же ревизии повторно вычислен набор кандидатов по правилам JSON: совпали **1415/1415** номеров строк и категорий. Проверены уникальность путей и строк, допустимые номера строк и наличие класса у каждого кандидата. CTX-047.02 принят. Это подтверждает инвентарь, не соответствие команд; CTX-047.03 и родитель остаются открытыми. Рабочие БД и релиз не менялись.
