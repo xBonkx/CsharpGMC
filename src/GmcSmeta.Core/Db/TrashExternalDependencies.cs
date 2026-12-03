@@ -87,6 +87,21 @@ public static partial class SqlServerTrash
 
     private static void RequireNoExternalDependencies(SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
     {
+        foreach (var (section, column, table, label) in new[]
+        {
+            ("contracts", "company_id", "companies", "организация"),
+            ("positions", "catalog_item_id", "catalog_items", "позиция справочника"),
+            ("positions", "supplier_id", "suppliers", "поставщик")
+        })
+        {
+            if (!snapshot.TryGetProperty(section, out var rows)) continue;
+            var ids = rows.EnumerateArray().Where(row => row.TryGetProperty(column, out var id) &&
+                    id.ValueKind != JsonValueKind.Null)
+                .Select(row => row.GetProperty(column).GetInt64()).Distinct();
+            foreach (var id in ids)
+                if (!Exists(conn, tx, table, id))
+                    throw new InvalidOperationException($"Отсутствует {label} (ID {id}). Удаление или восстановление отменено.");
+        }
         var scope = TrashDependencyScope.FromSnapshot(snapshot);
         if (!scope.OwnsObject && !scope.OwnsDocument && !scope.OwnsAgreement) return;
 

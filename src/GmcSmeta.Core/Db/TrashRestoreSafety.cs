@@ -104,9 +104,10 @@ public static class TrashRestoreSafety
             // annex number is inconsistent even if the linked card is in this dump.
             if (HasReference(contract, "agreement_id") || HasAnnexNumber(contract))
                 throw new InvalidOperationException("КП содержит юридическую связь приложения. Требуется отдельная проверка.");
-            // The current restore drops missing external company/parent links to NULL.
-            // Do not accept that loss under the restricted restoration policy.
-            if ((!linkedStage && HasReference(contract, "company_id")) || HasReference(contract, "base_contract_id"))
+            // Directory records remain in place; SQL validates their existence
+            // both before deletion and before restoration, without clearing IDs.
+            if (HasReference(contract, "company_id")) RequirePositiveReference(contract, "company_id");
+            if (HasReference(contract, "base_contract_id"))
                 throw new InvalidOperationException("Внешние ссылки КП требуют отдельной проверки.");
         }
 
@@ -122,9 +123,9 @@ public static class TrashRestoreSafety
         {
             MustReference(position, "system_id", systemIds);
             OptionalReference(position, "parent_id", positionIds);
-            if (!linkedStage && (HasReference(position, "stage_src") ||
-                HasReference(position, "catalog_item_id") ||
-                HasReference(position, "supplier_id")))
+            foreach (var field in new[] { "catalog_item_id", "supplier_id" })
+                if (HasReference(position, field)) RequirePositiveReference(position, field);
+            if (!linkedStage && HasReference(position, "stage_src"))
                 throw new InvalidOperationException("Внешние ссылки позиции требуют проверки.");
         }
         // A parent inside the dump is not necessarily owned by the same

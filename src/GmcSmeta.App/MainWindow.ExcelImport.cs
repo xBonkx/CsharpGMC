@@ -13,7 +13,7 @@ public partial class MainWindow
     private async void ImportExcelFromObject_Click(object sender, RoutedEventArgs e) =>
         await ImportExcelForObjectAsync(CommandObject() is { Archived: false } obj ? obj.Id : null);
 
-    private async Task ImportExcelForObjectAsync(int? preferredObjectId, bool newDocumentsOnly = false)
+    private async Task ImportExcelForObjectAsync(int? preferredObjectId)
     {
         if (_sqlConnectionString is null || _serverConn is null || !SqlWritesEnabled) return;
         var preferred = preferredObjectId is int id ? _objects.FirstOrDefault(obj => obj.Id == id && !obj.Archived) : null;
@@ -133,26 +133,7 @@ public partial class MainWindow
             return;
         }
 
-        // A missing preferred object must not silently become a new card.
-        // Both preview modes use the same confirmed metadata snapshot.
-        if (!newDocumentsOnly)
-        {
-            var mode = MessageBox.Show(this,
-                "Обновить существующую смету из Excel?\n\n" +
-                "Да — предпросмотр безопасных изменений существующего КП.\n" +
-                "Нет — прежний импорт новых КП/смет.\nОтмена — ничего не делать.",
-                "Режим импорта Excel", MessageBoxButton.YesNoCancel, MessageBoxImage.Question,
-                MessageBoxResult.Cancel);
-            if (!ContextCurrent() || !FileCurrent()) return;
-            if (mode == MessageBoxResult.Yes)
-            {
-                var activeIds = objects.Where(obj => !obj.Archived).Select(obj => obj.Id).ToHashSet();
-                await UpdateExistingEstimateFromExcelAsync(fileDialog.FileName, result, parsedFingerprint,
-                    preferredObjectId, documents.Where(doc => activeIds.Contains(doc.ObjectId)).ToArray(), ContextCurrent);
-                return;
-            }
-            if (mode != MessageBoxResult.No) return;
-        }
+        // Python flow: a new-document preview immediately after reading the file.
         var preview = new ExcelImportPreviewWindow(this, result, objects, documents,
             preferredObjectId, existing, companies, legalTargets);
         if (preview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()) return;
@@ -169,8 +150,9 @@ public partial class MainWindow
                 connection, target, name, fileDialog.FileName, selections,
                 revision, writeCancellation.Token), writeCancellation.Token);
             ReloadAndSelect(checked((int)saved.ObjectId));
-            StatusText.Text = $"Импортировано документов: {saved.ContractIds.Count}, строк: " +
-                selections.Sum(s => s.Block.PositionCount) + ".";
+            StatusText.Text = $"Загружено документов: {saved.ContractIds.Count}, строк: " +
+                selections.Sum(s => s.Block.PositionCount) +
+                (selections.Any(s => s.Block.VolumesOnly) ? $". Цены из справочника подставлены в {saved.PricesFilled} строк" : "");
         }
         catch (OperationCanceledException)
         {

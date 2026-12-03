@@ -197,6 +197,8 @@ public static partial class SqlServerTrash
             foreach (var row in rows)
             {
                 var oldId = RequiredId(row, "id");
+                if (table == "positions" && row.TryGetValue("extra_json", out var areaMetadata) && areaMetadata is string areaJson)
+                    row["extra_json"] = AreaCollapsePlan.RemapOriginalLocation(areaJson, maps["systems"]);
                 if(table=="acts"&&row.TryGetValue("section_amounts_json",out var allocation)&&allocation is string json)
                 {
                     var originalContract=RequiredId(row,"contract_id");

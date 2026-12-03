@@ -1,0 +1,90 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+internal static class PilotExcelScheduleParity
+{
+    internal static void Run(PilotRunner p)
+    {
+        using var conn = p.Conn();
+        p.RequireOwned(conn);
+        var company = PilotRunner.Long(conn, "INSERT dbo.companies(name) OUTPUT inserted.id VALUES(N'QA only')");
+        var catalog = PilotRunner.Long(conn, "INSERT dbo.catalog_items([key],name,unit) OUTPUT inserted.id VALUES(@key,@name,N'м')",
+            ("@key", Catalog.Key("Воздуховод 200x100", "м")), ("@name", "Воздуховод 200x100"));
+        PilotRunner.Execute(conn, "INSERT dbo.price_history(item_id,price,purchase_price,created_at) VALUES(@id,100,60,'2026-01-01'),(@id,200,80,'2026-02-01'),(@id,0,0,'2026-03-01')", ("@id", catalog));
+        var block = new ExcelImportBlock { Sheet = "Спецификация", Title = "Объёмы из Ревита", VolumesOnly = true };
+        for (var section = 0; section < 2; section++)
+        {
+            var system = new ExcelImportSection { Name = "П" + (section + 1) };
+            for (var index = 0; index < (section == 0 ? 1250 : 1251); index++)
+            {
+                var position = new ExcelImportPosition { Name = "Воздуховод 200x100", Unit = "м", Quantity = 1, SourceRow = index + 3 };
+                position.Extra["src"] = position.Name;
+                system.Positions.Add(position);
+            }
+            block.Sections.Add(system);
+        }
+        block.Checks.Add(new(true, "2501 synthetic schedule rows"));
+        foreach (var mode in new[] { "", "sys", "all" })
+        {
+            var choice = new ExcelImportChoice(block, "kp", "", "", "QA schedule") { M2Mode = mode };
+            var stale = p.Revision();
+            var saved = SqlServerExcelImport.Import(p.PilotConnection, null, "QA " + mode,
+                "synthetic.xlsx", [choice], stale);
+            var document = saved.ContractIds.Single();
+            PilotRunner.Check(saved.PricesFilled == 2501, "Price completion notice has wrong row count");
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT company_id FROM dbo.contracts WHERE id=@id", ("@id", document)) == company, "Company not assigned");
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м' AND p.price=200 AND p.purchase_price=80", ("@id", document)) == 2501,
+                "Latest positive catalog prices were not filled");
+            var summaries = mode == "" ? 0 : mode == "sys" ? 2 : 1;
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м2'", ("@id", document)) == summaries, "Wrong area grouping");
+            if (summaries > 0)
+            {
+                var area = Convert.ToDecimal(PilotRunner.Scalar(conn, "SELECT SUM(p.qty) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м2'", ("@id", document)));
+                PilotRunner.Check(area == 1500.6m, "Area differs from Python perimeter * quantity");
+            }
+            // The input preview must remain unchanged after catalog fill/collapse.
+            PilotRunner.Check(block.MaterialSum == 0 && block.PositionCount == 2501, "Import mutated preview data");
+            try
+            {
+                SqlServerExcelImport.Import(p.PilotConnection, null, "stale", "stale.xlsx", [choice], stale);
+                throw new InvalidOperationException("Stale second client was accepted");
+            }
+            catch (System.Data.DBConcurrencyException) { }
+            PilotRunner.Execute(conn, "UPDATE dbo.contracts SET company_id=9223372036854775806 WHERE id=@id", ("@id", document));
+            try
+            {
+                SqlServerWorkspace.PrepareContractDelete(p.PilotConnection, document, saved.ObjectId, p.Revision());
+                throw new Exception("Missing directory entry was accepted");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Отсутствует организация")) { }
+            PilotRunner.Execute(conn, "UPDATE dbo.contracts SET company_id=@company WHERE id=@id", ("@id", document), ("@company", company));
+            var preview = SqlServerWorkspace.PrepareContractDelete(p.PilotConnection, document, saved.ObjectId, p.Revision());
+            PilotRunner.Check(preview.Acts == 0 && preview.Movements == 0, "Unexpected protected dependencies");
+            SqlServerWorkspace.DeleteContract(p.PilotConnection, document, p.Revision());
+            var trash = SqlServerTrash.List(p.PilotConnection).First();
+            var restored = SqlServerTrash.Restore(p.PilotConnection, trash.Id, p.Revision());
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT company_id FROM dbo.contracts WHERE id=@id", ("@id", restored.Id)) == company, "Restored company changed");
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.catalog_item_id=@catalog", ("@id", restored.Id), ("@catalog", catalog)) == 2501, "Restored catalog references changed");
+            if (mode.Length > 0)
+            {
+                var expanded = SqlServerDatabase.ExpandArea(p.PilotConnection, restored.Id, null, p.Revision());
+                PilotRunner.Check(expanded.Saved && expanded.Rows == 2501, "Original rows did not expand after restore: " + expanded.Error);
+            }
+        }
+        var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
+        PilotRunner.Execute(conn, "CREATE TRIGGER dbo.qa_excel_mode_failure ON dbo.contracts AFTER UPDATE AS BEGIN IF UPDATE(m2_mode) THROW 51000,'QA collapse failure',1; END");
+        try
+        {
+            try
+            {
+                SqlServerExcelImport.Import(p.PilotConnection, null, "rollback", "rollback.xlsx",
+                    [new(block, "kp", "", "", "rollback") { M2Mode = "sys" }], p.Revision());
+                throw new InvalidOperationException("Injected failure was ignored");
+            }
+            catch (SqlException) { }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts") == count, "Failed collapse left a partial import");
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_mode_failure"); }
+    }
+}

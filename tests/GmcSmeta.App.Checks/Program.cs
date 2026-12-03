@@ -360,6 +360,7 @@ internal static class Program
     /// </summary>
     private static void RunOfflineChecks()
     {
+        ExcelScheduleParityChecks.Run();
         CheckEstimateUiSettingsRecovery();
         CheckComboBoxDisplayMemberPath();
         CheckCatalogPageSelection();

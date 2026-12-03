@@ -11,9 +11,13 @@ public sealed record ExcelImportChoice(ExcelImportBlock Block, string Kind, stri
     string Date, string Name, long? BaseContractId = null, long? CompanyId = null)
 {
     public long? AgreementId { get; init; }
+    public string M2Mode { get; init; } = "";
 }
 
-public sealed record ExcelImportSaved(long ObjectId, IReadOnlyList<long> ContractIds, string Revision);
+public sealed record ExcelImportSaved(long ObjectId, IReadOnlyList<long> ContractIds, string Revision)
+{
+    public int PricesFilled { get; init; }
+}
 
 /// <summary>
 /// New-document Excel import only. Creates an object (optional), documents, sections,
@@ -52,6 +56,7 @@ public static class SqlServerExcelImport
         if (Path.GetFileName(fileName).Length > 500) throw new ArgumentException("Длинное имя файла.");
         foreach (var c in choices)
         {
+            if (c.M2Mode is not ("" or "sys" or "all")) throw new ArgumentException("Неизвестный режим м².");
             if (c.Block.PositionCount == 0) throw new ArgumentException("Пустой блок нельзя импортировать.");
             SqlServerWorkspace.ValidateContract(
                 new SqlServerWorkspace.NewContractData(c.Kind, c.Number, c.Date, c.Name, c.CompanyId, c.BaseContractId));
@@ -166,7 +171,7 @@ public static class SqlServerExcelImport
                 num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL, name NVARCHAR(MAX) NOT NULL,
                 unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
                 purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
-                extra_json NVARCHAR(MAX) NOT NULL, source_row INT NOT NULL);
+                extra_json NVARCHAR(MAX) NOT NULL, source_row INT NOT NULL, volumes_only BIT NOT NULL);
               CREATE TABLE #excel_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL);", conn, tx);
         temp.ExecuteNonQuery();
         var data = NewPositionTable();
@@ -250,9 +255,9 @@ public static class SqlServerExcelImport
                 foreach (var p in section.Positions)
                 {
                     var parentIdx = seq;
-                    AddPosition(data, seq++, null, systemId, rowOrder++, p);
+                    AddPosition(data, seq++, null, systemId, rowOrder++, p, b.VolumesOnly);
                     foreach (var child in p.Children)
-                        AddPosition(data, seq++, parentIdx, systemId, rowOrder++, child);
+                        AddPosition(data, seq++, parentIdx, systemId, rowOrder++, child, b.VolumesOnly);
                 }
             }
             Log(conn, tx, "contract", contractId, "import",
@@ -267,6 +272,18 @@ public static class SqlServerExcelImport
             foreach (DataColumn col in data.Columns) copy.ColumnMappings.Add(col.ColumnName, col.ColumnName);
             copy.WriteToServer(data);
         }
+        // Match Python services._price_from_catalog: latest positive customer
+        // price, then its purchase price, only for quantities-only schedules.
+        int pricesFilled;
+        using (var prices = new SqlCommand("""
+            UPDATE r SET price=h.price,purchase_price=COALESCE(r.purchase_price,h.purchase_price)
+            FROM #excel_rows r
+            JOIN dbo.catalog_items ci WITH (HOLDLOCK) ON ci.[key]=r.catalog_key
+            CROSS APPLY (SELECT TOP(1) price,purchase_price
+                FROM dbo.price_history WITH (HOLDLOCK)
+                WHERE item_id=ci.id AND price>0 ORDER BY created_at DESC,id DESC) h
+            WHERE r.volumes_only=1 AND r.price=0
+            """, conn, tx)) pricesFilled = prices.ExecuteNonQuery();
         cancellationToken.ThrowIfCancellationRequested();
         using (var catalog = new SqlCommand(
             @"WITH source AS (
@@ -315,6 +332,20 @@ public static class SqlServerExcelImport
             if (insertChildren.ExecuteNonQuery() != children)
                 throw new DBConcurrencyException("Не все комплектующие записаны. Транзакция отменена.");
         }
+        for (var index = 0; index < choices.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var choice = choices[index];
+            if (choice.M2Mode.Length == 0) continue;
+            var collapsed = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, created[index],
+                choice.M2Mode == "all", expectedRevision, objectId, choice.Name);
+            if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
+            // Remember the rule even when this revision has no eligible rows.
+            using var mode = new SqlCommand("UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id", conn, tx);
+            mode.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = choice.M2Mode;
+            mode.Parameters.Add("@id", SqlDbType.BigInt).Value = created[index];
+            mode.ExecuteNonQuery();
+        }
         cancellationToken.ThrowIfCancellationRequested();
         SqlServerWorkspace.BumpRevision(conn, tx);
         var revision = SqlServerDatabase.LockRevision(conn, tx);
@@ -325,7 +356,7 @@ public static class SqlServerExcelImport
         {
             throw new InvalidOperationException("COMMIT импорта не подтверждён. Перед повтором обновите объект и проверьте список документов.", ex);
         }
-        return new ExcelImportSaved(objectId, created, revision);
+        return new ExcelImportSaved(objectId, created, revision) { PricesFilled = pricesFilled };
     }
 
     // null = legacy schema; empty = legal schema with no cards.
@@ -352,12 +383,12 @@ public static class SqlServerExcelImport
             ("basis",typeof(string)),("name",typeof(string)),("unit",typeof(string)),
             ("qty",typeof(double)),("price",typeof(double)),("purchase_price",typeof(double)),
             ("work_price",typeof(double)),("note",typeof(string)),("extra_json",typeof(string)),
-            ("source_row",typeof(int)) }) t.Columns.Add(name, type);
+            ("source_row",typeof(int)),("volumes_only",typeof(bool)) }) t.Columns.Add(name, type);
         return t;
     }
 
     private static void AddPosition(DataTable table, int idx, int? parent, long sectionId, int order,
-        ExcelImportPosition position)
+        ExcelImportPosition position, bool volumesOnly = false)
     {
         var extra = position.Extra.Count == 0 ? "" : JsonSerializer.Serialize(position.Extra);
         var basis = position.Extra.TryGetValue("basis", out var b) ? b[..Math.Min(64,b.Length)] : "";
@@ -366,7 +397,7 @@ public static class SqlServerExcelImport
             position.Unit, (double)position.Quantity, (double)position.Price,
             position.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
             position.WorkPrice is decimal work ? (double)work : DBNull.Value,
-            position.Note, extra, position.SourceRow);
+            position.Note, extra, position.SourceRow, volumesOnly);
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, string entity,

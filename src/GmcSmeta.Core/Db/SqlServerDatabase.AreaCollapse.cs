@@ -39,11 +39,22 @@ public static partial class SqlServerDatabase
         var (objectId, title, reject) = AreaGuard(conn, tx, contractId);
         if (reject is not null) return AreaTransformResult.Fail(reject, revision);
 
+        var result = CollapseAreaInTransaction(conn, tx, contractId, wholeContract, revision, objectId, title);
+        if (!result.Saved) return result;
+        var next = result.Rows == 0 ? revision : BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return result with { Revision = next };
+    }
+
+    // Shared by normal collapse and initial Excel import: the caller owns the
+    // transaction and revision. Import must never commit a half-created KP.
+    internal static AreaTransformResult CollapseAreaInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, bool wholeContract, string revision, long objectId, string title)
+    {
         var rows = ReadCollapsePositions(conn, tx, contractId);
         var plan = AreaCollapsePlan.Build(rows, wholeContract);
         if (plan.Groups.Count == 0)
         {
-            tx.Commit();
             return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision);
         }
 
@@ -124,10 +135,8 @@ public static partial class SqlServerDatabase
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: свёрнуто в м² — {rowsChanged} строк в {groupsChanged} групп" +
             (wholeContract ? " (на всё КП)" : " (по системам)"));
-        var next = BumpPositionRevision(conn, tx);
-        tx.Commit();
         return new AreaTransformResult(true, rowsChanged, groupsChanged,
-            plan.Excluded, plan.NoArea, null, next);
+            plan.Excluded, plan.NoArea, null, revision);
     }
 
     public static AreaTransformResult ExpandArea(string connectionString,

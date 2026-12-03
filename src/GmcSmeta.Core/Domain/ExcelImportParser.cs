@@ -126,12 +126,14 @@ public static partial class ExcelImportParser
                 result.Blocks.Add(dns);
                 continue;
             }
-            var basic = ParseSheetCore(name, rows, false, cancellationToken);
-            if (basic.Blocks.Count == 0 && TryParseRevit(name, rows) is { } revit)
+            // A schedule can have a Name/Unit/Quantity header too. Recognize it
+            // before the generic estimate reader consumes it as a zero-price KP.
+            if (TryParseRevit(name, rows) is { } revit)
             {
                 result.Blocks.Add(revit);
                 continue;
             }
+            var basic = ParseSheetCore(name, rows, false, cancellationToken);
             if (basic.Blocks.Count > 1 && CountHeaders(rows) == 1)
             {
                 var numberedClosings = NumberedSectionClosings(rows, basic.Blocks);

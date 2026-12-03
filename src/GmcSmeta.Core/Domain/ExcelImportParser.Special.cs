@@ -30,18 +30,24 @@ public static partial class ExcelImportParser
     {
         var width = rows.Select(r => r.Count).DefaultIfEmpty(0).Max();
         if (width < 4) return null;
-        var moneyWords = new[] { "цена", "стоимост", "сумма", "итого", "всего", "руб" };
+        var moneyWords = new[] { "цена", "стоимост", "сумма", "итого", "всего" };
         if (rows.Take(400).Any(r => r.Any(v =>
         {
             var t = Text(v).ToLowerInvariant();
-            return t.Length is > 0 and < 60 && moneyWords.Any(w => t.Contains(w));
+            return t.Length is > 0 and < 60 && (moneyWords.Any(w => t.Contains(w)) || Regex.IsMatch(t, @"\bруб\.?\b"));
         }))) return null;
         var hits = new int[width];
         foreach (var row in rows)
             for (var c = 0; c + 1 < row.Count; c++)
                 if (RevitUnit(row[c]) is not null && Number(row[c + 1]) is not null) hits[c]++;
-        var u = Array.IndexOf(hits, hits.Max());
-        if (u < 2 || hits[u] < 3) return null;
+        // Revit also exports a headered schedule without a title, with system
+        // headings in the Name column (B), rather than in Position (A).
+        var scheduleHeader = rows.Select(DetectHeader).FirstOrDefault(header => header is not null &&
+            header.Name == 1 && header.Unit is >= 2 && header.Quantity == header.Unit + 1 &&
+            header.Price is null && header.Total is null && header.Work is null);
+        var hasScheduleHeader = scheduleHeader is not null;
+        var u = scheduleHeader?.Unit ?? Array.IndexOf(hits, hits.Max());
+        if (u < 2 || (!hasScheduleHeader && hits[u] < 3)) return null;
         var block = new ExcelImportBlock { Sheet = sheet, Title = "Объёмы из Ревита",
             VolumesOnly = true, FirstRow = 0 };
         ExcelImportSection? system = null;
@@ -50,7 +56,9 @@ public static partial class ExcelImportParser
         {
             var row = rows[i];
             var name = Text(Cell(row, 1));
-            var unit = RevitUnit(Cell(row, u));
+            // Explicit columns let us retain unknown/empty units instead of
+            // silently dropping equipment (e.g. "комплект" or a missing unit).
+            var unit = RevitUnit(Cell(row, u)) ?? (hasScheduleHeader ? Text(Cell(row, u)) : null);
             var qty = Number(Cell(row, u + 1));
             if (name.Length > 0 && unit is not null && qty is decimal quantity)
             {
@@ -67,6 +75,8 @@ public static partial class ExcelImportParser
                 var note = Text(Cell(row, u + 3));
                 if (quantity < 0)
                     block.Warnings.Add($"Стр. {i + 1}: отрицательное количество {quantity} — проверьте.");
+                if (unit.Length == 0)
+                    block.Warnings.Add($"Стр. {i + 1}: не указана единица измерения — проверьте в КП.");
                 var p = new ExcelImportPosition
                 {
                     Name = Regex.Replace(full, @"\s+", " ").Trim(), Unit = unit, Quantity = quantity,
@@ -80,7 +90,7 @@ public static partial class ExcelImportParser
             }
             var single = row.Select((v, col) => (Value: Text(v), Col: col))
                 .Where(x => x.Value.Length > 0).ToArray();
-            if (single.Length == 1 && single[0].Col == 0)
+            if (single.Length == 1 && (single[0].Col == 0 || hasScheduleHeader && single[0].Col == 1))
             {
                 var heading = single[0].Value;
                 if (heading.StartsWith("спецификация", StringComparison.OrdinalIgnoreCase))
@@ -94,10 +104,11 @@ public static partial class ExcelImportParser
             }
         }
         block.Sections.RemoveAll(s => s.Positions.Count == 0);
-        if (block.PositionCount < 3 || (block.Sections.Count < 2 && !hasSpecificationTitle))
+        if (block.PositionCount < 3 || (block.Sections.Count < 2 && !hasSpecificationTitle && !hasScheduleHeader))
             return null;
         block.Warnings.Insert(0, $"Спецификация Revit: {block.PositionCount} строк в {block.Sections.Count} системах. " +
-            "Загружаются только количества; цены остаются нулевыми.");
+            "Наименование склеено с маркой. Загружаются количества; цены подставятся из справочника " +
+            "(последняя положительная цена), остальные — 0.");
         block.Checks.Add(new ExcelImportCheck(true,
             $"Количество строк: {block.PositionCount}; систем: {block.Sections.Count}."));
         return block;

@@ -54,6 +54,9 @@ internal sealed class ExcelImportPreviewWindow : Window
     private readonly TextBlock _legalLabel = new() { Text = "Договор приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") };
     private readonly ComboBox _annexCompany = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(CompanyInfo.Name) };
     private readonly Button _agreementDefaults = new() { Content = "Реквизиты договора", MinHeight = 32 };
+    private sealed record AreaMode(string Key, string Label);
+    private readonly ComboBox _m2Mode = new() { MinWidth = 350, MinHeight = 32, DisplayMemberPath = nameof(AreaMode.Label) };
+    private readonly WrapPanel _documentOptions = new();
     private readonly ComboBox _objects = new() { MinWidth = 240, MinHeight = 32 };
     private readonly ComboBox _baseDocs = new() { MinWidth = 220, MinHeight = 32 };
     private readonly TextBox _newName = new() { MinWidth = 240, MinHeight = 32 };
@@ -86,7 +89,8 @@ internal sealed class ExcelImportPreviewWindow : Window
                 .Select(r => new ExcelImportChoice(r.Block, r.Kind, r.Number.Trim(),
                     r.Date.Trim(), r.Name.Trim(), r.Kind == "dop" ? baseId : null,
                     r.Kind == "main" ? annexCompany : r.Kind == "dop" ? baseCompany : null)
-                    { AgreementId = r.Kind == "main" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null })
+                    { AgreementId = r.Kind == "main" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null,
+                      M2Mode = (_m2Mode.SelectedItem as AreaMode)?.Key ?? "" })
                 .ToList();
         }
     }
@@ -103,7 +107,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         _legalTargets = legalTargets;
         _annexCompany.ItemsSource = companies;
         _alreadyLoaded = alreadyLoaded;
-        Title = "Импорт документов — " + Path.GetFileName(result.FileName);
+        Title = "Импорт КП — " + Path.GetFileName(result.FileName);
         Width = 1250; Height = 720; MinWidth = 880; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = System.Windows.Media.Brushes.White;
@@ -113,7 +117,8 @@ internal sealed class ExcelImportPreviewWindow : Window
         var layout = new Grid { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 150 });
+        layout.RowDefinitions.Add(new RowDefinition { Height = result.Blocks.Count <= 3
+            ? new GridLength(150) : new GridLength(3, GridUnitType.Star), MinHeight = 150 });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(8) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 90 });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -123,15 +128,15 @@ internal sealed class ExcelImportPreviewWindow : Window
         target.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         target.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         target.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        target.Children.Add(Label("Договор / группа КП:"));
-        _objects.Items.Add(new Target(null, "➕ Новая карточка…"));
+        target.Children.Add(Label("Объект:"));
+        _objects.Items.Add(new Target(null, "➕ Новый объект…"));
         foreach (var obj in objects.Where(x => !x.Archived))
             _objects.Items.Add(new Target(obj.Id, obj.Name));
         _objects.SelectedItem = _objects.Items.OfType<Target>().FirstOrDefault(x => x.Id == defaultObjectId) ??
                                 _objects.Items[0];
         Grid.SetColumn(_objects, 1);
         target.Children.Add(_objects);
-        var nameLabel = Label("Название новой карточки:");
+        var nameLabel = Label("Название нового объекта:");
         Grid.SetRow(nameLabel, 1);
         nameLabel.Margin = LayoutSpacing.Get("LayoutPreviewLabelGap");
         target.Children.Add(nameLabel);
@@ -143,21 +148,22 @@ internal sealed class ExcelImportPreviewWindow : Window
         Grid.SetRow(target, 0); layout.Children.Add(target);
 
         var meta = new WrapPanel { Margin = LayoutSpacing.Get("LayoutCompactCaptionGap") };
-        meta.Children.Add(Label("Найденные документы (отметьте, что загружать):"));
-        meta.Children.Add(new TextBlock { Text = "Общее основание выбранных ДС:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
+        meta.Children.Add(Label("Найденные в файле КП (отметьте, что загружать):"));
+        _documentOptions.Children.Add(new TextBlock { Text = "Общее основание выбранных ДС:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
         _baseDocs.ToolTip = "Выберите основание явно. Все отмеченные ДС будут связаны с одним выбранным документом. Для разных оснований импортируйте отдельно.";
-        meta.Children.Add(_baseDocs);
-        meta.Children.Add(new TextBlock { Text = "Организация приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
+        _documentOptions.Children.Add(_baseDocs);
+        _documentOptions.Children.Add(new TextBlock { Text = "Организация приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") });
         _annexCompany.ToolTip = "Общая организация для выбранных приложений. ДС наследуют организацию своего основания, КП — прежнее значение по умолчанию.";
-        meta.Children.Add(_annexCompany);
-        meta.Children.Add(_legalLabel);
-        meta.Children.Add(_legalAgreement);
+        _documentOptions.Children.Add(_annexCompany);
+        _documentOptions.Children.Add(_legalLabel);
+        _documentOptions.Children.Add(_legalAgreement);
         _legalAgreement.SelectionChanged += (_, _) => UpdateAgreementDefaultsEnabled();
         _agreementDefaults.Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap");
         _agreementDefaults.ToolTip = "Подставить номер, дату и организацию договора в отмеченные приложения. Не меняет КП и ДС.";
         WorkspaceWindowUi.StyleButton(_agreementDefaults);
         _agreementDefaults.Click += (_, _) => ApplyAgreementDefaults();
-        meta.Children.Add(_agreementDefaults);
+        _documentOptions.Children.Add(_agreementDefaults);
+        meta.Children.Add(_documentOptions);
         Grid.SetRow(meta, 1); layout.Children.Add(meta);
 
         _table.Columns.Add(new DataGridCheckBoxColumn { Header = "✓", Binding = new Binding(nameof(PreviewRow.Selected)) { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = 37 });
@@ -190,7 +196,8 @@ internal sealed class ExcelImportPreviewWindow : Window
         _table.Columns.OfType<DataGridTextColumn>().Single(c => Equals(c.Header, "Название")).MinWidth = 160;
         TableColumnMenu.SetProtect(_table, "✓|Лист|Позиций|Итого|Проверка|Тип|Название");
         TableColumnMenu.SetKey(_table, "excel-import-preview");
-        _table.SelectionChanged += (_, _) => ShowReport();
+        _table.SelectionChanged += (_, _) => { ShowReport(); UpdateImportOptions(); };
+        _table.CellEditEnding += (_, _) => Dispatcher.BeginInvoke(new Action(UpdateImportOptions));
         Grid.SetRow(_table, 2); layout.Children.Add(_table);
 
         var splitter = ExcelPreviewUi.ReportSplitter();
@@ -207,7 +214,19 @@ internal sealed class ExcelImportPreviewWindow : Window
         actions.Children.Add(cancel);
         _confirm.Click += (_, _) => Confirm();
         actions.Children.Add(_confirm);
-        Grid.SetRow(actions, 5); layout.Children.Add(actions);
+        var footer = new StackPanel();
+        var areaOptions = new WrapPanel { Margin = LayoutSpacing.Get("LayoutPreviewSectionGap") };
+        areaOptions.Children.Add(Label("Воздуховоды, фасонка, огнезащита, изоляция:"));
+        foreach (var mode in new[] {
+            new AreaMode("", "как в файле — строками"),
+            new AreaMode("sys", "свернуть в м² — по каждой системе"),
+            new AreaMode("all", "свернуть в м² — одной группой на всё КП") }) _m2Mode.Items.Add(mode);
+        _m2Mode.SelectedIndex = 0;
+        _m2Mode.ToolTip = "Площадь рассчитывается как в Python. Исходные строки сохраняются внутри сводной строки м²; правило запоминается в КП.";
+        areaOptions.Children.Add(_m2Mode);
+        footer.Children.Add(areaOptions);
+        footer.Children.Add(actions);
+        Grid.SetRow(footer, 5); layout.Children.Add(footer);
 
         Content = layout;
         _objects.TabIndex = 0;
@@ -219,7 +238,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         _table.TabIndex = 6;
         _report.TabIndex = 7;
         _confirm.TabIndex = 8;
-        Loaded += (_, _) => _objects.Focus();
+        Loaded += (_, _) => { UpdateImportOptions(); _objects.Focus(); };
         var many = result.Blocks.Count > 1;
         foreach (var b in result.Blocks)
             _rows.Add(new PreviewRow
@@ -252,6 +271,12 @@ internal sealed class ExcelImportPreviewWindow : Window
             },
             IsReadOnly = readOnly, Width = width
         });
+
+    private void UpdateImportOptions()
+    {
+        _documentOptions.Visibility = _rows.Any(r => r.Selected && r.Kind is "main" or "dop")
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void UpdateTarget()
     {
@@ -376,6 +401,8 @@ internal sealed class ExcelImportPreviewWindow : Window
             "",
             "Разделы и системы:"
         };
+        if (b.VolumesOnly)
+            info.InsertRange(1, b.Warnings.Select(w => "⚠ " + w).Append(""));
         foreach (var s in b.Sections)
         {
             token.ThrowIfCancellationRequested();
@@ -406,12 +433,12 @@ internal sealed class ExcelImportPreviewWindow : Window
         var selections = Choices;
         if (selections.Count == 0)
         {
-            MessageBox.Show(this, "Отметь хотя бы один документ.", "Импорт", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Не отмечено ни одного КП для загрузки.", "Импорт", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (ObjectId is null && NewObjectName.Length == 0)
         {
-            MessageBox.Show(this, "Укажи название новой карточки.", "Импорт", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Укажите название нового объекта.", "Импорт", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (selections.Any(c => c.Kind == "dop" && c.BaseContractId is null))
@@ -427,9 +454,10 @@ internal sealed class ExcelImportPreviewWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (selections.Any(c => !c.Block.Ok) &&
-            MessageBox.Show(this, "Для некоторых документов суммы не сходятся с файлом или нет итоговых строк.\n" +
-                "Импортировать выбранные блоки?", "Проверка сумм", MessageBoxButton.YesNo,
+        var bad = selections.Count(c => !c.Block.Ok);
+        if (bad > 0 &&
+            MessageBox.Show(this, $"У {bad} отмеченных КП суммы не сходятся с файлом или итогов нет.\n" +
+                "Всё равно загрузить?", "Импорт", MessageBoxButton.YesNo,
                 MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (selections.Any(c => (c.Kind is "main" or "dop") && (c.CompanyId is not > 0 || !_companies.Any(company => company.Id == c.CompanyId))))
         {
@@ -451,15 +479,6 @@ internal sealed class ExcelImportPreviewWindow : Window
                 MessageBox.Show(this, ex.Message, "Реквизиты договора", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-        }
-        if (selections.Any(c => c.Kind is "main" or "dop"))
-        {
-            var details = selections.Where(c => c.Kind is "main" or "dop").Select(c =>
-                $"{c.Name} · № {c.Number} от {c.Date} · {_companies.First(company => company.Id == c.CompanyId).Name}" +
-                (c.AgreementId is long legalId ? $" · ID договора {legalId}" : ""));
-            if (MessageBox.Show(this, "Проверьте реквизиты (НДС ДНС — из файла, прочие формы — по выбранной организации):\n" +
-                string.Join("\n", details) + "\nПродолжить?", "Проверка реквизитов", MessageBoxButton.YesNo,
-                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
         DialogResult = true;
     }

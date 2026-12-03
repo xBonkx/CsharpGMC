@@ -13,6 +13,11 @@ internal static class PilotCases
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
         var caseName = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE");
+        if (caseName == "excel-schedule-parity")
+        {
+            p.RunCase("excel-schedule-2501-rows-three-area-modes-trash-and-rollback", () => PilotExcelScheduleParity.Run(p));
+            return;
+        }
         if (caseName == "ks-print-requisites")
         {
             p.RunCase("ks-print-requisites-pilot", () => PilotExtendedCases.LegalDsAndKs3Opening(p));

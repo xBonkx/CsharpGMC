@@ -116,7 +116,7 @@ public partial class MainWindow
             if (dialog.ShowDialog() != true || !ObjectMutationCurrent(obj, captured)) return;
             if (dialog.ImportExcelRequested)
             {
-                await ImportExcelForObjectAsync(objectId, newDocumentsOnly: true);
+                await ImportExcelForObjectAsync(objectId);
                 return;
             }
             if (dialog.Result is not { } value) return;

@@ -26,10 +26,10 @@ public sealed class NewContractExcelImportSourceTests
         var create = flow.IndexOf("SqlServerWorkspace.CreateEmptyContract", begin, StringComparison.Ordinal);
         Assert.True(begin >= 0 && create > begin);
         var branch = flow[begin..create];
-        Assert.Contains("await ImportExcelForObjectAsync(objectId, newDocumentsOnly: true);", branch);
+        Assert.Contains("await ImportExcelForObjectAsync(objectId);", branch);
         Assert.Contains("return;", branch);
-        Assert.Contains("bool newDocumentsOnly = false", import);
-        Assert.Contains("if (!newDocumentsOnly)", import);
+        Assert.DoesNotContain("Режим импорта Excel", import);
+        Assert.DoesNotContain("Обновить существующую смету из Excel?", import);
         Assert.Contains("preferredObjectId, existing", import);
         Assert.Contains("SqlServerExcelImport.Import(", import);
     }

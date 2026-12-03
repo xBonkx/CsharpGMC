@@ -181,6 +181,18 @@ public static class AreaCollapsePlan
         area <= 0m || amount == 0m ? 0m :
         decimal.Round(amount / area, 2, MidpointRounding.ToEven);
 
+    public static string RemapOriginalLocation(string metadata, IReadOnlyDictionary<long, long> systems)
+    {
+        if (string.IsNullOrWhiteSpace(metadata)) return metadata;
+        var json = System.Text.Json.Nodes.JsonNode.Parse(metadata) as System.Text.Json.Nodes.JsonObject;
+        if (json is null || !json.ContainsKey("m2_sys")) return metadata;
+        var location = OriginalLocation(metadata);
+        if (location is null || !systems.TryGetValue(location.Value.System, out var mapped))
+            throw new InvalidOperationException("Не найден исходный раздел свёрнутой позиции м² в корзине.");
+        json["m2_sys"] = mapped;
+        return json.ToJsonString();
+    }
+
     public static string ExistingKey(string? metadata)
     {
         if (string.IsNullOrWhiteSpace(metadata)) return "";
