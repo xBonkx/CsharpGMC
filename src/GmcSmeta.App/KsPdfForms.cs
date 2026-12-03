@@ -296,7 +296,7 @@ public static class KsPdfForms
 
         public double RowHeight(string value,double columnWidth)
         {
-            return Math.Max(22,6+Wrap(value,columnWidth-6,_normal).Count*11.5);
+            return Math.Max(22,6+Wrap(value,columnWidth-7,_normal).Count*11.5);
         }
 
         private List<string> Wrap(string value,double width,XFont font)
@@ -307,10 +307,26 @@ public static class KsPdfForms
             foreach(var word in words)
             {
                 var proposal=pending.Length==0?word:pending+" "+word;
-                if(_graphics!.MeasureString(proposal,font).Width<width || pending.Length==0)
+                if(_graphics!.MeasureString(proposal,font).Width<=width)
                 { pending=proposal;continue; }
-                lines.Add(pending);
-                pending=word;
+                if(pending.Length>0)lines.Add(pending);
+                pending="";
+                if(_graphics.MeasureString(word,font).Width<=width)
+                {
+                    pending=word;
+                    continue;
+                }
+                var characters=StringInfo.GetTextElementEnumerator(word);
+                while(characters.MoveNext())
+                {
+                    var character=characters.GetTextElement();
+                    if(pending.Length>0 && _graphics.MeasureString(pending+character,font).Width>width)
+                    {
+                        lines.Add(pending);
+                        pending="";
+                    }
+                    pending+=character;
+                }
             }
             if(pending.Length>0)lines.Add(pending);
             return lines.Count==0?new List<string>{""}:lines;
