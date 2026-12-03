@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// Pure SQL Server snapshot -> printable PDF, without Word/Excel/Qt dependency.
-/// Python-style classic black grid, repeatable page headers and Cyrillic fonts.
+/// Python-style classic black grid, first-page headers and Cyrillic fonts.
 /// This printable approximation is distinct from customer-specific XLSX templates.
 /// </summary>
 public static class KsPdfForms
@@ -86,6 +86,7 @@ public static class KsPdfForms
         void StartPage(bool continued)
         {
             pdf.NewPage();
+            if (continued) return;
             pdf.Text("Унифицированная форма № КС-2  •  ОКУД 0322005",0,pdf.Y,750,12,true);
             pdf.Y+=17;
             pdf.Text("Заказчик: "+Customer(r),0,pdf.Y,750,16);
@@ -94,7 +95,7 @@ public static class KsPdfForms
             pdf.Y+=16;
             pdf.Text("Стройка: "+Site(r),0,pdf.Y,750,16);
             pdf.Y+=18;
-            pdf.Text("АКТ О ПРИЁМКЕ ВЫПОЛНЕННЫХ РАБОТ"+(continued?" (продолжение)":""),0,pdf.Y,750,17,true,13);
+            pdf.Text("АКТ О ПРИЁМКЕ ВЫПОЛНЕННЫХ РАБОТ",0,pdf.Y,750,17,true,13);
             pdf.Y+=23;
             pdf.Text("КС-2 №"+act.Number+"  от "+act.Date.ToString("dd.MM.yyyy")+
                 "    Договор №"+legal.Number+" от "+legal.Date+
@@ -222,8 +223,7 @@ public static class KsPdfForms
             if(pdf.Y>pdf.Bottom-45)
             {
                 pdf.NewPage();
-                pdf.Text("КС-3 №"+g.Key+" (продолжение)",0,pdf.Y,750,18,true,13);
-                pdf.Y+=24;
+                // Continue the list without repeating the heading.
             }
             pdf.Text("КС-2 №"+act.Number+" от "+act.Date.ToString("dd.MM.yyyy")+
                 "   "+Amount(act.Total)+" ₽, в т.ч. НДС "+Amount(act.Vat)+" ₽",0,pdf.Y,750,19);

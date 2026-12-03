@@ -40,8 +40,18 @@ internal static partial class Program
                 foreach (var col in new[] { 2, 5, 6 }) AssertCentered(sheet.Cell(row, col));
             }
         }
-        Assert(act.PageSetup.FirstRowToRepeatAtTop == 29 && act.PageSetup.LastRowToRepeatAtTop == 31,
-            "Only the original three table heading rows repeat");
+        foreach (var sheet in book.Worksheets)
+            Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
+                "Print the heading once, not on subsequent pages");
+        using (var stream = new System.IO.MemoryStream())
+        {
+            book.SaveAs(stream);
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            foreach (var sheet in reopened.Worksheets)
+                Assert(sheet.PageSetup.FirstRowToRepeatAtTop == 0 && sheet.PageSetup.LastRowToRepeatAtTop == 0,
+                    "Saved workbook must not restore repeating print titles");
+        }
         Assert(act.PageSetup.PageOrientation == XLPageOrientation.Landscape, "KS2 landscape");
         Assert(summary.PageSetup.PageOrientation == XLPageOrientation.Portrait, "KS3 portrait");
         Assert(act.PageSetup.PagesWide == 1 && act.PageSetup.PagesTall == 0 &&

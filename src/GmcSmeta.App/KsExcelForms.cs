@@ -110,7 +110,7 @@ public static class KsExcelForms
         ws.Row(row).Height=23;
     }
 
-    private static void Print(IXLWorksheet ws,int finalRow,int lastColumn,int headerRow)
+    private static void Print(IXLWorksheet ws,int finalRow,int lastColumn)
     {
         ws.PageSetup.PageOrientation=XLPageOrientation.Landscape;
         ws.PageSetup.PaperSize=XLPaperSize.A4Paper;
@@ -121,9 +121,7 @@ public static class KsExcelForms
         ws.PageSetup.FitToPages(1,0);
         ws.PageSetup.PrintAreas.Clear();
         ws.PageSetup.PrintAreas.Add("A1:"+((char)('A'+lastColumn-1))+finalRow);
-        // FreezeRows does not repeat headings in print and freezes most of the visible sheet.
-        // The standard KS-2 repeats its three table heading rows on subsequent pages.
-        if(headerRow==23)ws.PageSetup.SetRowsToRepeatAtTop(21,23);
+        // The table heading is printed only once, on the first page.
     }
 
     private static string DecimalText(decimal value) =>
@@ -340,7 +338,7 @@ public static class KsExcelForms
             row+=4;
             Signature(ws,row,r.SecondRole+":",r.SecondPosition,r.SecondOrganization,r.SecondName);
         }
-        Print(ws,row+3,8,23);
+        Print(ws,row+3,8);
         return new ActCells(ws.Name,grossRow,vatRow);
     }
 
@@ -514,7 +512,7 @@ public static class KsExcelForms
         }
         sign+=4;
         Signature(ws,sign,"Сдал:",co.SignerPosition,co.CompanyName,co.SignerName);
-        Print(ws,sign+2,7,24); // Only A:G belongs on the printed KS-3; H+ are excluded.
+        Print(ws,sign+2,7); // Only A:G belongs on the printed KS-3; H+ are excluded.
     }
 
     private static void BordersSingle(IXLWorksheet ws,int column,int start,int end)

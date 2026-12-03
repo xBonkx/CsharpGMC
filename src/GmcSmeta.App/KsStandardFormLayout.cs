@@ -206,7 +206,7 @@ public static class KsStandardFormLayout
             sign += 3;
         }
         Print(ws, source, sign, 8);
-        ws.PageSetup.SetRowsToRepeatAtTop(29, 31);
+        // Keep the original table heading on the first printed page only.
     }
 
     private static void WriteSignature(IXLWorksheet ws, int row, int firstColumn, int lastColumn,
