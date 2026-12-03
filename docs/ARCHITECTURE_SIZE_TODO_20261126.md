@@ -43,7 +43,7 @@ Python: smeta/ui/kp_editor.py — 3961, ks_view.py — 2356, proc_view.py — 17
 
 ## Задачи
 
-### ARCH-SIZE-01 (P1) — PARTIAL
+### ARCH-SIZE-01 (P1) — DONE
 Полный инвентарь рукописных .cs/.xaml: количество, строки, топ-30, диапазоны, файлы >1000/1500/2000/4000, агрегирование по partial-типам (namespace + type), зависимости, длинные методы, смешение UI/расчётов/SQL. Отдельно src/tests, сохранить SHA, метод подсчёта, исключения и карту пересечений с действующими TODO. Приёмка: воспроизводимый отчёт с точными путями и планом рефакторинга.
 
 29.11.2026 — ARCH-SIZE-01.02 **CODE READY (аналитика)**: [полная карта логических типов и методов](ARCH_SIZE_LOGICAL_AUDIT_20261129.md) и [raw JSON](ARCH_SIZE_LOGICAL_AUDIT_20261129.json). Pinned 6d3a8d1f, 1127/1127 C# blobs, 1 header exclusion, 69 partial types, 37 multi-file, 164 large-method candidates; source reference/boundary recheck complete for 35 production groups and top-30 methods. ARCH-SIZE-01.01/родитель PARTIAL: физический C#/XAML отчёт штатным инструментом на полном clone не запускался (DNS). Приложение, БД и релиз не менялись; бронь снята.
@@ -66,7 +66,7 @@ App.xaml: тематические словари ресурсов для таб
 ### ARCH-SIZE-07 (P2) — PARTIAL
 SqlServerStages.cs, SqlServerActs.cs, SqlServerWorkspace.cs: проверить разделение запросов, маппинга, валидации, транзакций, денежной логики. Выделять компоненты без изменения SQL-контрактов, схемы, границ транзакций и защит. Приёмка: тесты SQL только на GmcSmetaPilot_*, двухклиентные сценарии, rollback, прежние суммы/остатки и защита рабочей БД.
 
-### ARCH-SIZE-08 (P2) — CODE READY
+### ARCH-SIZE-08 (P2) — DONE
 Добавить воспроизводимый локальный скрипт отчёта размеров и проверку роста для изменённых файлов; существующий долг фиксировать baseline, не блокировать исправления из-за прежнего размера, не разрешать необоснованное разрастание. Сначала предупреждения, затем согласованный порог/исключения; не зависеть от платных GitHub Actions. Приёмка: тесты скрипта на границах диапазонов, generated/partial и понятный отчёт до/после.
 
 28.11.2026 ChatGPT/main (base 04e4391) — ARCH-SIZE-08 CODE READY: existing offline source-size report now matches Git-detected renames, preserves unchanged historical debt, reports growth of approximate logical partial types even when each part is small, including single-to-multiple-file transitions. Nearest tracked csproj scopes nested projects; ambiguous directory and fallback explicit. Added JSON previous_path/renames/project/partial_warnings, documented nonblocking warning policy, four extra unittest cases (including real Git rename with Cyrillic and spaces). No mandatory gate/threshold change without owner approval. Static source verification only; Python tests not executed against repository, actual full inventory and ARCH-SIZE-01 method/dependency audit remain PARTIAL. No design, schema, DB or release changes.
@@ -211,3 +211,58 @@ Base 8aaaa6f6. Responsibility map: SqlServerWorkspace main remains compatibility
 ## ARCH-SIZE-03.04 — EstimateView resource dictionary (29.11.2026)
 
 CODE READY — coordinated split with the source-test readers; reservation chat-estimate-xaml-resources-0142. At pinned implementation base `598c5855`, moved the entire 349-line resource body verbatim into view-local `src/GmcSmeta.App/EstimateViewResources.xaml` (353 lines); `EstimateView.xaml` 998→654 physical lines. 35 resources (33 explicit keys, 2 implicit styles) retain declaration order, scope, values and templates; static inspection found 28 distinct StaticResource references, none missing and no local forward references. The visual tree outside UserControl.Resources is text-identical; no event handlers, named live controls, editor code, finance, SQL, database or release changes. Keep local resource ownership instead of adding these styles to App.xaml. AppResourceSource follows the actual view dictionary, 7 existing source readers updated without weakening assertions; 2 new xUnit regression methods cover exact key order, ownership, effective resource equivalence and dependency order. Static comparison performed; .NET build, xUnit, BAML/WPF and Windows visual/interaction acceptance not run. Parent ARCH-SIZE-03 implementation CODE READY: .01–.03 already completed in [Estimate architecture completion](ESTIMATE_ARCHITECTURE_FINISH_20261129.md); .04 completes the remaining XAML criterion. Actual parent acceptance remains open. Reservation released.
+
+
+## Приёмка инвентаризации исходников 03.12.2026
+
+ARCH-SIZE-01.01, ARCH-SIZE-01.02 и ARCH-SIZE-08 — DONE. Инвентарь построен штатным скриптом на Windows для полного Git-дерева. Полный список воспроизводится командами из корня:
+
+```powershell
+python tools/source-size/source_size.py --ref 6d3a8d1f38ffa2de0f867af6b1b44a6fc27732ff --json source-size-baseline.json
+python tools/source-size/source_size.py --ref a603039176d8ed6893336efb6337ba640f3ba55d --base 6d3a8d1f38ffa2de0f867af6b1b44a6fc27732ff --json source-size-report.json
+python -m unittest discover -s tools/source-size -p "test_*.py" -v
+```
+
+| Срез | src | tests | Прочие | Всего |
+|---|---:|---:|---:|---:|
+| `6d3a8d1f` | 605 / 116460 | 534 / 56331 | 34 / 5327 | 1173 / 178118 |
+| `a6030391` | 677 / 125424 | 586 / 64121 | 37 / 5762 | 1300 / 195307 |
+
+В таблице указаны файлы / физические строки с пустыми строками и комментариями. Состав обоих срезов сверен с `git ls-tree`, подсчёт всех 30 верхних позиций в каждом — с исходными Git blob. Единственное исключение в обоих срезах — `tests/GmcSmeta.Core.Tests/Legacy/SchemaData.cs` с generated-заголовком. Все 1126 рукописных C# файлов исторического среза совпали по пути и строкам с [логическим аудитом](ARCH_SIZE_LOGICAL_AUDIT_20261129.md), где зафиксированы зависимости, границы ответственности и 164 кандидата среди методов. Метрики partial-классов суммируют целые файлы.
+
+В свежем срезе 12 файлов превышают 1000 строк, из них 3 — 1500 строк. Файлов свыше 2000 строк нет. За период получено 8 предупреждений о росте файлов и 15 приблизительных предупреждений о росте partial-типов. Все 9 тестов инструмента прошли, включая пороги, generated, partial, Git-переименования и прежний долг. Отчёт и предупреждения работают локально.
+
+Декомпозиция остаётся в существующих задачах. Для редактора КС связаны ARCH-SIZE-02 и PERF-019; для EstimateView — ARCH-SIZE-03/05 и PERF-026; для MainWindow — ARCH-SIZE-04 и PERF-007; для SQL-запросов и границ транзакций — ARCH-SIZE-07. Из первых кандидатов стоит начать с EstimateView: суммарно 16385 строк в 57 файлах против 13116 в 44, сильнее всего выросли сводная, работа с разделами и основной файл редактора.
+
+| Строки | Путь в `a6030391` |
+|---:|---|
+| 1880 | `src/GmcSmeta.App/ActsEditorView.xaml.cs` |
+| 1605 | `src/GmcSmeta.App/MainWindow.xaml.cs` |
+| 1533 | `src/GmcSmeta.App/EstimateView.xaml.cs` |
+| 1446 | `src/GmcSmeta.App/EstimateView.CostSummary.cs` |
+| 1399 | `src/GmcSmeta.App/EstimateView.Materials.cs` |
+| 1243 | `tests/GmcSmeta.Core.Tests/Legacy/LegacyDocuments.cs` |
+| 1195 | `src/GmcSmeta.App/EstimateView.Sections.cs` |
+| 1194 | `src/GmcSmeta.Core/Db/SqlServerActs.cs` |
+| 1193 | `src/GmcSmeta.Core/Db/SqlServerStages.cs` |
+| 1119 | `src/GmcSmeta.App/ProcurementPane.xaml.cs` |
+| 1102 | `src/GmcSmeta.Core/Db/SqlServerWorkspace.cs` |
+| 1076 | `src/GmcSmeta.Core/Db/SqlServerShipments.cs` |
+| 976 | `tests/GmcSmeta.App.Checks/Program.cs` |
+| 965 | `src/GmcSmeta.App/ShipmentsPane.xaml.cs` |
+| 957 | `src/GmcSmeta.App/StagesDialog.xaml.cs` |
+| 886 | `tests/GmcSmeta.App.Checks/VisualAuditChecks.cs` |
+| 874 | `src/GmcSmeta.App/EstimateSummaryPanel.xaml` |
+| 839 | `src/GmcSmeta.Core/Db/SqlServerProcurement.cs` |
+| 807 | `src/GmcSmeta.Core/Db/SqlServerDatabase.cs` |
+| 777 | `src/GmcSmeta.App/PeopleWindow.xaml.cs` |
+| 772 | `tests/GmcSmeta.KsGoldenChecks/Program.cs` |
+| 745 | `src/GmcSmeta.App/MainWindow.xaml` |
+| 712 | `src/GmcSmeta.Core/Domain/ExcelImportParser.cs` |
+| 701 | `src/GmcSmeta.App/TableColumnMenu.cs` |
+| 701 | `src/GmcSmeta.Core/Db/SqlServerPaste.cs` |
+| 699 | `tests/GmcSmeta.Pilot.E2E/PilotCases.cs` |
+| 697 | `src/GmcSmeta.App/ContractActsWorkspace.xaml.cs` |
+| 668 | `src/GmcSmeta.App/CostSummaryPane.xaml.cs` |
+| 664 | `src/GmcSmeta.App/MetalRegisterWindow.cs` |
+| 655 | `src/GmcSmeta.App/EstimateView.xaml` |

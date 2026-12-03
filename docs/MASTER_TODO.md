@@ -1,3 +1,5 @@
+03.12.2026 — ARCH-SIZE-01 и ARCH-SIZE-08 DONE. Закрыты дочерние ARCH-SIZE-01.01/.02. Проверены полный инвентарь, карта типов и сравнение роста. [Результаты](ARCHITECTURE_SIZE_TODO_20261126.md#приёмка-инвентаризации-исходников-03122026).
+
 03.12.2026 — 4/4 DONE по печатным формам КС вне исторической сводки 417 ID. KS-PRINT-LONG-TEXT-01 NOT STARTED. [Результаты](KS_EXPORT_PARITY.md#приёмка-стандартных-печатных-форм-03122026).
 
 03.12.2026 — KS-VAT-BOLD-01 DONE. Подпись и сумма НДС выделены жирным в КС-2 Excel и PDF. [Приёмка](KS_EXPORT_PARITY.md#приёмка-стандартных-печатных-форм-03122026).
@@ -883,11 +885,11 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## Архитектурная очередь — размер исходников и классов (26.11.2026)
 
-3 PARTIAL, 5 CODE READY (приёмка отдельно). [Критерии и аудит](ARCHITECTURE_SIZE_TODO_20261126.md). Не вытесняет перенос и SQL.
+2 DONE, 1 PARTIAL, 5 CODE READY. [Критерии и аудит](ARCHITECTURE_SIZE_TODO_20261126.md). Не вытесняет перенос и SQL.
 
 | ID | P | Задача | Статус |
 |---|---|---|---|
-| ARCH-SIZE-01 | P1 | Полный инвентаризационный аудит файлов и логических классов | PARTIAL |
+| ARCH-SIZE-01 | P1 | Полный инвентаризационный аудит файлов и логических классов | DONE |
 | ARCH-SIZE-02 | P1 | ActsEditorView.xaml.cs — разделение редактора КС | CODE READY |
 | ARCH-SIZE-03 | P1 | EstimateView.xaml и семейство EstimateView — декомпозиция интерфейса и логики | CODE READY |
 
@@ -898,7 +900,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 - 29.11.2026: ARCH-SIZE-06.01 CODE READY — [разделение словарей и совместимые source-тесты](ARCHITECTURE_SIZE_TODO_20261126.md#app-resource-dictionaries-0147); .02 WPF/визуальная приёмка остаётся открытой.
 | ARCH-SIZE-07 | P2 | SqlServerStages/Acts/Workspace — аудит границ ответственности | PARTIAL |
-| ARCH-SIZE-08 | P2 | Автоматический отчёт и контроль роста исходников | CODE READY |
+| ARCH-SIZE-08 | P2 | Автоматический отчёт и контроль роста исходников | DONE |
 
 
 29.11: DEMO-05.01 PARTIAL — [profile path and TEMP/TMP hardening](DEMO_MODE_TODO_20261128.md); full path inventory/Windows acceptance open.
