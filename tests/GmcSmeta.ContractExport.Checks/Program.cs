@@ -98,14 +98,28 @@ internal static class Program
             using var bySystem = KpExcelForms.Create(systems, header, internalPrices: internalPrices,
                 smrBySystem: smr);
             var worksheet = bySystem.Worksheet("КП");
-            foreach (var label in new[] { "МАТЕРИАЛ:", "СМР:", "ИТОГО:" })
+            foreach (var label in new[] { "МАТЕРИАЛ:", "СМР:", "ИТОГО:", "ИТОГО ЗА МАТЕРИАЛ:", "ИТОГО СМР:" })
             {
                 var cells = worksheet.Column(2).CellsUsed()
                     .Where(c => c.GetString() == label).ToArray();
-                Assert(cells.Length > 0, "per-system subtotal missing: " + label);
-                Assert(cells.All(c => c.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Right),
-                    "per-system subtotal label must be right aligned: " + label);
+                Assert(cells.Length > 0, "KP subtotal missing: " + label);
+                foreach (var cell in cells)
+                {
+                    var amount = worksheet.Cell(cell.Address.RowNumber, internalPrices ? 8 : 6);
+                    Assert(cell.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Right &&
+                        amount.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Right,
+                        "KP subtotal label and amount must be right aligned: " + label);
+                    Assert(cell.Style.Font.Bold && amount.Style.Font.Bold,
+                        "KP subtotal label and amount must be bold: " + label);
+                }
             }
+            var grandTotals = worksheet.Column(2).CellsUsed().Where(c =>
+                c.GetString().StartsWith("ИТОГО, с учетом НДС ", StringComparison.Ordinal) ||
+                c.GetString() == "ИТОГО с НДС:").ToArray();
+            Assert(grandTotals.Length > 0, "KP grand total missing");
+            Assert(grandTotals.All(c => c.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Right &&
+                worksheet.Cell(c.Address.RowNumber, internalPrices ? 8 : 6).Style.Alignment.Horizontal ==
+                    XLAlignmentHorizontalValues.Right), "KP grand total must be right aligned");
         }
         var excluded = systems.Rows.First(row => !row.IsSystem && !row.IsSub) with { OutOfKp = true };
         var section = systems.Rows.Single(row => row.IsSystem && row.SystemId == excluded.SystemId);
