@@ -381,8 +381,8 @@ public static class KpPdfForms
             if (!bySystem || activeSystemId == 0) return;
             var smr = smrBySystem!.GetValueOrDefault(activeSystemId);
             if (!hasSystemPositions && smr == 0m) return;
-            if (hasSystemPositions) Total("МАТЕРИАЛ:", systemMaterial, bold: false);
-            Total("СМР:", smr, bold: false);
+            if (hasSystemPositions) Total("МАТЕРИАЛ:", systemMaterial);
+            Total("СМР:", smr);
             if (hasSystemPositions) Total("ИТОГО:", systemMaterial + smr);
             printedSmrTotal += smr;
             DrawTotals();
