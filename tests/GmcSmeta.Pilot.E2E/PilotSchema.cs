@@ -26,7 +26,9 @@ CREATE TABLE dbo.objects (
 );
 CREATE TABLE dbo.companies (
     id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    name nvarchar(255) NOT NULL DEFAULT N'', vat_rate float NOT NULL DEFAULT 22
+    name nvarchar(255) NOT NULL DEFAULT N'', vat_rate float NOT NULL DEFAULT 22,
+    legal_full nvarchar(255) NOT NULL DEFAULT N'', signer_post nvarchar(64) NOT NULL DEFAULT N'',
+    signer_name nvarchar(255) NOT NULL DEFAULT N'', [order] bigint NOT NULL DEFAULT 0
 );
 CREATE TABLE dbo.contracts (
     id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -240,7 +242,7 @@ CREATE TABLE dbo.agreement_files (
     file_address nvarchar(max) NOT NULL DEFAULT N'',
     sha256 nvarchar(64) NOT NULL DEFAULT N'',
     signed bit NOT NULL DEFAULT 0,
-    created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
+    created_utc datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
 );
 CREATE TABLE dbo.access_lists (
     id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,

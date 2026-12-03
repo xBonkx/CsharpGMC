@@ -192,6 +192,8 @@ public static class KsPdfForms
         pdf.Y+=20;
         pdf.Text("Заказчик: "+Customer(r),0,pdf.Y,750,18);
         pdf.Y+=19;
+        pdf.Text("Подрядчик: "+Contractor(legal.Contractor),0,pdf.Y,750,18);
+        pdf.Y+=19;
         pdf.Text("Стройка: "+Site(r),0,pdf.Y,750,18);
         pdf.Y+=28;
         pdf.Text("СПРАВКА О СТОИМОСТИ ВЫПОЛНЕННЫХ РАБОТ И ЗАТРАТ",0,pdf.Y,750,18,true,13);

@@ -461,6 +461,9 @@ internal static class PilotExtendedCases
             "SELECT qty FROM dbo.act_lines WHERE act_id=@act AND position_id=@pos",
             ("@act", dsAct), ("@pos", dsPos)) == 1d,
             "Rejected signed DS edit changed its committed line");
+
+        p.RunCase("ks-print-selected-legal-company", () =>
+            PilotKsPrintRequisitesCases.Run(p, main, ds, mainAct, dsAct));
     }
 
     public static void RealServicesBenchmark(PilotRunner p, long contractId, int expectedRows)

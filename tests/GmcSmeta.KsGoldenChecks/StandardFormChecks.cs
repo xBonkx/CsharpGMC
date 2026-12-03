@@ -164,6 +164,11 @@ internal static partial class Program
             "Customer signatory retained");
         MoneyEquals(package.Report.PeriodGross, (decimal)reopened.Worksheets.Last().Cell("G29").GetDouble(),
             "Signatures do not affect the financial total");
+        if (SamplePath("standard-signatures.xlsx") is { } path)
+        {
+            System.IO.File.WriteAllBytes(path, stream.ToArray());
+            System.IO.File.WriteAllBytes(System.IO.Path.ChangeExtension(path, ".pdf"), KsPdfForms.Create(package));
+        }
     }
 
     private static void CheckSelectedCompanyHeaders(string form)
@@ -196,6 +201,8 @@ internal static partial class Program
             MoneyEquals(package.Report.PeriodGross,
                 (decimal)reopened.Worksheets.Last().Cell(form == "dns" ? "G32" : "G29").GetDouble(),
                 "Company identity does not alter KS3 gross");
+            if (SamplePath($"{form}-company-{company.Id}.pdf") is { } path)
+                System.IO.File.WriteAllBytes(path, KsPdfForms.Create(package));
         }
     }
 

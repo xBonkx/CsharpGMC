@@ -159,6 +159,13 @@ internal static class Program
                 ksApp.Shutdown();
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--ks-print-requisites-check")
+            {
+                var ksApp = CreateApplication();
+                try { KsPrintRequisitesChecks.Run(); }
+                finally { ksApp.Shutdown(); }
+                return 0;
+            }
             var app = CreateApplication();
             RunOfflineChecks();
             var cs = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
