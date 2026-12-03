@@ -24,11 +24,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 245 | 0 | 0 | 0 | 0 |
+| Дизайн | 245 | 242 | 0 | 3 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 9 | 0 | 42 | 0 | 0 |
-| **Всего** | 373 | 310 | 0 | 62 | 1 | 0 |
+| **Всего** | 373 | 307 | 0 | 65 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -264,11 +264,11 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [QA-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L277) | P1 | Выявлять локальные Path со случайными размерами. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
 | [QA-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L278) | P1 | Выявлять Unicode-псевдоиконки. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
 | [QA-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L279) | P1 | Выявлять таблицы без общих стилей. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
-| [QA-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L280) | P1 | Диагностика фактических размеров WPF Visual Tree. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
-| [QA-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L281) | P1 | Цепочки вложенных Margin/Padding до содержимого. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
+| [QA-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L280) | P1 | Диагностика фактических размеров WPF Visual Tree. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | DONE | [Приёмка](DESIGN_SCANNER_QA_20261201.md#приёмка-qa-0607-и-qa-11-03122026) |
+| [QA-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L281) | P1 | Цепочки вложенных Margin/Padding до содержимого. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | DONE | [Приёмка](DESIGN_SCANNER_QA_20261201.md#приёмка-qa-0607-и-qa-11-03122026) |
 | [QA-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L282) | P1 | Использовать существующие audit_snap и audit_parity. | Historical original unavailable; replacement chosen, actual PowerShell/Windows run and owner acceptance pending. | CODE READY | — |
 | [QA-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L284) | P1 | Одинаковые договор, права, СМР, настройки колонок, масштаб, DPI и состояния. | Run scanner/Windows build/xUnit, paired visual acceptance as applicable | CODE READY | — |
-| [QA-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L285) | P2 | Изображения визуальной разницы. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
+| [QA-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L285) | P2 | Изображения визуальной разницы. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | DONE | [Приёмка](DESIGN_SCANNER_QA_20261201.md#приёмка-qa-0607-и-qa-11-03122026) |
 | [QA-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L286) | P1 | 1920×1080. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |
 | [QA-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L287) | P2 | 1366×768 и 2560×1440. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |
 | [QA-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L288) | P1 | Windows DPI 100%,125%,150%. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |

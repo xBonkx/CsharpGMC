@@ -701,10 +701,9 @@ internal static class VisualAuditChecks
         {
             var menu = MenuBehaviorChecks.CreateFixture();
             menu.LayoutTransform = new ScaleTransform(scale, scale);
-            var border = new Border { Background = Brushes.White, Child = menu };
-            Layout(border, 640, 480);
+            Layout(menu, 640, 480);
             foreach (var dpi in new[] { 96, 120, 144, 192 })
-                Capture(border, output, $"menu-scale{scale * 100:0}-raster{dpi}dpi", dpi);
+                Capture(menu, output, $"menu-scale{scale * 100:0}-raster{dpi}dpi", dpi);
         }
     }
 
