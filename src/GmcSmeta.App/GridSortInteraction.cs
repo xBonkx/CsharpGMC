@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Threading;
 using System.Windows.Input;
@@ -10,12 +11,15 @@ namespace GmcSmeta.App;
 internal static class GridSortInteraction
 {
     internal static void Install() =>
-        EventManager.RegisterClassHandler(typeof(DataGrid), FrameworkElement.LoadedEvent,
-            new RoutedEventHandler(OnLoaded));
+        EventManager.RegisterClassHandler(typeof(DataGrid), ButtonBase.ClickEvent,
+            new RoutedEventHandler(OnHeaderClick), handledEventsToo: true);
 
-    private static void OnLoaded(object sender, RoutedEventArgs e)
+    private static void OnHeaderClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not DataGrid grid || !ReferenceEquals(e.OriginalSource, grid)) return;
+        // The header raises Click before it calls DataGrid.PerformSort.
+        // A class-level Loaded handler alone might never see the grid load.
+        if (sender is not DataGrid grid || e.OriginalSource is not DataGridColumnHeader { Column: { } column } ||
+            !grid.Columns.Contains(column)) return;
         grid.Sorting -= OnSorting;
         grid.Sorting += OnSorting;
     }
@@ -43,7 +47,8 @@ internal static class GridSortInteraction
         {
             if (!grid.IsLoaded || grid.ItemsSource is null ||
                 !ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view) ||
-                view.SortDescriptions.Count != 1)
+                view.IsEditingItem || view.IsAddingNew || view.CustomSort is not null ||
+                view.GroupDescriptions.Count != 0 || view.SortDescriptions.Count != 1)
                 return;
 
             var current = view.SortDescriptions[0];

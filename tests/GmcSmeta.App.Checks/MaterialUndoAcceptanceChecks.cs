@@ -14,7 +14,7 @@ internal static class MaterialUndoAcceptanceChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run(bool toolbarOnly = false, bool estimateOnly = false)
+    internal static void Run(bool toolbarOnly = false, bool estimateOnly = false, bool summarySortOnly = false)
     {
         Require(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1", "Separate desktop required");
         var cs = Environment.GetEnvironmentVariable("GMC_MATERIAL_UNDO_CONNECTION") ?? throw new Exception("Owned fixture required");
@@ -30,7 +30,7 @@ internal static class MaterialUndoAcceptanceChecks
             Require(Convert.ToInt32(guard.ExecuteScalar()) == 1, "Nonce/server/catalog provenance");
         }
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", cs);
-        if (toolbarOnly || estimateOnly)
+        if (toolbarOnly || estimateOnly || summarySortOnly)
             TableColumnMenu.TestProfileDirectory = Path.Combine(Path.GetTempPath(), "GmcCostTabChecks-" + nonce);
         var host = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false, ShowInTaskbar = false };
         host.InitializeWorkspaceNavigation();
@@ -56,9 +56,9 @@ internal static class MaterialUndoAcceptanceChecks
                 EstimateToolbarChecks.Run(page, c, doc, position);
                 return;
             }
-            if (toolbarOnly)
+            if (toolbarOnly || summarySortOnly)
             {
-                CostTabToolbarChecks.Run(page, c, doc, position);
+                CostTabToolbarChecks.Run(page, c, doc, position, summarySortOnly);
                 return;
             }
             ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked = true;

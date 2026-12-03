@@ -18,7 +18,7 @@ internal static class CostTabToolbarChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run(EstimateView page, SqlConnection sql, int document, long position)
+    internal static void Run(EstimateView page, SqlConnection sql, int document, long position, bool summarySortOnly)
     {
         object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
         bool Ready(string property) => (int)Field("_pendingWrites")! == 0 &&
@@ -36,6 +36,66 @@ internal static class CostTabToolbarChecks
             Click(Named<Button>(page, "UndoButton"));
             Wait(() => Ready(ready) && Named<Button>(page, "RedoButton").IsEnabled, "undo " + ready);
             verify();
+        }
+
+        const string summaryReady = "SummarySnapshotReady";
+        EstimateSummaryPanel EnterSummaryAndCheckSorting()
+        {
+            Tab("Summary");
+            Wait(() => Ready(summaryReady), "summary ready");
+            var summary = (EstimateSummaryPanel)Named<Border>(page, "SummaryPanel").Child;
+            var summaryGrid = Named<DataGrid>(summary, "SummaryGrid");
+            var columnsMenu = new ContextMenu();
+            TableColumnMenu.AppendDynamicMenu(summaryGrid, columnsMenu);
+            var columns = columnsMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Столбцы"));
+            var showSupplier = columns.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Поставщик"));
+            showSupplier.IsChecked = true;
+            showSupplier.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var sumButton = (string name) => Named<Button>(summary, "Summary" + name + "Button");
+            EstimateView.SummaryRow Summary() => summaryGrid.Items.OfType<EstimateView.SummaryRow>().Single(r => r.PositionId == position);
+            var summaryRow = Summary();
+            var summarySource = summaryGrid.ItemsSource;
+            string? ReadSupplier() => SqlServerCostSummary.MaterialsData(sql, document).Positions.Single(r => r.Id == position).Supplier;
+            var supplierBefore = ReadSupplier();
+            SelectCell(summaryGrid, summaryRow);
+            WhileSqlBlocked(() =>
+            {
+                MaterialUndoAcceptanceChecks.EditCell(summaryGrid, summaryRow, col => col.SortMemberPath == "supplier", "Склад В");
+                Wait(() => summaryRow.SupplierText == "Склад В", "summary supplier visible before SQL");
+                Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) && ReadSupplier() == supplierBefore,
+                    "Summary supplier preserves table and is shown before SQL");
+                Choose(sumButton("Sort"), "По рознице");
+                Require((string?)Field("_summarySort") == "sell" && summaryGrid.CurrentCell.Item is EstimateView.SummaryRow { PositionId: var id } && id == position,
+                    "Summary sorts while supplier is saving and keeps the current position");
+            });
+            Wait(() => Ready(summaryReady), "summary supplier saved");
+            Require(ReadSupplier() == "Склад В", "Supplier persists after releasing the SQL writer");
+            CheckSummarySortAndViewport(summaryGrid, sumButton("Sort"));
+            foreach (var (sort, key) in new[]
+            {
+                ("По названию", "name"), ("По рознице", "sell"), ("По закупу", "cost"),
+                ("По марже —", "margin"), ("По марже, %", "pct"), ("Как в КП", "kp")
+            })
+            {
+                Choose(sumButton("Sort"), sort);
+                Require(Equals(Field("_summarySort"), key), "Summary sort command: " + sort);
+            }
+            foreach (var (grouping, key) in new[] { ("Одинаковые вместе", "same"), ("По поставщику", "sup"), ("Как в КП", "kp") })
+            {
+                Choose(sumButton("Group"), grouping);
+                Require(Equals(Field("_summaryMode"), key), "Summary grouping command: " + grouping);
+            }
+            Choose(sumButton("Sort"), "По названию");
+            Click(sumButton("ResetView"));
+            Require(Equals(Field("_summarySort"), "kp") && Equals(Field("_summaryMode"), "kp"),
+                "Summary reset restores document order");
+            Console.WriteLine("PASS Summary sort: all six orders, three grouping modes, reset, active edit, pending SQL, selection and viewport.");
+            return summary;
+        }
+        if (summarySortOnly)
+        {
+            EnterSummaryAndCheckSorting();
+            return;
         }
 
         Tab("Materials");
@@ -183,39 +243,10 @@ internal static class CostTabToolbarChecks
         CancelFilePicker(() => Click(materialButton("Export")));
         Console.WriteLine("PASS Materials: palette, sorting, grouping, reset, filters, search, markup, supplier, catalog, request, transport, export picker, undo/redo.");
 
-        Tab("Summary");
-        const string summaryReady = "SummarySnapshotReady";
-        Wait(() => Ready(summaryReady), "summary ready");
-        var summary = (EstimateSummaryPanel)Named<Border>(page, "SummaryPanel").Child;
+        var summary = EnterSummaryAndCheckSorting();
         var summaryGrid = Named<DataGrid>(summary, "SummaryGrid");
-        var columnsMenu = new ContextMenu();
-        TableColumnMenu.AppendDynamicMenu(summaryGrid, columnsMenu);
-        var columns = columnsMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Столбцы"));
-        var showSupplier = columns.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Поставщик"));
-        showSupplier.IsChecked = true;
-        showSupplier.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         var sumButton = (string name) => Named<Button>(summary, "Summary" + name + "Button");
-        EstimateView.SummaryRow Summary() => summaryGrid.Items.OfType<EstimateView.SummaryRow>().Single(r => r.PositionId == position);
-        var summaryRow = Summary();
         var summarySource = summaryGrid.ItemsSource;
-        SelectCell(summaryGrid, summaryRow);
-        WhileSqlBlocked(() =>
-        {
-            MaterialUndoAcceptanceChecks.EditCell(summaryGrid, summaryRow, col => col.SortMemberPath == "supplier", "Склад В");
-            Wait(() => summaryRow.SupplierText == "Склад В", "summary supplier visible before SQL");
-            Require(ReferenceEquals(summarySource, summaryGrid.ItemsSource) && MaterialSql().Supplier == "123 Поставка",
-                "Summary supplier preserves table and is shown before SQL");
-            Choose(sumButton("Sort"), "По рознице");
-            Require((string?)Field("_summarySort") == "sell" && summaryGrid.CurrentCell.Item is EstimateView.SummaryRow { PositionId: var id } && id == position,
-                "Summary sorts while supplier is saving and keeps the current position");
-        });
-        Wait(() => Ready(summaryReady), "summary supplier saved");
-        foreach (var sort in new[] { "По названию", "По рознице", "По закупу", "По марже —", "По марже, %", "Как в КП" })
-            Choose(sumButton("Sort"), sort);
-        foreach (var grouping in new[] { "Одинаковые вместе", "По поставщику", "Как в КП" })
-            Choose(sumButton("Group"), grouping);
-        Choose(sumButton("Sort"), "По названию");
-        Click(sumButton("ResetView"));
         ToggleFilter(Named<ToggleButton>(summary, "SummaryMissingToggle"), summaryGrid);
         var missing = Walk<Button>(summary).Single(b => Equals(b.ToolTip, "Какие пропуски цен искать"));
         var missingMenu = OpenMenu(missing, () => Click(missing), Named<Border>(summary, "SummaryMissingChrome"));
@@ -416,6 +447,60 @@ internal static class CostTabToolbarChecks
         Require(grid.Items.Count < before, "Missing price filter narrows the rows");
         button.IsChecked = false;
         Require(grid.Items.Count == before, "Clearing missing price filter restores the rows");
+    }
+
+    private static void CheckSummarySortAndViewport(DataGrid grid, Button sortButton)
+    {
+        var positions = grid.Items.OfType<EstimateView.SummaryRow>().Where(row => row.Kind == "pos").ToArray();
+        Require(positions.Length >= 2500, "Large Summary loaded in the actual grid");
+        var row = positions[1300];
+        var other = positions[1301];
+        var scroll = (ScrollViewer)grid.Template.FindName("DG_ScrollViewer", grid);
+        var viewport = (ScrollContentPresenter)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+        double RowY(object item) => ((DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(item))
+            .TranslatePoint(new Point(0, 0), viewport).Y;
+        grid.ScrollIntoView(row);
+        grid.UpdateLayout();
+        SelectCell(grid, row);
+        var column = grid.CurrentCell.Column;
+        grid.SelectedCells.Add(new DataGridCellInfo(other, column));
+        grid.UpdateLayout();
+        var beforeY = RowY(row);
+        var beforeIndex = grid.Items.IndexOf(row);
+        Require(scroll.VerticalOffset > 0 && beforeY >= 0 && beforeY < viewport.ActualHeight, "Visible Summary scroll anchor");
+        Choose(sortButton, "По названию");
+        var sorted = grid.Items.OfType<EstimateView.SummaryRow>().Single(r => r.PositionId == row.PositionId);
+        Wait(() => grid.ItemContainerGenerator.ContainerFromItem(sorted) is DataGridRow &&
+            Math.Abs(RowY(sorted) - beforeY) <= 2, "restore scrolled Summary anchor");
+        Require(grid.Items.IndexOf(sorted) != beforeIndex && ReferenceEquals(grid.CurrentCell.Item, sorted) &&
+            grid.SelectedCells.Count == 2 && grid.SelectedCells.All(cell => cell.Column == column) &&
+            grid.SelectedCells.Select(cell => ((EstimateView.SummaryRow)cell.Item).PositionId)
+                .ToHashSet().SetEquals([row.PositionId, other.PositionId]),
+            "Summary sort preserves both selected cells and the current cell across a reorder");
+        Console.WriteLine($"PASS Summary anchor: {positions.Length} positions, index {beforeIndex} -> {grid.Items.IndexOf(sorted)}, viewport Y {beforeY:F1} -> {RowY(sorted):F1}.");
+
+        var menu = OpenMenu(sortButton, () => Click(sortButton));
+        var lateSort = menu.Items.OfType<MenuItem>().Single(item =>
+            item.Header is string header && header.StartsWith("По закупу", StringComparison.Ordinal));
+        menu.IsOpen = false;
+        var supplier = grid.Columns.Single(c => c.SortMemberPath == "supplier");
+        grid.ScrollIntoView(sorted, supplier);
+        grid.UpdateLayout();
+        grid.CurrentCell = new DataGridCellInfo(sorted, supplier);
+        var source = grid.ItemsSource;
+        Require(grid.BeginEdit(), "Summary supplier editor started");
+        try
+        {
+            lateSort.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Require(ReferenceEquals(grid.ItemsSource, source) &&
+                grid.Items is System.ComponentModel.IEditableCollectionView { IsEditingItem: true },
+                "Summary must keep the active editor when a previously opened sort command fires");
+        }
+        finally
+        {
+            grid.CancelEdit(DataGridEditingUnit.Cell);
+            grid.CancelEdit(DataGridEditingUnit.Row);
+        }
     }
 
     private static void SelectCell(DataGrid grid, object item)

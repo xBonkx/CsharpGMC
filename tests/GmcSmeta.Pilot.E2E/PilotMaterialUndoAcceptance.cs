@@ -10,9 +10,8 @@ internal static class PilotMaterialUndoAcceptance
             PilotRunner.Execute(c, "UPDATE dbo.positions SET name=N'Клапан',unit=N'шт',qty=1,purchase_price=100,price=200 WHERE id=@id;" +
                 "INSERT dbo.positions(system_id,name,unit,qty,purchase_price,price) SELECT TOP(2500) @sys,N'Материал '+CONVERT(nvarchar(20),ROW_NUMBER() OVER(ORDER BY (SELECT NULL))),N'шт',1,10,20 FROM sys.all_objects a CROSS JOIN sys.all_objects b;" +
                 "INSERT dbo.suppliers(name,note) VALUES(N'123 Поставка',N'Из другого документа')", ("@id",p.FirstPosition),("@sys",p.SmallSystem));
-            if (scenario is "cost-tabs-toolbar" or "estimate-toolbar")
+            if (scenario is "cost-tabs-toolbar" or "estimate-toolbar" or "summary-sort")
                 PilotRunner.Execute(c,
-                    "ALTER TABLE dbo.companies ADD legal_full nvarchar(max) NOT NULL DEFAULT N'';" +
                     "UPDATE dbo.positions SET work_cost=50,work_sell=60 WHERE id=@id;" +
                     "INSERT dbo.catalog_items([key],name,unit) VALUES(N'qa-toolbar',N'Каталожная ставка',N'шт');" +
                     "DECLARE @catalog bigint=SCOPE_IDENTITY();" +
@@ -25,14 +24,13 @@ internal static class PilotMaterialUndoAcceptance
                     "INSERT dbo.positions(system_id,name,price,purchase_price) VALUES(SCOPE_IDENTITY(),N'Другая позиция',500,150);",
                     ("@id",p.FirstPosition),("@sys",p.SmallSystem),("@doc",p.SmallContract));
             if (scenario == "estimate-toolbar")
-                PilotRunner.Execute(c, "ALTER TABLE dbo.companies ADD [order] int NOT NULL DEFAULT 0;" +
+                PilotRunner.Execute(c,
                     "INSERT dbo.positions(system_id,name,qty,price) VALUES(@sys,N'Тестовая группа',2,60),(@sys,N'Тестовая группа',3,90);",
                     ("@sys", p.SmallSystem));
             if (scenario == "cost-tabs-toolbar")
                 PilotRunner.Execute(c,
                     "ALTER TABLE dbo.companies ADD address nvarchar(max) NULL,inn_kpp nvarchar(255) NULL," +
-                    "phone nvarchar(255) NULL,email nvarchar(255) NULL,logo varbinary(max) NULL," +
-                    "signer_post nvarchar(255) NULL,signer_name nvarchar(255) NULL;" +
+                    "phone nvarchar(255) NULL,email nvarchar(255) NULL,logo varbinary(max) NULL;" +
                     "UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id=@doc;" +
                     "UPDATE p SET qty=2,work_sell=12.34 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
                     "WHERE sy.contract_id=@doc AND p.name=N'Другая позиция';" +
@@ -53,12 +51,7 @@ internal static class PilotMaterialUndoAcceptance
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
         PilotRunner.Check(root is not null, "Repository root");
         var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
-        var mode = scenario switch
-        {
-            "estimate-toolbar" => "estimate-toolbar",
-            "cost-tabs-toolbar" => "cost-tabs-toolbar",
-            _ => "material-undo"
-        };
+        var mode = scenario ?? "material-undo";
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--" + mode + "-check",
             "-Log", mode + "-wpf.log" })

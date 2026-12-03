@@ -351,10 +351,10 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 240 | 8 | 0 | 2 | 0 | 0 | 1 |
 | [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 64 | 0 | 15 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
-| [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 52 | 0 | 0 | 9 | 43 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 418 | 0 | 35 | 309 | 71 | 0 | 2 | 0 | 0 | 1 |
+| [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 52 | 0 | 0 | 8 | 44 | 0 | 0 | 0 | 0 | 0 |
+| **Всего** | 418 | 0 | 35 | 308 | 72 | 0 | 2 | 0 | 0 | 1 |
 
-Не считать CODE READY за DONE. Активные четыре раздела: 418 ID включая 1 N/A, 417 активных, 71 DONE; 346 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
+Не считать CODE READY за DONE. Активные четыре раздела: 418 ID включая 1 N/A, 417 активных, 72 DONE; 345 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
 
 ## Статусы и обновление
 
@@ -801,7 +801,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [BUG-F56](FUNCTIONAL_BUG_TODO_20261124.md#bug-f56--p1--code-ready-нулевая-страница-и-лишний-номер-на-одностраничной-вор) | P1 | Страница 0 и лишний номер при печати ВОР | DONE | 27.11: KsVorForms.ConfigurePageNumbers; template XML and six golden cases (not run); приёмка zcode-cee2 29.11 — [отчёт](ACCEPTANCE_BUGF29_F58_20261129.md) | —
 | [BUG-F57](FUNCTIONAL_BUG_TODO_20261124.md#bug-f57--p1--code-ready-защита-существующих-файлов-выгрузки-при-ошибке) | P1 | Сохранение отчётов без повреждения предыдущего файла | DONE | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L931); приёмка zcode-cee2 29.11 — [отчёт](ACCEPTANCE_BUGF29_F58_20261129.md) | —
 | [BUG-F58](FUNCTIONAL_BUG_TODO_20261124.md#bug-f58--p1--code-ready-синтаксис-sql-истории-допусков-и-приказов) | P1 | SQL Server: зарезервированное имя file в истории допусков/приказов | DONE | 27.11: SqlServerPeopleAccess.History, source + Pilot smoke; приёмка zcode-cee2 29.11 — [отчёт](ACCEPTANCE_BUGF29_F58_20261129.md) | —
-| [BUG-F59](FUNCTIONAL_BUG_TODO_20261124.md#bug-f59--p1--code-ready-падение-при-сортировке-в-сводной) | P1 | Падение при сортировке в сводных таблицах | CODE READY | 02.12.2026: безопасный rebind явной сортировки, отложенный сброс WPF sort event, guards active edit/write; source regressions добавлены. | Windows build/xUnit/App.Checks/WPF acceptance не запускались. |
+| [BUG-F59](FUNCTIONAL_BUG_TODO_20261124.md#bug-f59--p1--done-падение-при-сортировке-в-сводных-таблицах) | P1 | Падение при сортировке в сводных таблицах | DONE | 03.12.2026: [приёмка WPF и SQL Pilot](BUG_F59_SUMMARY_SORT_20261202.md#приёмка-03122026). | — |
 
 ## Матрица охвата окон (отдельно от основных ID)
 

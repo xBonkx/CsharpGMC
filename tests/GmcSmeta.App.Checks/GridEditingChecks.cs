@@ -16,6 +16,7 @@ internal static class GridEditingChecks
     internal static void Run()
     {
         GridEditInteraction.Install();
+        GridSortInteraction.Install();
         RunSupplierCompletion();
         RunSupplierPromptAndLateNames();
         RunMaterialUnitPrices();
@@ -187,6 +188,37 @@ internal static class GridEditingChecks
                 "Current cell must preserve row identity after sorting");
             Require(!GridEditInteraction.TryPasteInEditingCell(grid),
                 "A non-editing cell must not claim text-editor paste");
+            var editableView = (IEditableCollectionView)view;
+            view.SortDescriptions.Clear();
+            first.SortDirection = null;
+            var header = Descendants<DataGridColumnHeader>(grid).Single(h => h.Column == first);
+            var onClick = typeof(DataGridColumnHeader).GetMethod("OnClick",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            void SortClick() => onClick.Invoke(header, null);
+            SortClick();
+            Pump();
+            Require(first.SortDirection == ListSortDirection.Ascending && ReferenceEquals(grid.Items[0], rows[1]),
+                $"First header click sorts ascending: direction={first.SortDirection}, order={string.Join(",", grid.Items.Cast<Row>().Select(row => row.Value))}");
+            SortClick();
+            Pump();
+            Require(first.SortDirection == ListSortDirection.Descending && ReferenceEquals(grid.Items[0], rows[2]),
+                "Second header click sorts descending");
+            SortClick();
+            Require(first.SortDirection == ListSortDirection.Descending && view.SortDescriptions.Count == 1,
+                "Third header click defers the reset outside Sorting");
+            editableView.EditItem(rows[0]);
+            Require(editableView.IsEditingItem, "Open a collection edit before the queued reset");
+            Pump();
+            Require(editableView.IsEditingItem && first.SortDirection == ListSortDirection.Descending &&
+                view.SortDescriptions.Count == 1,
+                $"Deferred third click must leave a freshly opened edit alone: editing={editableView.IsEditingItem}, direction={first.SortDirection}, descriptors={view.SortDescriptions.Count}");
+            editableView.CommitEdit();
+            SortClick();
+            Pump();
+            Require(first.SortDirection is null && view.SortDescriptions.Count == 0 &&
+                grid.Items.Cast<Row>().SequenceEqual(rows), "Third header click restores source order");
+            Console.WriteLine("PASS WPF header sort: ascending, descending, deferred reset and late edit.");
+
             // WPF column paste path: OnPastingCellClipboardContent routes through the internal
             // automation-value holder (BeginEdit -> deferred push -> CommitEdit). Verified on
             // .NET 10: the deferred push is reverted by the row edit commit, so this framework

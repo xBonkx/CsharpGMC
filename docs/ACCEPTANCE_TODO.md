@@ -27,8 +27,8 @@
 | Дизайн | 245 | 242 | 0 | 3 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
-| Функциональные дефекты | 51 | 9 | 0 | 42 | 0 | 0 |
-| **Всего** | 373 | 307 | 0 | 65 | 1 | 0 |
+| Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
+| **Всего** | 373 | 306 | 0 | 66 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -430,5 +430,5 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BUG-F56](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L488) | P1 | Страница 0 и лишний номер при печати ВОР | Windows build/golden, Excel single/multi-page preview, regenerate XLSX | DONE | [6 print-файлов → PDF, 20 страниц проверены визуально: «Страница 0» нет, стр.1 без номера, нумерация со 2, «из N» совпадает, DNS/одностраничные без номера](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F57](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L489) | P1 | Сохранение отчётов без повреждения предыдущего файла | Windows/xUnit, existing/locked destination, disk/network errors, Excel/PDF reopen, other direct exporters audit | DONE | [ExportFilePublicationTests 25/25; живое переоткрытие: xlsx в Excel COM без ремонта, PDF разобран Windows-парсером без исключений](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
 | [BUG-F58](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L490) | P1 | SQL Server: зарезервированное имя file в истории допусков/приказов | Windows/xUnit/SQL Pilot, открыть допуск/приказы, проверить историю | DONE | [Разрешённая тестовая запись RegisterExport (list/order) на демо-базе → PASS BUG-F58 list/order: file/JSON совпали с прямым SQL ([file]/[data]), roundtrip непустой](docs/ACCEPTANCE_BUGF29_F58_20261129.md) |
-| [BUG-F59](FUNCTIONAL_BUG_TODO_20261124.md#bug-f59--p1--code-ready-падение-при-сортировке-в-сводной) | P1 | Падение при сортировке в сводных таблицах | Release build/xUnit/App.Checks; Windows/WPF: все варианты сортировки/группировки, третий щелчок, выделение и прокрутка, активный edit/write, большая сводная | CODE READY | [BUG-F59](BUG_F59_SUMMARY_SORT_20261202.md) |
+| [BUG-F59](FUNCTIONAL_BUG_TODO_20261124.md#bug-f59--p1--done-падение-при-сортировке-в-сводных-таблицах) | P1 | Падение при сортировке в сводных таблицах | Release build/xUnit/App.Checks; Windows/WPF: все варианты сортировки/группировки, третий щелчок, выделение и прокрутка, активный edit/write, большая сводная | DONE | [Приёмка 03.12.2026](BUG_F59_SUMMARY_SORT_20261202.md#приёмка-03122026) |
 
