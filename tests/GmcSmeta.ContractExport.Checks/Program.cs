@@ -93,9 +93,20 @@ internal static class Program
         Assert(fixedAmount.Worksheet("КП").Cell(fixedRow, 6).GetDouble() == 65d,
             "fixed SMR cost must preserve SQL model total");
         var systems = estimate with { SmrMode = "systems" };
-        using var bySystem = KpExcelForms.Create(systems, header, smrBySystem: smr);
-        Assert(bySystem.Worksheet("КП").CellsUsed().Any(c => c.Value.ToString() == "МАТЕРИАЛ:"),
-            "per-system material subtotal");
+        foreach (var internalPrices in new[] { false, true })
+        {
+            using var bySystem = KpExcelForms.Create(systems, header, internalPrices: internalPrices,
+                smrBySystem: smr);
+            var worksheet = bySystem.Worksheet("КП");
+            foreach (var label in new[] { "МАТЕРИАЛ:", "СМР:", "ИТОГО:" })
+            {
+                var cells = worksheet.Column(2).CellsUsed()
+                    .Where(c => c.GetString() == label).ToArray();
+                Assert(cells.Length > 0, "per-system subtotal missing: " + label);
+                Assert(cells.All(c => c.Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Right),
+                    "per-system subtotal label must be right aligned: " + label);
+            }
+        }
         var excluded = systems.Rows.First(row => !row.IsSystem && !row.IsSub) with { OutOfKp = true };
         var section = systems.Rows.Single(row => row.IsSystem && row.SystemId == excluded.SystemId);
         var workOnly = systems with { Rows = new[] { section, excluded }, PositionsInOrder = new[] { excluded } };
