@@ -44,8 +44,23 @@ public partial class ActsEditorView
         if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) || !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
             !CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString || _contractId != contractId ||
             _revision != revision || _actLoadGeneration != generation) return;
-        var period = KsCreateActDialog.Show(this, _title,
-            _acts.LastOrDefault()?.PeriodTo ?? DateTime.Today);
+        DateTime? contractStart;
+        try
+        {
+            var defaults = await Task.Run(() => SqlServerKsRequisites.ReadCreationStartSnapshot(
+                connectionString, contractId));
+            if (!CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString ||
+                _contractId != contractId || _revision != revision || _actLoadGeneration != generation ||
+                defaults.Revision != revision) return;
+            contractStart = defaults.Start;
+        }
+        catch (Exception ex)
+        {
+            if (_connectionString == connectionString && _contractId == contractId)
+                SetStatus("Не удалось прочитать даты договора: " + ex.Message, true);
+            return;
+        }
+        var period = KsCreateActDialog.Show(this, _title, _acts.ToArray(), contractStart);
         if (period is null) return;
         if (!CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString ||
             _contractId != contractId || _revision != revision || _actLoadGeneration != generation) return;
