@@ -46,10 +46,13 @@ public partial class AllContractActsWindow
         var from = KsWorkspaceProjection.GroupKey(act);
         var group = _groups.SingleOrDefault(g => g.Key == from);
         var move = new MenuItem { Header = "Перенести в КС-3" };
-        foreach (var target in _groups.Where(g => CanTransfer(act.Id, g.Key)))
+        foreach (var target in _groups.Where(g => g.Key != from))
         {
             var to = target.Key;
-            var destination = new MenuItem { Header = "КС-3 № " + to };
+            var reason = TransferBlockReason(act.Id, to);
+            var destination = new MenuItem { Header = "КС-3 № " + to,
+                IsEnabled = reason is null, ToolTip = reason };
+            ToolTipService.SetShowOnDisabled(destination, true);
             destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(act.Id, to); };
             move.Items.Add(destination);
         }
