@@ -332,14 +332,12 @@ public partial class AllContractActsWindow
         menu.Items.Add(moveMarked);
     }
 
-    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group, long? separateId = null)
+    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group)
     {
         if (!CanUseTree || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
-        var act = separateId is long id ? group.Acts.SingleOrDefault(a => a.Id == id) : null;
-        if (separateId is not null && act is null) return;
-        var input = new TextBox { Text = act is null ? group.Key : KsWorkspaceProjection.GroupKey(act.Number),
+        var input = new TextBox { Text = group.Key,
             Margin = new Thickness(0, 8, 0, 12) };
-        var datePicker = new DatePicker { SelectedDate = act?.Date ?? group.Date, Margin = new Thickness(0, 8, 0, 12) };
+        var datePicker = new DatePicker { SelectedDate = group.Date, Margin = new Thickness(0, 8, 0, 12) };
         var panel = new StackPanel { Margin = new Thickness(18) };
         panel.Children.Add(new TextBlock { Text = "Номер КС-3 (номера КС-2 не изменятся)" });
         panel.Children.Add(input);
@@ -347,7 +345,7 @@ public partial class AllContractActsWindow
         panel.Children.Add(datePicker);
         var ok = new Button { Content = "Сохранить", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
         panel.Children.Add(ok);
-        var dialog = new Window { Title = act is null ? "Изменить номер и дату КС-3" : "Исключить в отдельную КС-3", Width = 410, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Title = "Изменить номер и дату КС-3", Width = 410, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };
         ok.Click += (_, _) => dialog.DialogResult = true;
@@ -355,15 +353,7 @@ public partial class AllContractActsWindow
         if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         var number = input.Text.Trim();
         if (datePicker.SelectedDate is not DateTime date) return;
-        if (act is null && number == group.Key && date.Date == group.Date.Date) return;
-        if (act is not null && _groups.Any(g => string.Equals(g.Key, number, StringComparison.OrdinalIgnoreCase)))
-        {
-            MessageBox.Show(Window.GetWindow(this), "Для отдельной КС-3 укажите свободный номер.",
-                "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        await ReassignAsync(group.Key, number,
-            act is null ? group.Acts.Select(a => a.Id).ToArray() : new[] { act.Id },
-            act is null, date.Date);
+        if (number == group.Key && date.Date == group.Date.Date) return;
+        await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true, date.Date);
     }
 }
