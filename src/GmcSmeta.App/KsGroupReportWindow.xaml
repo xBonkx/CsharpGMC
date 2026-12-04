@@ -41,32 +41,114 @@
                     ToolTip="Изменить номер, дату, состав и начальные стоимости КС-3"/>
             </WrapPanel>
         </Grid>
-        <Border Grid.Row="1" Margin="0,0,0,4" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="5"
-                Visibility="{Binding Visibility, ElementName=AmountsPanel}">
-            <local:EqualGapTilePanel x:Name="AmountsPanel" Columns="4" Gap="0"
-                                 SizeChanged="AmountsPanel_SizeChanged">
-            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
-                <StackPanel><TextBlock Text="За период без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PeriodText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
-            </Border>
-            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
-                <StackPanel><TextBlock x:Name="YearAmountLabel" Text="С начала года без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="YearText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
-            </Border>
-            <Border Style="{StaticResource KsFooterTile}" Padding="10,7" MinHeight="0">
-                <StackPanel><TextBlock x:Name="StartAmountLabel" Text="С начала работ без НДС" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="StartText" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
-            </Border>
-            <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="10,7" MinHeight="0">
-                <StackPanel><TextBlock Text="За период с НДС, ₽" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="GrossText" Style="{StaticResource PythonTileValue}" Foreground="#1D4ED8"
-                               FontSize="{StaticResource UiBodySize}" TextWrapping="Wrap"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/></StackPanel>
-            </Border>
-        </local:EqualGapTilePanel>
+        <Border Grid.Row="1" Margin="0,0,0,6" Padding="10,8" Background="White"
+                BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="6">
+            <StackPanel>
+                <TextBlock Text="Стоимость выполненных работ и затрат" FontWeight="SemiBold"
+                           Foreground="#1E293B" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <Grid x:Name="AmountsPanel" MinWidth="560">
+                        <Grid.Resources>
+                            <Style x:Key="KsPreviewCell" TargetType="Border">
+                                <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                                <Setter Property="BorderThickness" Value="1,0,0,1"/>
+                                <Setter Property="Padding" Value="8,5"/>
+                            </Style>
+                            <Style x:Key="KsPreviewHeaderCell" TargetType="Border" BasedOn="{StaticResource KsPreviewCell}">
+                                <Setter Property="Background" Value="#F1F5F9"/>
+                            </Style>
+                            <Style x:Key="KsPreviewHeader" TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="#475569"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                <Setter Property="TextAlignment" Value="Center"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                            </Style>
+                            <Style x:Key="KsPreviewMoney" TargetType="TextBlock">
+                                <Setter Property="TextAlignment" Value="Right"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                            </Style>
+                            <Style x:Key="KsPreviewLabel" TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                            </Style>
+                        </Grid.Resources>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="1.25*" MinWidth="125"/>
+                            <ColumnDefinition Width="1.25*" MinWidth="125"/>
+                            <ColumnDefinition Width="1.25*" MinWidth="125"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border Grid.RowSpan="7" Grid.ColumnSpan="4" BorderBrush="#E2E8F0" BorderThickness="1" IsHitTestVisible="False"/>
+                        <Border Grid.Row="0" Grid.Column="0" Grid.RowSpan="2" Style="{StaticResource KsPreviewHeaderCell}">
+                            <TextBlock Text="Наименование работ и затрат" Style="{StaticResource KsPreviewHeader}"/>
+                        </Border>
+                        <Border Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewHeaderCell}">
+                            <TextBlock Text="Стоимость выполненных работ и затрат, ₽" Style="{StaticResource KsPreviewHeader}"/>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource KsPreviewHeaderCell}">
+                            <TextBlock x:Name="StartAmountLabel" Text="С начала работ" Style="{StaticResource KsPreviewHeader}"/>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KsPreviewHeaderCell}">
+                            <TextBlock x:Name="YearAmountLabel" Text="С начала года" Style="{StaticResource KsPreviewHeader}"/>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="3" Style="{StaticResource KsPreviewHeaderCell}">
+                            <TextBlock Text="За отчётный период · без НДС" Style="{StaticResource KsPreviewHeader}"/>
+                        </Border>
+                        <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="Всего работ и затрат, в том числе:" Style="{StaticResource KsPreviewLabel}" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="StartText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="YearText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border Grid.Row="2" Grid.Column="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="PeriodText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border Grid.Row="3" Grid.Column="0" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="WorkTitleText" Text="Выполненные работы" Style="{StaticResource KsPreviewLabel}"/>
+                        </Border>
+                        <Border Grid.Row="3" Grid.Column="1" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="{Binding Text, ElementName=StartText}" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border Grid.Row="3" Grid.Column="2" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="{Binding Text, ElementName=YearText}" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border Grid.Row="3" Grid.Column="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="{Binding Text, ElementName=PeriodText}" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="Итого без НДС" Style="{StaticResource KsPreviewLabel}" TextAlignment="Right"/>
+                        </Border>
+                        <Border Grid.Row="4" Grid.Column="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="NetTotalText" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock Text="Сумма НДС" Style="{StaticResource KsPreviewLabel}" TextAlignment="Right"/>
+                        </Border>
+                        <Border Grid.Row="5" Grid.Column="3" Style="{StaticResource KsPreviewCell}">
+                            <TextBlock x:Name="VatText" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}" Background="#EFF6FF">
+                            <TextBlock Text="Всего с НДС" Style="{StaticResource KsPreviewLabel}" FontWeight="SemiBold" TextAlignment="Right"/>
+                        </Border>
+                        <Border Grid.Row="6" Grid.Column="3" Style="{StaticResource KsPreviewCell}" Background="#EFF6FF">
+                            <TextBlock x:Name="GrossText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold" Foreground="#1D4ED8"/>
+                        </Border>
+                    </Grid>
+                </ScrollViewer>
+            </StackPanel>
         </Border>
         <Grid Grid.Row="2">
             <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="HistoryRow" Height="Auto"/></Grid.RowDefinitions>
@@ -124,12 +206,8 @@
             </Expander>
         </Grid>
         <Grid Grid.Row="3" Margin="2,3,2,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto" MaxWidth="240"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" Text="Загрузка из SQL Server…"
                        Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
-            <TextBlock Grid.Column="1" x:Name="VatText" Foreground="{StaticResource UiMutedTextBrush}"
-                       Margin="8,0,0,0" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </Grid>
     </Grid>
