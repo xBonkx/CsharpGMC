@@ -1,3 +1,5 @@
+04.12.2026 — DocumentHeaderGlyphChecks.cs / --document-header-glyph-check: исходные вкладки с реальными ресурсами без SQL-owner, выбор через UI Automation, состояния/цвета/gap/шрифт/прокрутка/подсказки; маршрут включает существующую проверку изоляции кешированных вкладок. [приёмка HDR-10/11/12](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md).
+
 04.12.2026 — ToolbarIconChecks.cs / --toolbar-icon-check: настоящие скомпилированные панели без Owner/SQL, изолированные профили, исходные Button отчётов без экспорта и host шапки; 18 конфигураций панелей, 63 PNG и metrics.json. [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md).
 
 04.12.2026 — NavigationSurfaceChecks.cs / --navigation-surface-check: изолированный SQL-free host с ресурсами настоящего MainWindow, измерения дерева/поиска/шапки и SVG-пары; navigation_surface_reference.py — свежий Qt offscreen-эталон. [приёмка семи NAV](NAV_SURFACE_ACCEPTANCE_20261204.md).

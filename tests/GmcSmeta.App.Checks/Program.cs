@@ -114,6 +114,14 @@ internal static class Program
                 finally { iconApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--document-header-glyph-check")
+            {
+                var headerApp = CreateApplication();
+                DocumentTabScopeChecks.Run();
+                DocumentHeaderGlyphChecks.Run(args[1]);
+                headerApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--toolbar-icon-check")
             {
                 var iconApp = CreateApplication();
