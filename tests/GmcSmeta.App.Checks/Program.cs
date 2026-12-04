@@ -114,6 +114,13 @@ internal static class Program
                 finally { iconApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--toolbar-icon-check")
+            {
+                var iconApp = CreateApplication();
+                ToolbarIconChecks.Run(args[1]);
+                iconApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--navigation-surface-check")
             {
                 var navigationApp = CreateApplication();

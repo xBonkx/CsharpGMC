@@ -46,10 +46,17 @@ public sealed class DesignAuditSourceTests
             v.Descendants(w + "Path").Any(p => new[] { "GlyphList", "GlyphBook", "GlyphFile", "GlyphEdit",
                 "GlyphLayers", "GlyphSort", "GlyphAlert" }.Any(g => (string?)p.Attribute("Data") == "{StaticResource " + g + "}")));
         Assert.NotEmpty(direct);
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var catalog = XDocument.Parse(Source("src/GmcSmeta.App/Theme/ToolbarIcons.xaml"));
+        var shared = catalog.Descendants(w + "Style").Single(s => (string?)s.Attribute(x + "Key") == "SvgGlyphViewbox");
         foreach (var glyph in direct)
         {
-            Assert.Equal("18", (string?)glyph.Attribute("Width"));
-            Assert.Equal("18", (string?)glyph.Attribute("Height"));
+            Assert.Equal("{StaticResource SvgGlyphViewbox}", (string?)glyph.Attribute("Style"));
+            foreach (var dimension in new[] { "Width", "Height" })
+            {
+                var inherited = shared.Elements(w + "Setter").Single(s => (string?)s.Attribute("Property") == dimension);
+                Assert.Equal("18", (string?)glyph.Attribute(dimension) ?? (string?)inherited.Attribute("Value"));
+            }
         }
     }
 }
