@@ -82,7 +82,10 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             YearText.Text=Money.Format(r.YearNet);
             StartText.Text=Money.Format(r.SinceStartNet);
             GrossText.Text=Money.Format(r.PeriodGross);
-            VatText.Text="НДС за период: "+Money.Format(r.PeriodVat)+" ₽";
+            VatText.Text=Money.Format(r.PeriodVat);
+            NetTotalText.Text=Money.Format(r.PeriodNet);
+            WorkTitleText.Text=string.IsNullOrWhiteSpace(package.Requisites.WorkTitle)
+                ? "Выполненные работы" : package.Requisites.WorkTitle;
             ActGrid.ItemsSource=r.Acts;
             PreviousGrid.ItemsSource=r.Previous;
             HistoryExpander.Header = $"Предыдущие КС-3 ({r.Previous.Count})";
@@ -211,12 +214,6 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void GroupHeaderBar_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (e.WidthChanged) KsToolbarLayout.Arrange(GroupIdentityPanel, GroupActionsPanel, e.NewSize.Width, 520);
-    }
-
-    private void AmountsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (!e.WidthChanged || e.NewSize.Width <= 0) return;
-        AmountsPanel.Columns = Math.Clamp((int)(e.NewSize.Width / 150), 1, 4);
     }
 
     // The preview package and selected act are captured on the UI thread.
