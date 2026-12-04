@@ -217,6 +217,14 @@ public static class KsPdfForms
             "",Amount(g.SinceStartNet),Amount(g.YearNet),Amount(g.PeriodNet)},36,false);
         pdf.Total(columns.Sum(),"НДС за период",Amount(g.PeriodVat),23);
         pdf.Total(columns.Sum(),"ИТОГО с НДС",Amount(g.PeriodGross),25,true);
+        var deductions = KsCustomerForms.EffectiveDeductions(p);
+        if (!deductions.IsEmpty)
+        {
+            if (pdf.Y > pdf.Bottom - 95) pdf.NewPage();
+            if (deductions.Advance != 0m) pdf.Total(columns.Sum(),"Удержание аванса",Amount(deductions.Advance),23);
+            if (deductions.Warranty != 0m) pdf.Total(columns.Sum(),"Гарантийное удержание",Amount(deductions.Warranty),23);
+            pdf.Total(columns.Sum(),"Итого к оплате, в т.ч. НДС",Amount(deductions.Payable(g.PeriodGross)),25,true);
+        }
         pdf.Y+=12;
         pdf.Text("В состав КС-3 включены акты КС-2:",0,pdf.Y,750,16,true);
         pdf.Y+=19;
