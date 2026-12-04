@@ -140,7 +140,6 @@ public partial class ContractActsWorkspace : UserControl
         _title = title;
         NewActButton.IsEnabled = false;
         ActSourceCombo.ItemsSource = null;
-        ProgressMode.ToolTip = "Сводная исходного приложения / ДС: " + title;
         SummarySourceText.Text = "Сводная: " + title;
         EmbeddedEditor.Bind(_connectionString, contractId, title);
         EmbeddedEditor.ShowActSelector(false);
