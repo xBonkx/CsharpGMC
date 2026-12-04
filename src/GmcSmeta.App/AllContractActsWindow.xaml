@@ -154,7 +154,7 @@
                       PreviewMouseLeftButtonDown="TreeDragStart"
                       PreviewMouseLeftButtonUp="TreeClickUp"
                       PreviewMouseMove="TreeDragMove" AllowDrop="True"
-                      DragOver="TreeDragOver" DragLeave="TreeDragLeave" Drop="TreeDrop"
+                      PreviewDragOver="TreeDragOver" DragLeave="TreeDragLeave" PreviewDrop="TreeDrop"
                       PreviewMouseRightButtonUp="TreeContextMenu"/>
         </Border>
     </Grid>
