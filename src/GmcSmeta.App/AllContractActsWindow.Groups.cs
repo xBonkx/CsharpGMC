@@ -17,6 +17,7 @@ public partial class AllContractActsWindow
     private EstimateInsertionAdorner? _treeDragMarker;
     private AdornerLayer? _treeDragMarkerLayer;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
+    private string? _acceptedDropTarget;
 
     private void CloseGroupReport()
     {
@@ -50,7 +51,7 @@ public partial class AllContractActsWindow
         _dragActId = CanUseTree && _clickNode?.DataContext is Ks2RowVm row ? row.Id : 0;
     }
 
-    private void TreeDragMove(object sender, MouseEventArgs e)
+    private async void TreeDragMove(object sender, MouseEventArgs e)
     {
         if (_dragActId == 0 || _loading || e.LeftButton != MouseButtonState.Pressed)
         {
@@ -77,8 +78,17 @@ public partial class AllContractActsWindow
             QueueTreeSelection();
             return;
         }
-        try { DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
+        _acceptedDropTarget = null;
+        DragDropEffects outcome;
+        try { outcome = DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
         finally { ClearTreeDragMarker(); QueueTreeSelection(); }
+        var target = _acceptedDropTarget;
+        _acceptedDropTarget = null;
+        // The native drag loop must be finished before opening a modal dialog
+        // or starting a mutation that disables/rebuilds the tree.
+        if (outcome != DragDropEffects.Move || target is null || !CanDropTreePayload(payload, target)) return;
+        if (payload.Ids.Length == 1) await TransferAsync(payload.Ids[0], target);
+        else await ConfirmMarkedTransferAsync(payload.From, target, payload.Ids, () => CanDropTreePayload(payload, target));
     }
 
     private void TreeClickUp(object sender, MouseButtonEventArgs e)
@@ -91,13 +101,6 @@ public partial class AllContractActsWindow
             !IsMarkInput(e.OriginalSource) && node.DataContext is { } data)
             NavigateTreeNode(data);
     }
-
-    private string? TargetKey(object? source) => TreeItemAt(source)?.DataContext switch
-    {
-        Ks3GroupVm group => group.Info.Key,
-        Ks2RowVm row => KsWorkspaceProjection.GroupKey(row.Info),
-        _ => null
-    };
 
     private bool CanTransfer(long id, string to) => TransferBlockReason(id, to) is null;
 
@@ -116,10 +119,33 @@ public partial class AllContractActsWindow
             return $"В КС-3 № {from} есть подписанные КС-2. Сначала снимите статус подписания.";
         if (target.Acts.Any(a => a.Signed))
             return $"В КС-3 № {to} есть подписанные КС-2. Сначала снимите статус подписания.";
-        if (target.Date.Date < act.Date.Date)
-            return $"КС-3 № {to} от {target.Date:dd.MM.yyyy} раньше КС-2 от {act.Date:dd.MM.yyyy}. Измените дату КС-3 в её ПКМ.";
+        if (_scope.ExplicitGroups.Groups.Any(g => (g.Number == from || g.Number == to) &&
+            g.Deductions is { IsEmpty: false }))
+            return "Сначала обнулите удержания затронутых КС-3.";
         return null;
     }
+
+    private DateTime? RequiredTransferDate(string to, IReadOnlyCollection<long> ids)
+    {
+        var target = _groups.Single(g => g.Key == to);
+        var latest = _acts.Where(a => ids.Contains(a.Id)).Max(a => a.Date.Date);
+        return latest > target.Date.Date ? latest : null;
+    }
+
+    private string TransferDateNotice(string to, DateTime date) =>
+        $"Дата КС-3 № {to}: {_groups.Single(g => g.Key == to).Date:dd.MM.yyyy} → {date:dd.MM.yyyy}. " +
+        "Дата справки должна быть не раньше включённых КС-2. Даты и номера самих КС-2 не изменятся.";
+
+    // WPF drag events may originate from an inner visual rather than a row.
+    private TreeViewItem? DragTargetAt(DragEventArgs e) =>
+        TreeItemAt(ActsTree.InputHitTest(e.GetPosition(ActsTree)));
+
+    private static string? DragTargetKey(TreeViewItem? item) => item?.DataContext switch
+    {
+        Ks3GroupVm group => group.Info.Key,
+        Ks2RowVm row => KsWorkspaceProjection.GroupKey(row.Info),
+        _ => null
+    };
 
     private void MarkTreeDragTarget(TreeViewItem item)
     {
@@ -154,13 +180,16 @@ public partial class AllContractActsWindow
         if (e.Data.GetDataPresent(DragFormat, false) &&
             e.Data.GetData(DragFormat, false) is TreeTransferPayload payload &&
             ReferenceEquals(payload.Owner, this) && ReferenceEquals(payload.Scope, _scope) &&
-            TargetKey(e.OriginalSource) is string key)
+            DragTargetAt(e) is { } item && DragTargetKey(item) is string key)
         {
             if (CanDropTreePayload(payload, key))
             {
                 e.Effects = DragDropEffects.Move;
-                if (TreeItemAt(e.OriginalSource) is { } item) MarkTreeDragTarget(item);
-                OverviewStatus.Text = $"Перенос в КС-3 № {key}";
+                MarkTreeDragTarget(item);
+                var date = RequiredTransferDate(key, payload.Ids);
+                OverviewStatus.Text = date is DateTime newDate
+                    ? $"Перенос в КС-3 № {key}: потребуется подтвердить дату {newDate:dd.MM.yyyy}."
+                    : $"Перенос в КС-3 № {key}";
                 return;
             }
             OverviewStatus.Text = payload.Ids.Select(id => TransferBlockReason(id, key))
@@ -169,25 +198,38 @@ public partial class AllContractActsWindow
         ClearTreeDragMarker();
     }
 
-    private async void TreeDrop(object sender, DragEventArgs e)
+    private void TreeDrop(object sender, DragEventArgs e)
     {
         ClearTreeDragMarker();
         e.Handled = true;
         e.Effects = DragDropEffects.None;
+        _acceptedDropTarget = null;
         if (!e.Data.GetDataPresent(DragFormat, false) || e.Data.GetData(DragFormat, false) is not TreeTransferPayload payload ||
-            TargetKey(e.OriginalSource) is not string key || !CanDropTreePayload(payload, key)) return;
+            DragTargetKey(DragTargetAt(e)) is not string key || !CanDropTreePayload(payload, key)) return;
+        _acceptedDropTarget = key;
         e.Effects = DragDropEffects.Move;
-        if (payload.Ids.Length == 1)
-            await TransferAsync(payload.Ids[0], key);
-        else
-            await ConfirmMarkedTransferAsync(payload.From, key, payload.Ids, () => CanDropTreePayload(payload, key));
     }
 
     private async Task TransferAsync(long id, string to)
     {
-        if (!CanTransfer(id, to)) return;
+        if (TransferBlockReason(id, to) is { } reason)
+        {
+            OverviewStatus.Text = reason;
+            return;
+        }
+        var scope = _scope;
         var act = _acts.Single(a => a.Id == id);
-        await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, new[] { id }, false);
+        var ids = new[] { id };
+        var date = RequiredTransferDate(to, ids);
+        if (date is DateTime newDate)
+        {
+            if (MessageBox.Show(Window.GetWindow(this),
+                $"Перенести КС-2 № {act.Number} в КС-3 № {to}?\n\n" + TransferDateNotice(to, newDate),
+                "Перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!ReferenceEquals(scope, _scope) || !CanTransfer(id, to) || RequiredTransferDate(to, ids) != date) return;
+        }
+        await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date);
     }
 
     private async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
@@ -197,7 +239,11 @@ public partial class AllContractActsWindow
         try
         {
             _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename, date);
-            if (!TryBeginGroupMutation()) return;
+            if (!TryBeginGroupMutation())
+            {
+                OverviewStatus.Text = "Не удалось начать перенос: завершите редактирование или дождитесь сохранения.";
+                return;
+            }
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
                 _connectionString, _contractId, ids, from, to, rename, revision, date));
