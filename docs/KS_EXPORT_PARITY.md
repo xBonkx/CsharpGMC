@@ -1,3 +1,5 @@
+04.12.2026 — UI-BUTTON-CHROME-01: серая палитра обычных кнопок отменена по уточнению владельца; возвращена тема до 164bb1b3. Печатные изменения КС из того же коммита сохранены. [Подробности](RESTORE_BUTTON_THEME_20261204.md).
+
 # KS-2 / KS-3 / VOR export parity (task 7)
 
 Scope: isolated `feature/ks-export-parity` PR. Read-only SQL Server print snapshots only.

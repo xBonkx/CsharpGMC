@@ -106,10 +106,10 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Equal("34", Value(Key(doc, "DocumentEstimateTool"), "MinHeight"));
         var flat = Key(doc, "DocumentFlatTool");
         Assert.Equal("{StaticResource DocumentEstimateTool}", (string?)flat.Attribute("BasedOn"));
-        Assert.Equal("#E9EEF5", Value(flat, "Background"));
-        Assert.Equal("#B8C5D6", Value(flat, "BorderBrush"));
-        Assert.Equal("#E9EEF5", Value(Key(app, "PythonToolbarButton"), "Background"));
-        Assert.Equal("#B8C5D6", Value(Key(app, "PythonToolbarButton"), "BorderBrush"));
+        Assert.Equal("Transparent", Value(flat, "Background"));
+        Assert.Equal("Transparent", Value(flat, "BorderBrush"));
+        Assert.Equal("#FFFFFF", Value(Key(app, "PythonToolbarButton"), "Background"));
+        Assert.Equal("#E4E8EF", Value(Key(app, "PythonToolbarButton"), "BorderBrush"));
         Assert.Equal("9,6", Value(flat, "Padding"));
         var purchase = Named(doc, "PurchaseToggle");
         Assert.Equal("{StaticResource PythonToolbarToggle}", (string?)purchase.Attribute("Style"));
@@ -199,8 +199,8 @@ public sealed class EstimateTypographyAndToolsSourceTests
         var chrome = Assert.Single(tabStyle.Descendants(W + "Border"));
         Assert.Equal("1", (string?)chrome.Attribute("BorderThickness"));
         Assert.Equal("9", (string?)chrome.Attribute("CornerRadius"));
-        Assert.Equal("#E9EEF5", (string?)chrome.Attribute("Background"));
-        Assert.Equal("#B8C5D6", (string?)chrome.Attribute("BorderBrush"));
+        Assert.Equal("#FFFFFF", (string?)chrome.Attribute("Background"));
+        Assert.Equal("#E4E8EF", (string?)chrome.Attribute("BorderBrush"));
         Assert.Equal("{TemplateBinding Padding}", (string?)chrome.Attribute("Padding"));
         Assert.Equal("{StaticResource LayoutObjectTabPadding}", Value(tabStyle, "Padding"));
         Assert.Equal("{StaticResource LayoutAuxActionGap}", (string?)chrome.Attribute("Margin"));
