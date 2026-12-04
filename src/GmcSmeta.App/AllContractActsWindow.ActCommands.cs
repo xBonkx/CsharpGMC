@@ -41,7 +41,6 @@ public partial class AllContractActsWindow
             var command = new TreeActCommand(scope, act, action);
             if (IsCurrentTreeActCommand(command)) ActCommandRequested?.Invoke(this, command);
         }
-        Add("Открыть КС-2", "File", true, () => OpenSelected(act));
         Add("Свойства акта…", "Edit", !act.Signed, () => Request(ActAction.Properties));
         var from = KsWorkspaceProjection.GroupKey(act);
         var move = new MenuItem { Header = "Перенести в КС-3" };
