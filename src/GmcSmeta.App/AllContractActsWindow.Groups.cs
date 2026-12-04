@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using GmcSmeta.Core.Db;
@@ -13,6 +14,8 @@ public partial class AllContractActsWindow
     private long _dragActId;
     private TreeViewItem? _clickNode;
     private bool _ignoreMouseSelection;
+    private EstimateInsertionAdorner? _treeDragMarker;
+    private AdornerLayer? _treeDragMarkerLayer;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
 
     private void CloseGroupReport()
@@ -44,8 +47,7 @@ public partial class AllContractActsWindow
             return;
         }
         if (_clickNode?.DataContext is Ks2RowVm anchorRow) _markAnchorId = anchorRow.Id;
-        _dragActId = CanUseTree && _scope?.LegalAgreementId is not null &&
-            _clickNode?.DataContext is Ks2RowVm row && !row.Info.Signed ? row.Id : 0;
+        _dragActId = CanUseTree && _clickNode?.DataContext is Ks2RowVm row ? row.Id : 0;
     }
 
     private void TreeDragMove(object sender, MouseEventArgs e)
@@ -61,6 +63,14 @@ public partial class AllContractActsWindow
         var id = _dragActId;
         _dragActId = 0;
         _clickNode = null;
+        if (_scope?.LegalAgreementId is null || _acts.SingleOrDefault(a => a.Id == id) is not { Signed: false })
+        {
+            OverviewStatus.Text = _scope?.LegalAgreementId is null
+                ? "Для переноса нужен юридический договор."
+                : "КС-2 подписана. Сначала снимите статус подписания.";
+            QueueTreeSelection();
+            return;
+        }
         var payload = CaptureTreeDrag(id);
         if (payload is null)
         {
@@ -68,7 +78,7 @@ public partial class AllContractActsWindow
             return;
         }
         try { DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
-        finally { QueueTreeSelection(); }
+        finally { ClearTreeDragMarker(); QueueTreeSelection(); }
     }
 
     private void TreeClickUp(object sender, MouseButtonEventArgs e)
@@ -89,29 +99,79 @@ public partial class AllContractActsWindow
         _ => null
     };
 
-    private bool CanTransfer(long id, string to)
+    private bool CanTransfer(long id, string to) => TransferBlockReason(id, to) is null;
+
+    private string? TransferBlockReason(long id, string to)
     {
-        if (!CanUseTree || _scope?.LegalAgreementId is null) return false;
+        if (!CanUseTree) return "Дождитесь сохранения или обновите список КС.";
+        if (_scope?.LegalAgreementId is null) return "Для переноса нужен юридический договор.";
         var act = _acts.SingleOrDefault(a => a.Id == id);
-        if (act is null || act.Signed) return false;
+        if (act is null) return "КС-2 больше не найдена. Обновите список.";
         var from = KsWorkspaceProjection.GroupKey(act);
         var source = _groups.SingleOrDefault(g => g.Key == from);
         var target = _groups.SingleOrDefault(g => g.Key == to);
-        return from != to && source is not null && target is not null &&
-            source.Acts.All(a => !a.Signed) && target.Acts.All(a => !a.Signed) && target.Date.Date >= act.Date.Date;
+        if (from == to) return "КС-2 уже находится в этой КС-3.";
+        if (source is null || target is null) return "Группа КС-3 изменилась. Обновите список.";
+        if (act.Signed || source.Acts.Any(a => a.Signed))
+            return $"В КС-3 № {from} есть подписанные КС-2. Сначала снимите статус подписания.";
+        if (target.Acts.Any(a => a.Signed))
+            return $"В КС-3 № {to} есть подписанные КС-2. Сначала снимите статус подписания.";
+        if (target.Date.Date < act.Date.Date)
+            return $"КС-3 № {to} от {target.Date:dd.MM.yyyy} раньше КС-2 от {act.Date:dd.MM.yyyy}. Измените дату КС-3 в её ПКМ.";
+        return null;
+    }
+
+    private void MarkTreeDragTarget(TreeViewItem item)
+    {
+        if (item.Template?.FindName("HeaderBorder", item) is not FrameworkElement header) return;
+        if (_treeDragMarker is null)
+        {
+            _treeDragMarkerLayer = AdornerLayer.GetAdornerLayer(ActsTree);
+            if (_treeDragMarkerLayer is null) return;
+            _treeDragMarker = new EstimateInsertionAdorner(ActsTree);
+            _treeDragMarkerLayer.Add(_treeDragMarker);
+        }
+        _treeDragMarker.ShowHeader(header);
+    }
+
+    private void ClearTreeDragMarker()
+    {
+        if (_treeDragMarker is not null) _treeDragMarkerLayer?.Remove(_treeDragMarker);
+        _treeDragMarker = null;
+        _treeDragMarkerLayer = null;
+    }
+
+    private void TreeDragLeave(object sender, DragEventArgs e)
+    {
+        if (new Rect(ActsTree.RenderSize).Contains(e.GetPosition(ActsTree))) return;
+        ClearTreeDragMarker();
     }
 
     private void TreeDragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DragFormat, false) &&
-            e.Data.GetData(DragFormat, false) is TreeTransferPayload payload &&
-            TargetKey(e.OriginalSource) is string key && CanDropTreePayload(payload, key)
-            ? DragDropEffects.Move : DragDropEffects.None;
+        e.Effects = DragDropEffects.None;
         e.Handled = true;
+        if (e.Data.GetDataPresent(DragFormat, false) &&
+            e.Data.GetData(DragFormat, false) is TreeTransferPayload payload &&
+            ReferenceEquals(payload.Owner, this) && ReferenceEquals(payload.Scope, _scope) &&
+            TargetKey(e.OriginalSource) is string key)
+        {
+            if (CanDropTreePayload(payload, key))
+            {
+                e.Effects = DragDropEffects.Move;
+                if (TreeItemAt(e.OriginalSource) is { } item) MarkTreeDragTarget(item);
+                OverviewStatus.Text = $"Перенос в КС-3 № {key}";
+                return;
+            }
+            OverviewStatus.Text = payload.Ids.Select(id => TransferBlockReason(id, key))
+                .FirstOrDefault(reason => reason is not null) ?? "Состав КС изменился. Обновите список.";
+        }
+        ClearTreeDragMarker();
     }
 
     private async void TreeDrop(object sender, DragEventArgs e)
     {
+        ClearTreeDragMarker();
         e.Handled = true;
         e.Effects = DragDropEffects.None;
         if (!e.Data.GetDataPresent(DragFormat, false) || e.Data.GetData(DragFormat, false) is not TreeTransferPayload payload ||
