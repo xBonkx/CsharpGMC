@@ -17,36 +17,85 @@ internal static class KsActPropertiesDialog
     {
         var dialog = new Window
         {
-            Title = "Свойства акта",
-            Width = 520,
+            Title = "Свойства КС-2",
+            Width = 500,
+            MinWidth = 390,
+            ResizeMode = ResizeMode.CanResize,
+            ShowInTaskbar = false,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(owner),
         };
         DynamicFormLayout.Apply(dialog);
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
         var row = 0;
-        TextBox Field(string caption, string text)
+        var tab = 0;
+
+        void AddRow(FrameworkElement content)
         {
-            var label = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            label.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormLabelMargin");
-            var box = new TextBox { Text = text, TabIndex = row };
-            box.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
-            DynamicFormLayout.Field(box);
-            System.Windows.Automation.AutomationProperties.SetName(box, caption);
-            Grid.SetRow(label, row);
-            Grid.SetColumn(label, 0);
-            Grid.SetRow(box, row);
-            Grid.SetColumn(box, 1);
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.Children.Add(label);
-            grid.Children.Add(box);
-            row += 1;
+            Grid.SetRow(content, row++);
+            grid.Children.Add(content);
+        }
+
+        void Section(string title, bool separate = false)
+        {
+            if (separate)
+            {
+                var line = new Separator();
+                line.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormGroupSeparatorGap");
+                AddRow(line);
+            }
+            AddRow(WorkspaceWindowUi.Heading(title));
+        }
+
+        TextBox Input(string caption, string text)
+        {
+            var box = new TextBox { Text = text, TabIndex = tab++, MinWidth = 0,
+                VerticalContentAlignment = VerticalAlignment.Center };
+            DynamicFormLayout.Field(box);
+            box.SetResourceReference(Control.PaddingProperty, "LayoutCompactFieldPadding");
+            System.Windows.Automation.AutomationProperties.SetName(box, caption);
             return box;
         }
-        var num = Field("Номер КС-2", details.Number);
+
+        FrameworkElement Labeled(string caption, FrameworkElement control)
+        {
+            var panel = new StackPanel();
+            var label = DynamicFormLayout.Secondary(caption);
+            label.TextWrapping = TextWrapping.Wrap;
+            label.SetResourceReference(FrameworkElement.MarginProperty, "LayoutCompactCaptionGap");
+            panel.Children.Add(label);
+            panel.Children.Add(control);
+            panel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
+            return panel;
+        }
+
+        void Columns(params (FrameworkElement Element, double Weight)[] cells)
+        {
+            var line = new Grid();
+            for (var i = 0; i < cells.Length; i++)
+            {
+                var (element, weight) = cells[i];
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(weight, GridUnitType.Star) });
+                if (i < cells.Length - 1)
+                {
+                    var wrapper = new Border { Child = element };
+                    wrapper.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormColumnGap");
+                    Grid.SetColumn(wrapper, i);
+                    line.Children.Add(wrapper);
+                }
+                else
+                {
+                    Grid.SetColumn(element, i);
+                    line.Children.Add(element);
+                }
+            }
+            AddRow(line);
+        }
+
+        Section("Реквизиты акта");
+        var num = Input("Номер КС-2", details.Number);
         var groups = scope is null ? Array.Empty<KsWorkspaceProjection.Ks3Group>() :
             KsWorkspaceProjection.Build(scope.Acts).ToArray();
         var act = scope?.Acts.SingleOrDefault(a => a.Id == details.Id && a.ContractId == details.ContractId);
@@ -54,30 +103,31 @@ internal static class KsActPropertiesDialog
         var choices = new System.Collections.ObjectModel.ObservableCollection<GroupChoice>(
             groups.Select(g => new GroupChoice(g.Key, g.Date)));
         var picker = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(GroupChoice.Label),
-            SelectedItem = choices.FirstOrDefault(c => c.Key == origin), TabIndex = row,
+            SelectedItem = choices.FirstOrDefault(c => c.Key == origin), TabIndex = tab++, MinWidth = 0,
             IsEnabled = scope?.LegalAgreementId is not null && origin is not null };
         DynamicFormLayout.Field(picker);
         System.Windows.Automation.AutomationProperties.SetName(picker, "Привязка к КС-3");
-        var plus = new Button { Content = "+", MinWidth = 34, ToolTip = "Создать новую КС-3",
-            IsEnabled = picker.IsEnabled, TabIndex = row };
+        var plus = new Button { Content = "+", Width = 34, MinWidth = 34, ToolTip = "Создать новую КС-3",
+            IsEnabled = picker.IsEnabled, TabIndex = tab++, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Stretch };
         WorkspaceWindowUi.StyleButton(plus);
+        plus.SetResourceReference(Control.PaddingProperty, "LayoutNoInset");
+        DynamicFormLayout.Field(plus);
         System.Windows.Automation.AutomationProperties.SetName(plus, "Создать новую КС-3");
         plus.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogTrailingActionGap");
         var groupField = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(plus, Dock.Right);
         groupField.Children.Add(plus);
         groupField.Children.Add(picker);
-        groupField.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
-        var groupLabel = new TextBlock { Text = "Привязка к КС-3", VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap };
-        groupLabel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormLabelMargin");
-        Grid.SetRow(groupLabel, row); Grid.SetColumn(groupLabel, 0);
-        Grid.SetRow(groupField, row); Grid.SetColumn(groupField, 1);
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.Children.Add(groupLabel); grid.Children.Add(groupField);
         if (!picker.IsEnabled) groupField.ToolTip = "Привязка доступна для юридического договора.";
-        row += 1;
-        var dt = Field("Дата акта", details.Date.ToString("dd.MM.yyyy"));
+        Columns((Labeled("Номер КС-2", num), 1), (Labeled("Привязка к КС-3", groupField), 2));
+
+        Section("Даты и период", separate: true);
+        var dt = Input("Дата акта", details.Date.ToString("dd.MM.yyyy"));
+        var fr = Input("Период с", details.PeriodFrom.ToString("dd.MM.yyyy"));
+        var to = Input("Период по", details.PeriodTo.ToString("dd.MM.yyyy"));
+        Columns((Labeled("Дата акта", dt), 1), (Labeled("Период с", fr), 1),
+            (Labeled("Период по", to), 1));
         plus.Click += (_, _) =>
         {
             var date = DateTime.TryParse(dt.Text, System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
@@ -88,19 +138,21 @@ internal static class KsActPropertiesDialog
             choices.Add(created);
             picker.SelectedItem = created;
         };
-        var fr = Field("Период с", details.PeriodFrom.ToString("dd.MM.yyyy"));
-        var to = Field("по", details.PeriodTo.ToString("dd.MM.yyyy"));
         TextBox? dsNo = null, dsDate = null, dsExtra = null;
         if (showDs)
         {
-            dsNo = Field("Доп. соглашение №", details.DsNo);
-            dsDate = Field("от", details.DsDate);
-            dsExtra = Field("Другие ДС (если есть)", details.DsExtra);
+            Section("Дополнительные соглашения", separate: true);
+            dsNo = Input("Доп. соглашение №", details.DsNo);
+            dsDate = Input("Дата доп. соглашения", details.DsDate);
+            Columns((Labeled("Номер ДС", dsNo), 1), (Labeled("Дата ДС", dsDate), 1));
+            dsExtra = Input("Другие ДС (если есть)", details.DsExtra);
             dsExtra.AcceptsReturn = true;
             dsExtra.MinHeight = 64;
             dsExtra.MaxHeight = 180;
+            dsExtra.VerticalContentAlignment = VerticalAlignment.Top;
             dsExtra.TextWrapping = TextWrapping.Wrap;
             dsExtra.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            AddRow(Labeled("Другие ДС (если есть)", dsExtra));
         }
         var buttons = new WrapPanel
         {
@@ -110,9 +162,9 @@ internal static class KsActPropertiesDialog
         var ok = new Button
         {
             Content = "Сохранить",
-            TabIndex = row,
+            TabIndex = tab + 1, MinWidth = 108,
         };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = row + 1 };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = tab, MinWidth = 84 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(ok, cancel);
         buttons.Children.Add(cancel);
@@ -150,7 +202,7 @@ internal static class KsActPropertiesDialog
             }
             catch (Exception ex) when (ex is FormatException or InvalidOperationException)
             {
-                MessageBox.Show(dialog, ex.Message, "Свойства акта", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(dialog, ex.Message, "Свойства КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         };
         return dialog.ShowDialog() == true && edit is not null ? (edit, message) : null;
@@ -168,9 +220,12 @@ internal static class KsActPropertiesDialog
             Owner = owner, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         DynamicFormLayout.Apply(dialog);
         var body = new StackPanel();
-        body.Children.Add(DynamicFormLayout.Secondary("Номер КС-3"));
+        body.Children.Add(WorkspaceWindowUi.Heading("Реквизиты КС-3"));
+        body.Children.Add(DynamicFormLayout.Secondary("Номер КС-3", "LayoutCompactCaptionGap"));
+        number.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
+        number.SetResourceReference(Control.PaddingProperty, "LayoutCompactFieldPadding");
         body.Children.Add(number);
-        body.Children.Add(DynamicFormLayout.Secondary("Дата КС-3", "LayoutDialogIntroGap"));
+        body.Children.Add(DynamicFormLayout.Secondary("Дата КС-3", "LayoutCompactCaptionGap"));
         body.Children.Add(date);
         var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true };
