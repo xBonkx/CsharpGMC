@@ -278,11 +278,9 @@ public partial class AllContractActsWindow
                 destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to); };
                 entry.Items.Add(destination);
             }
-            var separate = new MenuItem { Header = "Исключить в отдельную КС-3…" };
-            separate.Click += (_, _) => { if (StillCurrent()) EditGroupNumber(group, id); };
-            entry.Items.Add(separate);
-            edit.Items.Add(entry);
+            if (entry.Items.Count > 0) edit.Items.Add(entry);
         }
+        edit.IsEnabled = editable && edit.Items.Count > 0;
         menu.Items.Add(edit);
         Add("Разъединить КС-3", editable && group.Acts.All(a => a.ExplicitKs3Group == key),
             () => { if (_groups.Any(g => g.Key == key)) { SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group); } });
