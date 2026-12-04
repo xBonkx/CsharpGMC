@@ -25,7 +25,6 @@ public sealed class ActMenuSourceTests
             ("PreSignCheck_Click", "PreSignMenuItem", "Alert"),
             ("ExportVor_Click", "VorMenuItem", "Download"),
             ("ExportAll_Click", "ExportAllMenuItem", "Download"),
-            ("ExportGroup_Click", "ExportGroupMenuItem", "Download"),
             ("AddExtra_Click", "ExtraMenuItem", "Plus"),
             ("DeleteAct_Click", "DeleteActMenuItem", "Trash"),
             ("ActDiscount_Click", "ActDiscountMenuItem", "Edit"),
@@ -60,7 +59,7 @@ public sealed class ActMenuSourceTests
         AssertMenu("CloseVolumesButton", "FillRest_Click", "CloseSections_Click", "FillIssued_Click",
             "FillAllRest_Click", "ClearSelected_Click");
         AssertMenu("SaveButton", "ExportAct_Click", "ExportVor_Click", "ExportAll_Click");
-        AssertMenu("MoreButton", "ExportGroup_Click", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
+        AssertMenu("MoreButton", "PreSignCheck_Click", "ActDiscount_Click", "SectionAmounts_Click",
             "AddExtra_Click", "DeleteAct_Click");
         Assert.DoesNotContain("BarMore_Click", code);
         Assert.Contains("var ready = IsVisible && target is not null && current is not null && _sheet is not null;", code);
@@ -70,7 +69,11 @@ public sealed class ActMenuSourceTests
         Assert.Contains("ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null;", code);
         Assert.Contains("FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection;", code);
-        Assert.Contains("ExportActMenuItem.IsEnabled = ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;", code);
+        Assert.Contains("ExportActMenuItem.IsEnabled = ready && !_exportInProgress;", code);
+        Assert.DoesNotContain("ExportGroupMenuItem", code);
+        Assert.DoesNotContain(document.Descendants(wpf + "MenuItem"), e => (string?)e.Attribute("Click") == "ExportGroup_Click");
+        var tree = File.ReadAllText(Path.Combine(app, "AllContractActsWindow.ActCommands.cs"));
+        Assert.DoesNotContain("Add(\"Открыть КС-2\"", tree);
     }
     [Fact]
     public void MoreCommandsCaptureSnapshotAndNeverWriteInsideAddDialog()
