@@ -11,17 +11,6 @@ public partial class AllContractActsWindow
     private Ks2RowVm[] MarkedActs() => _visibleRows.Values
         .Where(r => r.CanMark && _markedIds.Contains(r.Id)).ToArray();
 
-    private void Mark_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!_initialized || _closed || _updatingSelection ||
-            sender is not CheckBox { DataContext: Ks2RowVm row } check ||
-            !_visibleRows.TryGetValue(row.Id, out var current) || !ReferenceEquals(row, current))
-            return;
-        _markAnchorId = row.Id;
-        SetMarked(row, check.IsChecked == true);
-        UpdateSelectedButtons();
-    }
-
     private static bool IsMarkInput(object? source)
     {
         for (var node = source as DependencyObject; node is not null;)
