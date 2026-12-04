@@ -17,6 +17,8 @@ public sealed record KsGroupReport(
     IReadOnlyList<SqlServerActs.ActInfo> Acts,
     IReadOnlyList<KsPreviousGroup> Previous, bool GrossCumulative = false)
 {
+    public Ks3Deductions? Deductions { get; init; }
+
     public static KsGroupReport Calculate(SqlServerKsContractScope.Scope scope,
         string groupKey, bool selectedDocumentOnly = false) =>
         new Prepared(scope).Group(groupKey, selectedDocumentOnly);
@@ -94,7 +96,12 @@ public sealed record KsGroupReport(
                 net, acts.Sum(a => a.Vat), acts.Sum(a => a.Total),
                 cumulative?.YearGross ?? (net + previous.Where(p => p.Date.Year == end.Year).Sum(p => p.Net) + initial.YearNet),
                 cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net) + initial.StartNet),
-                acts, previous, cumulative is not null);
+                acts, previous, cumulative is not null)
+            {
+                Deductions = !selectedDocumentOnly ? _scope.ExplicitGroups.Groups
+                    .SingleOrDefault(g => g.Number == groupKey &&
+                        g.Members.Select(m => m.ActId).ToHashSet().SetEquals(acts.Select(a => a.Id)))?.Deductions : null
+            };
         }
 
         /// <summary>Single KS-2/KS-3, not the whole numbered group.
