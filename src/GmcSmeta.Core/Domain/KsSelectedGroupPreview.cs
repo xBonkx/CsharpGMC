@@ -15,6 +15,9 @@ public static class KsSelectedGroupPreview
             number.Length > 40 || KsWorkspaceProjection.GroupKey(number) != number)
             throw new InvalidOperationException("Выберите от 2 до 500 КС-2 и задайте номер КС-3 без точки.");
         var selected = ids.ToHashSet();
+        if (scope.ExplicitGroups.Groups.Any(g => g.Deductions is { IsEmpty: false } &&
+            g.Members.Any(m => selected.Contains(m.ActId))))
+            throw new InvalidOperationException("Сначала обнулите удержания затронутых КС-3.");
         var acts = scope.Acts.Where(a => selected.Contains(a.Id)).ToArray();
         if (acts.Length != ids.Count || acts.Any(a => a.Signed) ||
             acts.Any(a => !scope.Documents.Any(d => d.Id == a.ContractId)))
