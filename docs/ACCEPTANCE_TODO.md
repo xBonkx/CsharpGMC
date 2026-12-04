@@ -26,11 +26,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 232 | 0 | 13 | 0 | 0 |
+| Дизайн | 245 | 230 | 0 | 15 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 296 | 0 | 76 | 1 | 0 |
+| **Всего** | 373 | 294 | 0 | 78 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -46,8 +46,8 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | ID (исходная строка MASTER) | P | Задача | Остаток приёмки из MASTER | Статус | Evidence / агент |
 |---|---|---|---|---|---|
 | [NAV-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L53) | P1 | Исправить геометрию логотипа: нижний слой смещён вправо. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | DONE | [Приёмка 03.12.2026](DESIGN_SCANNER_QA_20261201.md#приёмка-иконок-и-дерева-03122026) |
-| [NAV-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L54) | P1 | Сверить видимую площадь гамбургер-меню, не только Width/Height. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | CODE READY | — |
-| [NAV-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L55) | P1 | Исправить геометрию двойной стрелки сворачивания. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | CODE READY | — |
+| [NAV-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L54) | P1 | Сверить видимую площадь гамбургер-меню, не только Width/Height. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | DONE | 04.12.2026: [Qt/WPF-приёмка](NAV_02_03_ACCEPTANCE_20261204.md), 6 профильных тестов; полный прогон отложен до релиза. |
+| [NAV-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L55) | P1 | Исправить геометрию двойной стрелки сворачивания. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | DONE | 04.12.2026: [Qt/WPF-приёмка](NAV_02_03_ACCEPTANCE_20261204.md), 6 профильных тестов; полный прогон отложен до релиза. |
 | [NAV-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L56) | P1 | Использовать оригинальный SVG на Canvas 24×24 + Viewbox вместо растяжения Path. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | CODE READY | — |
 | [NAV-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L57) | P2 | Выровнять логотип, название, меню и стрелку по вертикали. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. | CODE READY | — |
 | [NAV-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L58) | P1 | Убрать двойную пунктирную рамку начального фокуса логотипа, сохранить доступный клавиатурный фокус. | Physical Windows/DPI and paired Qt/WPF visual verification pending | CODE READY | — |

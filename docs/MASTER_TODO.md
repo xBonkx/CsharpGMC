@@ -374,13 +374,13 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 230 | 18 | 0 | 2 | 0 | 0 | 1 |
+| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 228 | 20 | 0 | 2 | 0 | 0 | 1 |
 | [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 64 | 0 | 15 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 52 | 0 | 0 | 8 | 44 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 418 | 0 | 35 | 298 | 82 | 0 | 2 | 0 | 0 | 1 |
+| **Всего** | 418 | 0 | 35 | 296 | 84 | 0 | 2 | 0 | 0 | 1 |
 
-Не считать CODE READY за DONE. Активные четыре раздела: 418 ID включая 1 N/A, 417 активных, 82 DONE; 335 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
+Не считать CODE READY за DONE. Активные четыре раздела: 418 ID включая 1 N/A, 417 активных, 84 DONE; 333 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
 
 ## Статусы и обновление
 
@@ -391,8 +391,8 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | ID | P | Задача | Статус | Доказательство | Остаток / приёмка |
 |---|---|---|---|---|---|---|
 | [NAV-01](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L99) | P1 | Исправить геометрию логотипа: нижний слой смещён вправо. | DONE | [Приёмка 03.12.2026](DESIGN_SCANNER_QA_20261201.md#приёмка-иконок-и-дерева-03122026) | — |
-| [NAV-02](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L101) | P1 | Сверить видимую площадь гамбургер-меню, не только Width/Height. | CODE READY | 28.11.2026: MainWindow.xaml, SidebarAgreementSourceTests.cs, VisualAuditChecks.cs, existing ToolbarIcons/Navigation and Python theme/main_window; see log. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. |
-| [NAV-03](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L103) | P1 | Исправить геометрию двойной стрелки сворачивания. | CODE READY | 28.11.2026: MainWindow.xaml, SidebarAgreementSourceTests.cs, VisualAuditChecks.cs, existing ToolbarIcons/Navigation and Python theme/main_window; see log. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. |
+| [NAV-02](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L101) | P1 | Сверить видимую площадь гамбургер-меню, не только Width/Height. | DONE | 04.12.2026: реальные Qt/WPF PNG, исходная SVG, viewport/hit target, два состояния; [приёмка](NAV_02_03_ACCEPTANCE_20261204.md). | — |
+| [NAV-03](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L103) | P1 | Исправить геометрию двойной стрелки сворачивания. | DONE | 04.12.2026: реальные Qt/WPF PNG, исходная SVG, viewport/hit target, два состояния; [приёмка](NAV_02_03_ACCEPTANCE_20261204.md). | — |
 | [NAV-04](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L105) | P1 | Использовать оригинальный SVG на Canvas 24×24 + Viewbox вместо растяжения Path. | CODE READY | 28.11.2026: MainWindow.xaml, SidebarAgreementSourceTests.cs, VisualAuditChecks.cs, existing ToolbarIcons/Navigation and Python theme/main_window; see log. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. |
 | [NAV-05](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L107) | P2 | Выровнять логотип, название, меню и стрелку по вертикали. | CODE READY | 28.11.2026: MainWindow.xaml, SidebarAgreementSourceTests.cs, VisualAuditChecks.cs, existing ToolbarIcons/Navigation and Python theme/main_window; see log. | Windows/DPI, build/xUnit, offline geometry check, actual sidebar visual acceptance with nested documents. |
 | [NAV-06](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L109) | P1 | Убрать двойную пунктирную рамку начального фокуса логотипа, сохранить доступный клавиатурный фокус. | CODE READY | 28.11.2026: One shared keyboard adorner, no local focus trigger; explicit keyboard tab stop; startup search focus guard retained; source test added (not run). | Physical Windows/DPI and paired Qt/WPF visual verification pending |

@@ -114,6 +114,13 @@ internal static class Program
                 finally { iconApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--navigation-glyph-check")
+            {
+                var navigationApp = CreateApplication();
+                NavigationGlyphChecks.Run(args[1]);
+                navigationApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--visual-audit")
             {
                 var auditApp = CreateApplication();

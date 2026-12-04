@@ -471,7 +471,10 @@
                                     AutomationProperties.Name="Спрятать панель" Click="ToggleSidebar_Click">
                                 <Viewbox Width="18" Height="18" Stretch="Uniform" IsHitTestVisible="False">
                                     <Canvas Width="24" Height="24">
-                                        <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronLeft}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                        <!-- Qt QToolButton paints the supplied 18px icon in its default 16px iconSize. -->
+                                        <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronLeft}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}">
+                                            <Path.RenderTransform><ScaleTransform ScaleX="0.8888888888888889" ScaleY="0.8888888888888889" CenterX="12" CenterY="12"/></Path.RenderTransform>
+                                        </Path>
                                     </Canvas>
                                 </Viewbox>
                             </Button>
@@ -480,7 +483,10 @@
                                     <MenuItem.Header>
                                         <Viewbox Width="20" Height="20" Stretch="Uniform" IsHitTestVisible="False">
                                             <Canvas Width="24" Height="24">
-                                                <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMenu}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=MenuItem}}"/>
+                                                <!-- Keep the 20px viewport and hit target; match Qt's 16px painted icon. -->
+                                                <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMenu}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=MenuItem}}">
+                                                    <Path.RenderTransform><ScaleTransform ScaleX="0.8" ScaleY="0.8" CenterX="12" CenterY="12"/></Path.RenderTransform>
+                                                </Path>
                                             </Canvas>
                                         </Viewbox>
                                     </MenuItem.Header>
