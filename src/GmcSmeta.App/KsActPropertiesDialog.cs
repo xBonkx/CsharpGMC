@@ -18,7 +18,7 @@ internal static class KsActPropertiesDialog
         var dialog = new Window
         {
             Title = "Свойства акта",
-            Width = 480,
+            Width = 520,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(owner),
@@ -59,7 +59,7 @@ internal static class KsActPropertiesDialog
         DynamicFormLayout.Field(picker);
         System.Windows.Automation.AutomationProperties.SetName(picker, "Привязка к КС-3");
         var plus = new Button { Content = "+", MinWidth = 34, ToolTip = "Создать новую КС-3",
-            IsEnabled = picker.IsEnabled, TabIndex = row + 1 };
+            IsEnabled = picker.IsEnabled, TabIndex = row };
         WorkspaceWindowUi.StyleButton(plus);
         System.Windows.Automation.AutomationProperties.SetName(plus, "Создать новую КС-3");
         plus.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogTrailingActionGap");
@@ -76,7 +76,7 @@ internal static class KsActPropertiesDialog
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.Children.Add(groupLabel); grid.Children.Add(groupField);
         if (!picker.IsEnabled) groupField.ToolTip = "Привязка доступна для юридического договора.";
-        row += 2;
+        row += 1;
         var dt = Field("Дата акта", details.Date.ToString("dd.MM.yyyy"));
         plus.Click += (_, _) =>
         {
@@ -174,7 +174,7 @@ internal static class KsActPropertiesDialog
         body.Children.Add(date);
         var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true };
-        var ok = new Button { Content = "Создать", IsDefault = true };
+        var ok = new Button { Content = "Создать" };
         DynamicFormLayout.StyleActions(ok, cancel);
         ok.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogTrailingActionGap");
         footer.Children.Add(cancel); footer.Children.Add(ok);
