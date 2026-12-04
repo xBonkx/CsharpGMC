@@ -226,4 +226,26 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.Throws<InvalidOperationException>(() => new Ks3Deductions(0m, 1.001m).Validate());
         Assert.True(new Ks3Deductions(0m, 0m).IsEmpty);
     }
+
+    [Fact]
+    public void TransferToEarlierDraftGroupUsesExplicitlyConfirmedDateWithoutChangingActDates()
+    {
+        var original = Scope();
+        var scope = original with { Acts = original.Acts.Select(a => a.Id == 110
+            ? a with { Date = a.Date.AddDays(10), PeriodTo = a.Date.AddDays(10) } : a).ToArray() };
+        var act = scope.Acts.Single(a => a.Id == 110);
+        var target = KsGroupReport.Calculate(scope, "9");
+        Assert.True(target.Date < act.Date);
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.ExplicitGroups.Reassign(scope, "10", "9", new long[] { 110 }, false));
+        var ledger = scope.ExplicitGroups.Reassign(scope, "10", "9", new long[] { 110 }, false, act.Date);
+        var result = ledger.Apply(scope);
+        var report = KsGroupReport.Calculate(result, "9");
+        Assert.Equal(act.Date, report.Date);
+        Assert.Equal(2, report.Acts.Count);
+        Assert.Equal(scope.Acts.Select(a => (a.Id, a.Number, a.Date, a.Total)),
+            result.Acts.Select(a => (a.Id, a.Number, a.Date, a.Total)));
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.ExplicitGroups.Reassign(scope, "10", "1", new long[] { 110 }, false, act.Date));
+    }
 }
