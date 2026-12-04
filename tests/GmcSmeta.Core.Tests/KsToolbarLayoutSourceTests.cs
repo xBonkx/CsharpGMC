@@ -39,6 +39,7 @@ public sealed class KsToolbarLayoutSourceTests
                 Assert.Single(group.Descendants().Where(e => (string?)e.Attribute(x + "Name") == child));
         }
         Group("ContractActsWorkspace.xaml", "ModeOptionsPanel", "WorkspaceTreeToggle", "ActsMode", "ProgressMode");
+        Group("ContractActsWorkspace.xaml", "ModeSwitchSurface", "ActsMode", "ProgressMode");
         Group("ContractActsWorkspace.xaml", "WorkspaceActionsPanel", "ActSourceCombo", "NewActButton", "SettingsButton", "SummaryBarPanel");
         Group("ActsEditorView.xaml", "ActIdentityPanel", "ActCaption", "PropsButton");
         Group("ActsEditorView.xaml", "ActActionsPanel", "SignedCheck", "SaveButton", "MoreButton");
@@ -111,5 +112,18 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("ConfirmMarkedTransferAsync(payload.From, key, payload.Ids", groups);
         Assert.Contains("Task Move(string to) => ConfirmMarkedTransferAsync(from, to, ids", groups);
         Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign", drag);
+    }
+
+    [Fact]
+    public void KsNavigationHasDistinctActiveModeAndNoRedundantModeTooltips()
+    {
+        var markup = Source("ContractActsWorkspace.xaml");
+        Assert.Contains("x:Key=\"KsWorkspaceModeTab\"", markup);
+        Assert.Contains("x:Name=\"ModeSwitchSurface\"", markup);
+        Assert.Contains("TargetName=\"ModeSurface\" Property=\"Background\" Value=\"#2563EB\"", markup);
+        Assert.Contains("Property=\"Foreground\" Value=\"White\"", markup);
+        Assert.Contains("TargetName=\"ModeSurface\" Property=\"Background\" Value=\"#E2E8F0\"", markup);
+        Assert.DoesNotContain("ToolTip=\"Акты и справки по договору\"", markup);
+        Assert.DoesNotContain("ProgressMode.ToolTip", Source("ContractActsWorkspace.xaml.cs"));
     }
 }
