@@ -8,8 +8,8 @@ namespace GmcSmeta.App;
 /// <summary>Paints the insertion edge without altering the measured row or intercepting the mouse.</summary>
 internal sealed class EstimateInsertionAdorner : Adorner
 {
-    private readonly DataGrid _grid;
-    private DataGridRow? _row;
+    private readonly FrameworkElement _grid;
+    private FrameworkElement? _row;
     private object? _item;
     private bool _before;
     private static readonly Pen Line = CreatePen();
@@ -21,7 +21,7 @@ internal sealed class EstimateInsertionAdorner : Adorner
         return pen;
     }
 
-    public EstimateInsertionAdorner(DataGrid grid) : base(grid)
+    public EstimateInsertionAdorner(FrameworkElement grid) : base(grid)
     {
         _grid = grid;
         IsHitTestVisible = false;
@@ -36,14 +36,24 @@ internal sealed class EstimateInsertionAdorner : Adorner
         InvalidateVisual();
     }
 
+    // A tree's item includes its children; the header alone defines the insertion edge.
+    public void ShowHeader(FrameworkElement header)
+    {
+        _row = header;
+        _item = header.DataContext;
+        _before = false;
+        InvalidateVisual();
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
-        if (_row is not { } row || !ReferenceEquals(_item, row.Item) ||
-            !row.IsVisible || !row.IsDescendantOf(_grid)) return;
-        var edge = row.TranslatePoint(new Point(0, _before ? 0 : row.ActualHeight), _grid).Y;
+        if (_row is not { } visual || !visual.IsVisible || !visual.IsDescendantOf(_grid)) return;
+        if (visual is DataGridRow row ? !ReferenceEquals(_item, row.Item) :
+            !ReferenceEquals(_item, visual.DataContext)) return;
+        var edge = visual.TranslatePoint(new Point(0, _before ? 0 : visual.ActualHeight), _grid).Y;
         var bounds = new Rect(_grid.RenderSize);
         // Keep the edge inside the rows viewport, never over the header or scrollbars.
-        for (DependencyObject? node = VisualTreeHelper.GetParent(row);
+        for (DependencyObject? node = VisualTreeHelper.GetParent(visual);
             node is not null && !ReferenceEquals(node, _grid);
             node = VisualTreeHelper.GetParent(node))
         {
