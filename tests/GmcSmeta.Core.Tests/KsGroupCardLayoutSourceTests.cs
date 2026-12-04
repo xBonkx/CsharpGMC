@@ -32,8 +32,15 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Equal("Single", (string?)Named("ActGrid").Attribute("SelectionMode"));
         Assert.Equal("FullRow", (string?)Named("ActGrid").Attribute("SelectionUnit"));
         foreach (var name in new[] { "PeriodText", "YearText", "StartText", "GrossText", "VatText",
-            "YearAmountLabel", "StartAmountLabel", "GroupActionsButton", "OpenActButton" })
+            "YearAmountLabel", "StartAmountLabel", "GroupActionsButton" })
             Assert.NotNull(Named(name));
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "OpenActButton");
+        Assert.Equal("ActGrid_DoubleClick", (string?)Named("ActGrid").Attribute("MouseDoubleClick"));
+        var code = File.ReadAllText(Path.Combine(root!.FullName, path + ".cs"));
+        Assert.Contains("ItemsControl.ContainerFromElement(ActGrid, source) as DataGridRow", code);
+        Assert.Contains("act.Id != clicked.Id || act.ContractId != clicked.ContractId", code);
+        Assert.Contains("ActRequested?.Invoke(this, act);", code);
+        Assert.DoesNotContain("OpenActButton", code);
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "К списку КС");
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "О формах" || (string?)e.Attribute(x + "Name") == "ExportInfoButton");
     }
