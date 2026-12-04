@@ -20,10 +20,15 @@ public static partial class SqlServerActs
         decimal DiscountPercent = 0m, bool DiscountOverride = false, long ManualTotalCents = -1,
         bool SupportsAdjustment = false);
 
+    public sealed record Ks3Transfer(string From, string To, bool IsNew, DateTime? NewDate = null);
+
     public sealed record ActDraftEdit(
         string Number, DateTime Date, DateTime PeriodFrom, DateTime PeriodTo,
         decimal Smr, decimal Transport, decimal Pnr, bool SmrBySystem,
-        string DsNo = "", string DsDate = "", string DsExtra = "");
+        string DsNo = "", string DsDate = "", string DsExtra = "")
+    {
+        public Ks3Transfer? GroupTransfer { get; init; }
+    }
 
     public static ActDetails ReadDetails(string connectionString, long actId)
     {
@@ -133,7 +138,13 @@ public static partial class SqlServerActs
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.",rev);
         var explicitGroups = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
-        if (explicitGroups.Contains(actId))
+        SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan = null;
+        if (edit.GroupTransfer is not null)
+        {
+            try { groupPlan = SqlServerKsExplicitGroups.PrepareDraftTransfer(conn, tx, contractId, actId, edit); }
+            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        }
+        else if (explicitGroups.Contains(actId))
         {
             using var original = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id AND [date]=@date", conn, tx);
             original.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
@@ -173,6 +184,11 @@ public static partial class SqlServerActs
             update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
             if (update.ExecuteNonQuery()!=1)
                 return SqlServerDatabase.SaveResult.Fail("Акт изменён или удалён другим сотрудником.",rev);
+        }
+        if (groupPlan is not null && edit.GroupTransfer is { } move)
+        {
+            try { SqlServerKsExplicitGroups.PersistDraftTransfer(conn, tx, contractId, actId, move, groupPlan); }
+            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         }
         using (var log=new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
