@@ -90,6 +90,33 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("B9").GetString() == "Пустая", "Empty header retained.");
         Require(sheet.Cell("F10").GetDouble() == 90 && sheet.Cell("J10").GetDouble() == 60 &&
             sheet.Cell("L10").GetDouble() == 30, "Summary totals.");
+        foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7" })
+            Require(sheet.Cell(address).Style.NumberFormat.Format == "#,##0",
+                "Whole quantities must not have a trailing decimal separator: " + address);
+        Require(sheet.Cell("E7").Style.NumberFormat.Format == "#,##0.00" &&
+            sheet.Cell("J7").Style.NumberFormat.Format == "#,##0.00", "Money keeps two decimal places.");
+        var fractional = new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(3, 1, "3", "Дробные", "м2",
+            43.804m, 10m, 38.357m, 383.57m, 5.447m, 54.47m, 0.0001m,
+            new Dictionary<long, decimal> { [101] = 38.357m, [102] = -1m });
+        using (var fractionalBook = KsProgressWorkbook.Create(
+                   new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, new[] { fractional }),
+                   totals, acts, "Дробные", new DateTime(2026, 11, 28)))
+        {
+            using var fractionalBytes = new System.IO.MemoryStream();
+            fractionalBook.SaveAs(fractionalBytes);
+            fractionalBytes.Position = 0;
+            using var savedFractions = new XLWorkbook(fractionalBytes);
+            var fractions = savedFractions.Worksheet(1);
+            foreach (var address in new[] { "D7", "G7", "I7", "K7" })
+                Require(fractions.Cell(address).Style.NumberFormat.Format == "#,##0.###",
+                    "Fractional quantity precision retained: " + address);
+            Require(fractions.Cell("D7").GetDouble() == 43.804 &&
+                fractions.Cell("G7").GetDouble() == 38.357 && fractions.Cell("K7").GetDouble() == 5.447,
+                "Fractional quantities remain numeric and unchanged.");
+            Require(fractions.Cell("H7").Style.NumberFormat.Format == "#,##0" &&
+                fractions.Cell("M7").Style.NumberFormat.Format == "#,##0" &&
+                fractions.Cell("M7").GetDouble() == 0.0001, "Negative integers and rounded zero, raw value retained.");
+        }
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         try

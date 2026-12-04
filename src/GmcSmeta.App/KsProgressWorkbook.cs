@@ -69,6 +69,17 @@ internal static class KsProgressWorkbook
                 sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;
                 sheet.Cell(index, offset + 4).Value = (double)row.IssuedRaw;
                 sheet.Range(index, 4, index, offset + 4).Style.NumberFormat.Format = "#,##0.###";
+                // Excel keeps the decimal separator in 0.### for whole values.
+                // Decide from the displayed precision, including values rounding to zero.
+                foreach (var column in Enumerable.Range(7, acts.Count).Prepend(4)
+                             .Append(offset).Append(offset + 2).Append(offset + 4))
+                {
+                    var cell = sheet.Cell(index, column);
+                    if (cell.IsEmpty()) continue;
+                    var displayed = Math.Round(cell.GetDouble(), 3, MidpointRounding.AwayFromZero);
+                    if (displayed == Math.Truncate(displayed))
+                        cell.Style.NumberFormat.Format = "#,##0";
+                }
                 sheet.Cell(index, 5).Style.NumberFormat.Format = "#,##0.00";
                 sheet.Cell(index, 6).Style.NumberFormat.Format = "#,##0.00";
                 sheet.Cell(index, offset + 1).Style.NumberFormat.Format = "#,##0.00";

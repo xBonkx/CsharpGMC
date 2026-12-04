@@ -19,6 +19,11 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--summary-excel-check")
+            {
+                SummaryExcelChecks.Run();
+                return 0;
+            }
             if (args.Length == 1 && args[0] is "--material-undo-check" or "--cost-tabs-toolbar-check" or "--estimate-toolbar-check" or "--summary-sort-check")
             {
                 var materialApp = CreateApplication();
