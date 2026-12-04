@@ -35,6 +35,62 @@ public static class KsCustomerForms
         };
     }
 
+    // Existing R4 forms have customer-specific percentages. Keep the legacy
+    // output until an explicit amount (including zero) has been saved.
+    internal static Ks3Deductions EffectiveDeductions(SqlServerKsPrintData.Package package)
+    {
+        if (package.Report.Deductions is { } saved) return saved;
+        var name = package.Requisites.ObjectName.Trim().ToLowerInvariant();
+        if (name is ("р4" or "p4" or "r4") && package.Report.Acts.Count > 0 &&
+            package.Report.Acts.All(a => package.Scope.Documents.Any(d => d.Id == a.ContractId &&
+                d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))))
+        {
+            var gross = package.Report.PeriodGross;
+            return new Ks3Deductions(decimal.Round(gross * 0.67m, 2, MidpointRounding.AwayFromZero),
+                decimal.Round(gross * 0.05m, 2, MidpointRounding.AwayFromZero));
+        }
+        return new Ks3Deductions(0m, 0m);
+    }
+
+    // Write only populated rows, keeping the gross/VAT references unchanged.
+    internal static int WriteDeductionsRows(IXLWorksheet ws, int grossRow, Ks3Deductions deductions, int lastColumn = 9)
+    {
+        if (deductions.IsEmpty) return 0;
+        var row = grossRow + 1;
+        var references = new List<string>();
+        void Line(string caption, decimal? amount, bool total = false)
+        {
+            var range = ws.Range(row, 1, row, lastColumn);
+            range.Unmerge();
+            range.Clear();
+            var label = ws.Range(row, 1, row, 6);
+            label.Merge().Value = caption;
+            label.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            label.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            var value = ws.Range(row, 7, row, lastColumn);
+            if (lastColumn > 7) value.Merge();
+            value.Style.NumberFormat.Format = MoneyFormat;
+            value.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            value.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            value.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            range.Style.Font.FontName = ws.Cell(grossRow, 7).Style.Font.FontName;
+            range.Style.Font.FontSize = ws.Cell(grossRow, 7).Style.Font.FontSize;
+            range.Style.Font.Bold = total;
+            ws.Row(row).Height = 24;
+            if (amount.HasValue)
+            {
+                ws.Cell(row, 7).Value = (double)amount.Value;
+                references.Add("G" + row);
+            }
+            else ws.Cell(row, 7).FormulaA1 = "G" + grossRow + "-" + string.Join("-", references);
+            row++;
+        }
+        if (deductions.Advance != 0m) Line("Удержание аванса", deductions.Advance);
+        if (deductions.Warranty != 0m) Line("Гарантийное удержание", deductions.Warranty);
+        Line("Итого к оплате, в т.ч. НДС", null, true);
+        return row - grossRow - 1;
+    }
+
     public static XLWorkbook Create(SqlServerKsPrintData.Package package) =>
         CreateAll(new[] { package });
 
@@ -397,6 +453,12 @@ public static class KsCustomerForms
             ws.Cell(31,col).Value=(double)prior.Vat;
             ws.Cell(32,col).Value=(double)prior.Gross;
         }
+        if (g.Deductions is { IsEmpty: false } deductions)
+        {
+            var count = 1 + (deductions.Advance != 0m ? 1 : 0) + (deductions.Warranty != 0m ? 1 : 0);
+            ws.Row(33).InsertRowsAbove(count);
+            WriteDeductionsRows(ws, 32, deductions);
+        }
         Print(ws,ws.LastRowUsed()?.RowNumber()??41,"I");
     }
 
@@ -413,9 +475,23 @@ public static class KsCustomerForms
         ws.Cell("G29").FormulaA1=string.Join("+",refs.Select(x=>SheetRef(x.Name)+"H"+x.Total));
         ws.Cell("D26").Value=(double)g.SinceStartNet;
         ws.Cell("F26").Value=(double)g.YearNet;
-        ws.Cell("G31").FormulaA1="ROUND(G29*0.05,2)";
-        ws.Cell("J35").Value=0.67;
-        ws.Cell("J36").FormulaA1="ROUND(G29*J35,2)";
+        if (g.Deductions is { } deductions)
+        {
+            ws.Cell("G30").Value = (double)deductions.Advance;
+            ws.Cell("G31").Value = (double)deductions.Warranty;
+            ws.Cell("G32").FormulaA1 = "G29-G30-G31";
+            ws.Cell("J35").Clear(XLClearOptions.Contents);
+            ws.Cell("J36").Clear(XLClearOptions.Contents);
+            if (deductions.Advance == 0m) ws.Row(30).Hide(); else ws.Row(30).Unhide();
+            if (deductions.Warranty == 0m) ws.Row(31).Hide(); else ws.Row(31).Unhide();
+            if (deductions.IsEmpty) ws.Row(32).Hide(); else ws.Row(32).Unhide();
+        }
+        else
+        {
+            ws.Cell("G31").FormulaA1="ROUND(G29*0.05,2)";
+            ws.Cell("J35").Value=0.67;
+            ws.Cell("J36").FormulaA1="ROUND(G29*J35,2)";
+        }
         for(int i=0;i<g.Previous.Count;i++)
         {
             var prior=g.Previous[i];
