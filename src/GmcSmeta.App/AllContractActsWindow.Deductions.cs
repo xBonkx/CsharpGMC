@@ -35,7 +35,8 @@ public partial class AllContractActsWindow
         }
         var advance = AmountField("Удержание аванса, ₽", existing.Advance);
         var warranty = AmountField("Гарантийное удержание, ₽", existing.Warranty);
-        var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4) };
+        var info = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        info.SetResourceReference(FrameworkElement.MarginProperty, "LayoutReferenceFormFieldGap");
         info.SetResourceReference(FrameworkElement.StyleProperty, "UiSecondaryText");
         body.Children.Add(info);
         var hint = DynamicFormLayout.Secondary("Пустое поле или ноль скрывает соответствующую строку. Суммы КС-2 и НДС не изменяются.");

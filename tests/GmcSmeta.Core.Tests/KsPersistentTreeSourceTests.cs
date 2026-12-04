@@ -87,9 +87,10 @@ public sealed class KsPersistentTreeSourceTests
     public void MarkedActsAndNavigationHaveIndependentState()
     {
         var selection = Source("AllContractActsWindow.Selection.cs");
+        var multi = Source("AllContractActsWindow.MultiSelection.cs");
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("_markedIds.Contains(r.Id)", selection);
-        Assert.Contains("ReferenceEquals(row, current)", selection);
+        Assert.Contains("ReferenceEquals(row, current)", multi);
         Assert.Contains("_markedIds.IntersectWith", code);
         Assert.Contains("SetEquals(ids)", code);
         Assert.Contains("CanUseTree", code);

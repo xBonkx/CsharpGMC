@@ -41,9 +41,9 @@
                     ToolTip="Изменить номер, дату, состав и начальные стоимости КС-3"/>
             </WrapPanel>
         </Grid>
-        <Border Grid.Row="1" Margin="0,0,0,6" Padding="10,8" Background="White"
+        <Border Grid.Row="1" Margin="0,0,0,6" Background="White"
                 BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="6">
-            <StackPanel>
+            <StackPanel Margin="10,8">
                 <TextBlock Text="Стоимость выполненных работ и затрат" FontWeight="SemiBold"
                            Foreground="#1E293B" Margin="0,0,0,8" TextWrapping="Wrap"/>
                 <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
