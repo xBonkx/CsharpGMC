@@ -40,6 +40,9 @@ public static class KsCustomerForms
     internal static Ks3Deductions EffectiveDeductions(SqlServerKsPrintData.Package package)
     {
         if (package.Report.Deductions is { } saved) return saved;
+        if (package.Report.Acts.Count > 0 &&
+            package.Report.Acts.All(a => package.Scope.OptionalDeductionsActIds.Contains(a.Id)))
+            return new Ks3Deductions(0m, 0m);
         var name = package.Requisites.ObjectName.Trim().ToLowerInvariant();
         if (name is ("р4" or "p4" or "r4") && package.Report.Acts.Count > 0 &&
             package.Report.Acts.All(a => package.Scope.Documents.Any(d => d.Id == a.ContractId &&
@@ -475,7 +478,10 @@ public static class KsCustomerForms
         ws.Cell("G29").FormulaA1=string.Join("+",refs.Select(x=>SheetRef(x.Name)+"H"+x.Total));
         ws.Cell("D26").Value=(double)g.SinceStartNet;
         ws.Cell("F26").Value=(double)g.YearNet;
-        if (g.Deductions is { } deductions)
+        var configured = g.Deductions ?? (g.Acts.Count > 0 &&
+            g.Acts.All(a => p.Scope.OptionalDeductionsActIds.Contains(a.Id))
+            ? new Ks3Deductions(0m, 0m) : null);
+        if (configured is { } deductions)
         {
             ws.Cell("G30").Value = (double)deductions.Advance;
             ws.Cell("G31").Value = (double)deductions.Warranty;
