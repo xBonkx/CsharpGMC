@@ -16,7 +16,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     {
         var code = Read("GmcSmeta.App/ActsEditorView.xaml.cs");
         var start = code.IndexOf("private async void EditExtraDialog(", StringComparison.Ordinal);
-        var end = code.IndexOf("private void Props_Click(", start, StringComparison.Ordinal);
+        var end = code.IndexOf("private async void Props_Click(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = code[start..end];
         Assert.DoesNotContain("GetAwaiter().GetResult()", method);
