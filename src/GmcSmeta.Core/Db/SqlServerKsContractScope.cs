@@ -30,6 +30,7 @@ public static class SqlServerKsContractScope
         public long? LegalAgreementId { get; init; }
         public KsExplicitGroups ExplicitGroups { get; init; } = KsExplicitGroups.Empty;
         public Ks3InitialCosts? InitialCosts { get; init; }
+        public IReadOnlySet<long> OptionalDeductionsActIds { get; init; } = new HashSet<long>();
     }
 
     public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
@@ -156,7 +157,10 @@ public static class SqlServerKsContractScope
         var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
         if (legalId is not long id) return scope;
         var initialCosts = SqlServerKsInitialCosts.Read(conn, transaction, id, token);
-        scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts };
+        scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,
+            OptionalDeductionsActIds = scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))
+                ? SqlServerKsExplicitGroups.ReadOptionalDeductionsActIds(conn, transaction, id, token)
+                : new HashSet<long>() };
         var groups = SqlServerKsExplicitGroups.Read(conn, transaction, id, token);
         if (groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null) return scope;
         var ownership = ReadLegalOwnership(conn, scope, token, transaction)
