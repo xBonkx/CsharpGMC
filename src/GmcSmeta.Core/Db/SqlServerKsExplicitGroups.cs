@@ -12,6 +12,36 @@ public static class SqlServerKsExplicitGroups
 {
     private static string Key(long agreementId) => $"ks3_explicit:v1:{agreementId}";
 
+    private static string OptionalDeductionsKey(long agreementId) => $"ks3_optional_deductions:v1:{agreementId}";
+
+    // Only acts created with the new policy default to no deductions on R4.
+    // The marker is independent of group membership and never renumbers an act.
+    internal static HashSet<long> ReadOptionalDeductionsActIds(SqlConnection conn, SqlTransaction? tx,
+        long agreementId, CancellationToken token = default)
+    {
+        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OptionalDeductionsKey(agreementId);
+        var raw = SqlReadCancellation.Scalar(cmd, token);
+        if (raw is null or DBNull) return new HashSet<long>();
+        var ids = JsonSerializer.Deserialize<HashSet<long>>(Convert.ToString(raw, CultureInfo.InvariantCulture)!)
+            ?? throw new InvalidOperationException("Не удалось прочитать настройки удержаний КС-3.");
+        if (ids.Any(id => id <= 0))
+            throw new InvalidOperationException("Повреждены настройки удержаний КС-3.");
+        return ids;
+    }
+
+    internal static void MarkOptionalDeductionsAct(SqlConnection conn, SqlTransaction tx, long contractId, long actId)
+    {
+        if (AgreementId(conn, tx, contractId) is not long agreementId) return;
+        var ids = ReadOptionalDeductionsActIds(conn, tx, agreementId);
+        if (!ids.Add(actId)) return;
+        using var cmd = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
+            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OptionalDeductionsKey(agreementId);
+        cmd.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(ids.OrderBy(id => id).ToArray());
+        cmd.ExecuteNonQuery();
+    }
+
     internal static long? AgreementId(SqlConnection conn, SqlTransaction? tx, long contractId,
         CancellationToken token = default)
     {
