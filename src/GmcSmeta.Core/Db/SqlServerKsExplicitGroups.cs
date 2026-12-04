@@ -105,6 +105,39 @@ public static class SqlServerKsExplicitGroups
         return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
+    public static SqlServerDatabase.SaveResult SaveDeductions(string connectionString, long documentId,
+        string number, IReadOnlyCollection<long> ids, Ks3Deductions deductions, string expectedRevision)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        var rev = SqlServerDatabase.LockRevision(conn, tx);
+        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+            return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
+        if (AgreementId(conn, tx, documentId) is not long agreementId)
+            return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
+        var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
+            ?? throw new InvalidOperationException("Нет юридической привязки.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        var proposed = scope.ExplicitGroups.WithDeductions(scope, number, ids, deductions);
+        var selected = scope.Acts.Where(a => ids.Contains(a.Id)).ToArray();
+        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error, rev);
+        WriteLedger(conn, tx, agreementId, proposed);
+        using var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+            "VALUES (@ts,@user,N'act',@id,N'ks3_deductions',@details,@doc)", conn, tx);
+        log.Parameters.AddWithValue("@ts", DateTime.Now);
+        log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+        log.Parameters.AddWithValue("@id", selected[0].Id);
+        log.Parameters.AddWithValue("@doc", documentId);
+        log.Parameters.AddWithValue("@details", $"КС-3 № {number}: аванс {deductions.Advance:0.00}; гарантия {deductions.Warranty:0.00}");
+        log.ExecuteNonQuery();
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, updated);
+    }
+
     private static string? ValidateMembers(SqlConnection conn, SqlTransaction tx, long agreementId,
         IEnumerable<SqlServerActs.ActInfo> selected)
     {
