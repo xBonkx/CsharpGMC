@@ -192,4 +192,20 @@ public sealed class KsEmbeddedRoutesSourceTests
         var commit = sql.IndexOf("tx.Commit()", group, StringComparison.Ordinal);
         Assert.True(plan >= 0 && header > plan && group > header && commit > group);
     }
+
+    [Fact]
+    public void DragUsesPointerHitTestingAndRunsConfirmedTransferAfterNativeDragLoop()
+    {
+        var markup = Source("AllContractActsWindow.xaml");
+        var code = Source("AllContractActsWindow.Groups.cs");
+        Assert.Contains("PreviewDragOver=\"TreeDragOver\"", markup);
+        Assert.Contains("PreviewDrop=\"TreeDrop\"", markup);
+        Assert.Contains("ActsTree.InputHitTest(e.GetPosition(ActsTree))", code);
+        Assert.Contains("_acceptedDropTarget = key", code);
+        Assert.Contains("outcome = DragDrop.DoDragDrop", code);
+        Assert.Contains("await TransferAsync(payload.Ids[0], target)", code);
+        Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes", code);
+        Assert.Contains("await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date)", code);
+        Assert.Contains("await ReassignAsync(from, to, ids, false, date)", Source("AllContractActsWindow.BatchDrag.cs"));
+    }
 }
