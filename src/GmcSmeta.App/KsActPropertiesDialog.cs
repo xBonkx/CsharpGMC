@@ -126,6 +126,26 @@ internal static class KsActPropertiesDialog
         var dt = Input("Дата акта", details.Date.ToString("dd.MM.yyyy"));
         var fr = Input("Период с", details.PeriodFrom.ToString("dd.MM.yyyy"));
         var to = Input("Период по", details.PeriodTo.ToString("dd.MM.yyyy"));
+        // Keep historically different end dates. Follow the act date only
+        // until the user explicitly edits the period end in this dialog.
+        var followActDate = details.PeriodTo.Date == details.Date.Date;
+        var syncingEnd = false;
+        to.TextChanged += (_, _) =>
+        {
+            if (!syncingEnd) followActDate = false;
+        };
+        dt.TextChanged += (_, _) =>
+        {
+            if (!followActDate) return;
+            try
+            {
+                var parsed = KsDraftDates.ParseRuDate(dt.Text);
+                syncingEnd = true;
+                to.Text = parsed.ToString("dd.MM.yyyy");
+            }
+            catch (FormatException) { /* allow incomplete input */ }
+            finally { syncingEnd = false; }
+        };
         Columns((Labeled("Дата акта", dt), 1), (Labeled("Период с", fr), 1),
             (Labeled("Период по", to), 1));
         plus.Click += (_, _) =>
