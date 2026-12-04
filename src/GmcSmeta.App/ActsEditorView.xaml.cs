@@ -1854,7 +1854,6 @@ public partial class ActsEditorView : UserControl
         ContextMenuIcons.Set(PreSignMenuItem, "Alert");
         ContextMenuIcons.Set(VorMenuItem, "Download");
         ContextMenuIcons.Set(ExportAllMenuItem, "Download");
-        ContextMenuIcons.Set(ExportGroupMenuItem, "Download");
         ContextMenuIcons.Set(ExtraMenuItem, "Plus");
         ContextMenuIcons.Set(DeleteActMenuItem, "Trash", danger: true);
         ContextMenuIcons.Set(ActDiscountMenuItem, "Edit");
@@ -1878,7 +1877,7 @@ public partial class ActsEditorView : UserControl
         var editable = unsigned && !_contractLocked;
         var manualSections = !string.IsNullOrEmpty(_details?.SectionAmountsJson);
         PreSignMenuItem.IsEnabled = ready;
-        ExportActMenuItem.IsEnabled = ExportGroupMenuItem.IsEnabled = ready && !_exportInProgress;
+        ExportActMenuItem.IsEnabled = ready && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = ready && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable;
         ExtraMenuItem.IsEnabled = IssuedMenuItem.IsEnabled = editable;
