@@ -84,6 +84,11 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             GrossText.Text=Money.Format(r.PeriodGross);
             VatText.Text=Money.Format(r.PeriodVat);
             NetTotalText.Text=Money.Format(r.PeriodNet);
+            var deductions = KsCustomerForms.EffectiveDeductions(package);
+            ShowDeduction(AdvanceLabelCell, AdvanceValueCell, AdvanceText, deductions.Advance, deductions.Advance != 0m);
+            ShowDeduction(WarrantyLabelCell, WarrantyValueCell, WarrantyText, deductions.Warranty, deductions.Warranty != 0m);
+            ShowDeduction(PayableLabelCell, PayableValueCell, PayableText,
+                deductions.Payable(r.PeriodGross), !deductions.IsEmpty);
             WorkTitleText.Text=string.IsNullOrWhiteSpace(package.Requisites.WorkTitle)
                 ? "Выполненные работы" : package.Requisites.WorkTitle;
             ActGrid.ItemsSource=r.Acts;
@@ -109,6 +114,12 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         {
             if (!_closed) StatusText.Text="Не удалось прочитать КС-3: "+ex.Message;
         }
+    }
+
+    private static void ShowDeduction(Border label, Border value, TextBlock text, decimal amount, bool visible)
+    {
+        label.Visibility = value.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        text.Text = visible ? Money.Format(amount) : "";
     }
 
     private async void Excel_Click(object sender, RoutedEventArgs e)
