@@ -141,8 +141,6 @@
                         ToolTip="Проверка, корректировки, доппозиции и удаление" AutomationProperties.Name="Ещё" Margin="0,0,4,0" Click="HeaderMore_Click">
                     <Button.ContextMenu>
                         <ContextMenu Opened="ActMoreMenu_Opened">
-                            <MenuItem x:Name="ExportGroupMenuItem" Header="Открыть общую КС-3…" Click="ExportGroup_Click"/>
-                            <Separator/>
                             <MenuItem x:Name="PreSignMenuItem" Header="Проверить КС-2 перед подписанием…" Click="PreSignCheck_Click"
                                       ToolTip="Объёмы сверх КП, цены, строки вне сметы и выдача материалов"/>
                             <Separator/>
