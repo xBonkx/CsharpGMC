@@ -22,9 +22,13 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Equal("False", (string?)history.Attribute("IsExpanded"));
         Assert.Contains(Named("PreviousGrid"), history.Descendants());
         Assert.DoesNotContain(Named("ActGrid"), history.Descendants());
-        Assert.Equal("EqualGapTilePanel", Named("AmountsPanel").Name.LocalName);
-        Assert.Equal("Border", Named("AmountsPanel").Parent!.Name.LocalName);
-        Assert.Equal("0", (string?)Named("AmountsPanel").Attribute("Gap"));
+        Assert.Equal("Grid", Named("AmountsPanel").Name.LocalName);
+        Assert.Equal("ScrollViewer", Named("AmountsPanel").Parent!.Name.LocalName);
+        Assert.Contains(Named("StartText"), Named("AmountsPanel").Descendants());
+        Assert.Contains(Named("YearText"), Named("AmountsPanel").Descendants());
+        Assert.Contains(Named("PeriodText"), Named("AmountsPanel").Descendants());
+        Assert.Contains(Named("VatText"), Named("AmountsPanel").Descendants());
+        Assert.Contains(Named("WorkTitleText"), Named("AmountsPanel").Descendants());
         Assert.Equal("#1D4ED8", (string?)Named("GrossText").Attribute("Foreground"));
         Assert.Contains(Named("ExportButton"), Named("GroupActionsPanel").Descendants());
         Assert.Contains(Named("GroupActionsButton"), Named("GroupActionsPanel").Descendants());
@@ -41,6 +45,9 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Contains("act.Id != clicked.Id || act.ContractId != clicked.ContractId", code);
         Assert.Contains("ActRequested?.Invoke(this, act);", code);
         Assert.DoesNotContain("OpenActButton", code);
+        Assert.Contains("NetTotalText.Text=Money.Format(r.PeriodNet)", code);
+        Assert.Contains("VatText.Text=Money.Format(r.PeriodVat)", code);
+        Assert.Contains("package.Requisites.WorkTitle", code);
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "К списку КС");
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "О формах" || (string?)e.Attribute(x + "Name") == "ExportInfoButton");
     }
