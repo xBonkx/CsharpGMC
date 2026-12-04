@@ -88,7 +88,9 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ShowGroupActionsMenu(group, item, includeNavigationAndExport: true)", groups);
         Assert.Contains("ReferenceEquals(scope, _scope)", groups);
         Assert.Contains("if (StillCurrent()) await TransferAsync", groups);
-        Assert.Contains("if (StillCurrent()) EditGroupNumber", groups);
+        Assert.Contains("() => EditGroupNumber(group)", groups);
+        Assert.DoesNotContain("Исключить в отдельную КС-3", groups);
+        Assert.DoesNotContain("Исключить в отдельную КС-3", Source("AllContractActsWindow.ActCommands.cs"));
         Assert.Contains("anchor.IsLoaded && anchor.IsVisible", groups);
     }
 
@@ -169,5 +171,25 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("OverviewReadCompleted?.Invoke(this, success);", tree);
         Assert.Contains("!IsLoaded || !CanRead", tree);
         Assert.Contains("overview.CanReadOverview = () =>", workspace);
+    }
+
+    [Fact]
+    public void ActPropertiesStageNewGroupLocallyAndSaveThroughExistingRevisionCheckedRoute()
+    {
+        var dialog = Source("KsActPropertiesDialog.cs");
+        Assert.Contains("Привязка к КС-3", dialog);
+        Assert.Contains("Content = \"+\"", dialog);
+        Assert.Contains("picker.SelectedItem = created", dialog);
+        Assert.Contains("PlanDraftTransfer(scope, details.Id, edit)", dialog);
+        Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign(", dialog);
+        var editor = Source("ActsEditorView.xaml.cs");
+        Assert.Contains("scope.Revision != target.Revision", editor);
+        Assert.Contains("await SavePropsAsync(target, accepted.Edit, accepted.Message)", editor);
+        var sql = Source("../GmcSmeta.Core/Db/SqlServerActs.Parity.cs");
+        var plan = sql.IndexOf("PrepareDraftTransfer(conn, tx", StringComparison.Ordinal);
+        var header = sql.IndexOf("UPDATE dbo.acts SET", plan, StringComparison.Ordinal);
+        var group = sql.IndexOf("PersistDraftTransfer(conn, tx", header, StringComparison.Ordinal);
+        var commit = sql.IndexOf("tx.Commit()", group, StringComparison.Ordinal);
+        Assert.True(plan >= 0 && header > plan && group > header && commit > group);
     }
 }
