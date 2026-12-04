@@ -34,7 +34,18 @@
             </DockPanel>
         </HierarchicalDataTemplate>
         <DataTemplate DataType="{x:Type local:Ks2RowVm}">
-            <Grid MinHeight="31" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
+            <Border CornerRadius="4" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Marked}" Value="True">
+                                <Setter Property="Background" Value="#BFDBFE"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+            <Grid MinHeight="31">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Status}">
                     <Ellipse.Style>
@@ -42,32 +53,10 @@
                             <Setter Property="Fill" Value="#94A3B8"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding Info.Signed}" Value="True"><Setter Property="Fill" Value="#15803D"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Marked}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding CanMark}" Value="True"/>
-                                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True"/>
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Visibility" Value="Hidden"/>
-                                </MultiDataTrigger>
                             </Style.Triggers>
                         </Style>
                     </Ellipse.Style>
                 </Ellipse>
-                <CheckBox IsChecked="{Binding Marked, Mode=OneWay}" IsEnabled="{Binding CanMark}"
-                          Focusable="False" VerticalAlignment="Center" HorizontalAlignment="Center"
-                          Checked="Mark_Changed" Unchecked="Mark_Changed" ToolTip="Отметить КС-2 (Ctrl+щелчок, Shift+щелчок — диапазон)">
-                    <CheckBox.Style>
-                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
-                            <Setter Property="Visibility" Value="Hidden"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Marked}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
-                                <DataTrigger Binding="{Binding CanMark}" Value="False"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </CheckBox.Style>
-                </CheckBox>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <DockPanel LastChildFill="True">
                         <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Style="{StaticResource KsTreeText}" Margin="4,0,0,0" TextAlignment="Right"/>
@@ -88,6 +77,7 @@
                     </DockPanel>
                 </StackPanel>
             </Grid>
+            </Border>
         </DataTemplate>
         <Style x:Key="KsTreeExpander" TargetType="ToggleButton">
             <Setter Property="Template">
@@ -153,7 +143,7 @@
             </DockPanel>
             <Button Content="Объединить КС-2…" x:Name="MergePreviewButton" IsEnabled="False" Visibility="Collapsed"
                     ContentTemplate="{StaticResource IconLabelFile}" Style="{StaticResource PythonToolbarButton}" Click="MergePreview_Click" Margin="0,2,0,0"
-                    ToolTip="Ctrl+щелчок — отметить акт, Shift+щелчок — диапазон. Для переноса используйте ПКМ."/>
+                    ToolTip="Ctrl+щелчок — отметить акт, Shift+щелчок — диапазон. Для переноса перетащите выбранные акты или используйте ПКМ."/>
         </StackPanel>
         <Border Grid.Row="1" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="8" Padding="4">
