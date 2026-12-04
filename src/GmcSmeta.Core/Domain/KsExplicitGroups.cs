@@ -5,7 +5,21 @@ namespace GmcSmeta.Core.Domain;
 /// <summary>Versioned, explicit membership of a legal agreement. Original act numbers
 /// remain immutable by regrouping. No implicit membership from a matching number.</summary>
 public sealed record KsExplicitGroupMember(long ActId, long ContractId);
-public sealed record KsExplicitGroup(string Number, KsExplicitGroupMember[] Members, DateTime? Date = null);
+public sealed record Ks3Deductions(decimal Advance, decimal Warranty)
+{
+    public bool IsEmpty => Advance == 0m && Warranty == 0m;
+    public decimal Payable(decimal gross) => gross - Advance - Warranty;
+    public void Validate()
+    {
+        if (Advance < 0m || Warranty < 0m || Advance > 999999999999999m || Warranty > 999999999999999m ||
+            Advance != decimal.Round(Advance, 2) || Warranty != decimal.Round(Warranty, 2))
+            throw new InvalidOperationException("Удержания должны быть неотрицательными денежными суммами с точностью до копеек.");
+    }
+}
+public sealed record KsExplicitGroup(string Number, KsExplicitGroupMember[] Members, DateTime? Date = null)
+{
+    public Ks3Deductions? Deductions { get; init; }
+}
 public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
 {
     public static KsExplicitGroups Empty => new(1, Array.Empty<KsExplicitGroup>());
@@ -23,6 +37,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
                 !keys.Add(group.Number) || group.Members is null ||
                 group.Members.Length is < 1 or > 500)
                 throw new InvalidOperationException("Повреждён состав сохранённой КС-3.");
+            group.Deductions?.Validate();
             foreach (var member in group.Members)
                 if (member is null || member.ActId <= 0 || member.ContractId <= 0 ||
                     !memberships.TryAdd(member.ActId, (member.ContractId, group.Number, group.Date)))
@@ -49,6 +64,26 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
                 : g.Select(a => a.Date.Date).Distinct().Count() != 1))
             throw new InvalidOperationException("Даты актов сохранённой КС-3 изменились. Проверьте состав.");
         return source with { Acts = next, ExplicitGroups = this };
+    }
+
+    public KsExplicitGroups WithDeductions(SqlServerKsContractScope.Scope source, string number,
+        IReadOnlyCollection<long> ids, Ks3Deductions value)
+    {
+        value.Validate();
+        var group = KsWorkspaceProjection.Build(source.Acts).SingleOrDefault(g => g.Key == number)
+            ?? throw new InvalidOperationException("КС-3 не найдена.");
+        if (group.Acts.Any(a => a.Signed) || ids.Count != group.Acts.Count ||
+            !group.Acts.Select(a => a.Id).ToHashSet().SetEquals(ids))
+            throw new InvalidOperationException("КС-3 подписана или её состав изменился.");
+        var entry = new KsExplicitGroup(number, group.Acts.Select(a =>
+            new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray(), group.Date)
+            { Deductions = value };
+        var result = new KsExplicitGroups(1, Groups.Where(g => g.Number != number).Append(entry).ToArray());
+        var unassigned = source with { Acts = source.Acts.Select(a => a with
+            { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() };
+        var proposed = result.Apply(unassigned);
+        RequireSignedHistoryUnchanged(source, proposed);
+        return result;
     }
 
     public KsExplicitGroups Merge(SqlServerKsContractScope.Scope source,
@@ -128,12 +163,20 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (destination.Length > 500 || destination.Any(a => a.Date.Date > destinationDate))
             throw new InvalidOperationException("Дата КС-3 не может быть раньше даты включённой КС-2.");
         var affectedIds = affected.Select(a => a.Id).ToHashSet();
+        if (!rename && Groups.Any(g => g.Deductions is { IsEmpty: false } &&
+            g.Members.Any(m => affectedIds.Contains(m.ActId))))
+            throw new InvalidOperationException("Сначала обнулите удержания затронутых КС-3, затем измените состав.");
         var ledger = Groups.Where(g => !g.Members.Any(m => affectedIds.Contains(m.ActId))).ToList();
         KsExplicitGroup Entry(string key, IReadOnlyCollection<SqlServerActs.ActInfo> acts, DateTime groupDate) =>
             new(key, acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray(),
                 groupDate.Date);
         if (remainder.Length != 0) ledger.Add(Entry(from, remainder, origin.Date));
-        ledger.Add(Entry(to, destination, destinationDate));
+        var destinationEntry = Entry(to, destination, destinationDate);
+        if (rename)
+            destinationEntry = destinationEntry with { Deductions = Groups.SingleOrDefault(g => g.Number == from)?.Deductions };
+        else if (target is not null)
+            destinationEntry = destinationEntry with { Deductions = Groups.SingleOrDefault(g => g.Number == to)?.Deductions };
+        ledger.Add(destinationEntry);
         var result = new KsExplicitGroups(1, ledger.ToArray());
         var unassigned = source with { Acts = source.Acts.Select(Edited).Select(a => a with
             { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() };
@@ -146,6 +189,8 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     {
         var group = Groups.SingleOrDefault(g => g.Number == number)
             ?? throw new InvalidOperationException("Сохранённая группа не найдена.");
+        if (group.Deductions is { IsEmpty: false })
+            throw new InvalidOperationException("Сначала обнулите удержания этой КС-3.");
         if (ids.Count != group.Members.Length ||
             !group.Members.Select(m => m.ActId).ToHashSet().SetEquals(ids) ||
             source.Acts.Where(a => ids.Contains(a.Id)).Any(a => a.Signed))
