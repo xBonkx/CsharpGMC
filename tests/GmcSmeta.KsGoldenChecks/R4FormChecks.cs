@@ -66,5 +66,19 @@ internal static partial class Program
         MoneyEquals(package.Report.Acts[0].Materials-200m+package.Report.Acts[0].Transport,
             (decimal)act.Cell(material.Address.RowNumber,8).GetDouble(),"R4 material subtotal excludes printed work positions");
         Roundtrip(book, "r4_ORIGINAL_FORM.xlsx", writeArtifact: true);
+        var newPackage = package with { Scope = package.Scope with
+            { OptionalDeductionsActIds = package.Report.Acts.Select(a => a.Id).ToHashSet() } };
+        using var fresh = KsCustomerForms.Create(newPackage);
+        var freshSummary = fresh.Worksheets.Last();
+        Assert(freshSummary.Row(30).IsHidden && freshSummary.Row(31).IsHidden && freshSummary.Row(32).IsHidden,
+            "New R4 groups start without deductions");
+        var manualPackage = newPackage with { Report = newPackage.Report with
+            { Deductions = new GmcSmeta.Core.Domain.Ks3Deductions(100m, 0m) } };
+        using var manual = KsCustomerForms.Create(manualPackage);
+        var manualSummary = manual.Worksheets.Last();
+        Assert(!manualSummary.Row(30).IsHidden && manualSummary.Row(31).IsHidden && !manualSummary.Row(32).IsHidden,
+            "Only populated deduction rows and payable are shown");
+        MoneyEquals(100m, (decimal)manualSummary.Cell("G30").GetDouble(), "R4 manual advance");
+        MoneyEquals(package.Report.PeriodGross - 100m, (decimal)manualSummary.Cell("G32").GetDouble(), "R4 manual payable");
     }
 }
