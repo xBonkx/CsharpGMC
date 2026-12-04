@@ -23,6 +23,7 @@ internal static class ExcelWorkbookReader
     {
         using var workbook = new XLWorkbook(path);
         var emptyFormulaCache = 0;
+        var emptyFormulaRows = new Dictionary<string, HashSet<int>>();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
         {
             foreach (var sheet in workbook.Worksheets)
@@ -45,7 +46,13 @@ internal static class ExcelWorkbookReader
                         // CachedValue reads the value written by Excel; calling Value on a
                         // formula can trigger ClosedXML recalculation and change parity.
                         var value = cell.HasFormula ? cell.CachedValue : cell.Value;
-                        if (cell.HasFormula && value.IsBlank) emptyFormulaCache++;
+                        if (cell.HasFormula && value.IsBlank)
+                        {
+                            emptyFormulaCache++;
+                            if (!emptyFormulaRows.TryGetValue(sheet.Name, out var missing))
+                                emptyFormulaRows[sheet.Name] = missing = new();
+                            missing.Add(r);
+                        }
                         if (value.IsBlank) continue;
                         values[c - 1] = value.IsNumber ? value.GetNumber() :
                             value.IsDateTime ? value.GetDateTime() :
@@ -58,8 +65,15 @@ internal static class ExcelWorkbookReader
         }
         var result = ExcelImportParser.ParseWorkbook(path, Sheets(), ct);
         if (emptyFormulaCache > 0)
+        {
             result.Notes.Add($"Формулы без сохранённого результата: {emptyFormulaCache}. " +
                 "Открой файл в Excel, пересчитай и сохрани его перед повторным импортом.");
+            foreach (var block in result.Blocks)
+                if (emptyFormulaRows.TryGetValue(block.Sheet, out var rows) &&
+                    rows.Any(row => row >= block.FirstRow && row <= block.LastRow))
+                    block.Checks.Add(new(false, "В строках КП есть формулы без сохранённого результата. " +
+                        "Пересчитайте и сохраните файл в Excel перед импортом."));
+        }
         return result;
     }
 

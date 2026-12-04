@@ -57,6 +57,8 @@ public sealed class ExcelImportBlock
     public List<ExcelImportSection> Sections { get; } = new();
     public List<string> Warnings { get; } = new();
     public List<ExcelImportCheck> Checks { get; } = new();
+    // Kept separately so recalculating VAT/totals cannot erase a row mismatch.
+    internal List<ExcelImportCheck> RowChecks { get; } = new();
     public int PositionCount => Sections.Sum(s => s.Positions.Sum(p => 1 + p.Children.Count));
     // Python sums exact Excel products across all systems and rounds only once.
     public decimal MaterialSum => ExcelImportSection.DecimalRound(Sections.Sum(s => s.UnroundedMaterialSum));
@@ -429,13 +431,26 @@ public static partial class ExcelImportParser
             position.Price = price ?? 0m;
             if (price is null) missingPrices.Add(rowNumber);
             if (rowSum is decimal declared && Math.Abs(qty * position.Price - declared) > 1m)
-                block!.Warnings.Add($"Стр. {rowNumber}: количество × цена не совпадает с суммой ({name}).");
+            {
+                var warning = $"Стр. {rowNumber}: количество × цена не совпадает с суммой ({name}).";
+                block!.Warnings.Add(warning);
+                block.RowChecks.Add(new(false, warning));
+            }
+            if (columns.PurchasePrice is not null && purchase is decimal purchasePrice &&
+                columns.Totals.Count > 1 && Number(Cell(row, columns.Totals[0])) is decimal purchaseTotal &&
+                Math.Abs(qty * purchasePrice - purchaseTotal) > 1m)
+                block!.RowChecks.Add(new(false,
+                    $"Стр. {rowNumber}: количество × закупочная цена не совпадает с закупочной суммой ({name})."));
             if (columns.Work is int workIndex)
             {
                 position.WorkPrice = Number(Cell(row, workIndex));
                 if (position.WorkPrice is null && qty != 0 &&
                     Number(Cell(row, columns.WorkTotal)) is decimal workTotal)
                     position.WorkPrice = ExcelImportSection.DecimalRound(workTotal / qty);
+                if (position.WorkPrice is decimal workPrice && Number(Cell(row, columns.WorkTotal)) is decimal declaredWork &&
+                    Math.Abs(qty * workPrice - declaredWork) > 1m)
+                    block!.RowChecks.Add(new(false,
+                        $"Стр. {rowNumber}: количество × цена работ не совпадает с суммой работ ({name})."));
             }
             if (componentCaption.Length > 0 &&
                 (name.StartsWith("толщ", StringComparison.OrdinalIgnoreCase) || char.IsLower(name[0])))
@@ -642,7 +657,9 @@ public static partial class ExcelImportParser
     {
         var t = text.Trim().TrimEnd(':').ToLowerInvariant();
         if (t.StartsWith("итого за материал") || t.StartsWith("итого материал") ||
-            t.StartsWith("итого по материал") || t is "материал" or "материалы") return "material";
+            t.StartsWith("итого по материал") || t.StartsWith("итого за оборудован") ||
+            t.StartsWith("итого по оборудован") || t.StartsWith("итого оборудован") ||
+            t is "материал" or "материалы") return "material";
         if (t.StartsWith("транспорт")) return "transport";
         if (t.StartsWith("пуско-налад") || t.StartsWith("пусконалад") ||
             t.StartsWith("пуско налад") || t.StartsWith("пнр")) return "pnr";
@@ -662,6 +679,7 @@ public static partial class ExcelImportParser
 
     private static void ValidateTotals(ExcelImportBlock block)
     {
+        block.Checks.AddRange(block.RowChecks);
         var mat = block.MaterialSum;
         if (block.DeclaredMaterial is decimal dm)
             block.Checks.Add(new ExcelImportCheck(Math.Abs(mat - dm) <= 1m,

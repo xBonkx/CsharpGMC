@@ -454,9 +454,12 @@ internal sealed class ExcelImportPreviewWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var bad = selections.Count(c => !c.Block.Ok);
-        if (bad > 0 &&
-            MessageBox.Show(this, $"У {bad} отмеченных КП суммы не сходятся с файлом или итогов нет.\n" +
+        var bad = selections.Where(c => !c.Block.Ok).ToArray();
+        var reviewDetails = string.Join("\n", bad.Take(5).Select(c =>
+            $"• {c.Block.Sheet}: {c.Block.Checks.FirstOrDefault(check => !check.Passed)?.Description ?? "Нет итогов для сверки."}"));
+        if (bad.Length > 0 &&
+            MessageBox.Show(this, $"У {bad.Length} отмеченных КП суммы не сходятся с файлом или итогов нет.\n" +
+                reviewDetails + (bad.Length > 5 ? "\nОстальные замечания — в отчёте по КП." : "") + "\n\n" +
                 "Всё равно загрузить?", "Импорт", MessageBoxButton.YesNo,
                 MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (selections.Any(c => (c.Kind is "main" or "dop") && (c.CompanyId is not > 0 || !_companies.Any(company => company.Id == c.CompanyId))))

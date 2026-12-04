@@ -18,6 +18,7 @@ internal static class ExcelScheduleParityChecks
 {
     internal static void Run()
     {
+        CheckEquipmentTotalsAndWarnings();
         CheckReferenceFiles();
         var file = Path.Combine(Path.GetTempPath(), "gmc-synthetic-schedule-" + Guid.NewGuid().ToString("N") + ".xlsx");
         var owner = new Window { Width = 400, Height = 200, ShowInTaskbar = false };
@@ -107,6 +108,86 @@ internal static class ExcelScheduleParityChecks
         finally { owner.Close(); File.Delete(file); }
     }
 
+    private static void CheckEquipmentTotalsAndWarnings()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "gmc-equipment-" + Guid.NewGuid().ToString("N") + ".xlsx");
+        var owner = new Window { Width = 400, Height = 200, ShowInTaskbar = false };
+        try
+        {
+            using (var workbook = new XLWorkbook())
+            {
+                var sheet = workbook.AddWorksheet("Вариант 1");
+                object?[][] rows = [
+                    ["Поз.", "Наименование", "Ед.", "Количество", "Цена", "Всего"],
+                    [1, "Вентилятор", "шт", 2, 100, 200],
+                    [null, "ИТОГО за оборудование:", null, null, null, 200],
+                    [null, "Транспорт:", null, null, null, 20],
+                    [null, "СМР:", null, null, null, 40],
+                    [null, "Всего:", null, null, null, 260]
+                ];
+                for (var r = 0; r < rows.Length; r++)
+                    for (var c = 0; c < rows[r].Length; c++)
+                        if (rows[r][c] is { } value) sheet.Cell(r + 1, c + 1).Value = XLCellValue.FromObject(value);
+                workbook.SaveAs(path);
+            }
+            owner.Show();
+            ExcelImportResult Read() => ExcelWorkbookReader.Read(path, CancellationToken.None);
+            void Preview(ExcelImportResult parsed, string? reason, bool accept)
+            {
+                var preview = new ExcelImportPreviewWindow(owner, parsed, [], [], null,
+                    new Dictionary<long, IReadOnlySet<string>>(), []);
+                preview.Loaded += (_, _) => preview.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var row = Field<DataGrid>(preview, "_table").Items[0];
+                    var selected = row.GetType().GetProperty("Selected")!;
+                    Check((bool)selected.GetValue(row)! == parsed.Blocks[0].Ok,
+                        "Default selection does not reflect amount validation");
+                    selected.SetValue(row, true);
+                    void Import() => Field<Button>(preview, "_confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (reason is not null)
+                    {
+                        CheckPrompt(Import, reason, 7, expectDefaultNo: true);
+                        Check(preview.IsVisible, "No on a warning closed the preview");
+                        if (accept) CheckPrompt(Import, "Всё равно загрузить?", 6, expectDefaultNo: true);
+                        else preview.DialogResult = false;
+                    }
+                    else Import();
+                }));
+                Check(preview.ShowDialog() == accept, "Unexpected preview acceptance result");
+            }
+            var valid = Read();
+            var block = valid.Blocks.Single();
+            Check(block.Ok && block.CalculatedTotal == 260 && block.Smr == 40 && block.Transport == 20,
+                "Real XLSX lost equipment/transport/work totals");
+            Preview(valid, null, true);
+            using (var workbook = new XLWorkbook(path))
+            {
+                workbook.Worksheet(1).Cell(6, 6).Value = 270;
+                workbook.Save();
+            }
+            Preview(Read(), "Итого", true); // Both No and explicit Yes are tested.
+            using (var workbook = new XLWorkbook(path))
+            {
+                workbook.Worksheet(1).Cell(6, 6).Value = 260;
+                workbook.Worksheet(1).Cell(2, 6).Value = 210;
+                workbook.Save();
+            }
+            Preview(Read(), "количество × цена", false);
+            using (var workbook = new XLWorkbook(path))
+            {
+                workbook.Worksheet(1).Cell(2, 6).FormulaA1 = "D2*E2";
+                workbook.Save(); // Intentionally do not evaluate or cache the formula.
+            }
+            var noCache = Read();
+            Check(noCache.Notes.Any(n => n.Contains("без сохранённого результата")), "Missing formula cache was not detected");
+            Check(noCache.Blocks.Single().Checks.Any(c => !c.Passed && c.Description.Contains("формулы")),
+                "Missing formula cache is only informational");
+            Preview(noCache, "формулы без сохранённого результата", false);
+            Console.WriteLine("PASS Equipment totals XLSX and actual WPF warnings: valid direct acceptance, totals/row/cache mismatches, sheet and reason, default No, No keeps preview, explicit Yes accepts");
+        }
+        finally { owner.Close(); File.Delete(path); }
+    }
+
     private static T Field<T>(object instance, string name) => (T)instance.GetType()
         .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
     private static void Check(bool success, string detail)
@@ -143,14 +224,34 @@ internal static class ExcelScheduleParityChecks
 
     // This runner is launched on an isolated desktop. Only native dialogs of
     // its own UI thread are inspected and answered; user windows are untouched.
-    private static void CheckPrompt(Action open, string expected, int response)
+    private static void CheckPrompt(Action open, string expected, int response, bool expectDefaultNo = false)
     {
         Console.WriteLine("Checking import prompt: " + expected);
         var thread = GetCurrentThreadId();
         var seen = false;
         var text = "";
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
-        timer.Tick += (_, _) => EnumThreadWindows(thread, (window, _) =>
+        timer.Tick += (_, _) =>
+        {
+            // Current application dialogs use the shared WPF theme; early
+            // startup/fallback dialogs can still be native message boxes.
+            var dialog = Application.Current.Windows.OfType<Window>()
+                .FirstOrDefault(w => w.IsVisible && w.Owner is ExcelImportPreviewWindow);
+            if (dialog is not null)
+            {
+                text = string.Join("\n", Descendants<TextBlock>(dialog).Select(label => label.Text));
+                var buttons = Descendants<Button>(dialog).ToArray();
+                if (expectDefaultNo)
+                    Check(buttons.Single(b => b.IsDefault).Content?.ToString() == "Нет",
+                        "An import warning does not default to No");
+                var caption = response switch { 6 => "Да", 7 => "Нет", _ => "ОК" };
+                seen = true;
+                timer.Stop();
+                Console.WriteLine("Answering themed import prompt: " + text.Replace("\n", " / "));
+                buttons.Single(b => b.Content?.ToString() == caption).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                return;
+            }
+            EnumThreadWindows(thread, (window, _) =>
         {
             var type = new StringBuilder(32);
             GetClassName(window, type, type.Capacity);
@@ -164,17 +265,31 @@ internal static class ExcelScheduleParityChecks
                 return true;
             }, 0);
             text = content.ToString();
+            if (expectDefaultNo)
+                Check((SendMessage(window, 0x400, 0, 0).ToInt64() & 0xffff) == 7,
+                    "An import warning does not default to No");
             Console.WriteLine("Answering import prompt: " + text.Replace(Environment.NewLine, " / "));
             seen = true;
             timer.Stop();
             EndDialog(window, response);
             return false;
-        }, 0);
+            }, 0);
+        };
         timer.Start();
         try { open(); Check(seen && text.Contains(expected), "Unexpected import prompt: " + text); }
         finally { timer.Stop(); }
     }
     private delegate bool Visitor(nint window, nint state);
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+    [DllImport("user32.dll")] private static extern nint SendMessage(nint window, uint message, nint wparam, nint lparam);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, Visitor visitor, nint state);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint window, Visitor visitor, nint state);

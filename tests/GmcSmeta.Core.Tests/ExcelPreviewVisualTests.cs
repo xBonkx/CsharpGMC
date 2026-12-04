@@ -24,7 +24,7 @@ public sealed class ExcelPreviewVisualTests
         Assert.Contains("MinRowHeight = 27", source);
         Assert.DoesNotContain("IconLabelUpload", source);
         Assert.Contains("selections.Any(c => sheets.Contains", source);
-        Assert.Contains("selections.Count(c => !c.Block.Ok)", source);
+        Assert.Contains("selections.Where(c => !c.Block.Ok)", source);
     }
 
     [Fact]
