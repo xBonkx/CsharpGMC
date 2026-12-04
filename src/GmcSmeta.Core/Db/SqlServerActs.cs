@@ -320,6 +320,9 @@ public static partial class SqlServerActs
             insert.Parameters.AddWithValue("@cid", contractId);
             actId = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
+        if (form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase) &&
+            objectName.Trim().ToLowerInvariant() is ("р4" or "p4" or "r4"))
+            SqlServerKsExplicitGroups.MarkOptionalDeductionsAct(conn, tx, contractId, actId);
         if (previous is not null)
         {
             // Python copies DNS/DS header details from the previous KS-2 of this document.
