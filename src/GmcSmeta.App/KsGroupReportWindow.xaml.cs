@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Threading;
 using System.IO;
 using System.Diagnostics;
@@ -156,8 +157,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void UpdateCardCommands()
     {
-        if (OpenActButton is null || GroupActionsButton is null) return;
-        OpenActButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && SelectedReportAct() is not null;
+        if (GroupActionsButton is null) return;
         GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup &&
             _package is not null && !string.IsNullOrWhiteSpace(_expectedRevision);
     }
@@ -178,10 +178,21 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         SetExportButtons(!_closed && !_exportInProgress && _package is not null);
     }
 
-    private void OpenAct_Click(object sender, RoutedEventArgs e)
+    private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (!_closed && !_exportInProgress && IsSavedGroup && SelectedReportAct() is { } act)
-            ActRequested?.Invoke(this, act);
+        if (e.ChangedButton != MouseButton.Left || _closed || _exportInProgress ||
+            !IsSavedGroup || _package is not { } package ||
+            e.OriginalSource is not DependencyObject source) return;
+        // A double-click on the header, scrollbar or empty space must not
+        // open the previously selected act. Resolve the actual clicked cell.
+        var cell = ItemsControl.ContainerFromElement(ActGrid, source) as DataGridRow;
+        if (cell?.Item is not SqlServerActs.ActInfo clicked ||
+            SelectedReportAct() is not { } act ||
+            act.Id != clicked.Id || act.ContractId != clicked.ContractId ||
+            !package.Report.Acts.Any(a => a.Id == clicked.Id && a.ContractId == clicked.ContractId))
+            return;
+        e.Handled = true;
+        ActRequested?.Invoke(this, act);
     }
 
     private void GroupActions_Click(object sender, RoutedEventArgs e)
