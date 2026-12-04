@@ -44,7 +44,6 @@ public partial class AllContractActsWindow
         Add("Открыть КС-2", "File", true, () => OpenSelected(act));
         Add("Свойства акта…", "Edit", !act.Signed, () => Request(ActAction.Properties));
         var from = KsWorkspaceProjection.GroupKey(act);
-        var group = _groups.SingleOrDefault(g => g.Key == from);
         var move = new MenuItem { Header = "Перенести в КС-3" };
         foreach (var target in _groups.Where(g => g.Key != from))
         {
@@ -55,12 +54,6 @@ public partial class AllContractActsWindow
             ToolTipService.SetShowOnDisabled(destination, true);
             destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(act.Id, to); };
             move.Items.Add(destination);
-        }
-        if (scope.LegalAgreementId is not null && group is not null && group.Acts.All(a => !a.Signed))
-        {
-            var separate = new MenuItem { Header = "Исключить в отдельную КС-3…" };
-            separate.Click += (_, _) => { if (StillCurrent()) EditGroupNumber(group, act.Id); };
-            move.Items.Add(separate);
         }
         move.IsEnabled = move.Items.Count > 0;
         menu.Items.Add(move);
