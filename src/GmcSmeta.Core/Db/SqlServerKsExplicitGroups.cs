@@ -87,29 +87,9 @@ public static class SqlServerKsExplicitGroups
         var selected = scope.Acts.Where(a => ids.Contains(a.Id) ||
             (from is not null && (KsWorkspaceProjection.GroupKey(a) == from ||
                 KsWorkspaceProjection.GroupKey(a) == number))).ToArray();
-        foreach (var act in selected)
-        {
-            using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
-                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
-                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-                "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
-                "WHERE a.id=@act AND c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
-                "AND a.signed=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
-            guard.Parameters.Add("@act", SqlDbType.BigInt).Value = act.Id;
-            guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = act.ContractId;
-            guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
-            if (SqlInteger.RequireInt64(guard.ExecuteScalar()) != 1)
-                return SqlServerDatabase.SaveResult.Fail("Один из актов подписан, заблокирован или относится к другому договору.", rev);
-            if (!SqlServerActs.ActLinesMatchContract(conn, tx, act.Id, act.ContractId))
-                return SqlServerDatabase.SaveResult.Fail("В акте есть чужие или повторяющиеся позиции.", rev);
-        }
-        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
-            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
-        {
-            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
-            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(proposed);
-            write.ExecuteNonQuery();
-        }
+        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error, rev);
+        WriteLedger(conn, tx, agreementId, proposed);
         using (var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
             "VALUES (@ts,@user,N'act',@id,N'ks3_group',@details,@doc)", conn, tx))
         {
@@ -123,5 +103,80 @@ public static class SqlServerKsExplicitGroups
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit(); // on uncertain outcome the caller must read back, never retry
         return new SqlServerDatabase.SaveResult(true, null, updated);
+    }
+
+    private static string? ValidateMembers(SqlConnection conn, SqlTransaction tx, long agreementId,
+        IEnumerable<SqlServerActs.ActInfo> selected)
+    {
+        foreach (var act in selected)
+        {
+            using var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+                "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
+                "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
+                "JOIN dbo.agreements ag WITH (HOLDLOCK) ON ag.id=c.agreement_id AND ag.object_id=o.id " +
+                "WHERE a.id=@act AND c.id=@doc AND ag.id=@agreement AND ag.archived=0 " +
+                "AND a.signed=0 AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0", conn, tx);
+            guard.Parameters.Add("@act", SqlDbType.BigInt).Value = act.Id;
+            guard.Parameters.Add("@doc", SqlDbType.BigInt).Value = act.ContractId;
+            guard.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
+            if (SqlInteger.RequireInt64(guard.ExecuteScalar()) != 1)
+                return "Один из актов подписан, заблокирован или относится к другому договору.";
+            if (!SqlServerActs.ActLinesMatchContract(conn, tx, act.Id, act.ContractId))
+                return "В акте есть чужие или повторяющиеся позиции.";
+        }
+        return null;
+    }
+
+    private static void WriteLedger(SqlConnection conn, SqlTransaction tx, long agreementId, KsExplicitGroups proposed)
+    {
+        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
+            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
+        {
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = Key(agreementId);
+            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(proposed);
+            write.ExecuteNonQuery();
+        }
+    }
+
+    internal sealed record DraftTransferPlan(long AgreementId, SqlServerKsContractScope.Scope Before,
+        KsExplicitGroups Proposed);
+
+    internal static DraftTransferPlan PrepareDraftTransfer(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId, SqlServerActs.ActDraftEdit edit)
+    {
+        if (AgreementId(conn, tx, contractId) is not long agreementId)
+            throw new InvalidOperationException("Для привязки КС-3 нужен юридический договор.");
+        var scope = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
+            ?? throw new InvalidOperationException("Нет юридической привязки.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        if (!scope.Acts.Any(a => a.Id == actId && a.ContractId == contractId))
+            throw new InvalidOperationException("КС-2 относится к другому документу.");
+        var move = edit.GroupTransfer!;
+        var proposed = scope.ExplicitGroups.PlanDraftTransfer(scope, actId, edit);
+        var selected = scope.Acts.Where(a => KsWorkspaceProjection.GroupKey(a) == move.From ||
+            KsWorkspaceProjection.GroupKey(a) == move.To);
+        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
+            throw new InvalidOperationException(error);
+        return new DraftTransferPlan(agreementId, scope, proposed);
+    }
+
+    internal static void PersistDraftTransfer(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId, SqlServerActs.Ks3Transfer move, DraftTransferPlan plan)
+    {
+        WriteLedger(conn, tx, plan.AgreementId, plan.Proposed);
+        var after = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
+        if (!after.Acts.Any(a => a.Id == actId && a.ContractId == contractId &&
+            KsWorkspaceProjection.GroupKey(a) == move.To))
+            throw new InvalidOperationException("Привязка КС-3 не подтверждена.");
+        KsExplicitGroups.RequireSignedHistoryUnchanged(plan.Before, after);
+        using var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+            "VALUES (@ts,@user,N'act',@id,N'ks3_group',@details,@doc)", conn, tx);
+        log.Parameters.AddWithValue("@ts", DateTime.Now);
+        log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+        log.Parameters.AddWithValue("@id", actId);
+        log.Parameters.AddWithValue("@doc", contractId);
+        log.Parameters.AddWithValue("@details", $"КС-2 ID {actId}: КС-3 № {move.From} → № {move.To}");
+        log.ExecuteNonQuery();
     }
 }
