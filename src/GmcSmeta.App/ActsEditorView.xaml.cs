@@ -1355,8 +1355,9 @@ public partial class ActsEditorView : UserControl
                 "Удаление", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (!Confirm("Удаление", $"Удалить КС-2 № {current.Number} от {current.Date:dd.MM.yyyy}? " +
-                "Объёмы вернутся в остаток. Позиции вне сметы без других ссылок будут удалены. " +
+        if (!StyledMessageBox.ConfirmDelete(Window.GetWindow(this), "Удаление КС-2",
+                $"Удалить КС-2 № {current.Number} от {current.Date:dd.MM.yyyy}?\n\n" +
+                "Объёмы вернутся в остаток. Позиции вне сметы без других ссылок будут удалены.\n\n" +
                 "Восстановление акта не предусмотрено."))
             return;
         try
