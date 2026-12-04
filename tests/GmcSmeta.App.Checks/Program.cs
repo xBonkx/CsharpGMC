@@ -65,6 +65,13 @@ internal static class Program
                 ksResourceApp.Shutdown();
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--ks-tree-drag-check")
+            {
+                var dragApp = CreateApplication();
+                KsTreeDragChecks.Run();
+                dragApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--background-agreement-check")
             {
                 var background = CreateApplication();
@@ -395,6 +402,7 @@ internal static class Program
         CheckSignedActTabReuse();
         LazyContractActsChecks.Run();
         KsVisualPolishChecks.Run();
+        KsTreeDragChecks.Run();
         LazyEstimateTotalsChecks.Run();
         EstimateFooterLayoutChecks.Run();
         LazyEstimateMaterialsChecks.Run();

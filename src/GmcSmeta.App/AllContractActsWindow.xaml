@@ -147,6 +147,7 @@
         </StackPanel>
         <Border Grid.Row="1" x:Name="TreePanel" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="8" Padding="4">
+            <AdornerDecorator>
             <TreeView x:Name="ActsTree" BorderThickness="0" Background="Transparent"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                       HorizontalContentAlignment="Stretch"
@@ -156,6 +157,7 @@
                       PreviewMouseMove="TreeDragMove" AllowDrop="True"
                       PreviewDragOver="TreeDragOver" DragLeave="TreeDragLeave" PreviewDrop="TreeDrop"
                       PreviewMouseRightButtonUp="TreeContextMenu"/>
+            </AdornerDecorator>
         </Border>
     </Grid>
 </UserControl>

@@ -18,6 +18,7 @@ public partial class AllContractActsWindow
     private AdornerLayer? _treeDragMarkerLayer;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
     private string? _acceptedDropTarget;
+    private KsTreeDragFeedback? _treeDragFeedback;
 
     private void CloseGroupReport()
     {
@@ -79,9 +80,16 @@ public partial class AllContractActsWindow
             return;
         }
         _acceptedDropTarget = null;
+        _treeDragFeedback = KsTreeDragFeedback.Start(ActsTree, FindActTreeItem(id));
         DragDropEffects outcome;
         try { outcome = DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
-        finally { ClearTreeDragMarker(); QueueTreeSelection(); }
+        finally
+        {
+            ClearTreeDragMarker();
+            _treeDragFeedback?.Dispose();
+            _treeDragFeedback = null;
+            QueueTreeSelection();
+        }
         var target = _acceptedDropTarget;
         _acceptedDropTarget = null;
         // The native drag loop must be finished before opening a modal dialog
@@ -147,6 +155,24 @@ public partial class AllContractActsWindow
         _ => null
     };
 
+    private TreeViewItem? FindActTreeItem(long id)
+    {
+        foreach (var group in ActsTree.Items)
+        {
+            if (ActsTree.ItemContainerGenerator.ContainerFromItem(group) is not TreeViewItem parent) continue;
+            foreach (var child in parent.Items)
+                if (child is Ks2RowVm row && row.Id == id)
+                    return parent.ItemContainerGenerator.ContainerFromItem(child) as TreeViewItem;
+        }
+        return null;
+    }
+
+    // A drop changes membership, not the order of acts. Snap to the receiving
+    // group's header even when the pointer is over one of its children.
+    internal static TreeViewItem GroupDragTarget(TreeViewItem item) =>
+        item.DataContext is Ks2RowVm && ItemsControl.ItemsControlFromItemContainer(item) is TreeViewItem parent
+            ? parent : item;
+
     private void MarkTreeDragTarget(TreeViewItem item)
     {
         if (item.Template?.FindName("HeaderBorder", item) is not FrameworkElement header) return;
@@ -171,12 +197,14 @@ public partial class AllContractActsWindow
     {
         if (new Rect(ActsTree.RenderSize).Contains(e.GetPosition(ActsTree))) return;
         ClearTreeDragMarker();
+        _treeDragFeedback?.Hide();
     }
 
     private void TreeDragOver(object sender, DragEventArgs e)
     {
         e.Effects = DragDropEffects.None;
         e.Handled = true;
+        _treeDragFeedback?.Move(e.GetPosition(ActsTree));
         if (e.Data.GetDataPresent(DragFormat, false) &&
             e.Data.GetData(DragFormat, false) is TreeTransferPayload payload &&
             ReferenceEquals(payload.Owner, this) && ReferenceEquals(payload.Scope, _scope) &&
@@ -185,7 +213,7 @@ public partial class AllContractActsWindow
             if (CanDropTreePayload(payload, key))
             {
                 e.Effects = DragDropEffects.Move;
-                MarkTreeDragTarget(item);
+                MarkTreeDragTarget(GroupDragTarget(item));
                 var date = RequiredTransferDate(key, payload.Ids);
                 OverviewStatus.Text = date is DateTime newDate
                     ? $"Перенос в КС-3 № {key}: потребуется подтвердить дату {newDate:dd.MM.yyyy}."

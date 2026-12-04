@@ -61,6 +61,9 @@ public sealed class KsEmbeddedRoutesSourceTests
     public void ActTreeCommandsLoadExactActThenReuseEditorHandlers()
     {
         var menu = Source("AllContractActsWindow.ActCommands.cs");
+        Assert.DoesNotContain("Перенести в КС-3", menu);
+        Assert.Contains("Свойства акта…", menu);
+        Assert.Contains("Удалить акт…", menu);
         var host = Source("ContractActsWorkspace.Commands.cs");
         var editor = Source("ActsEditorView.TreeCommands.cs");
         Assert.Contains("ReferenceEquals(_scope, command.Scope)", menu);

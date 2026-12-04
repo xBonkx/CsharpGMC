@@ -42,20 +42,6 @@ public partial class AllContractActsWindow
             if (IsCurrentTreeActCommand(command)) ActCommandRequested?.Invoke(this, command);
         }
         Add("Свойства акта…", "Edit", !act.Signed, () => Request(ActAction.Properties));
-        var from = KsWorkspaceProjection.GroupKey(act);
-        var move = new MenuItem { Header = "Перенести в КС-3" };
-        foreach (var target in _groups.Where(g => g.Key != from))
-        {
-            var to = target.Key;
-            var reason = TransferBlockReason(act.Id, to);
-            var destination = new MenuItem { Header = "КС-3 № " + to,
-                IsEnabled = reason is null, ToolTip = reason };
-            ToolTipService.SetShowOnDisabled(destination, true);
-            destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(act.Id, to); };
-            move.Items.Add(destination);
-        }
-        move.IsEnabled = move.Items.Count > 0;
-        menu.Items.Add(move);
         AppendMarkedMergeCommand(menu, StillCurrent);
         menu.Items.Add(new Separator());
         Add("Удалить акт…", "Trash", !act.Signed, () => Request(ActAction.Delete), danger: true);
