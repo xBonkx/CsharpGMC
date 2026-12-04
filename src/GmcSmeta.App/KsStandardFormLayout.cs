@@ -32,7 +32,7 @@ public static class KsStandardFormLayout
                 package is not null && act is not null
                     ? KsLegalRequisites.ForActSupplements(package, act) : null);
         }
-        Summary(book.Worksheet(summaryName), template.Worksheet(2));
+        Summary(book.Worksheet(summaryName), template.Worksheet(2), package?.Report.Deductions);
     }
 
     private static Dictionary<string, XLCellValue> Capture(IXLWorksheet ws, params string[] addresses) =>
@@ -252,7 +252,7 @@ public static class KsStandardFormLayout
         cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
     }
 
-    private static void Summary(IXLWorksheet ws, IXLWorksheet source)
+    private static void Summary(IXLWorksheet ws, IXLWorksheet source, GmcSmeta.Core.Domain.Ks3Deductions? deductions)
     {
         var header = Capture(ws, "A7", "A8", "A9", "G12", "G13", "A15",
             "C18", "D18", "F18", "G18", "B25", "B26");
@@ -306,7 +306,8 @@ public static class KsStandardFormLayout
             ws.Cell(row, 7).Style.NumberFormat.Format = "#,##0.00";
         }
         Clear(ws, 30, Math.Max(42, end), 9);
-        var sign = 31;
+        var sign = 31 + (deductions is { IsEmpty: false }
+            ? KsCustomerForms.WriteDeductionsRows(ws, 29, deductions) : 0);
         foreach (var entry in signatures)
         {
             WriteSignature(ws, sign, 2, 9, entry.Caption, entry.Text.ToString());
