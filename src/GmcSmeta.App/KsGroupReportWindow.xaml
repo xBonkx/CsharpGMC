@@ -74,12 +74,11 @@
                     CornerRadius="6" Margin="0,0,0,4" Padding="4">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="2,0,0,4">
-                        <Button x:Name="OpenActButton" DockPanel.Dock="Right" Content="Открыть КС-2" ContentTemplate="{StaticResource IconLabelEdit}"
-                                Style="{StaticResource PythonToolbarButton}" IsEnabled="False" Click="OpenAct_Click"/>
                         <TextBlock x:Name="CountText" Text="Акты, включённые в КС-3" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
                     <DataGrid local:TableColumnMenu.Key="ks-group-acts" local:TableColumnMenu.Protect="КС-2" CellStyle="{StaticResource CompactCostCell}" x:Name="ActGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               SelectionMode="Single" SelectionUnit="FullRow" SelectionChanged="ActGrid_SelectionChanged"
+                              MouseDoubleClick="ActGrid_DoubleClick"
                               CanUserAddRows="False" CanUserDeleteRows="False"
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
                               RowHeaderWidth="0" MinRowHeight="27"
