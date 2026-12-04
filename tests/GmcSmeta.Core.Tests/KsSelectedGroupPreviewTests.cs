@@ -142,4 +142,34 @@ public sealed class KsSelectedGroupPreviewTests
         var differentDate = source with { Acts = source.Acts.Select(a => a.Id == 111 ? a with { Date = a.Date.AddDays(1) } : a).ToArray() };
         Assert.Throws<InvalidOperationException>(() => KsSelectedGroupPreview.Create(differentDate, new long[] { 109, 110, 111 }, "9"));
     }
+
+    [Fact]
+    public void PropertiesCanMoveAndCorrectActDateTogetherWithoutChangingOriginalSnapshot()
+    {
+        var scope = Scope();
+        var act = scope.Acts.Single(a => a.Id == 110);
+        var edit = new SqlServerActs.ActDraftEdit("10.2", act.Date.AddDays(-1),
+            act.Date.AddDays(-10), act.Date.AddDays(-1), 0, 0, 0, false)
+            { GroupTransfer = new("10", "9", false) };
+        var ledger = scope.ExplicitGroups.PlanDraftTransfer(scope, act.Id, edit);
+        var changed = scope with { Acts = scope.Acts.Select(a => a.Id == act.Id
+            ? a with { Number = edit.Number, Date = edit.Date, PeriodFrom = edit.PeriodFrom, PeriodTo = edit.PeriodTo } : a).ToArray() };
+        var group = KsGroupReport.Calculate(ledger.Apply(changed), "9");
+        Assert.Contains(group.Acts, a => a.Id == act.Id && a.Number == "10.2" && a.Date == edit.Date);
+        Assert.Equal("10", KsWorkspaceProjection.GroupKey(act));
+    }
+
+    [Fact]
+    public void PlusCreatesNewGroupOnlyInProposedLedgerAndRejectsOccupiedNumber()
+    {
+        var scope = Scope();
+        var act = scope.Acts.Single(a => a.Id == 110);
+        var edit = new SqlServerActs.ActDraftEdit(act.Number, act.Date, act.Date.AddDays(-10),
+            act.Date, 0, 0, 0, false) { GroupTransfer = new("10", "12", true, act.Date) };
+        var ledger = scope.ExplicitGroups.PlanDraftTransfer(scope, act.Id, edit);
+        Assert.Empty(scope.ExplicitGroups.Groups);
+        Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(ledger.Apply(scope), "12").Acts).Number);
+        Assert.Throws<InvalidOperationException>(() => scope.ExplicitGroups.PlanDraftTransfer(scope, act.Id,
+            edit with { GroupTransfer = new("10", "9", true, act.Date) }));
+    }
 }
