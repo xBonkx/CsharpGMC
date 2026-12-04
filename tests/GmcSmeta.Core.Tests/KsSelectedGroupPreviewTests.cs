@@ -192,4 +192,38 @@ public sealed class KsSelectedGroupPreviewTests
         var changed = scope with { Acts = scope.Acts.Select(a => a.Id == act.Id ? a with { Number = keep.Number } : a).ToArray() };
         Assert.Equal("20", Assert.Single(KsGroupReport.Calculate(ledger.Apply(changed), "10").Acts).Number);
     }
+
+    [Fact]
+    public void DeductionsRoundTripForWholeGroupWithoutChangingActOrCumulativeAmounts()
+    {
+        var original = Scope();
+        var ids = new long[] { 109 };
+        var baseline = KsGroupReport.Calculate(original, "9");
+        var amounts = new Ks3Deductions(1000.20m, 350.10m);
+        var ledger = original.ExplicitGroups.WithDeductions(original, "9", ids, amounts);
+        var read = System.Text.Json.JsonSerializer.Deserialize<KsExplicitGroups>(
+            System.Text.Json.JsonSerializer.Serialize(ledger))!;
+        var scope = read.Apply(original);
+        var report = KsGroupReport.Calculate(scope, "9");
+        Assert.Equal(amounts, report.Deductions);
+        Assert.Equal(baseline.PeriodGross - 1350.30m, report.Deductions!.Payable(report.PeriodGross));
+        Assert.Equal(baseline.PeriodGross, report.PeriodGross);
+        Assert.Equal(baseline.PeriodVat, report.PeriodVat);
+        Assert.Equal(baseline.SinceStartNet, report.SinceStartNet);
+        Assert.Null(KsGroupReport.Calculate(scope, "10").Deductions);
+        Assert.Throws<InvalidOperationException>(() => read.Reassign(scope, "10", "9", new long[] { 110 }, false));
+        Assert.Throws<InvalidOperationException>(() => read.Dissolve(scope, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => read.WithDeductions(scope, "1", new long[] { 101 }, amounts));
+        var cleared = read.WithDeductions(scope, "9", ids, new Ks3Deductions(0m, 0m));
+        Assert.True(KsGroupReport.Calculate(cleared.Apply(original), "9").Deductions!.IsEmpty);
+        Assert.NotEmpty(cleared.Reassign(cleared.Apply(original), "10", "9", new long[] { 110 }, false).Groups);
+    }
+
+    [Fact]
+    public void DeductionsRejectNegativeOrFractionalKopecks()
+    {
+        Assert.Throws<InvalidOperationException>(() => new Ks3Deductions(-1m, 0m).Validate());
+        Assert.Throws<InvalidOperationException>(() => new Ks3Deductions(0m, 1.001m).Validate());
+        Assert.True(new Ks3Deductions(0m, 0m).IsEmpty);
+    }
 }
