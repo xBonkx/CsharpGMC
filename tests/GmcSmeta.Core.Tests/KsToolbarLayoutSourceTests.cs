@@ -107,9 +107,9 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("SetEquals(payload.Ids)", drag);
         Assert.Contains("rows.Any(r => !r.CanMark || KsWorkspaceProjection.GroupKey(r.Info) != from)", drag);
         Assert.Contains("payload.Ids.All(id =>", drag);
-        Assert.Contains("await ReassignAsync(from, to, ids, false);", drag);
+        Assert.Contains("await ReassignAsync(from, to, ids, false, date);", drag);
         Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes || !canMove()", drag);
-        Assert.Contains("ConfirmMarkedTransferAsync(payload.From, key, payload.Ids", groups);
+        Assert.Contains("ConfirmMarkedTransferAsync(payload.From, target, payload.Ids", groups);
         Assert.Contains("Task Move(string to) => ConfirmMarkedTransferAsync(from, to, ids", groups);
         Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign", drag);
     }
