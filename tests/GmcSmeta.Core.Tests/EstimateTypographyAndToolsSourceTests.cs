@@ -63,8 +63,10 @@ public sealed class EstimateTypographyAndToolsSourceTests
         var group = Assert.Single(doc.Descendants(W + "Button").Where(e => (string?)e.Attribute(X + "Name") == "GroupButton"));
         Assert.Equal("0,0,6,4", (string?)group.Attribute("Margin"));
         var sort = Assert.Single(doc.Descendants(W + "Button").Where(e => (string?)e.Attribute(X + "Name") == "SortButton"));
-        Assert.Equal("{StaticResource DocumentFlatTool}", (string?)group.Attribute("Style"));
-        Assert.Equal("{StaticResource DocumentFlatTool}", (string?)sort.Attribute("Style"));
+        Assert.Equal("{StaticResource DocumentEstimateTool}", (string?)group.Attribute("Style"));
+        Assert.Equal("{StaticResource DocumentEstimateTool}", (string?)sort.Attribute("Style"));
+        Assert.Equal("9,6", (string?)group.Attribute("Padding"));
+        Assert.Equal("9,6", (string?)sort.Attribute("Padding"));
         var code = Source("EstimateView.TemporaryView.cs");
         Assert.Contains("button.FontWeight = FontWeights.Normal", code);
         Assert.Contains("button.ClearValue(Control.BackgroundProperty)", code);

@@ -1,10 +1,10 @@
-# Stable identity of launcher build inputs, independent of application version and checkout line endings.
+﻿# Stable identity of launcher build inputs, independent of application version and checkout line endings.
 [CmdletBinding()]
 param([string]$RepositoryRoot = (Split-Path $PSScriptRoot -Parent))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $RepositoryRoot).Path
 $paths = @(& git -C $root ls-files --cached --others --exclude-standard -- `
-    tools/launcher/GmcSmeta.Launcher src/GmcSmeta.Core/StartupTrace.cs src/GmcSmeta.App/Assets/app.ico `
+    tools/launcher/GmcSmeta.Launcher tools/launcher/bootstrap tools/Build-ReleasePackage.ps1 src/GmcSmeta.Core/StartupTrace.cs src/GmcSmeta.App/Assets/app.ico `
     tools/Get-LauncherSourceHash.ps1 global.json NuGet.Config nuget.config Directory.Build.props Directory.Build.targets Directory.Packages.props)
 if ($LASTEXITCODE -ne 0 -or $paths.Count -eq 0) { throw 'Cannot enumerate launcher build inputs.' }
 [string[]]$paths = @($paths | Select-Object -Unique)

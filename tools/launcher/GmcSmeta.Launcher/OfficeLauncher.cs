@@ -37,6 +37,9 @@ internal static class OfficeLauncher
 
     public static bool InstallLauncher(string root, string[] arguments)
     {
+        // The small Framework entry point owns its stable copy and shortcut.
+        // This app-local host must retain its DLLs and shared runtime beside it.
+        if (Environment.GetEnvironmentVariable("GMC_SMETA_BUNDLE_HOST") == "1") return false;
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Не найден запускающий EXE.");
         var local = Path.GetFullPath(Path.Combine(root, FileName));
         if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||

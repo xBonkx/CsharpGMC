@@ -1,12 +1,12 @@
-# Four public assets: both runtime flavors, one launcher, and this checksum manifest.
+﻿# One large self-contained bundle, two small compatible entry points, and checksums.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Directory,
       [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$LauncherSourceHash)
 $ErrorActionPreference = 'Stop'
-$expected = @('GMC-Smeta-Next-win-x64.zip', 'GMC-Smeta-Next-win-x64-fx.zip', 'GmcSmeta.Launcher.exe')
+$expected = @('GMC-Smeta-Next-win-x64.zip', 'GmcSmeta.Launcher.exe', 'GMC-Smeta-CSharp-Start.exe')
 $files = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object Name -ne 'SHA256SUMS.txt')
 if ($files.Count -ne $expected.Count -or @($files | Where-Object Name -notin $expected).Count -ne 0) {
-    throw 'Unexpected release assets: both application archives and exactly one launcher are required.'
+    throw 'Unexpected release assets: one application bundle and two small entry points are required.'
 }
 $lines = @('# launcher-source-sha256: ' + $LauncherSourceHash.ToLowerInvariant())
 foreach ($file in ($files | Sort-Object Name)) {

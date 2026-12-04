@@ -118,7 +118,6 @@ if ($NewReleaseOnly) {
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("gmc-release-" + $tag + "-" + [guid]::NewGuid().ToString('N'))
 $out = Join-Path $work 'release'
-Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 try {
     Push-Location $repoRoot
@@ -142,46 +141,10 @@ try {
         Step '2/6  Тесты пропущены (-SkipTests).'
     }
 
-    Step "3/6  Публикация приложения $Version…"
-    & dotnet publish 'src\GmcSmeta.App\GmcSmeta.App.csproj' -c Release -r win-x64 --self-contained true `
-        -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'app-sc') --nologo -v q
-    if ($LASTEXITCODE -ne 0) { Fail 'Автономная публикация приложения не удалась.' }
-    & dotnet publish 'src\GmcSmeta.App\GmcSmeta.App.csproj' -c Release -r win-x64 --self-contained false `
-        -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'app-fx') --nologo -v q
-    if ($LASTEXITCODE -ne 0) { Fail 'Публикация приложения для .NET 10 не удалась.' }
+    Step "3–5/6  Единый автономный пакет и маленькие запускающие EXE…"
+    & (Join-Path $PSScriptRoot 'Build-ReleasePackage.ps1') -Version $Version -SchemaVersion $schemaVersion `
+        -WorkDirectory (Join-Path $work 'build') -OutputDirectory $out
 
-    $launcherSourceHash = & (Join-Path $PSScriptRoot 'Get-LauncherSourceHash.ps1') -RepositoryRoot $repoRoot
-    Step '4/6  Публикация запускающего EXE…'
-    & dotnet publish 'tools\launcher\GmcSmeta.Launcher\GmcSmeta.Launcher.csproj' -c Release -r win-x64 `
-        --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
-        -p:Version=$Version -p:LauncherSourceHash=$launcherSourceHash -p:DebugType=None -p:DebugSymbols=false -o (Join-Path $work 'launcher') --nologo -v q
-    if ($LASTEXITCODE -ne 0) { Fail 'Публикация лаунчера не удалась.' }
-
-    foreach ($dir in 'app-sc', 'app-fx') {
-        if (-not (Test-Path (Join-Path $work "$dir\GMC-Smeta-Next.exe"))) {
-            Fail "Нет GMC-Smeta-Next.exe в $dir"
-        }
-    }
-    if (-not (Test-Path (Join-Path $work 'launcher\GmcSmeta.Launcher.exe'))) {
-        Fail 'Нет GmcSmeta.Launcher.exe'
-    }
-
-    & (Join-Path $PSScriptRoot 'verify-brand-icons.ps1') -ExePaths @(
-        (Join-Path $work 'app-sc\GMC-Smeta-Next.exe'),
-        (Join-Path $work 'app-fx\GMC-Smeta-Next.exe'),
-        (Join-Path $work 'launcher\GmcSmeta.Launcher.exe')
-    )
-    Step '5/6  Упаковка архивов и контрольных сумм…'
-    # These are included inside both SHA-256-verified application archives.
-    foreach ($dir in 'app-sc', 'app-fx') {
-        Set-Content -Path (Join-Path $work "$dir\gmc-package-version.txt") -Value $Version -Encoding utf8
-        Set-Content -Path (Join-Path $work "$dir\gmc-package-schema.txt") -Value $schemaVersion -Encoding utf8
-    }
-    Compress-Archive -Path (Join-Path $work 'app-sc\*') -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64.zip') -CompressionLevel Optimal
-    Compress-Archive -Path (Join-Path $work 'app-fx\*') -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64-fx.zip') -CompressionLevel Optimal
-    Copy-Item (Join-Path $work 'launcher\GmcSmeta.Launcher.exe') (Join-Path $out 'GmcSmeta.Launcher.exe')
-    & (Join-Path $PSScriptRoot 'Write-ReleaseChecksums.ps1') -Directory $out -LauncherSourceHash $launcherSourceHash
-    Get-ChildItem $out -File | Select-Object Name, @{n = 'МБ'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
 }
 finally {
     Pop-Location
@@ -227,7 +190,11 @@ if ($NewReleaseOnly) {
             if ($release.draft) { throw 'GitHub не подтвердил публикацию.' }
         }
         Write-Host "Готово: $($release.html_url)"
-        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        $resolvedWork = [IO.Path]::GetFullPath($work)
+        $releaseTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if (!$resolvedWork.StartsWith($releaseTemp, [StringComparison]::OrdinalIgnoreCase) -or
+            [IO.Path]::GetFileName($resolvedWork) -notlike 'gmc-release-v*') { throw 'Unsafe release cleanup path.' }
+        Remove-Item -LiteralPath $resolvedWork -Recurse -Force -ErrorAction SilentlyContinue
         exit 0
     } catch {
         Write-Host "Выпуск не подтверждён. Проверьте черновик на GitHub: $($release.html_url)"

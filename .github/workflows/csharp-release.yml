@@ -90,59 +90,11 @@ jobs:
           dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj `
             --configuration Release --no-build --nologo --filter $filter
 
-      - name: Publish self-contained application
+      - name: Build one shared-runtime bundle and small entry points
         shell: pwsh
         run: |
-          dotnet publish src/GmcSmeta.App/GmcSmeta.App.csproj `
-            --configuration Release --runtime win-x64 --self-contained true `
-            -p:Version=$env:VERSION -p:DebugType=None -p:DebugSymbols=false `
-            --output artifacts/app-sc --nologo
-
-      - name: Publish framework-dependent application
-        shell: pwsh
-        run: |
-          dotnet publish src/GmcSmeta.App/GmcSmeta.App.csproj `
-            --configuration Release --runtime win-x64 --self-contained false `
-            -p:Version=$env:VERSION -p:DebugType=None -p:DebugSymbols=false `
-            --output artifacts/app-fx --nologo
-
-      - name: Publish launcher (single self-contained EXE)
-        shell: pwsh
-        run: |
-          $launcherSourceHash = & ./tools/Get-LauncherSourceHash.ps1 -RepositoryRoot $PWD.Path
-          "LAUNCHER_SOURCE_HASH=$launcherSourceHash" >> $env:GITHUB_ENV
-          dotnet publish tools/launcher/GmcSmeta.Launcher/GmcSmeta.Launcher.csproj `
-            --configuration Release --runtime win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
-            -p:Version=$env:VERSION -p:DebugType=None -p:DebugSymbols=false `
-            -p:LauncherSourceHash=$launcherSourceHash --output artifacts/launcher --nologo
-
-      - name: Pack archives and checksums
-        shell: pwsh
-        run: |
-          $out = 'artifacts/release'
-          New-Item -ItemType Directory -Path $out -Force | Out-Null
-
-          $exe = 'artifacts/launcher/GmcSmeta.Launcher.exe'
-          if (-not (Test-Path $exe)) { throw "Лаунчер не собран: $exe" }
-          foreach ($app in 'artifacts/app-sc', 'artifacts/app-fx') {
-            if (-not (Test-Path (Join-Path $app 'GMC-Smeta-Next.exe'))) {
-              throw "Приложение не собрано: $app"
-            }
-          }
-
-          # Package metadata required by the demo launcher for update verification.
-          Set-Content -Path (Join-Path 'artifacts/app-sc' 'gmc-package-version.txt') -Value $env:VERSION -Encoding utf8
-          Set-Content -Path (Join-Path 'artifacts/app-sc' 'gmc-package-schema.txt') -Value $env:SQL_SCHEMA_VERSION -Encoding utf8
-          Set-Content -Path (Join-Path 'artifacts/app-fx' 'gmc-package-version.txt') -Value $env:VERSION -Encoding utf8
-          Set-Content -Path (Join-Path 'artifacts/app-fx' 'gmc-package-schema.txt') -Value $env:SQL_SCHEMA_VERSION -Encoding utf8
-          Compress-Archive -Path (Join-Path 'artifacts/app-sc' '*') `
-            -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64.zip') -CompressionLevel Optimal
-          Compress-Archive -Path (Join-Path 'artifacts/app-fx' '*') `
-            -DestinationPath (Join-Path $out 'GMC-Smeta-Next-win-x64-fx.zip') -CompressionLevel Optimal
-          Copy-Item $exe (Join-Path $out 'GmcSmeta.Launcher.exe')
-          & ./tools/Write-ReleaseChecksums.ps1 -Directory $out -LauncherSourceHash $env:LAUNCHER_SOURCE_HASH
-          Get-ChildItem $out -File | Select-Object Name, @{n='МБ';e={[math]::Round($_.Length/1MB,1)}}
+          & ./tools/Build-ReleasePackage.ps1 -Version $env:VERSION -SchemaVersion ([int]$env:SQL_SCHEMA_VERSION) `
+            -WorkDirectory 'artifacts/build' -OutputDirectory 'artifacts/release'
 
       - name: Upload build artifacts (diagnostics)
         uses: actions/upload-artifact@v4

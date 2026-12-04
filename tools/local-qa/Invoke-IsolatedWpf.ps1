@@ -1,4 +1,4 @@
-param([string]$Mode = '--offline-check', [string]$Log = 'isolated-wpf.log')
+﻿param([string]$Mode = '--offline-check', [string]$Log = 'isolated-wpf.log', [string]$ExecutablePath)
 $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
@@ -24,6 +24,7 @@ $env:GMC_CONTRACT_EXPORT_SQL_PILOT = $null
 $env:GMC_EXPORT_SAMPLE_DIR = $null
 $env:GMC_PROCUREMENT_EXPORT_SAMPLE_DIR = $null
 $exePath = Join-Path $repoPath 'tests/GmcSmeta.App.Checks/bin/Release/net10.0-windows/GmcSmeta.App.Checks.exe'
+if ($ExecutablePath) { $exePath = (Resolve-Path -LiteralPath $ExecutablePath).Path }
 $logPath = Join-Path (Join-Path $repoPath outputs) $Log
 $si = New-Object IsolatedWpf+SI
 $si.cb = [Runtime.InteropServices.Marshal]::SizeOf($si)

@@ -93,7 +93,8 @@ internal sealed class AppInstaller
             if (asset is null)
                 throw new InvalidOperationException(
                     $"в релизе {release.Tag} нет архива программы ({AssetSelfContained} или {AssetFramework}).");
-            _ui.Warn($"Сборка «{AssetNameFor(preferred)}» не опубликована — скачиваю «{asset.Name}».");
+            if (flavor == "sc") _ui.Info("Используется автономный пакет программы.");
+            else _ui.Warn($"Сборка «{AssetNameFor(preferred)}» не опубликована — скачиваю «{asset.Name}».");
         }
 
         string? checksums;
@@ -215,7 +216,8 @@ internal static class LauncherSelfUpdate
             string.Equals(a.Name, AppInstaller.AssetLauncher, StringComparison.OrdinalIgnoreCase));
         if (asset is null) return true;
 
-        var self = Process.GetCurrentProcess().MainModule?.FileName;
+        var self = Environment.GetEnvironmentVariable("GMC_SMETA_BOOTSTRAP_PATH")
+            ?? Process.GetCurrentProcess().MainModule?.FileName;
         if (string.IsNullOrWhiteSpace(self) || !File.Exists(self)) return true;
         self = Path.GetFullPath(self);
         if (!string.Equals(Path.GetExtension(self), ".exe", StringComparison.OrdinalIgnoreCase)) return true;
@@ -266,7 +268,8 @@ internal static class LauncherSelfUpdate
     {
         try
         {
-            var self = Process.GetCurrentProcess().MainModule?.FileName;
+            var self = Environment.GetEnvironmentVariable("GMC_SMETA_BOOTSTRAP_PATH")
+                ?? Process.GetCurrentProcess().MainModule?.FileName;
             if (string.IsNullOrWhiteSpace(self)) return;
             var backup = Path.GetFullPath(self) + ".old";
             if (File.Exists(backup)) File.Delete(backup);

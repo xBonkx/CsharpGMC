@@ -518,7 +518,7 @@ public partial class EstimateView
         }
         else
         {
-            // Restore the local flat toolbar chrome; only the active view has a blue border.
+            // Restore each button's own style; only the active view has a blue border.
             button.ClearValue(Control.BackgroundProperty);
             button.ClearValue(Control.BorderBrushProperty);
             button.ClearValue(Control.ForegroundProperty);

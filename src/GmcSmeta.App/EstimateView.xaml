@@ -204,10 +204,10 @@
                         Visibility="{Binding Visibility, ElementName=AddActionGroup}"/>
                 <!-- Python common.view_button: «Группировка» and «Сортировка» — two buttons,
                      each with its own menu; only the on-screen look changes, not the KP order. -->
-                <Button x:Name="GroupButton" Style="{StaticResource DocumentFlatTool}" Content="Группировка" ContentTemplate="{StaticResource IconLabelLayers}"
+                <Button x:Name="GroupButton" Style="{StaticResource DocumentEstimateTool}" Padding="9,6" Content="Группировка" ContentTemplate="{StaticResource IconLabelLayers}"
                         Click="GroupMenu_Click" Margin="0,0,6,4"
                         ToolTip="Как показать строки: по системам, одинаковые вместе, по типу, списком. Порядок строк в КП не меняется"/>
-                <Button x:Name="SortButton" Style="{StaticResource DocumentFlatTool}" Content="Сортировка" ContentTemplate="{StaticResource IconLabelSort}"
+                <Button x:Name="SortButton" Style="{StaticResource DocumentEstimateTool}" Padding="9,6" Content="Сортировка" ContentTemplate="{StaticResource IconLabelSort}"
                         Click="SortMenu_Click" Margin="0,0,2,4"
                         ToolTip="Порядок строк на экране: как в КП, по названию, сумме, цене, количеству"/>
                 <Button x:Name="NoPriceFilterButton" Style="{StaticResource DocumentEstimateTool}" Content="Без цены" ContentTemplate="{StaticResource IconLabelAlert}" Click="NoPriceFilter_Click"

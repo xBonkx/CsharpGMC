@@ -18,6 +18,26 @@ internal static class DocumentTabScopeChecks
         XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var assembly = typeof(EstimateView).Assembly.GetName().Name;
+        // Use the two actual buttons and their resource dictionary. Reset local
+        // active-state brushes exactly as the production view does.
+        foreach (var name in new[] { "GroupButton", "SortButton" })
+        {
+            var copy = new XElement(source.Descendants(ui + "Button").Single(e => (string?)e.Attribute(x + "Name") == name));
+            copy.Attribute("Click")?.Remove();
+            var container = new XElement(ui + "StackPanel", new XAttribute(XNamespace.Xmlns + "x", x.NamespaceName));
+            container.Add(new XElement(ui + "StackPanel.Resources", new XElement(ui + "ResourceDictionary",
+                new XElement(ui + "ResourceDictionary.MergedDictionaries", new XElement(ui + "ResourceDictionary",
+                    new XAttribute("Source", $"pack://application:,,,/{assembly};component/EstimateViewResources.xaml"))))));
+            container.Add(copy);
+            var button = (Button)((StackPanel)XamlReader.Parse(container.ToString())).Children[0];
+            button.Background = Brushes.LightBlue;
+            button.BorderBrush = Brushes.Blue;
+            button.ClearValue(Control.BackgroundProperty);
+            button.ClearValue(Control.BorderBrushProperty);
+            Require(button.Background is SolidColorBrush fill && fill.Color == Colors.White &&
+                button.BorderBrush is SolidColorBrush border && border.Color == Color.FromRgb(0xE4, 0xE8, 0xEF),
+                name + ": resetting the active view must restore a white background and light border");
+        }
         foreach (var firstName in new[] { "EstimateModeTab", "ContractEstimateTab", "ContractMaterialsModeTab" })
         {
             var origin = source.Descendants(ui + "RadioButton").Single(item => (string?)item.Attribute(x + "Name") == firstName).Parent!;

@@ -1,4 +1,4 @@
-# Isolated build-input and four-asset compatibility checks. No network, UI, SQL or installation.
+﻿# Isolated build-input and four-asset compatibility checks. No network, UI, SQL or installation.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -49,7 +49,7 @@ try {
     Check ($initial -ne (Fingerprint)) 'linked icon is included'
     $assets = Join-Path $fixtureRoot 'assets'
     New-Item -ItemType Directory -Path $assets | Out-Null
-    foreach ($name in 'GMC-Smeta-Next-win-x64.zip', 'GMC-Smeta-Next-win-x64-fx.zip', 'GmcSmeta.Launcher.exe') {
+    foreach ($name in 'GMC-Smeta-Next-win-x64.zip', 'GMC-Smeta-CSharp-Start.exe', 'GmcSmeta.Launcher.exe') {
         [IO.File]::WriteAllText((Join-Path $assets $name), 'synthetic ' + $name)
     }
     & $checksumTool -Directory $assets -LauncherSourceHash $initial
@@ -63,11 +63,11 @@ try {
         $parts = $line -split '  ', 2
         Check ($parts[0] -eq (Get-FileHash -LiteralPath (Join-Path $assets $parts[1]) -Algorithm SHA256).Hash.ToLowerInvariant()) ('verified ' + $parts[1])
     }
-    [IO.File]::WriteAllText((Join-Path $assets 'GMC-Smeta-CSharp-Start.exe'), 'unwanted duplicate')
+    [IO.File]::WriteAllText((Join-Path $assets 'GMC-Smeta-Next-win-x64-fx.zip'), 'unwanted duplicate')
     $rejected = $false
     try { & $checksumTool -Directory $assets -LauncherSourceHash $initial } catch { $rejected = $true }
     Check $rejected 'duplicate release file is rejected'
-    foreach ($script in @($hashTool, $checksumTool, (Join-Path $repoRoot 'tools/publish-release.ps1'), (Join-Path $repoRoot 'tools/install-desktop-launcher.ps1'))) {
+    foreach ($script in @($hashTool, $checksumTool, (Join-Path $repoRoot 'tools/publish-release.ps1'), (Join-Path $repoRoot 'tools/Build-ReleasePackage.ps1'), (Join-Path $repoRoot 'tools/install-desktop-launcher.ps1'))) {
         $tokens = $null; $errors = $null
         [void][Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
         Check ($errors.Count -eq 0) ('PowerShell syntax: ' + [IO.Path]::GetFileName($script))
