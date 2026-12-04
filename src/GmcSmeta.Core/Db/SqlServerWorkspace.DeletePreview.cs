@@ -185,7 +185,9 @@ public static partial class SqlServerWorkspace
         var positions = $"SELECT id FROM dbo.positions WHERE system_id IN ({systems})";
         var checks = new[]
         {
-            $"SELECT 1 FROM dbo.contracts WHERE id NOT IN ({contracts}) AND (stage_of IN ({contracts}) OR base_contract_id IN ({contracts}))",
+            $"SELECT 1 FROM dbo.contracts WHERE id NOT IN ({contracts}) AND stage_of IN ({contracts})",
+            $"SELECT 1 FROM dbo.contracts linked JOIN dbo.contracts source ON source.id=linked.base_contract_id " +
+                $"WHERE source.id IN ({contracts}) AND linked.id NOT IN ({contracts}) AND NOT ({SqlServerTrash.SafeKpSourceLinkPredicate})",
             $"SELECT 1 FROM dbo.systems WHERE id NOT IN ({systems}) AND (parent_id IN ({systems}) OR stage_sys_src IN ({systems}))",
             $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND (parent_id IN ({positions}) OR stage_src IN ({positions}))",
             $"SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id NOT IN ({contracts}) AND al.position_id IN ({positions})"

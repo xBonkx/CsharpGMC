@@ -1017,6 +1017,7 @@ public static partial class SqlServerWorkspace
         var info = DescribeContractForDelete(conn, tx, contractId);
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
         SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
+        SqlServerTrash.DetachKpSourceLinks(conn, tx, contractId);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);
 
         // Порядок как в Python delete_sql_document_tree: строки актов раньше позиций

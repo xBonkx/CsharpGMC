@@ -44,7 +44,7 @@ public static class TrashRestoreSafety
         // Only explicitly supported, independent table groups may contain rows.
         var allowed = new HashSet<string>(StringComparer.Ordinal)
         {
-            "objects", "contracts", "systems", "positions", "agreements"
+            "objects", "contracts", "systems", "positions", "agreements", "kp_source_links"
         };
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in root.EnumerateObject())
@@ -109,6 +109,20 @@ public static class TrashRestoreSafety
             if (HasReference(contract, "company_id")) RequirePositiveReference(contract, "company_id");
             if (HasReference(contract, "base_contract_id"))
                 throw new InvalidOperationException("Внешние ссылки КП требуют отдельной проверки.");
+        }
+
+        var sourceLinks = Rows(root, "kp_source_links");
+        _ = Ids(sourceLinks);
+        foreach (var link in sourceLinks)
+        {
+            if (kind != "contract" || linkedStage || contractIds.Contains(link.GetProperty("id").GetInt64()) ||
+                link.EnumerateObject().Any(p => p.Name is not ("id" or "base_contract_id" or "object_id" or "kind")) ||
+                !TryText(link, "kind", out var linkedKind) || linkedKind is not ("kp" or "main"))
+                throw new InvalidOperationException("Недопустимая связь с исходным КП в корзине.");
+            MustReference(link, "base_contract_id", contractIds);
+            RequirePositiveReference(link, "object_id");
+            if (link.GetProperty("object_id").GetInt64() != contracts[0].GetProperty("object_id").GetInt64())
+                throw new InvalidOperationException("Производный документ принадлежит другому объекту.");
         }
 
         foreach (var system in systems)

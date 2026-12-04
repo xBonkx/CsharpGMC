@@ -41,6 +41,7 @@ public static partial class SqlServerTrash
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         // All remaining restoration and external-dependency guards stay intact.
         TrashRestoreSafety.ValidateSnapshot(snapshot, "contract");
+        ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         RequireNoExternalDependencies(conn, tx, snapshot);
         var token = losses.Count == 0 ? null :
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(original)));

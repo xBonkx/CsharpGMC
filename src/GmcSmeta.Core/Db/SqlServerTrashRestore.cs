@@ -140,6 +140,7 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs under the existing SERIALIZABLE/meta.rev transaction, before INSERT.
         TrashRestoreSafety.ValidateSnapshot(snapshot.RootElement, kind, allowStage: true);
+        ValidateCurrentKpSourceLinks(conn, tx, snapshot.RootElement, restoring: true);
         RequireNoExternalDependencies(conn, tx, snapshot.RootElement);
 
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
@@ -262,6 +263,7 @@ public static partial class SqlServerTrash
 
         // Связи строк за пределами копии (trash.restore, финальный блок): «держатель» удалённой
         // стороны обнулялся при удалении — восстанавливаем ссылку, если поле до сих пор пусто.
+        RestoreKpSourceLinks(conn, tx, snapshot.RootElement, maps["contracts"]);
         Relink(conn, tx, snapshot.RootElement, "contract_links", "contracts", "base_contract_id", maps["contracts"]);
         Relink(conn, tx, snapshot.RootElement, "price_links", "price_history", "contract_id", maps["contracts"]);
         Relink(conn, tx, snapshot.RootElement, "metal_links", "metal_entries", "object_id", maps["objects"]);

@@ -110,7 +110,8 @@ public static partial class SqlServerTrash
         int Count(string key) => dump.TryGetValue(key, out var value) &&
             value is List<Dictionary<string, object?>> rows ? rows.Count : 0;
         return WorkspaceDeletePresentation.SnapshotDetails(Count("agreements"),
-            Count("systems"), Count("positions"));
+            Count("systems"), Count("positions")).Concat(Count("kp_source_links") == 0 ? Array.Empty<string>() :
+                new[] { $"производные документы: {Count("kp_source_links")}; они сохранятся, связь с исходным КП вернётся при восстановлении из корзины" }).ToArray();
     }
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
@@ -122,6 +123,7 @@ public static partial class SqlServerTrash
         // Do not allow irreversible loss that the current restore cannot recover.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage);
+        ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
@@ -162,6 +164,7 @@ public static partial class SqlServerTrash
                 ["id"] = r["id"],
                 ["base_contract_id"] = r["base_contract_id"],
             }).ToList();
+        CaptureKpSourceLinks(conn, tx, contractIds, dump);
         dump["price_links"] = DumpRows(conn, tx, "price_history", contractIds, "contract_id")
             .Select(r => new Dictionary<string, object?>
             {
