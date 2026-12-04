@@ -72,7 +72,34 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     /// a complete group. Residual groups and singleton groups remain explicit.
     /// The original KS-2 numbers and dates are never rewritten.</summary>
     public KsExplicitGroups Reassign(SqlServerKsContractScope.Scope source, string from,
-        string to, IReadOnlyCollection<long> ids, bool rename, DateTime? date = null)
+        string to, IReadOnlyCollection<long> ids, bool rename, DateTime? date = null) =>
+        ReassignCore(source, from, to, ids, rename, date, null);
+
+    // Properties and grouping are planned against the same original snapshot.
+    public KsExplicitGroups PlanDraftTransfer(SqlServerKsContractScope.Scope source,
+        long actId, SqlServerActs.ActDraftEdit edit)
+    {
+        var move = edit.GroupTransfer ?? throw new InvalidOperationException("Не выбрана КС-3.");
+        var act = source.Acts.SingleOrDefault(a => a.Id == actId)
+            ?? throw new InvalidOperationException("КС-2 не найдена.");
+        var origin = KsWorkspaceProjection.Build(source.Acts).Single(g => g.Key == KsWorkspaceProjection.GroupKey(act));
+        if (origin.Key != move.From)
+            throw new InvalidOperationException("Исходная КС-3 изменилась.");
+        var target = KsWorkspaceProjection.Build(source.Acts)
+            .SingleOrDefault(g => string.Equals(g.Key, move.To, StringComparison.OrdinalIgnoreCase));
+        if (move.IsNew ? target is not null || move.NewDate is null : target is null || move.NewDate is not null)
+            throw new InvalidOperationException("КС-3 изменилась или номер уже занят.");
+        var replacement = act with { Number = edit.Number, Date = edit.Date,
+            PeriodFrom = edit.PeriodFrom, PeriodTo = edit.PeriodTo };
+        var keep = move.From == move.To;
+        if (keep && move.IsNew) throw new InvalidOperationException("Укажите другой номер новой КС-3.");
+        return ReassignCore(source, move.From, move.To,
+            keep ? origin.Acts.Select(a => a.Id).ToArray() : new[] { actId },
+            keep, keep ? origin.Date : move.NewDate, replacement);
+    }
+
+    private KsExplicitGroups ReassignCore(SqlServerKsContractScope.Scope source, string from,
+        string to, IReadOnlyCollection<long> ids, bool rename, DateTime? date, SqlServerActs.ActInfo? replacement)
     {
         if (string.IsNullOrWhiteSpace(to) || to.Length > 40 ||
             KsWorkspaceProjection.GroupKey(to) != to || to == "Без номера" ||
@@ -93,8 +120,10 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (affected.Any(a => a.Signed))
             throw new InvalidOperationException("Нельзя менять состав или номер КС-3, содержащей подписанные акты.");
         var remainder = origin.Acts.Where(a => !selected.Contains(a.Id)).ToArray();
+        SqlServerActs.ActInfo Edited(SqlServerActs.ActInfo a) =>
+            replacement is not null && a.Id == replacement.Id ? replacement : a;
         var destination = affected.Where(a => selected.Contains(a.Id) ||
-            (target is not null && KsWorkspaceProjection.GroupKey(a) == target.Key)).ToArray();
+            (target is not null && KsWorkspaceProjection.GroupKey(a) == target.Key)).Select(Edited).ToArray();
         var destinationDate = (date ?? target?.Date ?? (rename ? origin.Date : destination.Max(a => a.Date))).Date;
         if (destination.Length > 500 || destination.Any(a => a.Date.Date > destinationDate))
             throw new InvalidOperationException("Дата КС-3 не может быть раньше даты включённой КС-2.");
@@ -106,7 +135,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (remainder.Length != 0) ledger.Add(Entry(from, remainder, origin.Date));
         ledger.Add(Entry(to, destination, destinationDate));
         var result = new KsExplicitGroups(1, ledger.ToArray());
-        var unassigned = source with { Acts = source.Acts.Select(a => a with
+        var unassigned = source with { Acts = source.Acts.Select(Edited).Select(a => a with
             { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() };
         var proposed = result.Apply(unassigned);
         RequireSignedHistoryUnchanged(source, proposed);
@@ -130,7 +159,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         return result;
     }
 
-    private static void RequireSignedHistoryUnchanged(SqlServerKsContractScope.Scope before,
+    internal static void RequireSignedHistoryUnchanged(SqlServerKsContractScope.Scope before,
         SqlServerKsContractScope.Scope after)
     {
         var old = new KsGroupReport.Prepared(before);
