@@ -77,8 +77,20 @@ public sealed class GridRowCoverageTests
         var source = File.ReadAllText(Path.Combine(AppDirectory(), file));
         Assert.Contains(footer, source);
         Assert.Contains("new WrapPanel", source);
-        Assert.Contains("LayoutFormLabelMargin", source);
+        Assert.True(source.Contains("LayoutFormLabelMargin") || source.Contains("LayoutCompactCaptionGap"));
         Assert.Contains("LayoutFormFieldMargin", source);
         Assert.Contains("AutomationProperties.SetName", source);
+    }
+
+    [Fact]
+    public void KsPropertiesUseCompactSectionsAndSharedFooter()
+    {
+        var source = File.ReadAllText(Path.Combine(AppDirectory(), "KsActPropertiesDialog.cs"));
+        Assert.Contains("Section(\"Реквизиты акта\")", source);
+        Assert.Contains("Columns((Labeled(\"Номер КС-2\", num), 1), (Labeled(\"Привязка к КС-3\", groupField), 2))", source);
+        Assert.Contains("Columns((Labeled(\"Дата акта\", dt), 1), (Labeled(\"Период с\", fr), 1)", source);
+        Assert.Contains("Section(\"Дополнительные соглашения\", separate: true)", source);
+        Assert.Contains("KsDraftDates.Normalize(dt.Text, fr.Text, to.Text)", source);
+        Assert.Contains("DynamicFormLayout.WithFooter(grid, buttons)", source);
     }
 }
