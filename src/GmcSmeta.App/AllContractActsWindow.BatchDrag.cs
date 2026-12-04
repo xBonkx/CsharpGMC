@@ -37,11 +37,13 @@ public partial class AllContractActsWindow
     private async Task ConfirmMarkedTransferAsync(string from, string to, long[] ids, Func<bool> canMove)
     {
         if (ids.Length < 2 || !canMove()) return;
+        var date = RequiredTransferDate(to, ids);
+        var notice = date is DateTime newDate ? "\n\n" + TransferDateNotice(to, newDate) : "";
         if (MessageBox.Show(Window.GetWindow(this),
-                $"Перенести {ids.Length} отмеченных КС-2 из КС-3 № {from} в КС-3 № {to}? Номера КС-2 сохранятся.",
+                $"Перенести {ids.Length} отмеченных КС-2 из КС-3 № {from} в КС-3 № {to}? Номера КС-2 сохранятся." + notice,
                 "Пакетный перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
-                MessageBoxResult.No) != MessageBoxResult.Yes || !canMove()) return;
+                MessageBoxResult.No) != MessageBoxResult.Yes || !canMove() || RequiredTransferDate(to, ids) != date) return;
         // The existing group mutation validates every member atomically.
-        await ReassignAsync(from, to, ids, false);
+        await ReassignAsync(from, to, ids, false, date);
     }
 }
