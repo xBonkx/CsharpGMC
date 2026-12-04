@@ -64,8 +64,13 @@ public sealed class KsWindowVisualTests
         var tree = overview.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "ActsTree");
         Assert.Equal("Disabled", (string?)tree.Attribute("ScrollViewer.HorizontalScrollBarVisibility"));
         Assert.Equal("True", (string?)tree.Attribute("AllowDrop"));
-        Assert.Contains(overview.Descendants(), e => e.Name.LocalName == "CheckBox" &&
-            (string?)e.Attribute("Checked") == "Mark_Changed");
+        Assert.DoesNotContain(overview.Descendants(), e => e.Name.LocalName == "CheckBox");
+        Assert.Contains("Binding=\"{Binding Marked}\" Value=\"True\"", Source("AllContractActsWindow.xaml"));
+        Assert.Contains("Property=\"Background\" Value=\"#BFDBFE\"", Source("AllContractActsWindow.xaml"));
+        Assert.Contains("Binding Info.Signed", Source("AllContractActsWindow.xaml"));
+        Assert.Contains("PreviewKeyDown=\"TreeMark_KeyDown\"", Source("AllContractActsWindow.xaml"));
+        Assert.DoesNotContain("Mark_Changed", Source("AllContractActsWindow.Selection.cs"));
+        Assert.Contains("TryMarkFromMouse(markRow, e)", Source("AllContractActsWindow.Groups.cs"));
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("AllActsHost.Content = overview;", workspace);
         Assert.Contains("overview.Dispose();", workspace);
