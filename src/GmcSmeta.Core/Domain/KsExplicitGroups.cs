@@ -75,13 +75,19 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (group.Acts.Any(a => a.Signed) || ids.Count != group.Acts.Count ||
             !group.Acts.Select(a => a.Id).ToHashSet().SetEquals(ids))
             throw new InvalidOperationException("КС-3 подписана или её состав изменился.");
+        var existing = Groups.SingleOrDefault(g => g.Number == number);
+        var date = existing is not null ? existing.Date : group.Acts.Select(a => a.Date.Date).Distinct().Count() == 1
+            ? (DateTime?)null : group.Date;
         var entry = new KsExplicitGroup(number, group.Acts.Select(a =>
-            new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray(), group.Date)
+            new KsExplicitGroupMember(a.Id, a.ContractId)).ToArray(), date)
             { Deductions = value };
         var result = new KsExplicitGroups(1, Groups.Where(g => g.Number != number).Append(entry).ToArray());
         var unassigned = source with { Acts = source.Acts.Select(a => a with
             { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() };
         var proposed = result.Apply(unassigned);
+        if (!KsWorkspaceProjection.Build(source.Acts).Select(g => (g.Key, g.Date))
+            .SequenceEqual(KsWorkspaceProjection.Build(proposed.Acts).Select(g => (g.Key, g.Date))))
+            throw new InvalidOperationException("Сначала согласуйте дату КС-3: сохранение удержаний не должно менять порядок актов.");
         RequireSignedHistoryUnchanged(source, proposed);
         return result;
     }
