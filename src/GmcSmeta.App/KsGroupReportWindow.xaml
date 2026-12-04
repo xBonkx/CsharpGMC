@@ -46,7 +46,7 @@
             <StackPanel>
                 <TextBlock Text="Стоимость выполненных работ и затрат" FontWeight="SemiBold"
                            Foreground="#1E293B" Margin="0,0,0,8" TextWrapping="Wrap"/>
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
                     <Grid x:Name="AmountsPanel" MinWidth="560">
                         <Grid.Resources>
                             <Style x:Key="KsPreviewCell" TargetType="Border">
@@ -87,8 +87,11 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Border Grid.RowSpan="7" Grid.ColumnSpan="4" BorderBrush="#E2E8F0" BorderThickness="1" IsHitTestVisible="False"/>
+                        <Border Grid.RowSpan="10" Grid.ColumnSpan="4" BorderBrush="#E2E8F0" BorderThickness="1" IsHitTestVisible="False"/>
                         <Border Grid.Row="0" Grid.Column="0" Grid.RowSpan="2" Style="{StaticResource KsPreviewHeaderCell}">
                             <TextBlock Text="Наименование работ и затрат" Style="{StaticResource KsPreviewHeader}"/>
                         </Border>
@@ -145,6 +148,24 @@
                         </Border>
                         <Border Grid.Row="6" Grid.Column="3" Style="{StaticResource KsPreviewCell}" Background="#EFF6FF">
                             <TextBlock x:Name="GrossText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold" Foreground="#1D4ED8"/>
+                        </Border>
+                        <Border x:Name="AdvanceLabelCell" Grid.Row="7" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed">
+                            <TextBlock Text="Удержание аванса" Style="{StaticResource KsPreviewLabel}" TextAlignment="Right"/>
+                        </Border>
+                        <Border x:Name="AdvanceValueCell" Grid.Row="7" Grid.Column="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed">
+                            <TextBlock x:Name="AdvanceText" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border x:Name="WarrantyLabelCell" Grid.Row="8" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed">
+                            <TextBlock Text="Гарантийное удержание" Style="{StaticResource KsPreviewLabel}" TextAlignment="Right"/>
+                        </Border>
+                        <Border x:Name="WarrantyValueCell" Grid.Row="8" Grid.Column="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed">
+                            <TextBlock x:Name="WarrantyText" Style="{StaticResource KsPreviewMoney}"/>
+                        </Border>
+                        <Border x:Name="PayableLabelCell" Grid.Row="9" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed" Background="#EFF6FF">
+                            <TextBlock Text="Итого к оплате, в т.ч. НДС" Style="{StaticResource KsPreviewLabel}" TextAlignment="Right" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border x:Name="PayableValueCell" Grid.Row="9" Grid.Column="3" Style="{StaticResource KsPreviewCell}" Visibility="Collapsed" Background="#EFF6FF">
+                            <TextBlock x:Name="PayableText" Style="{StaticResource KsPreviewMoney}" FontWeight="SemiBold" Foreground="#1D4ED8"/>
                         </Border>
                     </Grid>
                 </ScrollViewer>
