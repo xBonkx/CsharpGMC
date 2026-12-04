@@ -95,22 +95,24 @@
                 </WrapPanel>
         </local:ResponsiveToolbarPanel>
 
+        <!-- Groups use the local parent panel. A global GroupName lets cached
+             editors in the same window clear each other's selected tab. -->
         <!-- Python parity: contract navigation differs from KP navigation. -->
         <Border Grid.Row="1" Background="#F4F6FA" Padding="{StaticResource LayoutDocumentTabsPadding}">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                           PanningMode="HorizontalOnly" CanContentScroll="False">
                 <Grid>
                     <StackPanel x:Name="KpDocumentTabs" Orientation="Horizontal">
-                    <RadioButton x:Name="EstimateModeTab" GroupName="EstimatePage" Tag="estimate"
+                    <RadioButton x:Name="EstimateModeTab" Tag="estimate"
                                  Content="Смета" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource DocumentMainTab}" IsChecked="True"
                                  Checked="ViewMode_Checked"/>
-                    <RadioButton x:Name="MaterialsModeTab" GroupName="EstimatePage" Tag="materials"
+                    <RadioButton x:Name="MaterialsModeTab" Tag="materials"
                                  Content="Материалы" ContentTemplate="{StaticResource IconLabelMaterials}" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
-                    <RadioButton x:Name="SummaryModeTab" GroupName="EstimatePage" Tag="summary"
+                    <RadioButton x:Name="SummaryModeTab" Tag="summary"
                                  Content="Сводная" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
-                    <RadioButton x:Name="TotalsModeTab" GroupName="EstimatePage" Tag="totals"
+                    <RadioButton x:Name="TotalsModeTab" Tag="totals"
                                  Content="Итоги" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
                     <!-- Python kp_editor: phase selector «1 · Объёмы ▾» (kp_workflow.PHASES)
@@ -133,24 +135,24 @@
                 </StackPanel>
                 <StackPanel x:Name="ContractDocumentTabs" Orientation="Horizontal" Visibility="Collapsed">
                     <RadioButton x:Name="ContractEstimateTab"
-                                  GroupName="ContractNavigation" IsChecked="True"
+                                   IsChecked="True"
                                   Checked="ContractEstimate_Checked"
                                  Style="{StaticResource DocumentMainTab}"
                                   Content="Смета" ContentTemplate="{StaticResource IconLabelList}"/>
-                    <RadioButton x:Name="ContractCostsTab" GroupName="ContractNavigation"
+                    <RadioButton x:Name="ContractCostsTab"
                                  Checked="ContractCosts_Checked" Style="{StaticResource DocumentMainTab}"
                                  ToolTip="Встроенная вкладка документа"
                                   Content="Себестоимость" ContentTemplate="{StaticResource IconLabelCalculator}"/>
-                    <RadioButton x:Name="ContractProcurementTab" GroupName="ContractNavigation"
+                    <RadioButton x:Name="ContractProcurementTab"
                                  Checked="ContractProcurement_Checked" Style="{StaticResource DocumentMainTab}"
                                  ToolTip="Встроенная вкладка документа"
                                   Content="Закупки" ContentTemplate="{StaticResource IconLabelDownload}"/>
-                    <RadioButton x:Name="ContractShipmentsTab" GroupName="ContractNavigation"
+                    <RadioButton x:Name="ContractShipmentsTab"
                                  Checked="ContractShipments_Checked" Style="{StaticResource DocumentMainTab}"
                                  ToolTip="Встроенная вкладка документа"
                                   Content="Выдача" ContentTemplate="{StaticResource IconLabelUpload}"/>
                     <RadioButton x:Name="ContractActsTab"
-                                  GroupName="ContractNavigation" Tag="acts"
+                                   Tag="acts"
                                   Checked="ContractActs_Checked"
                                   Style="{StaticResource DocumentMainTab}"
                                   ToolTip="{Binding ToolTip, ElementName=TitleText}"
@@ -167,13 +169,13 @@
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                           PanningMode="HorizontalOnly" CanContentScroll="False">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="ContractMaterialsModeTab" GroupName="ContractCostSection"
+                    <RadioButton x:Name="ContractMaterialsModeTab"
                                  Tag="materials" Content="Материалы" IsChecked="True"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
-                    <RadioButton x:Name="ContractSummaryModeTab" GroupName="ContractCostSection"
+                    <RadioButton x:Name="ContractSummaryModeTab"
                                  Tag="summary" Content="Сводная"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
-                    <RadioButton x:Name="ContractTotalsModeTab" GroupName="ContractCostSection"
+                    <RadioButton x:Name="ContractTotalsModeTab"
                                  Tag="totals" Content="Итоги"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                 </StackPanel>

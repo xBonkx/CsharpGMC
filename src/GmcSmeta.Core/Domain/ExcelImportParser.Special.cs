@@ -107,8 +107,8 @@ public static partial class ExcelImportParser
         if (block.PositionCount < 3 || (block.Sections.Count < 2 && !hasSpecificationTitle && !hasScheduleHeader))
             return null;
         block.Warnings.Insert(0, $"Спецификация Revit: {block.PositionCount} строк в {block.Sections.Count} системах. " +
-            "Наименование склеено с маркой. Загружаются количества; цены подставятся из справочника " +
-            "(последняя положительная цена), остальные — 0.");
+            "Наименование склеено с маркой. Загружаются только количества, без цен. " +
+            "Цены из справочника при импорте не подставляются.");
         block.Checks.Add(new ExcelImportCheck(true,
             $"Количество строк: {block.PositionCount}; систем: {block.Sections.Count}."));
         return block;

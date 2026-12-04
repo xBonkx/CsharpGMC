@@ -141,6 +141,13 @@ internal static class Program
                 finally { layoutApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--document-tab-scope-check")
+            {
+                var tabs = CreateApplication();
+                DocumentTabScopeChecks.Run();
+                tabs.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--offline-check")
             {
                 var offline = CreateApplication();
@@ -360,6 +367,7 @@ internal static class Program
     /// </summary>
     private static void RunOfflineChecks()
     {
+        DocumentTabScopeChecks.Run();
         ExcelScheduleParityChecks.Run();
         CheckEstimateUiSettingsRecovery();
         CheckComboBoxDisplayMemberPath();

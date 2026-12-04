@@ -151,8 +151,7 @@ public partial class MainWindow
                 revision, writeCancellation.Token), writeCancellation.Token);
             ReloadAndSelect(checked((int)saved.ObjectId));
             StatusText.Text = $"Загружено документов: {saved.ContractIds.Count}, строк: " +
-                selections.Sum(s => s.Block.PositionCount) +
-                (selections.Any(s => s.Block.VolumesOnly) ? $". Цены из справочника подставлены в {saved.PricesFilled} строк" : "");
+                selections.Sum(s => s.Block.PositionCount) + ".";
         }
         catch (OperationCanceledException)
         {

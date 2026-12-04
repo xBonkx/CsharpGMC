@@ -32,10 +32,9 @@ internal static class PilotExcelScheduleParity
             var saved = SqlServerExcelImport.Import(p.PilotConnection, null, "QA " + mode,
                 "synthetic.xlsx", [choice], stale);
             var document = saved.ContractIds.Single();
-            PilotRunner.Check(saved.PricesFilled == 2501, "Price completion notice has wrong row count");
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT company_id FROM dbo.contracts WHERE id=@id", ("@id", document)) == company, "Company not assigned");
-            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м' AND p.price=200 AND p.purchase_price=80", ("@id", document)) == 2501,
-                "Latest positive catalog prices were not filled");
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м' AND p.price=0 AND p.purchase_price IS NULL", ("@id", document)) == 2501,
+                "Quantities-only import unexpectedly filled prices from catalog history");
             var summaries = mode == "" ? 0 : mode == "sys" ? 2 : 1;
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.unit=N'м2'", ("@id", document)) == summaries, "Wrong area grouping");
             if (summaries > 0)
@@ -72,6 +71,17 @@ internal static class PilotExcelScheduleParity
                 PilotRunner.Check(expanded.Saved && expanded.Rows == 2501, "Original rows did not expand after restore: " + expanded.Error);
             }
         }
+        // An ordinary estimate still imports the exact Excel prices. The
+        // history for this same catalog key must neither replace nor clear them.
+        var priced = new ExcelImportBlock { Sheet = "КП", Title = "Priced Excel" };
+        var pricedSection = new ExcelImportSection { Name = "П1" };
+        pricedSection.Positions.Add(new ExcelImportPosition { Name = "Воздуховод 200x100", Unit = "м",
+            Quantity = 2m, Price = 123m, PurchasePrice = 45m });
+        priced.Sections.Add(pricedSection);
+        var pricedSaved = SqlServerExcelImport.Import(p.PilotConnection, null, "QA priced", "priced.xlsx",
+            [new(priced, "kp", "", "", "QA priced")], p.Revision());
+        PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45", ("@id", pricedSaved.ContractIds.Single())) == 1,
+            "Explicit Excel prices were altered");
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
         PilotRunner.Execute(conn, "CREATE TRIGGER dbo.qa_excel_mode_failure ON dbo.contracts AFTER UPDATE AS BEGIN IF UPDATE(m2_mode) THROW 51000,'QA collapse failure',1; END");
         try
