@@ -1770,8 +1770,11 @@ public partial class ActsEditorView : UserControl
     // -------------------------------------------------------------- свойства акта
 
     /// <summary>«Свойства акта…»: номер, даты, период; ДС — у договора (ds_per_act).</summary>
-    private void Props_Click(object sender, RoutedEventArgs e)
+    private bool _openingActProperties;
+
+    private async void Props_Click(object sender, RoutedEventArgs e)
     {
+        if (_openingActProperties) return;
         if (_actId == 0 || _signed || _contractLocked)
         {
             if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
@@ -1780,9 +1783,30 @@ public partial class ActsEditorView : UserControl
         var target = CaptureActCommand();
         var details = _details;
         if (target is null || details is null) return;
-        var result = KsActPropertiesDialog.Show(this, details, _isContract && _dsPerAct);
-        if (result is { } accepted)
-            _ = SavePropsAsync(target, accepted.Edit, accepted.Message);
+        _openingActProperties = true;
+        try
+        {
+            SqlServerKsContractScope.Scope? scope = null;
+            if (_isContract)
+            {
+                SetStatus("Загрузка списка КС-3…");
+                scope = await Task.Run(() => SqlServerKsContractScope.ReadOverview(
+                    target.ConnectionString, target.ContractId));
+                if (!IsCurrentActCommand(target) || !IsVisible || scope.Revision != target.Revision)
+                {
+                    SetStatus("Акт или данные изменились. Обновите КС и откройте свойства заново.", true);
+                    return;
+                }
+            }
+            var result = KsActPropertiesDialog.Show(this, details, _isContract && _dsPerAct, scope);
+            if (result is { } accepted)
+                await SavePropsAsync(target, accepted.Edit, accepted.Message);
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrentActCommand(target)) SetStatus("Не удалось открыть свойства акта: " + ex.Message, true);
+        }
+        finally { _openingActProperties = false; }
     }
 
     private async Task SavePropsAsync(ActCommandTarget target, SqlServerActs.ActDraftEdit edit, string message)
