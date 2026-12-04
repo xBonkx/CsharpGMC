@@ -1,3 +1,5 @@
+04.12.2026 — NavigationSurfaceChecks.cs / --navigation-surface-check: изолированный SQL-free host с ресурсами настоящего MainWindow, измерения дерева/поиска/шапки и SVG-пары; navigation_surface_reference.py — свежий Qt offscreen-эталон. [приёмка семи NAV](NAV_SURFACE_ACCEPTANCE_20261204.md).
+
 04.12.2026 — SqlServerTrash.KpSourceLinks.cs: единственная политика допустимой legacy-ссылки на КП, типизированный snapshot/capture/validate/detach/restore. DeletePreview использует ту же политику; TrashRestoreSafety проверяет форму kp_source_links. KpDeleteLinkChecks — отдельный --kp-delete-link-check с синтетической SQL-базой; общий PilotRunner не запускается. [BUG-F60](BUG_F60_KP_SOURCE_DELETE_20261204.md).
 
 04.12.2026 — NavigationGlyphChecks + --navigation-glyph-check: профильная приёмка реального sidebar без SQL; navigation_glyph_reference.py получает свежий Qt-эталон из origin/main, сохраняет размеры QToolButton и PNG. [Приёмка NAV-02/03](NAV_02_03_ACCEPTANCE_20261204.md).

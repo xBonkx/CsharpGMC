@@ -534,7 +534,8 @@
                                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/>
                                 </Canvas>
                             </Viewbox>
-                            <TextBlock x:Name="NavigationSearchPlaceholder" Text="Поиск договора…" Margin="30,0,32,0" Foreground="{StaticResource UiMutedTextBrush}"
+                            <!-- The content host's 30/32 inset is inside the 1-DIP field border. -->
+                            <TextBlock x:Name="NavigationSearchPlaceholder" Text="Поиск договора…" Margin="31,0,33,0" Foreground="{StaticResource UiMutedTextBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
