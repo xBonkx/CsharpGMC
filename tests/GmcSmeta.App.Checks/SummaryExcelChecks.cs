@@ -90,6 +90,36 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("B9").GetString() == "Пустая", "Empty header retained.");
         Require(sheet.Cell("F10").GetDouble() == 90 && sheet.Cell("J10").GetDouble() == 60 &&
             sheet.Cell("L10").GetDouble() == 30, "Summary totals.");
+        Require(sheet.Column(1).Width == 8 && sheet.Column(2).Width == 72 && sheet.Column(3).Width == 10,
+            "Number, name and unit widths must not grow with report title.");
+        Require(sheet.Range("A1:M1").IsMerged() && sheet.Range("A3:M3").IsMerged(),
+            "Report headings span the table.");
+        Require(sheet.Cell("B7").Style.Alignment.WrapText && sheet.Row(5).Height >= 36,
+            "Names wrap and column headers have room for two lines.");
+        var longName = string.Join(" ", Enumerable.Repeat("Вентилятор центробежный канальный с шумоглушителем", 8));
+        var manyRows = Enumerable.Range(1, 220).Select(i =>
+            new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(i, 1, i.ToString(), i == 220 ? longName : "Позиция", "компл",
+                1234.125m, i == 220 ? 123456789012.34m : 10m, 1m, 10m, 3m, 30m, 4m,
+                new Dictionary<long, decimal> { [101] = 1m })).ToArray();
+        using (var layoutBook = KsProgressWorkbook.Create(
+                   new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, manyRows),
+                   totals, acts, new string('Д', 300), new DateTime(2026, 11, 28)))
+        {
+            using var layoutBytes = new System.IO.MemoryStream();
+            layoutBook.SaveAs(layoutBytes);
+            layoutBytes.Position = 0;
+            using var savedLayout = new XLWorkbook(layoutBytes);
+            var layout = savedLayout.Worksheet(1);
+            Require(layout.Column(1).Width == 8 && layout.Column(2).Width == 72,
+                "Long report title and names must not expand the table.");
+            Require(layout.Cell("B226").GetString() == longName && layout.Row(226).Height > 60,
+                "Long name is intact and has enough wrapped lines.");
+            Require(layout.Column(5).Width > sheet.Column(5).Width && layout.Column(5).Width <= 28,
+                "Large money values beyond row 200 affect numeric column width.");
+            Require(layout.Cell("E226").GetDouble() == 123456789012.34 &&
+                layout.SheetView.SplitRow == 5 && layout.SheetView.SplitColumn == 2,
+                "Layout preserves numbers and frozen panes.");
+        }
         foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7" })
             Require(sheet.Cell(address).Style.NumberFormat.Format == "#,##0",
                 "Whole quantities must not have a trailing decimal separator: " + address);

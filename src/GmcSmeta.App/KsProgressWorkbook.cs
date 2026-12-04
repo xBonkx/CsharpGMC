@@ -122,7 +122,7 @@ internal static class KsProgressWorkbook
             sheet.SheetView.FreezeColumns(2);
 
             token.ThrowIfCancellationRequested();
-            sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
+            ApplyLayout(sheet, index, headers.Count, token);
             token.ThrowIfCancellationRequested();
             return book;
         }
@@ -135,6 +135,55 @@ internal static class KsProgressWorkbook
 
     private static decimal PctOf(decimal part, decimal whole) =>
         whole == 0m ? 0m : part / whole * 100m;
+
+    private static void ApplyLayout(IXLWorksheet sheet, int lastRow, int lastColumn, CancellationToken token)
+    {
+        // The title and summary belong to the whole table, not to the number column.
+        for (var row = 1; row <= 3; row++)
+        {
+            sheet.Range(row, 1, row, lastColumn).Merge();
+            sheet.Cell(row, 1).Style.Alignment.WrapText = true;
+        }
+        sheet.Row(1).Height = 32;
+        sheet.Row(2).Height = 20;
+        sheet.Row(3).Height = 32;
+        sheet.Column(1).Width = 8;
+        sheet.Column(2).Width = 72;
+        sheet.Column(3).Width = 10;
+        for (var column = 4; column <= lastColumn; column++)
+        {
+            token.ThrowIfCancellationRequested();
+            // Include totals and rows beyond 200, but exclude the long report heading.
+            sheet.Column(column).AdjustToContents(5, lastRow, 14, 28);
+        }
+        sheet.Range(5, 1, lastRow, lastColumn).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        sheet.Range(6, 2, lastRow, 2).Style.Alignment.WrapText = true;
+        sheet.Row(5).Height = 36;
+        // ClosedXML auto-height does not measure soft wraps. Measure the same font
+        // explicitly, keeping the cell value intact and allowing for word boundaries.
+        var engine = ClosedXML.Graphics.DefaultGraphicEngine.Instance.Value;
+        var available = sheet.Column(2).Width * engine.GetMaxDigitWidth(sheet.Style.Font, 96) - 12;
+        for (var row = 6; row <= lastRow; row++)
+        {
+            token.ThrowIfCancellationRequested();
+            var cell = sheet.Cell(row, 2);
+            var lines = 0;
+            foreach (var paragraph in cell.GetString().Replace("\r", "").Split('\n'))
+            {
+                lines++;
+                double used = 0;
+                foreach (var word in paragraph.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var width = engine.GetTextWidth(word + " ", cell.Style.Font, 96);
+                    if (used > 0 && used + width > available) { lines++; used = 0; }
+                    while (width > available) { lines++; width -= available; }
+                    used += width;
+                }
+            }
+            sheet.Row(row).Height = Math.Min(409, Math.Max(20,
+                lines * Math.Max(15, engine.GetTextHeight(cell.Style.Font, 96) * 0.75 + 2) + 4));
+        }
+    }
 
     private sealed record SummaryExportRow(
         bool IsSection, string Num, string Name, string Unit,
