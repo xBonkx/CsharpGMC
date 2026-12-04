@@ -48,6 +48,11 @@ public sealed class KsGroupCardLayoutSourceTests
         Assert.Contains("NetTotalText.Text=Money.Format(r.PeriodNet)", code);
         Assert.Contains("VatText.Text=Money.Format(r.PeriodVat)", code);
         Assert.Contains("package.Requisites.WorkTitle", code);
+        foreach (var name in new[] { "AdvanceLabelCell", "AdvanceValueCell", "WarrantyLabelCell",
+            "WarrantyValueCell", "PayableLabelCell", "PayableValueCell" })
+            Assert.Equal("Collapsed", (string?)Named(name).Attribute("Visibility"));
+        Assert.Contains("deductions.Payable(r.PeriodGross)", code);
+        Assert.Contains("!deductions.IsEmpty", code);
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "К списку КС");
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute("Content") == "О формах" || (string?)e.Attribute(x + "Name") == "ExportInfoButton");
     }
