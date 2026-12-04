@@ -33,6 +33,26 @@ public static class SqlServerKsRequisites
         throw new InvalidOperationException("Реквизиты изменились во время чтения. Откройте окно повторно.");
     }
 
+    // Read-only, revision-checked default for the first KS-2 or a backdated act.
+    public static (DateTime? Start, string Revision) ReadCreationStartSnapshot(
+        string connectionString, long contractId)
+    {
+        using var conn = SqlServerDatabase.Open(connectionString);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var before = SqlServerDatabase.Revision(conn);
+            var legal = SqlServerAgreements.ForDocument(conn, contractId);
+            var workStart = legal?.Print.WorksStart ?? Read(conn, contractId).WorksStart;
+            DateTime? Parse(string? value) =>
+                DateTime.TryParseExact(value, new[] { "d.M.yyyy", "yyyy-MM-dd" },
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? parsed.Date : null;
+            var start = Parse(workStart) ?? Parse(legal?.Date);
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlServerDatabase.Revision(conn))
+                return (start, before);
+        }
+        throw new InvalidOperationException("Реквизиты договора изменились. Обновите КС.");
+    }
+
     internal static Values Read(SqlConnection conn, long contractId, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
