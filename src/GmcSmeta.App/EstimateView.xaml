@@ -110,10 +110,10 @@
                                  Content="Материалы" ContentTemplate="{StaticResource IconLabelMaterials}" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="SummaryModeTab" Tag="summary"
-                                 Content="Сводная" Style="{StaticResource DocumentMainTab}"
+                                 Content="Сводная" Style="{StaticResource DocumentMainTab}" MinWidth="106"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="TotalsModeTab" Tag="totals"
-                                 Content="Итоги" Style="{StaticResource DocumentMainTab}"
+                                 Content="Итоги" Style="{StaticResource DocumentMainTab}" MinWidth="106"
                                  Checked="ViewMode_Checked"/>
                     <!-- Python kp_editor: phase selector «1 · Объёмы ▾» (kp_workflow.PHASES)
                          and «Скопировать расценки» sit right after the tabs for a plain KP. -->

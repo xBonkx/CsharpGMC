@@ -175,9 +175,7 @@ internal static class PairedSurfaceDump
         var mounted = (layer.GetAdorners(brand)?.Length ?? 0) == 0;
         if (mounted)
         {
-            var template = (ControlTemplate)((Style)brand.FocusVisualStyle).Setters.OfType<Setter>()
-                .First(setter => setter.Property == Control.TemplateProperty).Value;
-            layer.Add(new FrameAdorner(brand, new Control { Template = template, IsTabStop = false, Focusable = false, IsHitTestVisible = false }));
+            MountFocusVisual(layer, brand);
             window.UpdateLayout();
         }
         var root = (FrameworkElement)VisualTreeHelper.GetParent(layer);
@@ -187,6 +185,13 @@ internal static class PairedSurfaceDump
             layer.Remove(adorner);
         Keyboard.ClearFocus();
         return new { rect = new[] { frame.X, frame.Y, frame.Width, frame.Height }, mounted, adorners = 1 };
+    }
+
+    internal static void MountFocusVisual(AdornerLayer layer, FrameworkElement control)
+    {
+        var template = (ControlTemplate)((Style)control.FocusVisualStyle).Setters.OfType<Setter>()
+            .First(setter => setter.Property == Control.TemplateProperty).Value;
+        layer.Add(new FrameAdorner(control, new Control { Template = template, IsTabStop = false, Focusable = false, IsHitTestVisible = false }));
     }
 
     /// <summary>Lays a focus visual out over its element exactly like the framework adorner does.</summary>
@@ -206,7 +211,7 @@ internal static class PairedSurfaceDump
         }
     }
 
-    private static void Force(FrameworkElement element, string keyName, object value)
+    internal static void Force(FrameworkElement element, string keyName, object value)
     {
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         var field = typeof(UIElement).GetField(keyName, flags) ?? typeof(ButtonBase).GetField(keyName, flags)
@@ -215,7 +220,7 @@ internal static class PairedSurfaceDump
     }
 
     /// <summary>The frame WPF draws after keyboard traversal; the parameterless method reads the focus.</summary>
-    private static void ShowFocusVisual(FrameworkElement element)
+    internal static void ShowFocusVisual(FrameworkElement element)
     {
         if (!element.IsKeyboardFocused) throw new InvalidOperationException("Focus visual needs keyboard focus: " + element.Name);
         typeof(KeyboardNavigation).GetMethod("ShowFocusVisual", BindingFlags.Static | BindingFlags.NonPublic)
