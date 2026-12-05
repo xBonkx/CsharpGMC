@@ -115,7 +115,7 @@ public sealed class DirectorAndCardVisualSourceTests
         var doc = XDocument.Parse(Source("DirectorView.xaml"));
         var grid = Named(doc, "DirectorGrid");
         var columns = grid.Element(W + "DataGrid.Columns")!.Elements().ToArray();
-        Assert.Equal(new[] { "2.8*", "1.3*", "1.5*", "1.6*", "1.0*", "1.2*", "1.3*", "1.3*", "1.2*", "1.1*" },
+        Assert.Equal(new[] { "3.0*", "1.3*", "1.5*", "1.6*", "1.0*", "1.2*", "1.3*", "1.3*", "1.2*", "1.1*" },
             columns.Select(e => (string?)e.Attribute("Width")).ToArray());
         Assert.Equal("Right", Value(Style(doc, "DirectorMoney"), "TextAlignment"));
         Assert.Equal("Center", Value(Style(doc, "DirectorCenter"), "TextAlignment"));
@@ -351,7 +351,16 @@ public sealed class DirectorAndCardVisualSourceTests
         Assert.Equal("NoWrap", Value(name, "TextWrapping"));
         Assert.Equal("CharacterEllipsis", Value(name, "TextTrimming"));
         Assert.Equal("Wrap", Value(Style(doc, "DirectorText"), "TextWrapping"));
+        // director_view.py _widths[0] = 3.0 and ProgressDelegate: 4 DIP track 4 DIP above the row bottom.
+        Assert.Equal("3.0*", (string?)doc.Descendants(W + "DataGridTemplateColumn").First().Attribute("Width"));
+        var track = Style(doc, "DirectorProgressTrack");
+        Assert.Equal("4", Value(track, "Height"));
+        Assert.Equal("Bottom", Value(track, "VerticalAlignment"));
+        Assert.Contains(doc.Descendants(W + "Setter"), x => (string?)x.Attribute("Value") == "#15803D");   // >= 99.5%
+        Assert.Equal(2, DescendantsOf(doc, "ProgressBar").Count());
     }
+
+    private static IEnumerable<XElement> DescendantsOf(XDocument doc, string name) => doc.Descendants(W + name);
 
     [Fact]
     public void SignedPdfMenuUsesSmallCanvasGlyphAndRetainsItsAction()

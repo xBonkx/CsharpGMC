@@ -100,6 +100,57 @@ combo_props = qss_props("QComboBox")
 layout = page.layout()
 
 
+ACCENT, SUCCESS, TRACK = (37, 99, 235), (21, 128, 61), (241, 244, 249)
+
+
+def colored_bounds(image, rect, target, tolerance=14):
+    """Bounds of pixels of one colour inside a page-relative rectangle."""
+    xs, ys = [], []
+    for y in range(rect[1], rect[1] + rect[3]):
+        for x in range(rect[0], rect[0] + rect[2]):
+            color = image.pixelColor(x, y)
+            if all(abs(channel - want) <= tolerance for channel, want in zip((color.red(), color.green(), color.blue()), target)):
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return None
+    return dict(x=min(xs) - rect[0], y=min(ys) - rect[1], w=max(xs) - min(xs) + 1, h=max(ys) - min(ys) + 1)
+
+
+def table_detail(image, box):
+    """Alignment, colours, bold and progress bars of the director table."""
+    align_name = {Qt.AlignmentFlag.AlignLeft: "Left", Qt.AlignmentFlag.AlignRight: "Right", Qt.AlignmentFlag.AlignHCenter: "Center"}
+    def alignment(value):
+        horizontal = value & (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignHCenter)
+        return align_name.get(horizontal, "Left")
+    rows = {}
+    for r in range(table.rowCount()):
+        cells = [table.item(r, c) for c in range(table.columnCount())]
+        name = cells[0].text().replace("⚠ ", "")
+        bars = {}
+        for c in (2, 8):
+            if cells[c].data(Qt.ItemDataRole.UserRole + 5) is not None:
+                rect = (box["x"] + table.columnViewportPosition(c), box["y"] + header.height() + table.rowViewportPosition(r),
+                        table.columnWidth(c), table.rowHeight(r))
+                bars[str(c)] = colored_bounds(image, rect, ACCENT)
+        rows[name] = dict(
+            texts=[cell.text() for cell in cells],
+            align=[alignment(cell.textAlignment()) for cell in cells],
+            bold=[cell.font().bold() for cell in cells],
+            colors=[cell.foreground().color().name().upper() for cell in cells],
+            bar=bars)
+    return dict(
+        colWidths=[table.columnWidth(c) for c in range(table.columnCount())],
+        headerAlign=[alignment(table.horizontalHeaderItem(c).textAlignment()) for c in range(table.columnCount())],
+        headerBg=image.pixelColor(box["x"] + table.columnViewportPosition(4) + 3, box["y"] + 3).name().upper(),
+        headerSort=str(header.sortIndicatorOrder()).split(".")[-1] if header.isSortIndicatorShown() else None,
+        headerFont=header.font().pointSizeF(), headerWeight="Bold" if header.font().bold() else "Normal",
+        rowBg=[image.pixelColor(box["x"] + table.columnViewportPosition(5) + 2,
+                               box["y"] + header.height() + table.rowViewportPosition(r) + 2).name().upper()
+               for r in range(table.rowCount())],
+        rows=rows)
+
+
 def measure(image):
     option = QStyleOptionComboBox()
     combo.initStyleOption(option)
@@ -151,6 +202,7 @@ def measure(image):
         "table": dict(table_box, headerHeight=header.height(),
                       rowHeights=[table.rowHeight(r) for r in range(table.rowCount())],
                       headerTexts=[table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]),
+        "detail": table_detail(image, table_box),
         "gaps": dict(pageTop=crumb_box["y"], crumbToHeading=heading_box["y"] - crumb_box["y"] - crumb_box["h"],
                      headToFilter=combo_box["y"] - head_bottom,
                      filterToTiles=tile_boxes[0]["y"] - combo_box["y"] - combo_box["h"],

@@ -56,6 +56,8 @@ internal static class DirectorHomeLayoutChecks
                     root.Measure(new Size(width, height));
                     root.Arrange(new Rect(0, 0, width, height));
                     root.UpdateLayout();
+                    Pump();   // DataGrid finalises star column widths on a deferred dispatcher pass
+                    root.UpdateLayout();
                 }
                 if (state == "selected")
                 {
@@ -396,6 +398,7 @@ internal static class DirectorHomeLayoutChecks
                 ["rowHeights"] = rows.Select(r => r.ActualHeight).ToList(),
                 ["headerTexts"] = grid.Columns.Select(c => (c.Header?.ToString() ?? "").Replace("\r\n", "\n")).ToList(),
             }),
+            ["detail"] = TableDetail(view, grid, headers, rows, pixels, bitmap.PixelWidth, dpi),
             ["gaps"] = new Dictionary<string, object>
             {
                 ["pageTop"] = crumbBox["y"], ["crumbToHeading"] = (double)headingBox["y"] - (double)crumbBox["y"] - (double)crumbBox["h"],
@@ -416,6 +419,89 @@ internal static class DirectorHomeLayoutChecks
         }
         return colors;
     }
+
+
+    private static string PixelAt(byte[] pixels, int width, double x, double y)
+    {
+        var o = ((int)Math.Round(y)) * width * 4 + (int)Math.Round(x) * 4;
+        return "#" + pixels[o + 2].ToString("X2") + pixels[o + 1].ToString("X2") + pixels[o].ToString("X2");
+    }
+
+    /// <summary>Alignment, colours, bold and progress bars of the director table (HOME-12..24).</summary>
+    private static Dictionary<string, object> TableDetail(DirectorView view, DataGrid grid, List<DataGridColumnHeader> headers,
+        List<DataGridRow> rows, byte[] pixels, int width, DpiScale dpi)
+    {
+        static string Align(TextAlignment value) => value.ToString();
+        static string Ink(Brush? brush) => brush is SolidColorBrush b ? "#" + b.Color.R.ToString("X2") + b.Color.G.ToString("X2") + b.Color.B.ToString("X2") : "null";
+        var table = new Dictionary<string, object>
+        {
+            ["colWidths"] = grid.Columns.Select(c => c.ActualWidth).ToList(),
+            ["gridWidth"] = grid.ActualWidth, ["colWidthTypes"] = grid.Columns.Select(c => c.Width.ToString()).ToList(),
+            ["headerAlign"] = headers.Select(h => Descendants<TextBlock>(h).First().TextAlignment switch
+            { TextAlignment.Left => "Left", TextAlignment.Right => "Right", _ => "Center" }).ToList(),
+            ["headerBg"] = PixelAt(pixels, width, headers[4].TransformToAncestor(view).Transform(new Point(3, 3)).X,
+                headers[0].TransformToAncestor(view).Transform(new Point(0, 3)).Y),
+            ["headerSort"] = grid.Columns.Select(c => c.SortDirection?.ToString()).FirstOrDefault(v => v is not null),
+            ["headerFont"] = headers[0].FontSize * 72 / dpi.PixelsPerInchX, ["headerWeight"] = headers[0].FontWeight.ToString(),
+        };
+        var tableRows = new Dictionary<string, object>();
+        var backgrounds = new List<string>();
+        foreach (var row in rows)
+        {
+            var texts = new List<string>(); var aligns = new List<string>(); var bold = new List<bool>(); var colors = new List<string>();
+            var bars = new Dictionary<string, object?>();
+            foreach (var column in grid.Columns)
+            {
+                var cell = Cell(row, column);
+                if (cell is null) { texts.Add(""); aligns.Add(""); bold.Add(false); colors.Add(""); continue; }
+                var blocks = Descendants<TextBlock>(cell).Where(t => t.Text.Length > 0).ToList();
+                var name = blocks[0];
+                texts.Add(blocks[0].Text); aligns.Add(Align(name.TextAlignment)); bold.Add(name.FontWeight == FontWeights.Bold);
+                colors.Add(column == grid.Columns[0] ? Ink(blocks.Skip(1).First().Foreground) : Ink(name.Foreground));
+                var bar = Descendants<ProgressBar>(cell).FirstOrDefault();
+                if (bar is not null && bar.Visibility == Visibility.Visible)
+                {
+                    var point = bar.TransformToAncestor(cell).Transform(new Point(0, 0));
+                    bars[column.DisplayIndex.ToString()] = new Dictionary<string, object>
+                    {
+                        ["x"] = point.X, ["y"] = point.Y + bar.ActualHeight - 4, ["w"] = bar.ActualWidth, ["h"] = bar.ActualHeight,
+                        ["fill"] = Ink(bar.Foreground), ["track"] = Ink(bar.Background), ["value"] = bar.Value,
+                        ["pixels"] = ColoredBounds(pixels, width, view, cell, bar.Foreground),
+                    };
+                }
+            }
+            backgrounds.Add(PixelAt(pixels, width, Cell(row, grid.Columns[5])!.TransformToAncestor(view).Transform(new Point(2, 2)).X,
+                Cell(row, grid.Columns[5])!.TransformToAncestor(view).Transform(new Point(2, 2)).Y));
+            tableRows[DirectorPreviewName(row)] = new Dictionary<string, object>
+            { ["texts"] = texts, ["align"] = aligns, ["bold"] = bold, ["colors"] = colors, ["bar"] = bars };
+        }
+        table["rowBg"] = backgrounds;
+        table["rows"] = tableRows;
+        return table;
+    }
+
+    private static object? ColoredBounds(byte[] pixels, int width, DirectorView view, DataGridCell cell, Brush fill)
+    {
+        var color = ((SolidColorBrush)fill).Color; var o = cell.TransformToAncestor(view).Transform(new Point(0, 0));
+        int x0 = (int)Math.Round(o.X), y0 = (int)Math.Round(o.Y); int x1 = x0 + (int)cell.ActualWidth, y1 = y0 + (int)cell.ActualHeight;
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+        for (var y = y0; y < y1; y++) for (var x = x0; x < x1; x++)
+        {
+            var i = (y * width + x) * 4;
+            if (Math.Abs(pixels[i + 2] - color.R) <= 14 && Math.Abs(pixels[i + 1] - color.G) <= 14 && Math.Abs(pixels[i] - color.B) <= 14)
+            { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
+        }
+        return maxX < 0 ? null : new Dictionary<string, object> { ["x"] = minX - x0, ["y"] = minY - y0, ["w"] = maxX - minX + 1, ["h"] = maxY - minY + 1 };
+    }
+
+    private static DataGridCell? Cell(DataGridRow row, DataGridColumn column)
+    {
+        var presenter = Descendants<System.Windows.Controls.Primitives.DataGridCellsPresenter>(row).FirstOrDefault();
+        return presenter?.ItemContainerGenerator.ContainerFromIndex(column.DisplayIndex) as DataGridCell;
+    }
+
+    private static string DirectorPreviewName(DataGridRow row) =>
+        ((row.Item as DirectorPreviewRow)?.DisplayObject ?? "").Trim();
 
     private static Dictionary<string, object> Shadow(Effect? effect) => effect is DropShadowEffect shadow
         ? new Dictionary<string, object> { ["blur"] = shadow.BlurRadius, ["dy"] = shadow.ShadowDepth, ["alpha"] = Math.Round(shadow.Opacity * 255) }
