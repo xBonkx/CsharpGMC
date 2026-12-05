@@ -33,7 +33,7 @@ internal static class PilotCases
             p.RunCase("ks-print-requisites-pilot", () => PilotExtendedCases.LegalDsAndKs3Opening(p));
             return;
         }
-        if (caseName is "material-undo" or "cost-tabs-toolbar" or "estimate-toolbar" or "summary-sort" or "director-home14" or "director-home18")
+        if (caseName is "material-undo" or "cost-tabs-toolbar" or "estimate-toolbar" or "summary-sort" or "director-home14" or "director-home18" or "director-home16")
         {
             p.RunCase(caseName + "-2500-plus-rows-live-wpf", () => PilotMaterialUndoAcceptance.Run(p));
             return;

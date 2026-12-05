@@ -1,3 +1,5 @@
+06.12.2026 — HOME-16 → DONE (+1). Суммы руководителя прижаты вправо, включая отрицательные значения и прочерк «—»: реальный WPF на 1615 и узкой 1061 DIP, живой SQL Pilot 4/4 и 12 профильных xUnit PASS. [Приёмка выравнивания](HOME_16_DIRECTOR_SUMS_ACCEPTANCE_20261206.md)
+
 05.12.2026 — HOME-18 → DONE (+1). Длинные суммы руководителя читаются целиком: исправлен неразрывный пробел ru-RU (NBSP), из-за которого значение обрезалось в узкой ячейке. Реальный WPF на 1615 и узкой 1061 DIP, живой SQL Pilot 4/4 и 12 профильных xUnit PASS. [Приёмка сумм](HOME_18_DIRECTOR_MONEY_ACCEPTANCE_20261205.md)
 
 05.12.2026 — HOME-14 → DONE (+1). Все 10 заголовков руководителя читаются целиком на 1920×1080: реальный WPF в изолированном рабочем столе и живой SQL Pilot 4/4, плюс узкая оболочка и 11 профильных xUnit PASS. [Приёмка заголовков](HOME_14_DIRECTOR_HEADERS_ACCEPTANCE_20261205.md)
@@ -50,11 +52,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 118 | 0 | 125 | 0 | 0 | 2 |
+| Дизайн | 245 | 117 | 0 | 126 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 182 | 0 | 188 | 1 | 0 | 2 |
+| **Всего** | 373 | 181 | 0 | 189 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -189,7 +191,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HOME-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L173) | P1 | Многострочные заголовки. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L174) | P0 | Не обрезать заголовки Докуплено/Выдано/Просрочено. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 05.12.2026: [приёмка](HOME_14_DIRECTOR_HEADERS_ACCEPTANCE_20261205.md), живой SQL Pilot 4/4 и offline WPF, 10/10 заголовков на 1615 DIP, узкая 1061 DIP и 11 xUnit. |
 | [HOME-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L175) | P1 | Числовые заголовки по центру. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L176) | P1 | Суммы вправо. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
+| [HOME-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L176) | P1 | Суммы вправо. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [приёмка выравнивания](HOME_16_DIRECTOR_SUMS_ACCEPTANCE_20261206.md); суммы, отрицательные и «—» Right/Stretch на 1615/1061 DIP, живой SQL Pilot 4/4, 12 xUnit. |
 | [HOME-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L177) | P1 | Проценты по центру. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L178) | P0 | Не обрезать денежные значения. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 05.12.2026: [приёмка сумм](HOME_18_DIRECTOR_MONEY_ACCEPTANCE_20261205.md); NBSP→пробел, 1615/1061 DIP, живой SQL Pilot 4/4, 12 xUnit. |
 | [HOME-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L179) | P1 | Уменьшить избыточную ширину Объект на стандартном экране. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
