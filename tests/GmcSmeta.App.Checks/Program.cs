@@ -193,6 +193,13 @@ internal static class Program
                 auditApp.Shutdown();
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--director-home14-check")
+            {
+                var directorApp = CreateApplication();
+                try { DirectorHome14Checks.Run(args.Length == 2 ? args[1] : null); }
+                finally { directorApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 6 && args[0] == "--wpf-document-open-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();

@@ -27,6 +27,10 @@ internal static class PilotMaterialUndoAcceptance
                 PilotRunner.Execute(c,
                     "INSERT dbo.positions(system_id,name,qty,price) VALUES(@sys,N'Тестовая группа',2,60),(@sys,N'Тестовая группа',3,90);",
                     ("@sys", p.SmallSystem));
+            if (scenario == "director-home14")
+                SqlServerWorkspace.CreateEmptyContract(p.PilotConnection, p.ObjectId,
+                    new SqlServerWorkspace.NewContractData("main", "QA-DIRECTOR", "",
+                        "HOME-14 director fixture", null, null), p.Revision());
             if (scenario == "cost-tabs-toolbar")
                 PilotRunner.Execute(c,
                     "ALTER TABLE dbo.companies ADD address nvarchar(max) NULL,inn_kpp nvarchar(255) NULL," +
@@ -52,8 +56,11 @@ internal static class PilotMaterialUndoAcceptance
         PilotRunner.Check(root is not null, "Repository root");
         var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
         var mode = scenario ?? "material-undo";
+        var checkMode = mode == "director-home14"
+            ? "--director-home14-check outputs/home14-live"
+            : "--" + mode + "-check";
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--" + mode + "-check",
+            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", checkMode,
             "-Log", mode + "-wpf.log" })
             start.ArgumentList.Add(arg);
         start.Environment["GMC_MATERIAL_UNDO_CONNECTION"] = p.PilotConnection;

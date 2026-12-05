@@ -147,6 +147,29 @@ public sealed class DirectorAndCardVisualSourceTests
     }
 
     [Fact]
+    public void DirectorHeadersKeepReadableMinimumsAndFullText()
+    {
+        var doc = XDocument.Parse(Source("DirectorView.xaml"));
+        var grid = Named(doc, "DirectorGrid");
+        var columns = grid.Element(W + "DataGrid.Columns")!.Elements().ToArray();
+        Assert.Equal(new[]
+            {
+                "Карточка", "Итого,\n₽", "Сдано\nпо КС", "Маржа:\nматериалы",
+                "Закуп\nизвестен", "Маржа:\nмонтаж", "Докуплено\nвне сметы",
+                "Заработано", "Выдано\nна объект", "Просрочено\nпоставок",
+            },
+            columns.Select(e => (string?)e.Attribute("Header")).ToArray());
+        Assert.Equal(new[] { "180", "114", "137", "137", "78", "110", "120", "114", "108", "118" },
+            columns.Select(e => (string?)e.Attribute("MinWidth")).ToArray());
+        foreach (var key in new[] { "DirectorHeader", "DirectorObjectHeader" })
+        {
+            var block = Assert.Single(Style(doc, key).Descendants(W + "TextBlock"));
+            Assert.Equal("Wrap", (string?)block.Attribute("TextWrapping"));
+            Assert.Equal("None", (string?)block.Attribute("TextTrimming"));
+        }
+    }
+
+    [Fact]
     public void DirectorPageRetainsNeutralRowsWarningTextAndPageSpacing()
     {
         var doc = XDocument.Parse(Source("DirectorView.xaml"));
