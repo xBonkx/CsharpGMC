@@ -1,3 +1,5 @@
+05.12.2026 — TOT-11–15, GRID-35, BAR-11 → DONE (+7). BAR-05/06 → N/A по решению о белой подложке. TOT-16 остаётся CODE READY до физических 125% и 150% Windows. Qt/WPF, 59 xUnit и два профильных SQL Pilot прошли. [Приёмка итогов и кнопок](docs/ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md)
+
 05.12.2026 — HDR-01–03/07/08/15/17/20 и BAR-16 → DONE (+9). Шапка и широкая панель проверены в Qt/WPF, 61 профильный xUnit PASS. HDR-19 остаётся CODE READY до физических 125% и 150% Windows. [Приёмка шапки](docs/ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md)
 
 05.12.2026 — GRID-24–27/29–34 → DONE (+10). Проверены цвета, выделение, рамка и кнопка добавления. Исправлено исчезновение таблицы под раскрытыми итогами в узком окне. Qt/WPF, 15 профильных xUnit PASS. [Приёмка оформления таблицы](docs/ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md)

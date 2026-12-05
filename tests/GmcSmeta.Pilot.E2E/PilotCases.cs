@@ -13,6 +13,11 @@ internal static class PilotCases
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
         var caseName = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE");
+        if (caseName == "streamed-sql-totals-parity")
+        {
+            p.RunCase("streamed-sql-totals-parity", () => PilotStreamedTotalsCases.Run(p));
+            return;
+        }
         if (caseName == "excel-equipment-totals")
         {
             p.RunCase("excel-equipment-totals-2501-rows-readback-stale-and-rollback", () => PilotExcelEquipmentTotals.Run(p));

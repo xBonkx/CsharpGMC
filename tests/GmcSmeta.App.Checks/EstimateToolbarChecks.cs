@@ -42,6 +42,18 @@ internal static class EstimateToolbarChecks
         Require(grid.Items.Count > 2500, "Large estimate fixture is visible");
         var initial = Snapshot();
         EstimateToolbarDesignChecks.Run(page);
+        void CheckViewInk(string button, string glyph, bool active)
+        {
+            var control = Tool(button);
+            control.UpdateLayout();
+            EstimateToolbarDesignChecks.CheckGlyph(control, glyph);
+            Require(control.Foreground.ToString() == (active ? "#FF1E40AF" : "#FF0F172A") &&
+                control.Background.ToString() == (active ? "#FFE8F0FE" : "#FFFFFFFF") &&
+                control.IsTabStop && control.FocusVisualStyle is not null && control.ToolTip is string,
+                "View button colors, focus or tooltip: " + button);
+        }
+        CheckViewInk("GroupButton", "Layers", false);
+        CheckViewInk("SortButton", "Sort", false);
         var scroll = Walk<ScrollViewer>(grid).First();
         grid.UpdateLayout();
         Select(Row());
@@ -51,6 +63,7 @@ internal static class EstimateToolbarChecks
         var offset = scroll.VerticalOffset;
         Require(offset > 0, "Scroll fixture is away from the top");
         Choose(Tool("SortButton"), "По цене");
+        CheckViewInk("SortButton", "Sort", true);
         grid.UpdateLayout();
         Require(ReferenceEquals(grid.SelectedItem, Row()), "Toolbar sort preserves the selected position");
         var priced = grid.Items.OfType<EditableEstimateRow>().Where(r => !r.IsSystem && !r.IsSub).First();
@@ -67,6 +80,7 @@ internal static class EstimateToolbarChecks
             Require(EstimateViewProjection.SortField((string)Field("_temporarySort")!) == sort, "Sort command " + prefix);
         }
         Choose(Tool("SortButton"), "Сбросить сортировку");
+        CheckViewInk("SortButton", "Sort", false);
         var priceColumn = grid.Columns.Single(c => c.SortMemberPath == "price");
         for (var i = 0; i < 3; i++)
         {
@@ -76,7 +90,10 @@ internal static class EstimateToolbarChecks
         }
         Require(priceColumn.SortDirection is null, "Third header click restores document order");
         foreach (var mode in new[] { "Одинаковые позиции вместе", "По типу изделия", "Одним списком", "По системам" })
+        {
             Choose(Tool("GroupButton"), mode);
+            CheckViewInk("GroupButton", "Layers", mode != "По системам");
+        }
         Choose(Tool("GroupButton"), "Свернуть все вложенные");
         Require(!grid.Items.OfType<EditableEstimateRow>().Any(r => r.IsSub), "Collapse hides components");
         Choose(Tool("GroupButton"), "Развернуть всё");

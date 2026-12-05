@@ -16,7 +16,7 @@ parser.add_argument("--out", type=Path, required=True)
 args = parser.parse_args()
 sys.path.insert(0, str(args.reference.resolve()))
 
-from smeta.ui.common import tool
+from smeta.ui.common import sync_view_button, tool, view_button
 from smeta.ui.theme import C, apply_theme, icon
 
 args.out.mkdir(parents=True, exist_ok=True)
@@ -50,9 +50,11 @@ divider.setStyleSheet(f"color: {C['border']};")
 divider.setFixedHeight(22)
 row.addWidget(divider)
 row.addSpacing(6)
-view = tool("Вид", "layers")
+view = view_button(window, [("kp", "По системам"), ("all", "Одним списком")],
+                   [("kp", "Как в КП"), ("price", "По цене")], lambda **_: None)
+row.addWidget(view)
 alert = tool("Без цены: 2500", "alert")
-for control in (view, alert):
+for control in (alert,):
     control.setObjectName("BarTool")
     row.addWidget(control)
 row.addStretch()
@@ -99,9 +101,16 @@ metrics = {
     "split": {"width": split.width(), "main_x": main.x(), "main_width": main.width(),
               "arrow_x": arrow.x(), "arrow_width": arrow.width(), "glyph": split.iconSize().width()},
     "separator": [divider.width(), divider.height()],
+    "view_glyphs": [button.iconSize().width() for button in (view._group_button, view._sort_button)],
     "search": [search.width(), search.minimumWidth(), search.maximumWidth()],
     "heights": {name: control.height() for name, control in
                 [("split", split), ("alert", alert), ("purchase", purchase), ("columns", columns), ("search", search)]},
 }
+for mode, sort, state in (("kp", "kp", "normal"), ("all", "price", "active"), ("kp", "kp", "reset")):
+    sync_view_button(view, mode, sort)
+    app.processEvents()
+    if not view.grab().save(str(args.out / f"qt-view-{state}.png")):
+        raise RuntimeError(f"Unable to capture view buttons in {state}")
+
 (args.out / "qt-toolbar.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
 print(json.dumps(metrics))

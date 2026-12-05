@@ -44,6 +44,7 @@ internal static class EstimateFooterDesignChecks
                     !page.CacheReadOrWriteInProgress && ReadSnapshot(page)?.ContractId == id, $"load demo estimate {id}");
                 var view = (EstimateView)workspace.Content;
                 var snapshot = ReadSnapshot(view)!;
+                CheckStoredMode(view, snapshot);
                 try
                 {
                     if (gridCheck is not null)
@@ -73,6 +74,17 @@ internal static class EstimateFooterDesignChecks
         view.UpdateLayout();
     }
 
+    private static void CheckStoredMode(EstimateView view, EstimateDocument snapshot)
+    {
+        var mode = Named<ComboBox>(view, "SmrModeCombo");
+        var expected = string.IsNullOrWhiteSpace(snapshot.SmrMode) ? "sum" : snapshot.SmrMode;
+        Require(Equals((mode.SelectedItem as ComboBoxItem)?.Tag, expected), "Stored SMR mode not restored");
+        var grid = Named<DataGrid>(view, "EstimateGrid");
+        Require(grid.Columns.Single(column => column.SortMemberPath == "work").Visibility ==
+            (expected == "pos" ? Visibility.Visible : Visibility.Collapsed), "SMR columns disagree with stored mode");
+        Console.WriteLine($"PASS SQL snapshot {snapshot.ContractId}: SMR mode {expected} and matching columns.");
+    }
+
     private static void CheckScenarios(Window window, EstimateView view, EstimateDocument snapshot, string output)
     {
         const decimal totalAmount = 1061164m;
@@ -95,6 +107,9 @@ internal static class EstimateFooterDesignChecks
         {
             ("amount", standard, true),
             ("zero-expenses", standard with { Totals = standard.Totals with { Pnr = 0, Transport = 0 } }, false),
+            ("zero-materials", standard with { Statistics = standard.Statistics with { Materials = 0 } }, true),
+            ("zero-smr", standard with { Statistics = standard.Statistics with { Smr = 0 } }, true),
+            ("percent-zero", standard with { SmrMode = "percent", SmrPercent = 0 }, true),
             ("position-zero", standard with { SmrMode = "pos", Totals = standard.Totals with { Pnr = 0 } }, true),
             ("signed", standard with { Locked = true }, true),
             ("stage-money", standard with { MoneyFromStages = true }, true),
@@ -128,6 +143,7 @@ internal static class EstimateFooterDesignChecks
             }
             if (name is "signed" or "remainder") Require(money.All(e => e.IsReadOnly), "Signed amounts are read-only");
             if (name == "stage-money") Require(money[0].IsReadOnly && money[1].IsReadOnly, "Stage-derived amounts are read-only");
+            CheckDetails(view, data, name);
             CheckToggle(view, output, name);
         }
         Apply(view, standard);
@@ -136,6 +152,38 @@ internal static class EstimateFooterDesignChecks
             window.Width = width;
             window.UpdateLayout();
             CheckToggle(view, output, $"width-{width}");
+        }
+    }
+
+    private static void CheckDetails(EstimateView view, EstimateDocument data, string scenario)
+    {
+        var total = Named<Border>(view, "TotalCard");
+        var gradient = (LinearGradientBrush)total.Background;
+        Require(total.CornerRadius == new CornerRadius(12) && total.BorderThickness == new Thickness(0) &&
+            gradient.StartPoint == new Point(0, 0) && gradient.EndPoint == new Point(1, 1) &&
+            gradient.GradientStops.Select(stop => (stop.Offset, stop.Color.ToString())).SequenceEqual(
+                new[] { (0d, "#FF2563EB"), (1d, "#FF4F46E5") }), "Final card gradient or border");
+        var vat = Named<TextBlock>(view, "VatText");
+        var amount = Named<TextBlock>(view, "TotalText");
+        Require(vat.Text == (data.VatTop ? "НДС 22% сверху: " : "В том числе НДС 22%: ") +
+            data.Totals.Vat.ToString("N2", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")) + " ₽" && vat.FontSize == 12 &&
+            vat.Foreground.ToString() == "#E6FFFFFF" && Equals(vat.ToolTip, vat.Text) &&
+            Math.Abs(Bounds(vat, total).Top - Bounds(amount, total).Bottom - 2) <= 1, $"VAT amount, ink or spacing: {vat.Text}, {vat.FontSize} DIP, {vat.Foreground}, gap {Bounds(vat, total).Top - Bounds(amount, total).Bottom}, tooltip {vat.ToolTip}");
+        var hint = Named<TextBlock>(view, "SmrHintText");
+        if (scenario == "amount")
+            Require(hint.IsVisible && (hint.Text is "63.0% от материалов" or "63,0% от материалов"), "SMR share");
+        if (scenario is "zero-materials" or "zero-smr")
+            Require(!hint.IsVisible && hint.Text.Length == 0, "Zero input must not show a fabricated ratio");
+        if (scenario is "zero-expenses" or "position-zero")
+        {
+            Require(Named<TextBox>(view, "PnrEdit").Text == "0", "PNR zero format");
+            if (scenario == "zero-expenses")
+                Require(Named<TextBox>(view, "TransportEdit").Text == "0", "Transport zero format");
+        }
+        if (scenario is "zero-smr" or "percent-zero")
+        {
+            var expected = scenario == "zero-smr" ? "0,00" : "0";
+            Require(Named<TextBox>(view, "SmrEdit").Text == expected, "SMR money/percent zero format");
         }
     }
 
@@ -158,7 +206,9 @@ internal static class EstimateFooterDesignChecks
         var panel = Named<EstimateTotalsCardsPanel>(view, "TotalsCards");
         var grid = Named<DataGrid>(view, "EstimateGrid");
         var summary = Named<TextBlock>(view, "TotalsSummary");
+        var table = Named<FrameworkElement>(view, "EstimateTablePanel");
         var before = grid.ActualHeight;
+        CheckFooterGaps(view, table, footer, 12, 14);
         var expandedHeight = footer.ActualHeight;
         var cardBounds = Bounds(panel, footer);
         var toggleBounds = Bounds(toggle, footer);
@@ -170,6 +220,7 @@ internal static class EstimateFooterDesignChecks
         Click(toggle);
         view.UpdateLayout();
         CheckToggleLabel(toggle, "Показать итоги", "ArrowUp");
+        CheckFooterGaps(view, table, footer, 6, 8);
         Console.WriteLine($"{name}: footer {expandedHeight:F0} -> {footer.ActualHeight:F0}, table {before:F0} -> {grid.ActualHeight:F0} DIP.");
         Require(summary.IsVisible && !panel.IsVisible && footer.ActualHeight < expandedHeight &&
             grid.ActualHeight >= before + expandedHeight - footer.ActualHeight - 1,
@@ -179,6 +230,14 @@ internal static class EstimateFooterDesignChecks
         view.UpdateLayout();
         Require(Math.Abs(grid.ActualHeight - before) <= 1 && panel.IsVisible && !summary.IsVisible,
             "Expansion must restore the original layout");
+    }
+
+    private static void CheckFooterGaps(EstimateView view, FrameworkElement table, FrameworkElement footer,
+        double gap, double bottom)
+    {
+        var actual = Bounds(footer, view);
+        Require(Math.Abs(actual.Top - Bounds(table, view).Bottom - gap) <= 1 &&
+            Math.Abs(view.ActualHeight - actual.Bottom - bottom) <= 1, "Unaccounted spacing around totals");
     }
 
     private static void CheckToggleLabel(Button toggle, string caption, string glyph)
