@@ -61,7 +61,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
     {
         var doc = XDocument.Parse(Source("EstimateView.xaml"));
         var group = Assert.Single(doc.Descendants(W + "Button").Where(e => (string?)e.Attribute(X + "Name") == "GroupButton"));
-        Assert.Equal("0,0,6,4", (string?)group.Attribute("Margin"));
+        Assert.Equal("0,0,2,4", (string?)group.Attribute("Margin"));
         var sort = Assert.Single(doc.Descendants(W + "Button").Where(e => (string?)e.Attribute(X + "Name") == "SortButton"));
         Assert.Equal("{StaticResource DocumentEstimateTool}", (string?)group.Attribute("Style"));
         Assert.Equal("{StaticResource DocumentEstimateTool}", (string?)sort.Attribute("Style"));
@@ -126,7 +126,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Equal("1", (string?)separator.Attribute("Width"));
         Assert.Equal("22", (string?)separator.Attribute("Height"));
         Assert.Equal("#E4E8EF", (string?)separator.Attribute("Background"));
-        Assert.Equal("0,0,6,4", (string?)separator.Attribute("Margin"));
+        Assert.Equal("10,0,8,4", (string?)separator.Attribute("Margin"));
         Assert.Contains("private const double Gap = 10;", Source("ResponsiveToolbarPanel.cs"));
     }
 
@@ -151,7 +151,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Equal("M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", (string?)Key(icons, "GlyphList").Attribute("Figures"));
         var search = Named(doc, "EstimateSearch");
         Assert.Equal("{StaticResource PythonIconSearch}", (string?)search.Attribute("Style"));
-        Assert.Equal("170", (string?)search.Parent!.Attribute("Width"));
+        Assert.Equal("178", (string?)search.Parent!.Attribute("Width"));
         Assert.Equal("34", (string?)search.Parent.Attribute("MinHeight"));
         Assert.Equal("34", Value(Key(app, "PythonIconSearch"), "MinHeight"));
         Assert.Equal("30,0,32,0", (string?)Assert.Single(Key(app, "PythonIconSearch").Descendants(W + "ScrollViewer")).Attribute("Margin"));

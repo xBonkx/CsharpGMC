@@ -551,7 +551,7 @@ internal static class VisualAuditChecks
         left.Children.Add(Tool("Сортировка", "IconLabelSort"));
         right.Children.Add(Tool("Закуп", "IconLabelCalculator"));
         right.Children.Add(Tool("Столбцы", "IconLabelList"));
-        right.Children.Add(new TextBox { Width = 170, MinHeight = 34 });
+        right.Children.Add(new TextBox { Width = 178, MinHeight = 34 });
         toolbar.Children.Add(left);
         toolbar.Children.Add(right);
         foreach (var scale in new[] { .9, 1.0, 1.1, 1.2 })

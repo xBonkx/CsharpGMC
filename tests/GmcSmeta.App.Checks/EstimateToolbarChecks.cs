@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -39,6 +41,7 @@ internal static class EstimateToolbarChecks
         Settle("open estimate toolbar");
         Require(grid.Items.Count > 2500, "Large estimate fixture is visible");
         var initial = Snapshot();
+        EstimateToolbarDesignChecks.Run(page);
         var scroll = Walk<ScrollViewer>(grid).First();
         grid.UpdateLayout();
         Select(Row());
@@ -87,6 +90,8 @@ internal static class EstimateToolbarChecks
         var search = Named<TextBox>(page, "EstimateSearch");
         search.Text = "Каталожная ставка";
         Wait(() => grid.Items.Count < shown, "debounced estimate search");
+        page.UpdateLayout();
+        EstimateToolbarDesignChecks.CheckSearch(page, filled: true);
         Click(Walk<Button>(page).Single(b => b.IsVisible && Equals(b.ToolTip, "Очистить поиск по смете")));
         Require(grid.Items.Count == shown, "Search clear restores the table immediately");
         var purchase = Named<CheckBox>(page, "PurchaseToggle");
@@ -94,7 +99,11 @@ internal static class EstimateToolbarChecks
         purchase.IsChecked = wasPurchase != true;
         Require((grid.Columns.Single(c => c.SortMemberPath == "purchase").Visibility == Visibility.Visible) == (purchase.IsChecked == true),
             "Purchase toggle updates column visibility");
+        EstimateToolbarDesignChecks.CheckGlyph(purchase, "Calculator");
         purchase.IsChecked = wasPurchase;
+        Require((grid.Columns.Single(c => c.SortMemberPath == "purchase").Visibility == Visibility.Visible) == (wasPurchase == true),
+            "Purchase toggle restores the original column visibility");
+        EstimateToolbarDesignChecks.CheckGlyph(purchase, "Calculator");
         var columns = OpenMenu(Tool("EstimateColumnsButton"), () => Click(Tool("EstimateColumnsButton")));
         Require(columns.Items.OfType<MenuItem>().Any(item => item.IsEnabled), "Columns menu available");
         columns.IsOpen = false;
@@ -111,9 +120,13 @@ internal static class EstimateToolbarChecks
         var actions = OpenMenu(Tool("MoreActionsButton"), () => Click(Tool("MoreActionsButton")));
         Require(actions.Items.OfType<MenuItem>().Count(item => item.IsEnabled) > 3, "Document actions menu populated");
         actions.IsOpen = false;
-        var add = OpenMenu(Tool("AddOptionsButton"), () => Click(Tool("AddOptionsButton")));
+        var arrow = Tool("AddOptionsButton");
+        var add = OpenMenu(arrow, () =>
+            ((IInvokeProvider)new ButtonAutomationPeer(arrow).GetPattern(PatternInterface.Invoke)!).Invoke());
         Require(add.Items.OfType<MenuItem>().Count(item => item.IsEnabled) >= 6, "Add menu populated");
         add.IsOpen = false;
+        Require(initial.Equals(Snapshot()) && !grid.Items.OfType<EditableEstimateRow>().Any(r => r.IsPendingInsert),
+            "Opening the split menu must not add a position");
         Console.WriteLine("Estimate dialog: catalog.");
         OpenModal<CatalogPickerWindow>(() => Click(Tool("CatalogAddButton")), dialog => dialog.DialogResult = false);
         var phase = OpenMenu(Tool("PhaseButton"), () => Click(Tool("PhaseButton")));

@@ -32,11 +32,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 199 | 0 | 46 | 0 | 0 |
+| Дизайн | 245 | 189 | 0 | 56 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 263 | 0 | 109 | 1 | 0 |
+| **Всего** | 373 | 253 | 0 | 119 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -92,20 +92,20 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HDR-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L91) | P2 | Контраст многоточия Действия. | — | DONE | [Приёмка шапки](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md#приёмка-шапки-05122026) |
 | [HDR-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L92) | P2 | Счётчик позиций и систем не должен добавлять строку. | Windows: сравнить шапку при 0/2500+ позициях, длинном названии, DPI 100/125/150%, КП/договор/ДС | CODE READY | — |
 | [HDR-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L93) | P1 | Стабильная высота шапки при переключении вкладок и состояний. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [BAR-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L94) | P1 | Единая split-кнопка + Строка, общая рамка. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L95) | P1 | Ширина области раскрытия split-кнопки. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
+| [BAR-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L94) | P1 | Единая split-кнопка + Строка, общая рамка. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L95) | P1 | Ширина области раскрытия split-кнопки. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L96) | P0 | Проверить видимость Из справочника на одинаковом договоре/правах; восстановить при паритете. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [BAR-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L97) | P2 | Разделитель между добавлением и действиями представления. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
+| [BAR-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L97) | P2 | Разделитель между добавлением и действиями представления. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L98) | P1 | Прозрачная Группировка в обычном состоянии. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
 | [BAR-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L99) | P1 | Прозрачная Сортировка. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L100) | P1 | Иконка предупреждения Без цены. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L101) | P1 | Иконка калькулятора Закуп. | Windows/DPI and actual paired visual acceptance pending | CODE READY | — |
-| [BAR-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L102) | P1 | Иконка списка Столбцы. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L103) | P2 | Размер иконки добавления. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
+| [BAR-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L100) | P1 | Иконка предупреждения Без цены. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L101) | P1 | Иконка калькулятора Закуп. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L102) | P1 | Иконка списка Столбцы. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L103) | P2 | Размер иконки добавления. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L104) | P2 | Толщина и цвет группировки/сортировки. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L105) | P1 | Выровнять высоты кнопок/ComboBox/поиска. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L106) | P2 | Ширина поиска, padding, placeholder. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
-| [BAR-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L107) | P2 | Интервалы внутри и между группами. | Windows/DPI, build/xUnit, narrow/normal viewport, active/reset, menu/focus and tooltips acceptance. | CODE READY | — |
+| [BAR-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L105) | P1 | Выровнять высоты кнопок/ComboBox/поиска. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L106) | P2 | Ширина поиска, padding, placeholder. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
+| [BAR-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L107) | P2 | Интервалы внутри и между группами. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L109) | P1 | На 1920×1080 не переносить тулбар, если Python помещается в одну строку. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
 | [GRID-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L110) | P1 | Деньги вправо. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
 | [GRID-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L111) | P1 | Количество по центру. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |

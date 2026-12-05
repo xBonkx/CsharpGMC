@@ -198,14 +198,14 @@
                 </StackPanel>
                 <Button x:Name="CatalogAddButton" Visibility="Collapsed" Content="Из справочника" ContentTemplate="{StaticResource IconLabelBook}"
                         Style="{StaticResource DocumentEstimateTool}" Click="AddFromCatalog_Click"
-                        IsEnabled="{Binding IsEnabled, ElementName=AddRowButton}" Margin="0,0,10,4"
+                        IsEnabled="{Binding IsEnabled, ElementName=AddRowButton}" Margin="0,0,2,4"
                         ToolTip="Добавить позиции из справочника (Ctrl+K)"/>
-                <Border Width="1" Height="22" Background="#E4E8EF" VerticalAlignment="Center" Margin="0,0,6,4"
+                <Border Width="1" Height="22" Background="#E4E8EF" VerticalAlignment="Center" Margin="10,0,8,4"
                         Visibility="{Binding Visibility, ElementName=AddActionGroup}"/>
                 <!-- Python common.view_button: «Группировка» and «Сортировка» — two buttons,
                      each with its own menu; only the on-screen look changes, not the KP order. -->
                 <Button x:Name="GroupButton" Style="{StaticResource DocumentEstimateTool}" Padding="9,6" Content="Группировка" ContentTemplate="{StaticResource IconLabelLayers}"
-                        Click="GroupMenu_Click" Margin="0,0,6,4"
+                        Click="GroupMenu_Click" Margin="0,0,2,4"
                         ToolTip="Как показать строки: по системам, одинаковые вместе, по типу, списком. Порядок строк в КП не меняется"/>
                 <Button x:Name="SortButton" Style="{StaticResource DocumentEstimateTool}" Padding="9,6" Content="Сортировка" ContentTemplate="{StaticResource IconLabelSort}"
                         Click="SortMenu_Click" Margin="0,0,2,4"
@@ -222,7 +222,7 @@
                 Checked="PurchaseToggle_Changed" Unchecked="PurchaseToggle_Changed"
                 ToolTip="Показать закупочную цену рядом с ценой заказчика. Видна только нам"/>
                 <Button x:Name="EstimateColumnsButton" Content="Столбцы" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource DocumentEstimateTool}" Click="Columns_Click" ToolTip="Какие столбцы показывать" Margin="0,0,2,4"/>
-                <Grid Width="170" MinHeight="34" Margin="0,0,0,4">
+                <Grid Width="178" MinHeight="34" Margin="0,0,0,4">
                 <TextBox x:Name="EstimateSearch" Style="{StaticResource PythonIconSearch}" TextChanged="EstimateSearch_TextChanged"
                          ToolTip="Найти в смете…" AutomationProperties.Name="Найти в смете"/>
                  <Viewbox Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#94A3B8"/></Canvas></Viewbox>
