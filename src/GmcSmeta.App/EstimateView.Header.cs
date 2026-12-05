@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -99,21 +100,25 @@ public partial class EstimateView
         var visible = _isKp && !_doc.IsStage && !_doc.StageRest && _estimate is not null;
         PhaseButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
-        var (phase, number) = PhaseInfo(_estimate!.KpPhase);
+        var key = _estimate!.KpPhase;
+        var (phase, number, color) = PhaseInfo(key);
         PhaseButtonText.Text = $"{number} · {phase.Split(" · ")[0]}";
-        PhaseGlyph.Data = (System.Windows.Media.Geometry)FindResource(_estimate!.KpPhase == "sent" ? "GlyphCheck" : "GlyphHistory");
+        PhaseGlyph.Data = (Geometry)FindResource(key == "sent" ? "GlyphCheck" : "GlyphHistory");
+        var stroke = new SolidColorBrush(Color.FromRgb((byte)(color >> 16), (byte)(color >> 8), (byte)color));
+        stroke.Freeze();
+        PhaseGlyph.Stroke = stroke;
         PhaseButton.ToolTip = $"Подготовка КП: {phase}\nНажмите, чтобы выбрать этап подготовки";
         PhaseButton.IsEnabled = !_estimate.Locked && !_doc.StageRest;
     }
 
-    private static (string Title, string Number) PhaseInfo(string key) => key switch
+    private static (string Title, string Number, int Color) PhaseInfo(string key) => key switch
     {
-        "volumes" => ("Объёмы · Дима", "1"),
-        "prices" => ("Цены · Наташа", "2"),
-        "review" => ("СМР и проверка · Андрей Викторович", "3"),
-        "ready" => ("Готово к отправке", "4"),
-        "sent" => ("Отправлено заказчику", "5"),
-        _ => ("Этап подготовки не указан", "?"),
+        "volumes" => ("Объёмы · Дима", "1", 0x64748B),
+        "prices" => ("Цены · Наташа", "2", 0x2563EB),
+        "review" => ("СМР и проверка · Андрей Викторович", "3", 0xD97706),
+        "ready" => ("Готово к отправке", "4", 0x0891B2),
+        "sent" => ("Отправлено заказчику", "5", 0x16A34A),
+        _ => ("Этап подготовки не указан", "?", 0x94A3B8),
     };
 
     private void Phase_Click(object sender, RoutedEventArgs e)
@@ -123,16 +128,9 @@ public partial class EstimateView
         var revision = _serverRevision;
         if (!CanChangeHeader(snapshot, revision, allowLocked: false)) return;
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        foreach (var (key, title, number) in new[]
+        foreach (var phaseKey in new[] { "volumes", "prices", "review", "ready", "sent" })
         {
-            ("volumes", "Объёмы · Дима", "1"),
-            ("prices", "Цены · Наташа", "2"),
-            ("review", "СМР и проверка · Андрей Викторович", "3"),
-            ("ready", "Готово к отправке", "4"),
-            ("sent", "Отправлено заказчику", "5"),
-        })
-        {
-            var phaseKey = key;
+            var (title, number, _) = PhaseInfo(phaseKey);
             var item = new MenuItem
             {
                 Header = $"{number}. {title}",

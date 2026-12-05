@@ -36,12 +36,12 @@
                                        MinimumLeftWidth="420">
                 <StackPanel x:Name="DocumentIdentityPanel" VerticalAlignment="Top">
                     <local:DocumentCrumbPanel x:Name="DocumentCrumbRow" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" ClipToBounds="True">
-                        <TextBlock x:Name="SubtitleText" local:DocumentCrumbPanel.CanShrink="True" Margin="0,0,10,0" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                        <TextBlock x:Name="SubtitleText" local:DocumentCrumbPanel.CanShrink="True" Margin="0,0,8,0" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiBodySize}"/>
                         <Border x:Name="DocumentKindChip" ToolTip="{Binding Text, ElementName=DocumentKindText}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#E8F0FE"
                             CornerRadius="{StaticResource LayoutHeaderChipRadius}" Padding="{StaticResource LayoutHeaderChipPadding}" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" VerticalAlignment="Center">
-                        <TextBlock x:Name="DocumentKindText" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#1D4ED8"
+                        <TextBlock x:Name="DocumentKindText" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#1E40AF"
                                    FontSize="{StaticResource UiCaptionSize}" FontWeight="SemiBold"/>
                     </Border>
                         <Border local:DocumentCrumbPanel.CanShrink="True" x:Name="CompanyChip" ToolTip="{Binding Text, ElementName=CompanyText}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#F1F4F9"
@@ -76,7 +76,7 @@
                         </DockPanel>
                     </Border>
                     </local:DocumentCrumbPanel>
-                    <DockPanel HorizontalAlignment="Left" LastChildFill="True" Margin="{StaticResource LayoutHeaderTitleGap}">
+                    <DockPanel HorizontalAlignment="Left" LastChildFill="True" MinHeight="34" Margin="{StaticResource LayoutHeaderTitleGap}">
                         <Button x:Name="EditTitleButton" DockPanel.Dock="Right" Click="EditTitle_Click" Margin="4,0,0,0"
                                 ToolTip="Номер, дата и название документа. Двойной щелчок — изменить"
                                 Style="{StaticResource DocumentTitleEdit}" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" AutomationProperties.Name="Изменить реквизиты документа"/>
@@ -121,7 +121,7 @@
                             Click="Phase_Click" Visibility="Collapsed" Margin="8,0,6,6" MinWidth="0"
                             ToolTip="Подготовка КП. Нажмите, чтобы передать на следующий этап">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path x:Name="PhaseGlyph" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
+                            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path x:Name="PhaseGlyph" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}"/></Canvas></Viewbox>
                              <TextBlock x:Name="PhaseButtonText" Text="Этап" VerticalAlignment="Center"/>
                              <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="12" Height="12" Margin="4,0,0,0">
                                  <Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronDown}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/></Canvas>

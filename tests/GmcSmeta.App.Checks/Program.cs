@@ -148,8 +148,9 @@ internal static class Program
             var gridChromeOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_CHROME_OUT");
             var gridLayoutOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_LAYOUT_OUT");
             var gridOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_OUT");
+            var headerOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_HEADER_OUT");
             if (args.Length == 2 && args[0] == "--demo" &&
-                (gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
+                (headerOutput is { Length: > 0 } || gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 }))
             {
@@ -162,7 +163,9 @@ internal static class Program
                 GridSortInteraction.Install();
                 try
                 {
-                    if (gridChromeOutput is { Length: > 0 })
+                    if (headerOutput is { Length: > 0 })
+                        EstimateFooterDesignChecks.Run(headerOutput, args[1], EstimateHeaderDesignChecks.Run, [2, 3, 4]);
+                    else if (gridChromeOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(gridChromeOutput, args[1], EstimateGridChromeDesignChecks.Run, [2, 5]);
                     else if (gridLayoutOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(gridLayoutOutput, args[1], EstimateGridLayoutDesignChecks.Run, [2, 5]);
