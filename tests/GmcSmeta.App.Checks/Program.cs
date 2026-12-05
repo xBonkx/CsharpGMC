@@ -193,6 +193,13 @@ internal static class Program
                 auditApp.Shutdown();
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--director-home-layout-check")
+            {
+                var layoutApp = CreateApplication();
+                try { DirectorHomeLayoutChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { layoutApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--director-home14-check")
             {
                 var directorApp = CreateApplication();

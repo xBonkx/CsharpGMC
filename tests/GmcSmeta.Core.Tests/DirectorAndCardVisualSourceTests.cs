@@ -332,6 +332,28 @@ public sealed class DirectorAndCardVisualSourceTests
     }
 
     [Fact]
+    public void DirectorExportFilterAndObjectRowsFollowQtQToolButtonComboAndFixedRows()
+    {
+        var doc = XDocument.Parse(Source("DirectorView.xaml"));
+        var export = Style(doc, "DirectorExportButton");
+        Assert.Equal("35", Value(export, "MinHeight"));
+        var template = Assert.Single(export.Descendants(W + "ControlTemplate"));
+        var hover = Assert.Single(template.Descendants(W + "Trigger")
+            .Where(e => (string?)e.Attribute("Property") == "IsMouseOver"));
+        var hoverFill = Assert.Single(hover.Elements(W + "Setter"));
+        Assert.Equal("ExportChrome", (string?)hoverFill.Attribute("TargetName"));
+        Assert.Equal("#E8F0FE", (string?)hoverFill.Attribute("Value"));
+        var press = Assert.Single(template.Descendants(W + "Trigger")
+            .Where(e => (string?)e.Attribute("Property") == "IsPressed"));
+        Assert.Equal("#E4E8EF", (string?)Assert.Single(press.Elements(W + "Setter")).Attribute("Value"));
+        Assert.Equal("34", (string?)Named(doc, "ModeCombo").Attribute("MinHeight"));
+        var name = Style(doc, "DirectorObjectText");
+        Assert.Equal("NoWrap", Value(name, "TextWrapping"));
+        Assert.Equal("CharacterEllipsis", Value(name, "TextTrimming"));
+        Assert.Equal("Wrap", Value(Style(doc, "DirectorText"), "TextWrapping"));
+    }
+
+    [Fact]
     public void SignedPdfMenuUsesSmallCanvasGlyphAndRetainsItsAction()
     {
         var doc = XDocument.Parse(Source("MainWindow.xaml"));

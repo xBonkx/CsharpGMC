@@ -1,7 +1,8 @@
+06.12.2026 — HOME-01/02/04–11 → DONE (+10). Парные Qt/WPF замеры настоящих страниц на одних данных, живой WPF на одноразовой SQL-базе (Pilot 4/4) и 12 профильных xUnit. Исправлены кнопка экспорта (собственный шаблон QToolButton), высота фильтра 34 и строки 40 с многоточием в имени. [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+
 06.12.2026 — HOME-16 → DONE (+1). Суммы руководителя прижаты вправо, включая отрицательные значения и прочерк «—»: реальный WPF на 1615 и узкой 1061 DIP, живой SQL Pilot 4/4 и 12 профильных xUnit PASS. [Приёмка выравнивания](HOME_16_DIRECTOR_SUMS_ACCEPTANCE_20261206.md)
 
 05.12.2026 — HOME-18 → DONE (+1). Длинные суммы руководителя читаются целиком: исправлен неразрывный пробел ru-RU (NBSP), из-за которого значение обрезалось в узкой ячейке. Реальный WPF на 1615 и узкой 1061 DIP, живой SQL Pilot 4/4 и 12 профильных xUnit PASS. [Приёмка сумм](HOME_18_DIRECTOR_MONEY_ACCEPTANCE_20261205.md)
-
 05.12.2026 — HOME-14 → DONE (+1). Все 10 заголовков руководителя читаются целиком на 1920×1080: реальный WPF в изолированном рабочем столе и живой SQL Pilot 4/4, плюс узкая оболочка и 11 профильных xUnit PASS. [Приёмка заголовков](HOME_14_DIRECTOR_HEADERS_ACCEPTANCE_20261205.md)
 
 05.12.2026 — BAR-03 → DONE (+1). «Из справочника» видима на обычном несблокированном КП и скрыта на подписанном/этапе; право записи только отключает команды. Живой WPF-каталог, SQL Pilot 4/4 и 36 профильных xUnit PASS. [Приёмка видимости](BAR_03_CATALOG_VISIBILITY_ACCEPTANCE_20261205.md)
@@ -52,11 +53,16 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 117 | 0 | 126 | 0 | 0 | 2 |
+| Дизайн | 244 | 106 | 0 | 136 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 181 | 0 | 189 | 1 | 0 | 2 |
+| **Всего** | 373 | 171 | 0 | 199 | 1 | 0 | 2 |
+| Дизайн | 245 | 109 | 0 | 134 | 0 | 0 | 2 |
+| Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
+| Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
+| Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
+| **Всего** | 373 | 173 | 0 | 197 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -177,16 +183,16 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [TOT-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L158) | P2 | Градиент, радиус и рамка итоговой карточки. | — | DONE | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
 | [TOT-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L159) | P2 | Подпись НДС и интервал. | — | DONE | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
 | [TOT-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L160) | P1 | Узкое окно, масштабирование, скрытие итогов. | Проверены 1366 и 1920 DIP при 96 DPI. Остались физические 125% и 150% Windows. | CODE READY | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
-| [HOME-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L161) | P1 | Положение Главная. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L162) | P1 | Вертикальное положение заголовка. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L164) | P1 | Прозрачный экспорт вместо синей кнопки. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L165) | P1 | Иконка скачивания экспорта. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L166) | P1 | Фильтр Договоры — в работе на всю ширину. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L167) | P2 | Высота и радиус фильтра. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L168) | P2 | Стрелка раскрытия фильтра. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L169) | P1 | Интервалы заголовок/фильтр/карточки/таблица. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L170) | P2 | Размеры, padding и тени карточек. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L171) | P1 | Высота строк по Python (~40 DIP, подтвердить по коду). | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
+| [HOME-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L161) | P1 | Положение Главная. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L162) | P1 | Вертикальное положение заголовка. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L164) | P1 | Прозрачный экспорт вместо синей кнопки. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L165) | P1 | Иконка скачивания экспорта. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L166) | P1 | Фильтр Договоры — в работе на всю ширину. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L167) | P2 | Высота и радиус фильтра. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L168) | P2 | Стрелка раскрытия фильтра. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L169) | P1 | Интервалы заголовок/фильтр/карточки/таблица. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L170) | P2 | Размеры, padding и тени карточек. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L171) | P1 | Высота строк по Python (~40 DIP, подтвердить по коду). | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
 | [HOME-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L172) | P1 | Высота заголовка (~48 DIP, подтвердить). | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L173) | P1 | Многострочные заголовки. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L174) | P0 | Не обрезать заголовки Докуплено/Выдано/Просрочено. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 05.12.2026: [приёмка](HOME_14_DIRECTOR_HEADERS_ACCEPTANCE_20261205.md), живой SQL Pilot 4/4 и offline WPF, 10/10 заголовков на 1615 DIP, узкая 1061 DIP и 11 xUnit. |

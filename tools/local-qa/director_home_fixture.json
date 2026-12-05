@@ -1,0 +1,29 @@
+{
+  "mode": "contracts",
+  "rows": [
+    {"object_id": 101, "object": "ДНС 1.3 — устройство противодымной вентиляции", "total": 12345678.90,
+     "closed": 4567890.12, "closed_pct": 37.0, "margin": 1234567.81, "margin_pct": 21.4, "coverage": 96.0,
+     "smr": 3000000, "smr_cost": 2100000, "smr_margin": 900000, "out_cost": 150000,
+     "earned": 1984567.81, "progress": 37.0, "late": 0, "kp_only": false},
+    {"object_id": 102, "object": "Жилой комплекс «Северная гавань», корпус 4, секция 2 — устройство вентиляции и дымоудаления с длинным названием объекта для проверки переноса строки",
+     "total": 98765432.10, "closed": 45000000, "closed_pct": 45.6, "margin": 9876543.21, "margin_pct": 30.0,
+     "coverage": 100.0, "smr": 10000000, "smr_cost": 8500000, "smr_margin": 1500000, "out_cost": 2500000,
+     "earned": 11376543.21, "progress": 52.4, "late": 3, "kp_only": false},
+    {"object_id": 103, "object": "Школа на 1100 мест, блок Б", "total": 5000000,
+     "closed": 0, "closed_pct": 0.0, "margin": 800000, "margin_pct": 40.0, "coverage": 80.0,
+     "smr": 1200000, "smr_cost": 0, "smr_margin": null, "out_cost": 0,
+     "earned": 800000, "progress": 10.0, "late": 1, "kp_only": false},
+    {"object_id": 104, "object": "Котельная №3 — замена дымососов", "total": 3333333.33,
+     "closed": 3333333.33, "closed_pct": 100.0, "margin": 250000, "margin_pct": 25.0, "coverage": 100.0,
+     "smr": 900000, "smr_cost": 700000, "smr_margin": 200000, "out_cost": 0,
+     "earned": 450000, "progress": 100.0, "late": 0, "kp_only": false},
+    {"object_id": 105, "object": "Автомойка на трассе М-7", "total": 2000000,
+     "closed": 500000, "closed_pct": 25.0, "margin": -150000, "margin_pct": -15.0, "coverage": 95.0,
+     "smr": 800000, "smr_cost": 950000, "smr_margin": -150000, "out_cost": 0,
+     "earned": -300000, "progress": 25.0, "late": 0, "kp_only": false},
+    {"object_id": 106, "object": "Склад логистического терминала", "total": 7777777.77,
+     "closed": 0, "closed_pct": null, "margin": null, "margin_pct": null, "coverage": null,
+     "smr": 0, "smr_cost": null, "smr_margin": null, "out_cost": 0,
+     "earned": 0, "progress": null, "late": 0, "kp_only": true}
+  ]
+}

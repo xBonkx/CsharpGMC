@@ -27,7 +27,7 @@ internal static class PilotMaterialUndoAcceptance
                 PilotRunner.Execute(c,
                     "INSERT dbo.positions(system_id,name,qty,price) VALUES(@sys,N'Тестовая группа',2,60),(@sys,N'Тестовая группа',3,90);",
                     ("@sys", p.SmallSystem));
-            if (scenario is "director-home14" or "director-home18" or "director-home16")
+            if (scenario is "director-home14" or "director-home18" or "director-home16" or "director-home-layout")
             {
                 var directorContract = SqlServerWorkspace.CreateEmptyContract(p.PilotConnection, p.ObjectId,
                     new SqlServerWorkspace.NewContractData("main", "QA-DIRECTOR", "",
@@ -72,6 +72,7 @@ internal static class PilotMaterialUndoAcceptance
             "director-home14" => "--director-home14-check outputs/home14-live",
             "director-home18" => "--director-home18-check outputs/home18-live",
             "director-home16" => "--director-home16-check outputs/home16-live",
+            "director-home-layout" => "--director-home-layout-check outputs/home-design/live",
             _ => "--" + mode + "-check",
         };
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",

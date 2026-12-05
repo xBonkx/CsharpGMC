@@ -8,10 +8,41 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="DirectorBoolVisibility"/>
-        <Style x:Key="DirectorExportButton" TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
+        <!-- director_view.py: tool("Сохранить в Excel", "download") = QToolButton — transparent normal
+             chrome, accent_soft hover without border/ink change, border-colour press; 35 DIP tall. -->
+        <Style x:Key="DirectorExportButton" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ButtonKeyboardFocusVisual}"/>
+            <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
+            <Setter Property="FontSize" Value="{StaticResource UiBodySize}"/>
+            <Setter Property="Foreground" Value="#0F172A"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="MinHeight" Value="35"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ExportChrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ExportChrome" Property="Background" Value="#E8F0FE"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ExportChrome" Property="Background" Value="#E4E8EF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#94A3B8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="DirectorHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}">
             <Setter Property="Background" Value="{StaticResource TableHeaderSurface}"/>
@@ -98,6 +129,9 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="DirectorObjectText" TargetType="TextBlock" BasedOn="{StaticResource DirectorText}">
+            <!-- Python keeps every director row 40 DIP and elides a long object name; the full name is in the tooltip. -->
+            <Setter Property="TextWrapping" Value="NoWrap"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding WarningTip}"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding KpOnly}" Value="True"><Setter Property="Foreground" Value="{StaticResource UiMutedTextBrush}"/></DataTrigger>
@@ -147,7 +181,8 @@
             <Button x:Name="ExportButton" Grid.Column="1" Content="Сохранить в Excel" Click="Export_Click"
                     VerticalAlignment="Bottom" Style="{StaticResource DirectorExportButton}" ContentTemplate="{StaticResource IconLabelDownload}" ToolTip="Сохранить сводку в Excel"/>
         </Grid>
-        <ComboBox x:Name="ModeCombo" Grid.Row="1" Margin="{StaticResource LayoutDirectorSectionGap}" HorizontalAlignment="Stretch" SelectionChanged="Mode_Changed">
+        <!-- Qt QComboBox on 10pt text is 34 DIP; the shared 32 DIP field minimum is two DIP shorter. -->
+        <ComboBox x:Name="ModeCombo" Grid.Row="1" Margin="{StaticResource LayoutDirectorSectionGap}" HorizontalAlignment="Stretch" MinHeight="34" SelectionChanged="Mode_Changed">
             <ComboBoxItem Content="Договоры — в работе" Tag="contracts" IsSelected="True"/>
             <ComboBoxItem Content="КП — просчёты (последнее КП по карточке)" Tag="kp"/>
         </ComboBox>
