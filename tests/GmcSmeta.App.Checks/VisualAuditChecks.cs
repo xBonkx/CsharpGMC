@@ -159,7 +159,7 @@ internal static class VisualAuditChecks
                         item.ApplyTemplate();
                         var chrome = (Border)item.Template.FindName("HeaderBorder", item);
                         var content = (ContentPresenter)item.Template.FindName("PART_Header", item);
-                        var mark = (Border)item.Template.FindName("SelectionMark", item);
+                        var mark = (FrameworkElement)item.Template.FindName("SelectionMark", item);
                         Require(chrome.ActualHeight >= 31 && content.ActualWidth > 0,
                             "Navigation header must have a visible content area");
                         Require(content.TransformToAncestor(chrome).TransformBounds(new Rect(content.RenderSize)).Right
@@ -316,7 +316,9 @@ internal static class VisualAuditChecks
                 outline.StrokeLineJoin == PenLineJoin.Round, key + ": SVG coordinate-space stroke");
             if (key.StartsWith("IconLabel", StringComparison.Ordinal))
             {
-                Require(view.Margin == new Thickness(0, 0, 6, 0), key + ": caption gap");
+                // QPushButton of the Python application keeps 4 DIP between the icon and the caption
+                // (measured on 46 buttons of the real workspace), see NAV_PAIRED_ACCEPTANCE_20261205.md.
+                Require(view.Margin == new Thickness(0, 0, 4, 0), key + ": caption gap");
                 var caption = ((Panel)content).Children.OfType<TextBlock>().Single();
                 Require(view.VerticalAlignment == VerticalAlignment.Center &&
                     caption.VerticalAlignment == VerticalAlignment.Center, key + ": common vertical alignment");
@@ -329,7 +331,7 @@ internal static class VisualAuditChecks
                     var a = view.TransformToAncestor(content).TransformBounds(new Rect(view.RenderSize));
                     var b = caption.TransformToAncestor(content).TransformBounds(new Rect(caption.RenderSize));
                     Require(Math.Abs(a.Width - expected) < .01 && Math.Abs(a.Height - expected) < .01 &&
-                        Math.Abs(b.Left - a.Right - 6) < .01, key + ": rendered glyph size and caption gap");
+                        Math.Abs(b.Left - a.Right - 4) < .01, key + ": rendered glyph size and caption gap");
                     Require(Math.Abs(a.Top + a.Height / 2 - b.Top - b.Height / 2) <= 1,
                         key + ": glyph and caption vertical center differ at font " + size);
                 }

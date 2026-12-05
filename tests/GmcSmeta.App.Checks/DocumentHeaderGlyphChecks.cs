@@ -111,7 +111,8 @@ internal static class DocumentHeaderGlyphChecks
                         if (state == "selected") Require(((SolidColorBrush)path.Stroke).Color == Colors.White, "Selected icon must be white.");
                         var a = viewport.TransformToAncestor(button).TransformBounds(new Rect(viewport.RenderSize));
                         var b = caption.TransformToAncestor(button).TransformBounds(new Rect(caption.RenderSize));
-                        Require(Math.Abs(b.Left - a.Right - 6) <= .1, "Icon/caption gap is not 6 DIP.");
+                        // QPushButton[tab] of the Python application: 16-DIP icon, 4 DIP, caption (measured size hint).
+                        Require(Math.Abs(b.Left - a.Right - 4) <= .1, "Icon/caption gap is not 4 DIP.");
                         Require(a.Left >= 0 && a.Right <= button.ActualWidth && a.Top >= 0 && a.Bottom <= button.ActualHeight, "Icon clipped by tab.");
                         Require(Math.Abs(a.Top + a.Height / 2 - b.Top - b.Height / 2) <= 1, "Caption/icon centers differ.");
                         metrics.Add(new { group, tab = button.Name, glyph, state, font, width, glyphSize = 18, gap = b.Left - a.Right,

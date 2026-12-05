@@ -333,9 +333,9 @@ public partial class MainWindow : Window
             node.IsExpanded = wasExpanded;
     }
 
-    // Python Nav: 16 DIP per level, 7 DIP vertical padding.
-    // Indent only the row content, not its ItemsPresenter.
-    private static Thickness NavigationRowPadding(int depth) => new(16 * Math.Max(0, depth), 7, 4, 7);
+    // Python Nav: 16 DIP per level; its 7px item padding over a 19px line is a 33-DIP row,
+    // here a 17-DIP line with 8 DIP above and below. Indent only the row content.
+    private static Thickness NavigationRowPadding(int depth) => new(16 * Math.Max(0, depth), 8, 4, 8);
 
     private void ApplyNavigationFilter()
     {

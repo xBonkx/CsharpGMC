@@ -41,8 +41,9 @@ public sealed class SharedGlyphCatalogSourceTests
             var canvas = Assert.Single(view.Descendants(W + "Canvas"));
             Assert.Equal("24", (string?)canvas.Attribute("Width"));
             Assert.Equal("24", (string?)canvas.Attribute("Height"));
+            // QPushButton of the Python application: 4 DIP between the icon and the caption (measured).
             if (key.StartsWith("IconLabel", StringComparison.Ordinal))
-                Assert.Equal("0,0,6,0", (string?)view.Attribute("Margin"));
+                Assert.Equal("0,0,4,0", (string?)view.Attribute("Margin"));
             foreach (var path in canvas.Elements(W + "Path"))
             {
                 Assert.Equal("{StaticResource SvgGlyphPath}", (string?)path.Attribute("Style"));

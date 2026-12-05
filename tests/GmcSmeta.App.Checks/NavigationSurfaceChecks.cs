@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GmcSmeta.App;
+using GmcSmeta.App.Checks;
 using GmcSmeta.Core.Domain;
 
 /// <summary>Actual shell templates on a detached, SQL-free host. Run on an isolated desktop.</summary>
@@ -27,6 +28,9 @@ internal static class NavigationSurfaceChecks
             Resources = shell.Resources, FontFamily = shell.FontFamily, FontSize = shell.FontSize,
             UseLayoutRounding = shell.UseLayoutRounding,
             ShowActivated = false, ShowInTaskbar = false, Left = -20000, Top = -20000 };
+        // The shell formats its text in the Display mode; the rows are 33 DIP only there.
+        TextOptions.SetTextFormattingMode(host, TextOptions.GetTextFormattingMode(shell));
+        TextOptions.SetTextRenderingMode(host, TextOptions.GetTextRenderingMode(shell));
         try
         {
             Seed(shell);
@@ -34,8 +38,11 @@ internal static class NavigationSurfaceChecks
             root.UpdateLayout();
             CompareGlyphs(shell, output);
             Header(shell, root);
+            Actions(shell, root);
             Search(shell, root);
             var tree = (TreeView)shell.FindName("NavigationTree");
+            var sidebar = (FrameworkElement)shell.FindName("Sidebar");
+            var column = (ColumnDefinition)shell.FindName("SidebarColumn");
             foreach (var mode in new[] { "ContractsMode", "KpMode", "ArchiveMode" })
             {
                 ((RadioButton)shell.FindName(mode)).IsChecked = true;
@@ -43,24 +50,36 @@ internal static class NavigationSurfaceChecks
                 var nodes = Expand(tree.Items).ToArray();
                 var expected = mode == "ContractsMode" ? new[] { 1, 2, 3, 4, 5, 6 } : mode == "KpMode" ? new[] { 7 } : new[] { 8 };
                 Require(nodes.Select(n => n.Tag).OfType<DocRow>().Select(d => d.Id).Order().SequenceEqual(expected), "Wrong mode documents: " + mode);
+                var label = "matrix-" + mode.Replace("Mode", "").ToLowerInvariant();
                 foreach (var width in new[] { 270d, 300d, 420d })
                 {
-                    ((ColumnDefinition)shell.FindName("SidebarColumn")).Width = new GridLength(width);
+                    column.Width = new GridLength(width);
                     root.UpdateLayout();
-                    foreach (var node in nodes) Row(node, root, tree, mode, width);
+                    foreach (var node in nodes) Row(node, root, tree);
+                    PairedDumpWriter.Dump(sidebar, output, label + "-" + width);
+                    // The same selections as the Qt reference: the year, then the deepest document.
+                    nodes[0].IsSelected = true;
+                    root.UpdateLayout();
+                    PairedDumpWriter.Dump(sidebar, output, label + "-" + width + "-selected");
+                    nodes[0].IsSelected = false;
                     var selected = nodes.Last(n => n.Tag is DocRow);
                     selected.IsSelected = true;
                     root.UpdateLayout();
-                    Capture((FrameworkElement)shell.FindName("Sidebar"), output, mode + "-" + width);
+                    Capture(sidebar, output, mode + "-" + width);
+                    PairedDumpWriter.Dump(sidebar, output, label + "-" + width + "-selected-deep");
                     selected.IsSelected = false;
                 }
+                foreach (var node in nodes) node.IsExpanded = false;
+                root.UpdateLayout();
+                PairedDumpWriter.Dump(sidebar, output, label + "-300-collapsed");
+                foreach (var node in nodes) node.IsExpanded = true;
             }
             File.WriteAllText(Path.Combine(output, "measurements.json"), JsonSerializer.Serialize(new
             {
                 actualWindowsDpi = VisualTreeHelper.GetDpi(root).PixelsPerInchX,
                 rasterDpis = new[] { 96, 120, 144 }, measurements = Measurements
             }, new JsonSerializerOptions { WriteIndented = true }));
-            Console.WriteLine("PASS navigation surfaces: header centers, search insets/clear, three modes, three widths, SVG canvas/stroke, colors, 16-DIP depth, 17-DIP icons, selection marker, collapse/expand; no SQL.");
+            Console.WriteLine("PASS navigation surfaces: header centers, action shares, search insets/clear, three modes, three widths, SVG canvas/stroke, colors, 16-DIP depth, 17-DIP icons, 33-DIP rows, 7/3 DIP icon insets, selection bar at the item and full-row background, collapse/expand; no SQL.");
         }
         finally { host.Close(); shell.Close(); }
     }
@@ -81,6 +100,25 @@ internal static class NavigationSurfaceChecks
         Measurements.Add(new { headerCenters = centers });
     }
 
+    /// <summary>Python acts layout: two equal stretch shares bounded by the content, spacing 6.</summary>
+    private static void Actions(MainWindow shell, FrameworkElement root)
+    {
+        Require(StretchPairPanel.Share(266, new[] { 141d, 100d }).SequenceEqual(new[] { 141d, 125d }), "Share differs from the measured Qt rule.");
+        var create = (Button)shell.FindName("NewObjectButton");
+        var import = (Button)shell.FindName("SidebarImportButton");
+        Require(ReferenceEquals(create.Parent, import.Parent) && create.Parent is StretchPairPanel { Gap: 6 }, "Actions are not one 6-DIP stretch row.");
+        Require(Math.Abs(create.ActualHeight - 32) <= .1 && Math.Abs(import.ActualHeight - 32) <= .1, "Action height changed.");
+        Require(Math.Abs(import.TransformToAncestor(root).Transform(new Point()).X - create.TransformToAncestor(root)
+            .Transform(new Point()).X - create.ActualWidth - 6) <= .1, "Action gap is not 6 DIP.");
+        var panel = (StretchPairPanel)create.Parent;
+        var widths = new[] { create.ActualWidth, import.ActualWidth };
+        Require(widths.Zip(panel.Minimums).All(pair => pair.First >= pair.Second - .1), "An action got narrower than its content.");
+        // Equal shares unless a content minimum is larger; then that action takes exactly its minimum.
+        Require(widths.SequenceEqual(StretchPairPanel.Share(widths.Sum(), panel.Minimums).Select(value => Math.Round(value, 2))),
+            "Action widths do not follow the equal-share/minimum rule.");
+        Measurements.Add(new { create = create.ActualWidth, import = import.ActualWidth, minimums = panel.Minimums });
+    }
+
     private static void Search(MainWindow shell, FrameworkElement root)
     {
         var search = (TextBox)shell.FindName("ObjectSearch");
@@ -93,9 +131,13 @@ internal static class NavigationSurfaceChecks
         var hintBounds = InSearch(placeholder);
         var iconBounds = InSearch(icon);
         Require(Math.Abs(textBounds.Left - hintBounds.Left) <= .1, "Placeholder/input start differs.");
-        Require(textBounds.Left >= 30 && iconBounds.Right < textBounds.Left && icon.ActualWidth == 14 && !icon.IsHitTestVisible,
-            "Search glyph overlaps input or intercepts clicks.");
+        Require(iconBounds.Right < textBounds.Left && !icon.IsHitTestVisible, "Search glyph overlaps input or intercepts clicks.");
         Require(placeholder.Visibility == Visibility.Visible && clear.Visibility == Visibility.Collapsed, "Empty search state wrong.");
+        // Measured QLineEdit#Search in Python: 33 high, its 16-DIP glyph 7 DIP inside the field,
+        // the text 37 DIP from the field edge (22-DIP icon button and 7 after it).
+        Require(Math.Abs(search.ActualHeight - 33) <= .1 && Math.Abs(textBounds.Left - 37) <= .1, "Search box is not the measured 33/37 DIP.");
+        Require(iconBounds.Left + icon.ActualWidth <= textBounds.Left && icon.ActualWidth == 16 && icon.ActualHeight == 16
+                && Math.Abs(iconBounds.Left - 7) <= .1 && !icon.IsHitTestVisible, "Search glyph is not the 16-DIP box at 7.");
         search.Text = "очень длинный поисковый запрос без совпадений";
         root.UpdateLayout();
         Require(placeholder.Visibility == Visibility.Collapsed && clear.Visibility == Visibility.Visible, "Nonempty search state wrong.");
@@ -106,16 +148,23 @@ internal static class NavigationSurfaceChecks
         Measurements.Add(new { searchTextLeft = textBounds.Left, placeholderLeft = hintBounds.Left, searchGlyphRight = iconBounds.Right });
     }
 
-    private static void Row(TreeViewItem node, FrameworkElement root, TreeView tree, string mode, double width)
+    private static void Row(TreeViewItem node, FrameworkElement root, TreeView tree)
     {
         node.ApplyTemplate();
         var chrome = (Border)node.Template.FindName("HeaderBorder", node);
         var header = (ContentPresenter)node.Template.FindName("PART_Header", node);
-        var mark = (Border)node.Template.FindName("SelectionMark", node);
+        var mark = (System.Windows.Shapes.Path)node.Template.FindName("SelectionMark", node);
+        var expander = (ToggleButton)node.Template.FindName("Expander", node);
         var icon = Below(header).OfType<Viewbox>().Single();
         Svg(icon);
         Require(icon.ActualWidth == 17 && icon.ActualHeight == 17, "Tree glyph is not 17 DIP.");
-        Require(chrome.ActualHeight >= 31, "Tree row too short.");
+        // Qt NavDelegate: 7px item padding over a 19px line = 33; the expander must not add height.
+        Require(Math.Abs(chrome.ActualHeight - 33) <= .1, "Tree row is not 33 DIP: " + chrome.ActualHeight);
+        Require(expander.ActualWidth == 16 && expander.ActualHeight <= 17, "Expander can add row height.");
+        // Python item box: after the 16-DIP branch column of this level; the icon is 7 DIP inside it.
+        var itemLeft = chrome.TransformToAncestor(root).Transform(new Point(node.Padding.Left + 16, 0)).X;
+        var iconLeft = icon.TransformToAncestor(root).Transform(new Point()).X;
+        Require(Math.Abs(iconLeft - itemLeft - 7) <= .1, "Glyph is not 7 DIP right of the item start.");
         var glyph = Below(icon).OfType<System.Windows.Shapes.Path>().Single();
         string key; string color;
         if (node.Tag is DocRow doc)
@@ -131,6 +180,10 @@ internal static class NavigationSurfaceChecks
         var label = Below(header).OfType<TextBlock>().First();
         Require(label.TextTrimming == TextTrimming.CharacterEllipsis, "Long name is not trimmed.");
         Require(Math.Abs(CenterY(icon, root) - CenterY(label, root)) <= 1, "Glyph/text vertical center differs.");
+        // Measured Python: the icon/text gap is 3; a document name is drawn 2 DIP further inside
+        // its text rectangle, a year's or an object's text 3 DIP (the focus margin).
+        var gap = label.TransformToAncestor(root).Transform(new Point()).X - iconLeft - 17;
+        Require(Math.Abs(gap - (node.Tag is DocRow ? 5 : 6)) <= .1, "Glyph/text gap differs from Qt: " + gap);
         if (ItemsControl.ItemsControlFromItemContainer(node) is TreeViewItem parentNode)
         {
             var parentHeader = (ContentPresenter)parentNode.Template.FindName("PART_Header", parentNode);
@@ -142,16 +195,17 @@ internal static class NavigationSurfaceChecks
         node.IsSelected = true;
         root.UpdateLayout();
         Require(mark.Visibility == Visibility.Visible && mark.ActualWidth == 3 && Math.Abs(mark.ActualHeight - chrome.ActualHeight) <= .1,
-            "Selection marker is not full row height / 3 DIP.");
-        Require(mark.CornerRadius == new CornerRadius(2, 0, 0, 2), "Selection marker radius changed.");
+            "Selection marker is not row height / 3 DIP.");
         var markRect = mark.TransformToAncestor(root).TransformBounds(new Rect(mark.RenderSize));
         var rowRect = chrome.TransformToAncestor(root).TransformBounds(new Rect(chrome.RenderSize));
-        Require(Math.Abs(markRect.Left - rowRect.Left) <= .1 && Math.Abs(markRect.Top - rowRect.Top) <= .1, "Selection marker displaced.");
+        // Python ::item:selected: the 3-DIP left border at the item box, background over the whole row.
+        Require(Math.Abs(markRect.Left - itemLeft) <= .1 && Math.Abs(markRect.Top - rowRect.Top) <= .1, "Selection marker displaced.");
+        Require(Math.Abs(rowRect.Width - tree.ActualWidth) <= .1, "Selection background is not the full row.");
         Require(before == header.TransformToAncestor(root).TransformBounds(new Rect(header.RenderSize)), "Selecting moves content.");
         node.IsSelected = false;
         root.UpdateLayout();
         Require(mark.Visibility == Visibility.Collapsed, "Selection marker retained after deselection.");
-        Measurements.Add(new { mode, width, key, color, iconX = icon.TransformToAncestor(tree).Transform(new Point()).X, rowHeight = chrome.ActualHeight });
+        Measurements.Add(new { key, color, iconLeft, rowHeight = chrome.ActualHeight, itemLeft });
         if (node.HasItems)
         {
             node.IsExpanded = false;
@@ -231,17 +285,33 @@ internal static class NavigationSurfaceChecks
             foreach (var nested in Expand(node.Items)) yield return nested;
         }
     }
-    private static void Seed(MainWindow shell)
+    /// <summary>The same rows as the Qt reference: tools/local-qa/navigation_matrix.json.</summary>
+    internal static void Seed(MainWindow shell)
     {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "tools", "local-qa", "navigation_matrix.json")))
+            root = root.Parent;
+        if (root is null) throw new FileNotFoundException("navigation_matrix.json");
+        using var matrix = JsonDocument.Parse(File.ReadAllText(Path.Combine(root.FullName, "tools", "local-qa", "navigation_matrix.json")));
         var objects = (List<ObjectRow>)typeof(MainWindow).GetField("_objects", Private)!.GetValue(shell)!;
-        objects.Add(new ObjectRow(1, "Длинное имя объекта для проверки обрезки и вложенности", "", "", false, "") { CreatedAt = "2026-01-01" });
-        objects.Add(new ObjectRow(2, "Архивный объект", "", "", true, "2025-01-01"));
+        foreach (var row in matrix.RootElement.GetProperty("objects").EnumerateArray())
+            objects.Add(new ObjectRow(row.GetProperty("id").GetInt32(), row.GetProperty("name").GetString()!, "", "",
+                row.GetProperty("archived").GetBoolean(), row.GetProperty("archived_on").GetString() ?? "")
+            { CreatedAt = row.GetProperty("created_at").GetString()! });
         var docs = (List<DocRow>)typeof(MainWindow).GetField("_docs", Private)!.GetValue(shell)!;
-        foreach (var (id, kind, parent, rest) in new[] { (1, "main", (int?)null, false), (2, "dop", (int?)null, false),
-            (3, "main", (int?)1, false), (4, "main", (int?)3, false), (5, "main", (int?)1, true),
-            (6, "main", (int?)null, false), (7, "kp", (int?)null, false), (8, "main", (int?)null, false) })
-            docs.Add(new DocRow(id, id == 8 ? 2 : 1, kind, "Д", id == 6 ? "Коротко" : "Длинное название документа для проверки многоточия " + id,
-                "", id.ToString(), "04.12.2026", false, 0, 0, 0, 0) { StageOf = parent, StageNo = parent is null ? 0 : id, StageRest = rest });
+        foreach (var row in matrix.RootElement.GetProperty("documents").EnumerateArray())
+        {
+            var stage = row.GetProperty("stage_of");
+            var name = row.GetProperty("name").GetString()!;
+            docs.Add(new DocRow(row.GetProperty("id").GetInt32(), row.GetProperty("object").GetInt32(), row.GetProperty("kind").GetString()!,
+                "Д", name, name, row.GetProperty("number").GetString()!, row.GetProperty("date").GetString()!, false, 0, 0, 0, 0)
+            {
+                StageOf = stage.ValueKind == JsonValueKind.Null ? null : row.GetProperty("stage_of").GetInt32(),
+                StageNo = row.GetProperty("stage_no").ValueKind == JsonValueKind.Null ? 0 : row.GetProperty("stage_no").GetInt32(),
+                StageRest = row.GetProperty("stage_rest").GetBoolean(),
+                KpPhase = row.GetProperty("phase").GetString()!
+            });
+        }
     }
     private static void Require(bool ok, string error) { if (!ok) throw new Exception(error); }
 }

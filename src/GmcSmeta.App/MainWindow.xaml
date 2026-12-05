@@ -18,15 +18,18 @@
         <Style x:Key="SidebarSearch" TargetType="TextBox" BasedOn="{StaticResource PythonSearch}">
             <Setter Property="TextWrapping" Value="NoWrap"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="MinHeight" Value="34"/>
+            <!-- Measured QLineEdit#Search in the Python application: 272×33 at 300 panel width. -->
+            <Setter Property="MinHeight" Value="33"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Border x:Name="Chrome" CornerRadius="8" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <!-- Measured QLineEdit#Search of Python: the text starts 37 DIP from the field
+                                 edge (inside the 1-DIP border: 36). -->
                             <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                                          Margin="30,0,32,0" VerticalAlignment="Center"/>
+                                          Margin="36,0,32,0" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -50,8 +53,9 @@
             <Setter Property="FocusVisualStyle" Value="{StaticResource ButtonKeyboardFocusVisual}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#64748B"/>
-            <Setter Property="Width" Value="32"/>
-            <Setter Property="Height" Value="32"/>
+            <!-- QToolButton with a 16-DIP icon: padding 6/9 + 1-DIP transparent border = 39×33. -->
+            <Setter Property="Width" Value="39"/>
+            <Setter Property="Height" Value="33"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -77,11 +81,14 @@
             <Setter Property="FontWeight" Value="Bold"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Padding" Value="2"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
+                        <!-- Python home button: border none, padding 2, text-align left. -->
                         <Border x:Name="Chrome" Background="Transparent" Padding="{TemplateBinding Padding}"
-                                CornerRadius="6" BorderBrush="Transparent" BorderThickness="1">
+                                CornerRadius="6" BorderBrush="Transparent" BorderThickness="0">
                             <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -94,8 +101,9 @@
         <Style x:Key="SidebarMenuHeader" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
             <Setter Property="Foreground" Value="#0F172A"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource ButtonKeyboardFocusVisual}"/>
-            <Setter Property="Width" Value="34"/>
-            <Setter Property="Height" Value="32"/>
+            <!-- QToolButton with a 16-DIP icon: padding 6/9 + 1-DIP transparent border = 39×33. -->
+            <Setter Property="Width" Value="39"/>
+            <Setter Property="Height" Value="33"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -130,16 +138,20 @@
         <Style x:Key="NavigationExpander" TargetType="ToggleButton">
             <Setter Property="Template"><Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border Background="Transparent" Width="16" Height="18">
-                        <Viewbox Style="{StaticResource LayoutSmallAffordanceIcon}" HorizontalAlignment="Center">
-                            <Canvas Width="24" Height="24">
-                                <Path x:Name="Chevron" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronRight}" Stroke="#64748B"/>
-                            </Canvas>
-                        </Viewbox>
+                    <!-- Qt on Windows paints the themed tree glyph: a filled muted triangle, 8×5 open or
+                         5×9 closed, centred in the 16-DIP branch column. The control is shorter than a
+                         row, so it never adds to the 33-DIP item height. -->
+                    <Border Background="Transparent" Width="16" Height="17">
+                        <Grid>
+                            <Path x:Name="ClosedTriangle" Data="M6,4.1 L6,12.9 L10.8,8.5 Z" Fill="#676C79"/>
+                            <Path x:Name="OpenTriangle" Data="M3.8,6.5 L12.2,6.5 L8,10.9 Z" Fill="#676C79" Visibility="Collapsed"/>
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="Data" Value="{StaticResource GlyphChevronDown}"/></Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chevron" Property="Stroke" Value="#2563EB"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="ClosedTriangle" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="OpenTriangle" Property="Visibility" Value="Visible"/>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value></Setter>
@@ -150,27 +162,39 @@
             <Setter Property="FontSize" Value="{StaticResource UiBodySize}"/>
             <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Padding" Value="0,7,4,7"/>
+            <Setter Property="Padding" Value="0,8,4,8"/>
             <Setter Property="Foreground" Value="#0F172A"/>
             <Setter Property="Template"><Setter.Value>
                 <ControlTemplate TargetType="TreeViewItem">
                     <Grid>
                         <!-- Indent content, not the full-width selection background. -->
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <Border x:Name="HeaderBorder" Grid.Row="0" CornerRadius="6" Background="Transparent"
-                                HorizontalAlignment="Stretch" SnapsToDevicePixels="True"
-                                Padding="{TemplateBinding Padding}" MinHeight="31">
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="Expander" Style="{StaticResource NavigationExpander}" Focusable="False" ClickMode="Press" VerticalAlignment="Center"
-                                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"/>
-                                <ContentPresenter x:Name="PART_Header" Grid.Column="1" ContentSource="Header" HorizontalAlignment="Stretch" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                            </Grid>
-                        </Border>
-                        <Border x:Name="SelectionMark" Grid.Row="0" Width="3" Background="#2563EB" CornerRadius="2,0,0,2"
-                                HorizontalAlignment="Left" VerticalAlignment="Stretch" Margin="0"
-                                SnapsToDevicePixels="True" IsHitTestVisible="False" Visibility="Collapsed"/>
-                        <Border x:Name="KeyboardFrame" Grid.Row="0" CornerRadius="6" BorderBrush="#2563EB" BorderThickness="1" IsHitTestVisible="False" Visibility="Collapsed"/>
+                        <Grid Grid.Row="0">
+                            <!-- Python QTreeView#Nav::item: the item box starts after this level's 16-DIP
+                                 branch column; its left border (the selection bar) is drawn there, clipped
+                                 by the 6-DIP corner radius, while the background spans the whole row. -->
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="{Binding Padding.Left, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="HeaderBorder" Grid.ColumnSpan="3" CornerRadius="6" Background="Transparent"
+                                    HorizontalAlignment="Stretch" SnapsToDevicePixels="True"
+                                    Padding="{TemplateBinding Padding}" MinHeight="33">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="Expander" Style="{StaticResource NavigationExpander}" Focusable="False" ClickMode="Press" VerticalAlignment="Center"
+                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                    <!-- Qt NavDelegate: the 17-DIP icon sits 7 DIP right of the item start. -->
+                                    <ContentPresenter x:Name="PART_Header" Grid.Column="1" ContentSource="Header" HorizontalAlignment="Stretch" VerticalAlignment="Center" Margin="7,0,0,0"/>
+                                </Grid>
+                            </Border>
+                            <!-- A 3-DIP strip of the item box: 33 DIP high, both ends cut by the radius 6. -->
+                            <Path x:Name="SelectionMark" Grid.Column="2" Width="3" Stretch="Fill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                  Data="M0,6 A6,6 0 0 1 3,0.8 L3,32.2 A6,6 0 0 1 0,27 Z" Fill="#2563EB"
+                                  IsHitTestVisible="False" Visibility="Collapsed"/>
+                            <Border x:Name="KeyboardFrame" Grid.ColumnSpan="3" CornerRadius="6" BorderBrush="#2563EB" BorderThickness="1" IsHitTestVisible="False" Visibility="Collapsed"/>
+                        </Grid>
                         <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" HorizontalAlignment="Stretch"/>
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -181,8 +205,8 @@
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="HeaderBorder" Property="Background" Value="#E8F0FE"/>
                             <Setter TargetName="SelectionMark" Property="Visibility" Value="Visible"/>
-                            <!-- Only the active header becomes semibold; never its descendants. -->
-                            <Setter TargetName="PART_Header" Property="TextElement.FontWeight" Value="SemiBold"/>
+                            <!-- Python: the selected text turns accent; the weight stays (years and
+                                 objects are already 600, a document keeps 400: its delegate paints it). -->
                             <Setter Property="Foreground" Value="#1E40AF"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
@@ -194,12 +218,13 @@
         </Style>
         <DataTemplate x:Key="YearNavigationTemplate">
             <DockPanel>
-                <Viewbox Style="{StaticResource LayoutNavigationIcon}" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,6,0">
+                <Viewbox Style="{StaticResource LayoutNavigationIcon}" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,3,0">
                     <Canvas Width="24" Height="24">
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}" Stroke="#64748B"/>
                     </Canvas>
                 </Viewbox>
-                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
+                <!-- QCommonStyle draws item text 3 DIP inside its text rectangle (the focus margin). -->
+                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="3,0,3,0" ToolTip="{Binding}"/>
             </DockPanel>
         </DataTemplate>
         <Style x:Key="ObjectTileShadow" TargetType="Border">
@@ -369,12 +394,12 @@
                 NewDocumentTemplate="{StaticResource NewDocumentCardTemplate}"/>
         <DataTemplate x:Key="ObjectNavigationTemplate">
             <DockPanel>
-                <Viewbox Style="{StaticResource LayoutNavigationIcon}" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,6,0">
+                <Viewbox Style="{StaticResource LayoutNavigationIcon}" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,3,0">
                     <Canvas Width="24" Height="24">
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphFolder}" Stroke="#64748B"/>
                     </Canvas>
                 </Viewbox>
-                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding}"/>
+                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="3,0,3,0" ToolTip="{Binding}"/>
             </DockPanel>
         </DataTemplate>
         <DataTemplate x:Key="DocumentNavigationTemplate">
@@ -388,11 +413,14 @@
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphFile}" Stroke="#2563EB" x:Name="DocumentIcon"/>
                     </Canvas>
                 </Viewbox>
-                <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
-                           TextWrapping="NoWrap" VerticalAlignment="Center" Margin="6,0,4,0" ToolTip="{Binding DisplayName}"/>
+                <!-- Qt NavDelegate: the name starts 2 DIP right of the text rectangle; its rectangle ends
+                     14 DIP + date before the right edge (36 with a badge: 5 + 17 + 10 + 4). A collapsed
+                     badge reserves nothing. -->
+                <TextBlock x:Name="DocumentName" Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" VerticalAlignment="Center" Margin="5,0,5,0" ToolTip="{Binding DisplayName}"/>
                 <!-- Python NavDelegate: 10pt body × 0.88 = 8.8pt (11.733 DIP). -->
                 <Border x:Name="PhaseBadge" Grid.Column="2" Background="{Binding Document.PhaseColor}" CornerRadius="9" MinWidth="17" MinHeight="17"
-                        Padding="2,0" Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="{Binding Document.NavigationTip}">
+                        Padding="2,0" Margin="0,0,10,0" VerticalAlignment="Center" ToolTip="{Binding Document.NavigationTip}">
                     <local:PhaseBadgeText Text="{Binding Document.PhaseNumber}" FontSize="{StaticResource UiNavigationDetailSize}"
                                           Foreground="White" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                           FontWeight="SemiBold" FontStyle="Normal"
@@ -417,9 +445,16 @@
                     <Setter TargetName="DocumentIcon" Property="Data" Value="{StaticResource GlyphLayers}"/>
                     <Setter TargetName="DocumentIcon" Property="Stroke" Value="#2563EB"/>
                 </DataTrigger>
-                <DataTrigger Binding="{Binding Document.PhaseNumber}" Value=""><Setter TargetName="PhaseBadge" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                <DataTrigger Binding="{Binding Document.PhaseNumber}" Value="">
+                    <Setter TargetName="PhaseBadge" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="DocumentName" Property="Margin" Value="5,0,10,0"/>
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
+        <!-- common.py SegButton: min-height 30 + its 1-DIP border, inside the 3-DIP track margins. -->
+        <Style x:Key="SidebarSegment" TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+            <Setter Property="MinHeight" Value="32"/>
+        </Style>
         <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}">
             <Setter Property="Background" Value="#F7F9FC"/>
             <Setter Property="Foreground" Value="#475569"/>
@@ -478,7 +513,7 @@
                                     </Canvas>
                                 </Viewbox>
                             </Button>
-                            <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center" Margin="0,0,4,0">
+                            <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center" Margin="10,0,10,0">
                                 <MenuItem x:Name="MainMenuItem" Style="{StaticResource SidebarMenuHeader}" ToolTip="Меню: справочник, организации, маржа, настройки" AutomationProperties.Name="Меню">
                                     <MenuItem.Header>
                                         <Viewbox Width="20" Height="20" Stretch="Uniform" IsHitTestVisible="False">
@@ -498,10 +533,11 @@
                                     <MenuItem x:Name="PtoMenuItem" Header="Исполнительная документация (АОСР / ПТО)" Click="Pto_Click" Visibility="Collapsed"/>
                                 </MenuItem>
                             </Menu>
-                            <Button x:Name="SidebarBrandButton" Style="{StaticResource SidebarHomeButton}" VerticalAlignment="Center" Focusable="True" IsTabStop="True" AutomationProperties.Name="Главная"
+                            <Button x:Name="SidebarBrandButton" Style="{StaticResource SidebarHomeButton}" Focusable="True" IsTabStop="True" AutomationProperties.Name="Главная"
                                     Click="Home_Click" ToolTip="На главную: сводка по договорам и группам">
                                 <StackPanel Orientation="Horizontal">
-                                    <Viewbox Width="28" Height="28" Stretch="Uniform" IsHitTestVisible="False" Margin="0,0,6,0" VerticalAlignment="Center">
+                                    <!-- Python: the 28-DIP logo and the 13pt name are 4 DIP apart. -->
+                                    <Viewbox Width="28" Height="28" Stretch="Uniform" IsHitTestVisible="False" Margin="0,0,4,0" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
                                             <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphLayers}" Stroke="#2563EB"/>
                                         </Canvas>
@@ -510,32 +546,31 @@
                                 </StackPanel>
                             </Button>
                         </DockPanel>
-                        <Grid Margin="{StaticResource LayoutSidebarSectionGap}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="6"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
+                        <!-- Python main_window.py: both actions stretch 1 in a spacing-6 box and never get
+                             narrower than their content; QPushButton padding is 6/14. -->
+                        <local:StretchPairPanel Margin="{StaticResource LayoutSidebarSectionGap}" Gap="6">
                             <Button x:Name="NewObjectButton" Content="Новый договор" ContentTemplate="{StaticResource IconLabelPlus}" Click="NewObject_Click" ToolTip="Создать карточку договора (Ctrl+N)"
-                                    Style="{StaticResource PrimaryButton}" Padding="5,4" MinHeight="{StaticResource LayoutSidebarActionMinHeight}"/>
-                            <Button x:Name="SidebarImportButton" Grid.Column="2" Style="{StaticResource PythonToolbarButton}"
-                                    BorderBrush="#D0D7E2" Padding="5,4" MinHeight="{StaticResource LayoutSidebarActionMinHeight}"
+                                    Style="{StaticResource PrimaryButton}" Padding="14,6" MinHeight="{StaticResource LayoutSidebarActionMinHeight}"/>
+                            <Button x:Name="SidebarImportButton" Style="{StaticResource PythonToolbarButton}"
+                                    BorderBrush="#D0D7E2" Padding="14,6" MinHeight="{StaticResource LayoutSidebarActionMinHeight}"
                                     Content="Из Excel" ContentTemplate="{StaticResource IconLabelUpload}"
                                     IsEnabled="{Binding IsEnabled, ElementName=NewObjectButton}"
                                     ToolTip="Загрузить КП из Excel (Ctrl+I)" Click="ImportExcelFromObject_Click"/>
-                        </Grid>
+                        </local:StretchPairPanel>
                         <Grid Margin="{StaticResource LayoutSidebarSectionGap}">
                             <TextBox x:Name="ObjectSearch" Style="{StaticResource SidebarSearch}"
                                      AutomationProperties.Name="Поиск договора"
                                      ToolTip="Договор, приложение или КП: несколько слов в любом порядке. Esc — очистить; Ctrl+P — поиск по всей базе."
                                      TextChanged="ObjectSearch_TextChanged" KeyDown="ObjectSearch_KeyDown"/>
-                            <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" HorizontalAlignment="Left" Margin="9,0,0,0" IsHitTestVisible="False">
+                            <!-- QLineEdit leading icon: a 16-DIP glyph 7 DIP inside the field. -->
+                            <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" Width="16" Height="16" HorizontalAlignment="Left" Margin="7,0,0,0" IsHitTestVisible="False">
                                 <Canvas Width="24" Height="24">
                                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/>
                                 </Canvas>
                             </Viewbox>
-                            <!-- The content host's 30/32 inset is inside the 1-DIP field border. -->
-                            <TextBlock x:Name="NavigationSearchPlaceholder" Text="Поиск договора…" Margin="31,0,33,0" Foreground="{StaticResource UiMutedTextBrush}"
+                            <!-- The content host's 36/32 inset is inside the 1-DIP field border; the
+                                 placeholder sits beside it: 37, so typed text and hint share one vertical. -->
+                            <TextBlock x:Name="NavigationSearchPlaceholder" Text="Поиск договора…" Margin="37,0,33,0" Foreground="{StaticResource UiMutedTextBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -562,17 +597,19 @@
                                 </Button.Style>
                             </Button>
                         </Grid>
+                        <!-- common.py segmented(): weights 11/7/8 with 2-DIP spacing over the 264-DIP track
+                             give 110/70/80; the columns include each 2-DIP gap (14/9/10 of 264 = 112/72/80). -->
                         <Border Background="#F1F4F9" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="11" Padding="3" Margin="{StaticResource LayoutSidebarSectionGap}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="11*"/>
-                                <ColumnDefinition Width="7*"/>
-                                <ColumnDefinition Width="8*"/>
-                            </Grid.ColumnDefinitions>
-                            <RadioButton Grid.Column="0" x:Name="ContractsMode" Content="Договоры" GroupName="Navigation" IsChecked="True" Checked="Navigation_Checked" Style="{StaticResource Segment}" Margin="0,0,2,0"/>
-                            <RadioButton Grid.Column="1" x:Name="KpMode" Content="КП" GroupName="Navigation" Checked="Navigation_Checked" Style="{StaticResource Segment}" Margin="0,0,2,0"/>
-                            <RadioButton Grid.Column="2" x:Name="ArchiveMode" Content="Архив" GroupName="Navigation" Checked="Navigation_Checked" Style="{StaticResource Segment}"/>
-                        </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="14*"/>
+                                    <ColumnDefinition Width="9*"/>
+                                    <ColumnDefinition Width="10*"/>
+                                </Grid.ColumnDefinitions>
+                                <RadioButton Grid.Column="0" x:Name="ContractsMode" Content="Договоры" GroupName="Navigation" IsChecked="True" Checked="Navigation_Checked" Style="{StaticResource SidebarSegment}" Margin="0,0,2,0"/>
+                                <RadioButton Grid.Column="1" x:Name="KpMode" Content="КП" GroupName="Navigation" Checked="Navigation_Checked" Style="{StaticResource SidebarSegment}" Margin="0,0,2,0"/>
+                                <RadioButton Grid.Column="2" x:Name="ArchiveMode" Content="Архив" GroupName="Navigation" Checked="Navigation_Checked" Style="{StaticResource SidebarSegment}"/>
+                            </Grid>
                         </Border>
                     </StackPanel>
                     <TreeView x:Name="NavigationTree" BorderThickness="0" Background="Transparent" Padding="0"

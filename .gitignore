@@ -24,3 +24,4 @@ TestResults/
 .preview-*.log
 _shots/
 /_screen_now.png
+/outputs/

@@ -1,0 +1,17 @@
+{
+  "_comment": "Synthetic navigation rows shared by the C# navigation surface check and the Qt paired reference: every row type, 3+ levels, two stages and a remainder. Ids per list: contracts 1-6, KP 7, archive 8.",
+  "objects": [
+    { "id": 1, "name": "Длинное имя объекта для проверки обрезки и вложенности", "created_at": "2026-01-01", "archived": false, "archived_on": null },
+    { "id": 2, "name": "Архивный объект", "created_at": "2025-01-01", "archived": true, "archived_on": "2025-01-01" }
+  ],
+  "documents": [
+    { "id": 1, "object": 1, "kind": "main", "number": "1", "name": "Договор с этапами и остатком", "date": "04.12.2026", "stage_of": null, "stage_no": null, "stage_rest": false, "phase": "" },
+    { "id": 2, "object": 1, "kind": "dop", "number": "2", "name": "Дополнительные работы к договору", "date": "04.12.2026", "stage_of": null, "stage_no": null, "stage_rest": false, "phase": "" },
+    { "id": 3, "object": 1, "kind": "main", "number": "3", "name": "Этап 1", "date": "04.12.2026", "stage_of": 1, "stage_no": 1, "stage_rest": false, "phase": "" },
+    { "id": 4, "object": 1, "kind": "main", "number": "4", "name": "Этап 1.1 вложенный", "date": "04.12.2026", "stage_of": 3, "stage_no": 2, "stage_rest": false, "phase": "" },
+    { "id": 5, "object": 1, "kind": "main", "number": "5", "name": "Остаток", "date": "04.12.2026", "stage_of": 1, "stage_no": 3, "stage_rest": true, "phase": "" },
+    { "id": 6, "object": 1, "kind": "main", "number": "6", "name": "Коротко", "date": "04.12.2026", "stage_of": null, "stage_no": null, "stage_rest": false, "phase": "" },
+    { "id": 7, "object": 1, "kind": "kp", "number": "7", "name": "КП на этапе цен", "date": "04.12.2026", "stage_of": null, "stage_no": null, "stage_rest": false, "phase": "prices" },
+    { "id": 8, "object": 2, "kind": "main", "number": "8", "name": "Архивный договор", "date": "12.03.2025", "stage_of": null, "stage_no": null, "stage_rest": false, "phase": "" }
+  ]
+}

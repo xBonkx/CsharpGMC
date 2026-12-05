@@ -1,4 +1,5 @@
-﻿param([string]$Mode = '--offline-check', [string]$Log = 'isolated-wpf.log', [string]$ExecutablePath)
+﻿param([string]$Mode = '--offline-check', [string]$Log = 'isolated-wpf.log', [string]$ExecutablePath,
+      [hashtable]$ChildEnvironment = @{}, [int]$TimeoutSeconds = 150)
 $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
@@ -22,6 +23,7 @@ $env:GMC_RATE_TEST_ISOLATED_DESKTOP = '1'
 $env:GMC_SMETA_SQL_CONNECTION = $null
 $env:GMC_CONTRACT_EXPORT_SQL_PILOT = $null
 $env:GMC_EXPORT_SAMPLE_DIR = $null
+foreach ($key in $ChildEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, [string]$ChildEnvironment[$key]) }
 $env:GMC_PROCUREMENT_EXPORT_SAMPLE_DIR = $null
 $exePath = Join-Path $repoPath 'tests/GmcSmeta.App.Checks/bin/Release/net10.0-windows/GmcSmeta.App.Checks.exe'
 if ($ExecutablePath) { $exePath = (Resolve-Path -LiteralPath $ExecutablePath).Path }
@@ -35,11 +37,11 @@ $pi = New-Object IsolatedWpf+PI
 try {
  $command = 'cmd.exe /d /s /c ""' + $exePath + '" ' + $Mode + ' > "' + $logPath + '" 2>&1"'
  if (![IsolatedWpf]::CreateProcess($env:ComSpec,$command,[IntPtr]::Zero,[IntPtr]::Zero,$false,0,[IntPtr]::Zero,$repoPath,[ref]$si,[ref]$pi)) { throw ('CreateProcess failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }
- $deadline = [DateTime]::UtcNow.AddSeconds(150)
+ $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
  while ([IsolatedWpf]::WaitForSingleObject($pi.process,1000) -eq 258) {
   if ([DateTime]::UtcNow -gt $deadline) {
    & taskkill.exe /PID $pi.pid /T /F | Out-Null
-   throw 'Isolated WPF check exceeded 150 seconds; only its own process tree was stopped'
+   throw "Isolated WPF check exceeded $TimeoutSeconds seconds; only its own process tree was stopped"
   }
  }
  [uint32]$resultCode = 0

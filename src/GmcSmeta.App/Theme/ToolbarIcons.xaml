@@ -60,6 +60,8 @@
     <PathGeometry x:Key="GlyphExcel" Figures="M6 3H18A2 2 0 0 1 20 5V19A2 2 0 0 1 18 21H6A2 2 0 0 1 4 19V5A2 2 0 0 1 6 3Z M8.5 8.5l7 7M15.5 8.5l-7 7"/>
     <PathGeometry x:Key="GlyphOpen" Figures="M14 4h6v6M20 4l-9 9 M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>
     <!-- All caption and icon-only templates share one viewbox presentation role. -->
+    <!-- QPushButton in the Python application keeps 4 DIP between the icon and the caption (measured
+         on 46 buttons of the real workspace: size hint - 30 - icon - text). -->
     <Style x:Key="SvgGlyphViewbox" TargetType="Viewbox">
         <Setter Property="Width" Value="18"/>
         <Setter Property="Height" Value="18"/>
@@ -79,7 +81,7 @@
     </Style>
     <DataTemplate x:Key="IconLabelMaterials">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMaterials}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -89,7 +91,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelClip">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphClip}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -99,7 +101,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelWrench">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphWrench}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -109,7 +111,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelTruck">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphTruck}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -119,7 +121,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelPlus">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphPlus}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -129,13 +131,13 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelCalculator">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" Stretch="Uniform" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphCalculator}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" Stretch="Uniform" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphCalculator}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
             <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
         </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="IconLabelBuilding">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphBuilding}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -145,7 +147,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelList">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphList}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -155,7 +157,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelFile">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphFile}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -165,7 +167,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelMore">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMore}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -175,7 +177,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelDownload">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphDownload}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                     
@@ -186,7 +188,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelUpload">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphUpload}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -196,7 +198,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelUndo">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphUndo}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -206,7 +208,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelRedo">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphRedo}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -216,7 +218,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelEdit">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphEdit}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                     
@@ -227,7 +229,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelLayers">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphLayers}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -237,7 +239,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelSort">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSort}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -247,7 +249,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelX">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphX}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -257,7 +259,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelCheck">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphCheck}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -267,7 +269,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelSearch">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -277,7 +279,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelTrash">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphTrash}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -287,7 +289,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelRefresh">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphRefresh}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -297,7 +299,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelCopy">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphCopy}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -307,7 +309,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelRowPlus">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphRowPlus}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -317,7 +319,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelMenu">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="20" Height="20" Margin="0,0,6,0" Stretch="Uniform" VerticalAlignment="Center" IsHitTestVisible="False">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="20" Height="20" Margin="0,0,4,0" Stretch="Uniform" VerticalAlignment="Center" IsHitTestVisible="False">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMenu}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -327,37 +329,37 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelBook">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphBook}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,4,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphBook}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
             <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
         </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="IconLabelAlert">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphAlert}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,4,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphAlert}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
             <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
         </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="IconLabelHistory">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,4,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphHistory}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox>
             <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
         </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="IconOnlyArrowUp"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowUp}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
-    <DataTemplate x:Key="IconLabelArrowUp"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,6,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowUp}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
+    <DataTemplate x:Key="IconLabelArrowUp"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,4,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowUp}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
     <DataTemplate x:Key="IconOnlyArrowDown"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowDown}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
-    <DataTemplate x:Key="IconLabelArrowDown"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,6,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowDown}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
+    <DataTemplate x:Key="IconLabelArrowDown"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,4,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowDown}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
     <DataTemplate x:Key="IconOnlyArrowBack"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowBack}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
-    <DataTemplate x:Key="IconLabelArrowBack"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,6,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowBack}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
+    <DataTemplate x:Key="IconLabelArrowBack"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,4,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowBack}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
     <DataTemplate x:Key="IconOnlyArrowForward"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowForward}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
-    <DataTemplate x:Key="IconLabelArrowForward"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,6,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowForward}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
+    <DataTemplate x:Key="IconLabelArrowForward"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Margin="0,0,4,0" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphArrowForward}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel></DataTemplate>
     <DataTemplate x:Key="IconOnlyEdit"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphEdit}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
     <DataTemplate x:Key="IconOnlyX"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="14" Height="14" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphX}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
     <DataTemplate x:Key="IconOnlyMore"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphMore}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
     <DataTemplate x:Key="IconOnlyChevronDown"><Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="12" Height="12" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronDown}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/></Canvas></Viewbox></DataTemplate>
     <DataTemplate x:Key="IconLabelExcel">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphExcel}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>
@@ -367,7 +369,7 @@
     </DataTemplate>
     <DataTemplate x:Key="IconLabelOpen">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
+            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
                 <Canvas Width="24" Height="24">
                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphOpen}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
                 </Canvas>

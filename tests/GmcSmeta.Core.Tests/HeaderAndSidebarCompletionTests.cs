@@ -36,17 +36,20 @@ public sealed class HeaderAndSidebarCompletionTests
     }
 
     [Fact]
-    public void SidebarActionsUseContentWidthAndCommonHeight()
+    public void SidebarActionsShareWidthEquallyAboveTheirContentWidth()
     {
-        // Один разпарсенный документ: Named() парсит заново, Assert.Same на родителях не мог пройти никогда.
+        // Python acts layout: stretch 1 + 1, spacing 6; a button never gets narrower than its size hint.
         var doc = XDocument.Parse(Source("MainWindow.xaml"));
         static XElement Btn(XDocument d, string name) =>
             Assert.Single(d.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
         var create = Btn(doc, "NewObjectButton");
         var import = Btn(doc, "SidebarImportButton");
         Assert.Same(create.Parent, import.Parent);
-        var widths = create.Parent!.Element(W + "Grid.ColumnDefinitions")!.Elements().Select(e => (string?)e.Attribute("Width")).ToArray();
-        Assert.Equal(new[] { "*", "6", "Auto" }, widths);
+        Assert.Equal(XName.Get("StretchPairPanel", "clr-namespace:GmcSmeta.App"), create.Parent!.Name);
+        Assert.Equal("6", (string?)create.Parent.Attribute("Gap"));
+        // theme.py QPushButton padding 6px 14px.
+        Assert.Equal("14,6", (string?)create.Attribute("Padding"));
+        Assert.Equal("14,6", (string?)import.Attribute("Padding"));
         Assert.Equal((string?)create.Attribute("MinHeight"), (string?)import.Attribute("MinHeight"));
     }
 

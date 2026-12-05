@@ -143,6 +143,27 @@ internal static class Program
                 navigationApp.Shutdown();
                 return 0;
             }
+            // Paired design acceptance: the real workspace in its own --demo mode (the demo guard
+            // binds the process to exactly this command line), output chosen through the environment.
+            if (args.Length == 2 && args[0] == "--demo" &&
+                Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 } pairedOutput)
+            {
+                GmcSmeta.Core.Demo.DemoMode.ConfigureProcess(args);
+                var pairedApp = CreateApplication();
+                VisualRenderingPolicy.Install();
+                WindowWorkArea.Install();
+                ContextMenuIcons.InstallSeparatorNormalization();
+                GridEditInteraction.Install();
+                GridSortInteraction.Install();
+                try
+                {
+                    var documents = (Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_DOCUMENTS") ?? "3,2,4")
+                        .Split(',').Select(int.Parse).ToArray();
+                    PairedSurfaceDump.Run(pairedOutput, args[1], documents);
+                }
+                finally { pairedApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--visual-audit")
             {
                 var auditApp = CreateApplication();

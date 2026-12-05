@@ -144,7 +144,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
             var viewbox = Assert.Single(Key(icons, "IconLabel" + glyph).Descendants(W + "Viewbox"));
             Assert.Equal("18", (string?)viewbox.Attribute("Width"));
             Assert.Equal("18", (string?)viewbox.Attribute("Height"));
-            Assert.Equal("0,0,6,0", (string?)viewbox.Attribute("Margin"));
+            Assert.Equal("0,0,4,0", (string?)viewbox.Attribute("Margin"));
             Assert.Equal("24", (string?)Assert.Single(viewbox.Descendants(W + "Canvas")).Attribute("Width"));
         }
         Assert.Equal("M12 4 2.5 20h19z M12 10v4M12 17h.01", (string?)Key(icons, "GlyphAlert").Attribute("Figures"));
