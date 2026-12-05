@@ -1,3 +1,5 @@
+05.12.2026 — GRID-24–27/29–34 → DONE (+10). Проверены цвета, выделение, рамка и кнопка добавления. Исправлено исчезновение таблицы под раскрытыми итогами в узком окне. Qt/WPF, 15 профильных xUnit PASS. [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md)
+
 05.12.2026 — GRID-11–14/16–18/20–22 → DONE (+10). Приняты шрифт, геометрия ячеек и редакторов, видимость и ширины столбцов, полосы прокрутки. Qt/WPF, 66 профильных xUnit PASS. [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md)
 
 05.12.2026 — GRID-01–GRID-10 → DONE (+10). Проверены геометрия и выравнивание таблицы в WPF и Qt. Исправлено выравнивание заголовков площади. 25 профильных xUnit PASS, ревизия демо-БД совпала до и после. [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md)
@@ -36,11 +38,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 159 | 0 | 86 | 0 | 0 |
+| Дизайн | 245 | 149 | 0 | 96 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 223 | 0 | 149 | 1 | 0 |
+| **Всего** | 373 | 213 | 0 | 159 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -134,16 +136,16 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [GRID-21](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L130) | P2 | Толщина и отступы скроллбаров. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-22](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L131) | P2 | Скроллбары не перекрывают ячейки. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-23](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L132) | P1 | Сохранение порядка, ширины и видимости столбцов. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
-| [GRID-24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L133) | P1 | Фон обычных строк, систем и подсистем. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L134) | P1 | Красный фон отсутствующей цены на всю ячейку. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L135) | P1 | Красный прочерк справа. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L136) | P1 | Тёмный текст на голубом выделении везде. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |
-| [GRID-29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L138) | P2 | Рамка текущей ячейки без сдвига текста. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |
-| [GRID-30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L139) | P2 | Толщина и цвет сетки. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |
-| [GRID-31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L140) | P2 | Белая пустая область. | Windows/DPI, build/xUnit, narrow/resize, expand/drag and short/empty table acceptance. | CODE READY | — |
-| [GRID-32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L141) | P1 | Скруглённый контейнер таблицы. | Windows/DPI, build/xUnit, narrow/resize, expand/drag and short/empty table acceptance. | CODE READY | — |
-| [GRID-33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L142) | P2 | Отступ кнопки Добавить строку. | Windows/DPI, build/xUnit, stage/rest/locked, zero/discount/VAT and footer expand/collapse visual acceptance. | CODE READY | — |
-| [GRID-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L143) | P1 | Нижняя панель не отнимает лишнюю рабочую высоту. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
+| [GRID-24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L133) | P1 | Фон обычных строк, систем и подсистем. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L134) | P1 | Красный фон отсутствующей цены на всю ячейку. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L135) | P1 | Красный прочерк справа. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L136) | P1 | Тёмный текст на голубом выделении везде. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L138) | P2 | Рамка текущей ячейки без сдвига текста. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L139) | P2 | Толщина и цвет сетки. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L140) | P2 | Белая пустая область. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L141) | P1 | Скруглённый контейнер таблицы. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L142) | P2 | Отступ кнопки Добавить строку. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
+| [GRID-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L143) | P1 | Нижняя панель не отнимает лишнюю рабочую высоту. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
 | [GRID-35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L144) | P1 | Устранить лишние интервалы между таблицей, итогами и низом окна. | Windows/DPI, build/xUnit, stage/rest/locked, zero/discount/VAT and footer expand/collapse visual acceptance. | CODE READY | — |
 | [TOT-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L145) | P1 | Кнопка Скрыть итоги справа от карточек. | — | DONE | [Приёмка итогов сметы](ESTIMATE_FOOTER_ACCEPTANCE_20261205.md) |
 | [TOT-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L146) | P1 | Вернуть текст и иконку сворачивания. | — | DONE | [Приёмка итогов сметы](ESTIMATE_FOOTER_ACCEPTANCE_20261205.md) |

@@ -584,6 +584,7 @@
         <!-- Итоги: Python kp_editor tot_bar + 4 tiles (Материалы / Монтаж · СМР /
              Дополнительные расходы / ИТОГО с НДС) в один ряд. -->
         <DockPanel x:Name="TotalsFooterPanel" Grid.Row="5" Margin="{StaticResource LayoutDocumentFooterPadding}"
+                   LayoutUpdated="EstimateFooter_LayoutUpdated"
                    Background="Transparent" LastChildFill="True">
                 <Button x:Name="ToggleTotalsButton" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="10,0,0,0"
                         Style="{StaticResource DocumentFlatTool}" MinHeight="30"

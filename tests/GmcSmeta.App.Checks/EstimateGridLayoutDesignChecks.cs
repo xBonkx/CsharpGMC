@@ -74,7 +74,7 @@ internal static class EstimateGridLayoutDesignChecks
         }
     }
 
-    private static void CheckStageLayout(EstimateView view, DataGrid grid, string output)
+    internal static void CheckStageLayout(EstimateView view, DataGrid grid, string output)
     {
         view.RequestInlineStages();
         var stages = (List<DataGridColumn>)typeof(EstimateView)
@@ -89,7 +89,10 @@ internal static class EstimateGridLayoutDesignChecks
                 item.StageDisplay.Count > stageIndex && !string.IsNullOrWhiteSpace(item.StageDisplay[stageIndex]));
             var cell = Cell(grid, row, stage);
             grid.SelectedItem = row;
+            grid.UpdateLayout();
             var display = Walk<TextBlock>(cell).Single();
+            Require(Equals(display.Foreground, view.FindResource("GridSelectionTextBrush")),
+                "Selected stage values must use the shared dark foreground");
             var before = display.TranslatePoint(new Point(), cell);
             var value = display.Text;
             Require(display.Margin == new Thickness(0) && display.TextAlignment == TextAlignment.Right,

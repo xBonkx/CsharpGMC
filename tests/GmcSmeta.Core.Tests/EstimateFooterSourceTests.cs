@@ -90,7 +90,9 @@ public sealed class EstimateFooterSourceTests
         Assert.Contains("if (!hidden) LayoutTotalsCards();", code);
         Assert.Contains("_uiSettings.TotalsHidden = hidden;", code);
         Assert.Contains("ActualWidth >= 1180", code);
-        Assert.Contains("ActualHeight * .42", code);
+        var heightPolicy = File.ReadAllText(Path.Combine(app, "EstimateView.FooterLayout.cs"));
+        Assert.Contains("ActualHeight * .42", heightPolicy);
+        Assert.Contains("layout.RowDefinitions[row].ActualHeight", heightPolicy);
         Assert.Contains("TotalsCardsViewport.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible", code);
         var layout = File.ReadAllText(Path.Combine(app, "EstimateTotalsCardsPanel.cs"));
         Assert.Contains("internal const double Gap = 10;", layout);

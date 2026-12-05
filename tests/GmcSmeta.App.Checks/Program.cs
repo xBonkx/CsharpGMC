@@ -145,10 +145,11 @@ internal static class Program
             }
             // Paired design acceptance: the real workspace in its own --demo mode (the demo guard
             // binds the process to exactly this command line), output chosen through the environment.
+            var gridChromeOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_CHROME_OUT");
             var gridLayoutOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_LAYOUT_OUT");
             var gridOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_OUT");
             if (args.Length == 2 && args[0] == "--demo" &&
-                (gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
+                (gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 }))
             {
@@ -161,7 +162,9 @@ internal static class Program
                 GridSortInteraction.Install();
                 try
                 {
-                    if (gridLayoutOutput is { Length: > 0 })
+                    if (gridChromeOutput is { Length: > 0 })
+                        EstimateFooterDesignChecks.Run(gridChromeOutput, args[1], EstimateGridChromeDesignChecks.Run, [2, 5]);
+                    else if (gridLayoutOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(gridLayoutOutput, args[1], EstimateGridLayoutDesignChecks.Run, [2, 5]);
                     else if (gridOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(gridOutput, args[1], EstimateGridDesignChecks.Run);

@@ -21,8 +21,8 @@ public sealed class EstimateMoneyCardSourceTests
             .Where(e => (string?)e.Attribute("Property") == property)).Attribute("Value");
         Assert.Equal("{StaticResource UiMoneyInputSize}", Value("FontSize"));
         Assert.Equal("SemiBold", Value("FontWeight"));
-        Assert.Equal("6,2", Value("Padding"));
-        Assert.Equal("26", Value("MinHeight"));
+        Assert.Equal("6,1", Value("Padding"));
+        Assert.Equal("29", Value("MinHeight"));
         Assert.Equal("Right", Value("TextAlignment"));
         foreach (var prefix in new[] { "Smr", "Transport", "Pnr" })
         {

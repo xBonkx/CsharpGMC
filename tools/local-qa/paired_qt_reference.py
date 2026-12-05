@@ -545,6 +545,34 @@ def main():
                 window.refresh(("obj", rows[0][0]), show=True)
                 pump(1200)
                 counts[state] = dump(window.obj_page, window, out, state)
+        elif state == "estimate-chrome":
+            from smeta.ui.kp_editor import COL_PRICE
+            from smeta.ui.theme import C
+
+            doc = next(d for d in result["chosen"] if d["kind"] == "kp")
+            window.refresh(("contract", doc["id"]))
+            pump(1500)
+            window.editor.switch_tab(0)
+            tree = window.editor.tree
+            system = tree.topLevelItem(0)
+            missing = system.child(0)
+            tree.clearSelection()
+            tree.setCurrentItem(None)
+            pump()
+            assert missing.text(COL_PRICE) == "—"
+            assert int(missing.textAlignment(COL_PRICE)) & int(Qt.AlignmentFlag.AlignRight)
+            assert missing.foreground(COL_PRICE).color().name().upper() == "#DC2626"
+            assert missing.background(COL_PRICE).color().name().upper() == "#FDF0F0"
+            assert system.background(COL_PRICE).color().name().upper() == "#F1F4F9"
+            assert C["border"].upper() == "#E4E8EF"
+            assert tree.plus.iconSize().width() == 20
+            assert tree.PLUS_H == 32 and "padding-left: 14px" in tree.plus.styleSheet()
+            counts["estimate-chrome"] = dump(window.editor, window, out, "estimate-chrome")
+            tree.setCurrentItem(missing, COL_PRICE)
+            missing.setSelected(True)
+            tree.setFocus()
+            pump()
+            counts["estimate-chrome-selected"] = dump(window.editor, window, out, "estimate-chrome-selected")
         elif state == "estimate-columns":
             from smeta.ui.kp_editor import COL_PURCH, COL_WORK, COL_WSUM
 

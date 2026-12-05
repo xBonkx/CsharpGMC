@@ -1449,7 +1449,7 @@ public partial class EstimateView : UserControl
     private void LayoutTotalsCards()
     {
         if (TotalsCards is null || TotalsCardsViewport is null) return;
-        if (ActualHeight > 0) TotalsCardsViewport.MaxHeight = Math.Clamp(ActualHeight * .42, 100, 360);
+        UpdateTotalsViewportHeight();
         TotalsCards.Columns = ActualWidth >= 1180
             ? Math.Max(1, TotalsCards.Children.Cast<UIElement>().Count(card => card.Visibility == Visibility.Visible))
             : 2;
