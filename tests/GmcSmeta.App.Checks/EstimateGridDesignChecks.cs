@@ -162,7 +162,7 @@ internal static class EstimateGridDesignChecks
         }
     }
 
-    private static DataGridCell Cell(DataGrid grid, EditableEstimateRow row, DataGridColumn column)
+    internal static DataGridCell Cell(DataGrid grid, EditableEstimateRow row, DataGridColumn column)
     {
         grid.ScrollIntoView(row, column);
         grid.UpdateLayout();

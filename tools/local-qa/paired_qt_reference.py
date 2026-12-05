@@ -545,6 +545,34 @@ def main():
                 window.refresh(("obj", rows[0][0]), show=True)
                 pump(1200)
                 counts[state] = dump(window.obj_page, window, out, state)
+        elif state == "estimate-columns":
+            from smeta.ui.kp_editor import COL_PURCH, COL_WORK, COL_WSUM
+
+            doc = next(d for d in result["chosen"] if d["kind"] == "kp")
+            window.refresh(("contract", doc["id"]))
+            pump(1500)
+            editor = window.editor
+            editor.switch_tab(0)
+            pump()
+            counts["estimate-columns"] = dump(editor, window, out, "estimate-columns")
+            original_pos = editor._pos_mode
+            original_purchase = editor.t_purch.isChecked()
+            try:
+                for mode in ("sum", "percent", "systems", "pos"):
+                    editor._pos_mode = mode == "pos"
+                    editor._sync_work_cols()
+                    for purchase in (False, True):
+                        editor.t_purch.setChecked(purchase)
+                        pump()
+                        columns = (COL_WORK, COL_WSUM, COL_PURCH)
+                        actual = tuple(not editor.tree.isColumnHidden(column) for column in columns)
+                        expected = (mode == "pos", mode == "pos", purchase)
+                        assert actual == expected, (mode, purchase, actual)
+                counts["estimate-column-visibility"] = 8
+            finally:
+                editor._pos_mode = original_pos
+                editor._sync_work_cols()
+                editor.t_purch.setChecked(original_purchase)
         elif state == "document":
             for doc in result["chosen"]:
                 window.refresh(("contract", doc["id"]))

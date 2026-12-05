@@ -16,7 +16,7 @@ internal static class EstimateFooterDesignChecks
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run(string output, string database, Action<EstimateView, string>? gridCheck = null)
+    internal static void Run(string output, string database, Action<EstimateView, string>? gridCheck = null, int[]? documentIds = null)
     {
         Require(DemoMode.Active && Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1",
             "Use the isolated desktop and bound demo profile.");
@@ -37,7 +37,7 @@ internal static class EstimateFooterDesignChecks
             Program.PumpUntil(() => startup.IsCompleted, "demo startup");
             Require(startup.GetAwaiter().GetResult(), "Demo startup failed");
             var workspace = Named<ContentControl>(window, "PageHost");
-            foreach (var id in gridCheck is null ? new[] { 2, 5, 6 } : new[] { 2 })
+            foreach (var id in documentIds ?? (gridCheck is null ? new[] { 2, 5, 6 } : new[] { 2 }))
             {
                 window.RetentionOpen(id);
                 Program.PumpUntil(() => workspace.Content is EstimateView page && page.IsLoaded && page.IsEnabled &&

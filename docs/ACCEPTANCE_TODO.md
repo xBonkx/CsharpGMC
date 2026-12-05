@@ -1,3 +1,5 @@
+05.12.2026 — GRID-11–14/16–18/20–22 → DONE (+10). Приняты шрифт, геометрия ячеек и редакторов, видимость и ширины столбцов, полосы прокрутки. Qt/WPF, 66 профильных xUnit PASS. [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md)
+
 05.12.2026 — GRID-01–GRID-10 → DONE (+10). Проверены геометрия и выравнивание таблицы в WPF и Qt. Исправлено выравнивание заголовков площади. 25 профильных xUnit PASS, ревизия демо-БД совпала до и после. [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md)
 
 04.12.2026 — HDR-10/11/12 → DONE (+3): значки вкладок КП/договора, калькулятор себестоимости и Закупки/Выдача/КС приняты в 126 WPF-сочетаниях normal/selected/disabled, двух ширинах и трёх шрифтах; независимость выбора кешированных документов PASS, 18 профильных xUnit PASS. Код приложения не менялся, добавлена оснастка. Полный прогон отложен до релиза, QA-14 открыта. v1.35.1 сохранена, не опубликовано/не установлено. [приёмка HDR-10/11/12](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md).
@@ -34,11 +36,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 169 | 0 | 76 | 0 | 0 |
+| Дизайн | 245 | 159 | 0 | 86 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 233 | 0 | 139 | 1 | 0 |
+| **Всего** | 373 | 223 | 0 | 149 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -119,18 +121,18 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [GRID-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L117) | P1 | Отдельная область стрелки в первом столбце. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
 | [GRID-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L118) | P1 | Убрать лишний отступ обычных позиций относительно системы. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
 | [GRID-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L119) | P2 | Отступы подсистем/разделов. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
-| [GRID-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L120) | P1 | Сверить шрифт при одинаковом масштабе (C# на снимке 90%). | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [GRID-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L121) | P2 | Высоты строк, систем, подсистем, заголовков. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L122) | P1 | Проверить суммирование DataGridCell.Padding и TextBlock.Margin. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |
-| [GRID-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L123) | P1 | Текст не сдвигается при редактировании. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |
+| [GRID-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L120) | P1 | Сверить шрифт при одинаковом масштабе (C# на снимке 90%). | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L121) | P2 | Высоты строк, систем, подсистем, заголовков. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L122) | P1 | Проверить суммирование DataGridCell.Padding и TextBlock.Margin. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L123) | P1 | Текст не сдвигается при редактировании. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L124) | P2 | Формат чисел, разряды, знаки, прочерки. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [GRID-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L125) | P0 | Проверить видимость Работа за ед. и Закупка на одинаковых настройках СМР/Закуп/столбцов. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [GRID-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L126) | P1 | Перенести стандартные ширины столбцов Python. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L127) | P1 | Растягивание Примечания. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
+| [GRID-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L125) | P0 | Проверить видимость Работа за ед. и Закупка на одинаковых настройках СМР/Закуп/столбцов. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L126) | P1 | Перенести стандартные ширины столбцов Python. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L127) | P1 | Растягивание Примечания. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L128) | P0 | Устранить обрезание данных при доступном месте. | Windows build/tests and actual long-value viewport/DPI verification; deliberate exceptions: explicit manual widths, prose wrapping/ellipsis, arbitrary workbook cells with existing tooltip/manual sizing, non-scalar/custom converter bindings. | CODE READY | — |
-| [GRID-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L129) | P1 | Горизонтальный скролл только при необходимости. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-21](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L130) | P2 | Толщина и отступы скроллбаров. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-22](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L131) | P2 | Скроллбары не перекрывают ячейки. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
+| [GRID-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L129) | P1 | Горизонтальный скролл только при необходимости. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-21](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L130) | P2 | Толщина и отступы скроллбаров. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
+| [GRID-22](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L131) | P2 | Скроллбары не перекрывают ячейки. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-23](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L132) | P1 | Сохранение порядка, ширины и видимости столбцов. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
 | [GRID-24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L133) | P1 | Фон обычных строк, систем и подсистем. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
 | [GRID-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L134) | P1 | Красный фон отсутствующей цены на всю ячейку. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
