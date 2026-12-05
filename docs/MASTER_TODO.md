@@ -1,3 +1,5 @@
+05.12.2026 — ICON-09 DONE. В реальном WPF проверены размеры кнопок, центрирование и попадание по кнопке за пределами значка. 29 профильных xUnit PASS. [Приёмка ICON-09](TOOLBAR_ICONS_ACCEPTANCE_20261204.md#icon-09)
+
 05.12.2026 — NAV-06/07/08/12/14/16/17/20 → DONE (+8): реальные C# и Python на демо-БД, 51 состояние панели и общая матрица всех типов строк; 157/157 числовых и пиксельных проверок Qt/WPF. Строки 33 DIP, полоска выделения у элемента, доли действий по правилу QBoxLayout, пять состояний «Из Excel», фокус бренда, живые иконки 16/16/32 и SHA app.ico. Release 0 ошибок / 1 предупреждение NU1510, 92 профильных xUnit, nav-surface/header-glyph/полный offline WPF PASS. Полный прогон отложен до релиза, QA-14 открыта. v1.35.1 сохранена, не опубликовано/не установлено, рабочая БД не открывалась. Счётчики ACCEPTANCE_TODO пересчитаны по строкам. [Отчёт](NAV_PAIRED_ACCEPTANCE_20261205.md).
 
 04.12.2026 — HDR-10/11/12 → DONE (+3): значки вкладок КП/договора, калькулятор себестоимости и Закупки/Выдача/КС приняты в 126 WPF-сочетаниях normal/selected/disabled, двух ширинах и трёх шрифтах; независимость выбора кешированных документов PASS, 18 профильных xUnit PASS. Код приложения не менялся, добавлена оснастка. Полный прогон отложен до релиза, QA-14 открыта. v1.35.1 сохранена, не опубликовано/не установлено. [приёмка HDR-10/11/12](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md).
@@ -384,13 +386,13 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 215 | 33 | 0 | 2 | 0 | 0 | 1 |
+| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 214 | 34 | 0 | 2 | 0 | 0 | 1 |
 | [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 64 | 0 | 15 | 29 | 20 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 53 | 0 | 0 | 8 | 45 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 419 | 0 | 35 | 283 | 98 | 0 | 2 | 0 | 0 | 1 |
+| **Всего** | 419 | 0 | 35 | 282 | 99 | 0 | 2 | 0 | 0 | 1 |
 
-Не считать CODE READY за DONE. Активные четыре раздела: 419 ID включая 1 N/A, 418 активных, 98 DONE; 320 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
+Не считать CODE READY за DONE. Активные четыре раздела: 419 ID включая 1 N/A, 418 активных, 99 DONE; 319 остаются до приёмки, 37 не достигли CODE READY. Семь ID отключённых модулей (шесть CODE READY и один прежний DONE) перенесены в DEFERRED_PTO_METAL_20261201.md и не входят в активную сводку. Это изменение области, не закрытие задач.
 
 ## Статусы и обновление
 
@@ -574,7 +576,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [ICON-06](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L469) | P1 | Убрать локальные 13/14/15 у основных действий Материалов/Сводной. | DONE | [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md) | — |
 | [ICON-07](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L471) | P2 | Выделить класс вспомогательных малых иконок. | CODE READY | 28.11.2026: 12/14/17 DIP affordance roles and shared catalog clear/chevron distinction; source checks | Windows build/xUnit, real DPI and paired Python visual acceptance pending |
 | [ICON-08](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L473) | P2 | Сохранить логотип 28, меню 20 по эталону. | DONE | [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md) | — |
-| [ICON-09](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L475) | P1 | Разделить размер glyph и hit target. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L668) | Windows/DPI and actual visual acceptance pending; added tests not executed |
+| [ICON-09](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L475) | P1 | Разделить размер glyph и hit target. | DONE | [Приёмка ICON-09](TOOLBAR_ICONS_ACCEPTANCE_20261204.md#icon-09) | — |
 | [ICON-10](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L477) | P1 | Интервал иконка—текст 6. | DONE | [Приёмка 03.12.2026](DESIGN_SCANNER_QA_20261201.md#приёмка-иконок-и-дерева-03122026) | — |
 | [ICON-11](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L479) | P1 | Цвет от состояния/Foreground. | CODE READY | 28.11.2026: all shared template shapes bind ancestor ContentControl.Foreground; source check | Windows build/xUnit, real DPI and paired Python visual acceptance pending |
 | [ICON-12](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/UI_VISUAL_TODO_20261124.md#L481) | P1 | Заменить неуместные Unicode-псевдоиконки. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L671) | Windows/DPI and actual visual acceptance pending; added tests not executed |

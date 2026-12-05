@@ -68,8 +68,11 @@ internal static class ToolbarIconChecks
                         $"{name}/{button.Name}: glyph {viewport.ActualWidth}×{viewport.ActualHeight}, expected {expected}");
                     Require(viewport.Stretch == Stretch.Uniform && viewport.Child is Canvas { Width: 24, Height: 24 }, "Invalid SVG viewport.");
                     if (expected == 18)
+                    {
                         Require(!viewport.IsHitTestVisible && viewport.Style == Application.Current.FindResource("SvgGlyphViewbox"),
                             "Primary glyph must use the shared noninteractive component: " + button.Name);
+                        CheckHitTarget(button, viewport);
+                    }
                     Require(button.ActualHeight >= 28 && button.ActualWidth > viewport.ActualWidth, "Glyph shrank hit target: " + button.Name);
                     foreach (var path in Below(viewport).OfType<System.Windows.Shapes.Path>())
                         Require(path.StrokeThickness == 1.9 && path.Stretch == Stretch.None, "SVG stroke/stretch changed.");
@@ -82,6 +85,26 @@ internal static class ToolbarIconChecks
             }
         }
         finally { host.Close(); }
+    }
+
+    private static void CheckHitTarget(FrameworkElement control, Viewbox viewport, bool centered = false)
+    {
+        Require(control.ActualHeight >= 30 && control.ActualWidth >= 30,
+            "Expected an approximately 32 DIP hit target: " + control.Name);
+        var glyph = viewport.TransformToAncestor(control).TransformBounds(new Rect(viewport.RenderSize));
+        var center = new Point(glyph.X + glyph.Width / 2, glyph.Y + glyph.Height / 2);
+        var padding = new Point(center.X, glyph.Top / 2);
+        Require(glyph.Top > 0 && !glyph.Contains(padding), "Missing padding above glyph: " + control.Name);
+        foreach (var point in control.IsEnabled ? new[] { center, padding } : Array.Empty<Point>())
+        {
+            var hit = control.InputHitTest(point);
+            Require(hit is DependencyObject && hit is not System.Windows.Shapes.Path,
+                "Expected control chrome or content to receive input: " + control.Name);
+        }
+        if (centered)
+            Require(Math.Abs(center.X - control.ActualWidth / 2) <= 1 &&
+                Math.Abs(center.Y - control.ActualHeight / 2) <= 1,
+                "Icon-only action is off center: " + control.Name);
     }
 
     private static void Reports(string output)
@@ -146,6 +169,7 @@ internal static class ToolbarIconChecks
                 var viewport = Below(control).OfType<Viewbox>().Single();
                 Require(viewport.ActualWidth == expected && viewport.ActualHeight == expected && viewport.Child is Canvas { Width: 24, Height: 24 },
                     "Original header viewport changed: " + name);
+                if (name != "SidebarBrandButton") CheckHitTarget(control, viewport, centered: true);
                 Metrics.Add(new { header = name, glyph = expected, controlWidth = control.ActualWidth, controlHeight = control.ActualHeight });
             }
             Capture((FrameworkElement)shell.FindName("Sidebar"), output, "header", maxHeight: 100);

@@ -32,11 +32,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 209 | 0 | 36 | 0 | 0 |
+| Дизайн | 245 | 208 | 0 | 37 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 273 | 0 | 99 | 1 | 0 |
+| **Всего** | 373 | 272 | 0 | 100 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -222,7 +222,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [ICON-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L224) | P1 | Убрать локальные 13/14/15 у основных действий Материалов/Сводной. | — | DONE | [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md) |
 | [ICON-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L225) | P2 | Выделить класс вспомогательных малых иконок. | Windows build/xUnit, real DPI and paired Python visual acceptance pending | CODE READY | — |
 | [ICON-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L226) | P2 | Сохранить логотип 28, меню 20 по эталону. | — | DONE | [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md) |
-| [ICON-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L227) | P1 | Разделить размер glyph и hit target. | Windows/DPI and actual visual acceptance pending; added tests not executed | CODE READY | — |
+| [ICON-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L227) | P1 | Разделить размер glyph и hit target. | — | DONE | [Приёмка ICON-09](TOOLBAR_ICONS_ACCEPTANCE_20261204.md#icon-09) |
 | [ICON-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L228) | P1 | Интервал иконка—текст 6. | Windows build/xUnit, real DPI and paired Python visual acceptance pending | DONE | [Приёмка 03.12.2026](DESIGN_SCANNER_QA_20261201.md#приёмка-иконок-и-дерева-03122026) |
 | [ICON-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L229) | P1 | Цвет от состояния/Foreground. | Windows build/xUnit, real DPI and paired Python visual acceptance pending | CODE READY | — |
 | [ICON-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L230) | P1 | Заменить неуместные Unicode-псевдоиконки. | Windows/DPI and actual visual acceptance pending; added tests not executed | CODE READY | — |
