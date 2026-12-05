@@ -1,3 +1,5 @@
+05.12.2026 — BAR-03 → DONE (+1). «Из справочника» видима на обычном несблокированном КП и скрыта на подписанном/этапе; право записи только отключает команды. Живой WPF-каталог, SQL Pilot 4/4 и 36 профильных xUnit PASS. [Приёмка видимости](BAR_03_CATALOG_VISIBILITY_ACCEPTANCE_20261205.md)
+
 05.12.2026 — KP-TOT-01–10 → DONE (+10). Проверены 170 ячеек «Итогов», парные Qt/WPF, 18 профильных xUnit. Исправлен фон строки «ИТОГО». [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md)
 
 05.12.2026 — TOT-11–15, GRID-35, BAR-11 → DONE (+7). BAR-05/06 → N/A по решению о белой подложке. TOT-16 остаётся CODE READY до физических 125% и 150% Windows. Qt/WPF, 59 xUnit и два профильных SQL Pilot прошли. [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md)
@@ -44,11 +46,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 121 | 0 | 122 | 0 | 0 | 2 |
+| Дизайн | 245 | 120 | 0 | 123 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 185 | 0 | 185 | 1 | 0 | 2 |
+| **Всего** | 373 | 184 | 0 | 186 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -106,7 +108,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HDR-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L93) | P1 | Стабильная высота шапки при переключении вкладок и состояний. | — | DONE | [Приёмка шапки](ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md) |
 | [BAR-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L94) | P1 | Единая split-кнопка + Строка, общая рамка. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L95) | P1 | Ширина области раскрытия split-кнопки. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
-| [BAR-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L96) | P0 | Проверить видимость Из справочника на одинаковом договоре/правах; восстановить при паритете. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
+| [BAR-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L96) | P0 | Проверить видимость Из справочника на одинаковом договоре/правах; восстановить при паритете. | — | DONE | [Приёмка видимости](BAR_03_CATALOG_VISIBILITY_ACCEPTANCE_20261205.md) |
 | [BAR-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L97) | P2 | Разделитель между добавлением и действиями представления. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L98) | P1 | Прозрачная Группировка в обычном состоянии. | — | N/A | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
 | [BAR-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L99) | P1 | Прозрачная Сортировка. | — | N/A | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |

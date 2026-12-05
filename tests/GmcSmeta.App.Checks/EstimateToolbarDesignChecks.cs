@@ -75,8 +75,11 @@ internal static class EstimateToolbarDesignChecks
         var purchase = Bounds(Tool("PurchaseToggle"), toolbar);
         var columns = Bounds(Tool("EstimateColumnsButton"), toolbar);
         var search = Bounds(Tool("EstimateSearch"), toolbar);
-        var catalog = Bounds(Tool("CatalogAddButton"), toolbar);
+        var catalogControl = Tool("CatalogAddButton");
+        var catalog = Bounds(catalogControl, toolbar);
         var split = Bounds(Tool("AddActionGroup"), toolbar);
+        Require(catalogControl.IsVisible && catalogControl.IsEnabled,
+            "«Из справочника» must stay visible and usable on an unlocked editable document");
         var separator = ((Panel)Tool("AddActionGroup").Parent).Children.OfType<Border>().Single();
         var divider = Bounds(separator, toolbar);
         Require(divider.Width == 1 && divider.Height == 22 && Math.Abs(divider.Left - catalog.Right - 12) <= 1 &&

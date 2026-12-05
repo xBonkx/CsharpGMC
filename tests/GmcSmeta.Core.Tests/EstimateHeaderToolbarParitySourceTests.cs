@@ -53,7 +53,8 @@ public sealed class EstimateHeaderToolbarParitySourceTests
     public void CatalogAndPurchaseUseTheSameReadbackPolicyAsToolbar()
     {
         var code = Source("EstimateView.xaml.cs");
-        Assert.Contains("EstimateVisualPolicy.ShowAddActions(snapshot.Locked, _doc.StageRest, editable)", code);
+        Assert.Contains("EstimateVisualPolicy.ShowAddActions(snapshot.Locked, _doc.IsStage)", code);
+        Assert.Contains("EstimateVisualPolicy.CanUseAddActions(snapshot.Locked, _doc.IsStage, editable)", code);
         Assert.Contains("main.CanEditEstimateHeader(_contractId, _objectId)", code);
         Assert.Contains("EstimateVisualPolicy.ShowWorkColumns(est.SmrMode)", code);
         Assert.Contains("EstimateVisualPolicy.ShowPurchase(_uiSettings.PurchaseVisible", code);

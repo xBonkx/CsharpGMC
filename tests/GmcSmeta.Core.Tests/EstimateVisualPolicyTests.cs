@@ -21,12 +21,19 @@ public sealed class EstimateVisualPolicyTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void AddVisibilityMatchesQtLockAndStage(bool locked, bool stage, bool expected) =>
+        Assert.Equal(expected, EstimateVisualPolicy.ShowAddActions(locked, stage));
+
+    [Theory]
     [InlineData(false, false, true, true)]
     [InlineData(true, false, true, false)]
     [InlineData(false, true, true, false)]
     [InlineData(false, false, false, false)]
-    public void AddVisibilityDoesNotGrantWriteRights(bool locked, bool rest, bool rights, bool expected) =>
-        Assert.Equal(expected, EstimateVisualPolicy.ShowAddActions(locked, rest, rights));
+    public void AddVisibilityDoesNotGrantWriteRights(bool locked, bool stage, bool rights, bool expected) =>
+        Assert.Equal(expected, EstimateVisualPolicy.CanUseAddActions(locked, stage, rights));
 
     [Theory]
     [InlineData(null, true, true, false, true)]

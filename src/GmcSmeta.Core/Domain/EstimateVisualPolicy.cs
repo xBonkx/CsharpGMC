@@ -12,8 +12,13 @@ public static class EstimateVisualPolicy
         fullTitle, objectName, kindTitle == "Договор" ? "Приложение" : kindTitle,
         string.IsNullOrWhiteSpace(company) ? "организация не указана" : company);
 
-    public static bool ShowAddActions(bool locked, bool automaticRest, bool canEdit) =>
-        !locked && !automaticRest && canEdit;
+    // Python kp_editor._sync_lock/_fit_toolbar: the add buttons (including «Из справочника»)
+    // are visible whenever the document is neither signed nor a stage/remainder; write
+    // permission only disables the commands, it must not hide the reference button.
+    public static bool ShowAddActions(bool locked, bool stageView) => !locked && !stageView;
+
+    public static bool CanUseAddActions(bool locked, bool stageView, bool canEdit) =>
+        ShowAddActions(locked, stageView) && canEdit;
 
     public static bool ShowWorkColumns(string? smrMode) => smrMode == "pos";
 

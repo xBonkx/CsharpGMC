@@ -1248,11 +1248,17 @@ public partial class EstimateView : UserControl
         if (AddRowButton is null || AddActionGroup is null || CatalogAddButton is null) return;
         var editable = !_detached && IsLoaded && Window.GetWindow(this) is MainWindow main &&
             main.CanEditEstimateHeader(_contractId, _objectId);
-        var visible = _estimate is { } snapshot &&
-            EstimateVisualPolicy.ShowAddActions(snapshot.Locked, _doc.StageRest, editable);
+        // Visibility follows Python _fit_toolbar: signed and stage/remainder documents hide
+        // both add buttons. A missing write right keeps them visible but disabled, so the
+        // reference action is not silently removed and the handler guards still apply.
+        var snapshot = _estimate;
+        var visible = snapshot is not null &&
+            EstimateVisualPolicy.ShowAddActions(snapshot.Locked, _doc.IsStage);
+        var enabled = snapshot is not null &&
+            EstimateVisualPolicy.CanUseAddActions(snapshot.Locked, _doc.IsStage, editable);
         AddActionGroup.Visibility = CatalogAddButton.Visibility = visible
             ? Visibility.Visible : Visibility.Collapsed;
-        AddRowButton.IsEnabled = visible;
+        AddRowButton.IsEnabled = enabled;
     }
 
     private void ApplyPurchaseVisibility(EstimateDocument? est)
