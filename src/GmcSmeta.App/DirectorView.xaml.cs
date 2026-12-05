@@ -178,6 +178,12 @@ public partial class DirectorView : UserControl
     }
 
     private static string Pct(decimal? v) => v is null ? "—" : $"{v.Value:0}%";
+
+    // ru-RU N2 separates digit groups with NBSP. A single NBSP-joined amount
+    // cannot wrap, so a narrow money column would clip it instead of growing.
+    // Regular spaces keep the same visual grouping and let the cell wrap.
+    private static string DisplayText(string value) =>
+        value.Replace('\u00A0', ' ').Replace('\u202F', ' ');
     private sealed record DirectorSnapshot(List<DirectorPreviewRow> Rows,
         decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day);
 
@@ -209,13 +215,13 @@ public partial class DirectorView : UserControl
             {
                 ObjectId = d.ObjectId,
                 Object = (incomplete ? "⚠ " : "") + displayObject,
-                Total = Money.Format(d.Total),
-                Closed = $"{Money.Format(d.Closed)}  ·  {Pct(d.ClosedPct)}",
-                Margin = mat,
+                Total = DisplayText(Money.Format(d.Total)),
+                Closed = DisplayText($"{Money.Format(d.Closed)}  ·  {Pct(d.ClosedPct)}"),
+                Margin = DisplayText(mat),
                 Coverage = Pct(d.Coverage),
-                SmrMargin = smr,
-                OutCost = d.OutCost != 0m ? Money.Format(d.OutCost) : "—",
-                Earned = Money.Format(d.Earned),
+                SmrMargin = DisplayText(smr),
+                OutCost = d.OutCost != 0m ? DisplayText(Money.Format(d.OutCost)) : "—",
+                Earned = DisplayText(Money.Format(d.Earned)),
                 Progress = Pct(d.Progress),
                 Late = d.Late > 0 ? d.Late.ToString() : "—",
                 DisplayObject = displayObject,

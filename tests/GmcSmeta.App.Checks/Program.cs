@@ -200,6 +200,13 @@ internal static class Program
                 finally { directorApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--director-home18-check")
+            {
+                var moneyApp = CreateApplication();
+                try { DirectorHome18Checks.Run(args.Length == 2 ? args[1] : null); }
+                finally { moneyApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 6 && args[0] == "--wpf-document-open-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();

@@ -170,6 +170,28 @@ public sealed class DirectorAndCardVisualSourceTests
     }
 
     [Fact]
+    public void DirectorMoneyValuesWrapWithoutEllipsis()
+    {
+        var doc = XDocument.Parse(Source("DirectorView.xaml"));
+        var text = Style(doc, "DirectorText");
+        Assert.Equal("Wrap", Value(text, "TextWrapping"));
+        Assert.Equal("None", Value(text, "TextTrimming"));
+        Assert.Equal("{StaticResource DirectorText}", (string?)Style(doc, "DirectorMoney").Attribute("BasedOn"));
+        foreach (var key in new[] { "DirectorCenter", "DirectorExtra", "DirectorEarned" })
+            Assert.Equal("{StaticResource DirectorMoney}",
+                (string?)Style(doc, key).Attribute("BasedOn"));
+        var columns = Named(doc, "DirectorGrid").Element(W + "DataGrid.Columns")!.Elements().ToArray();
+        foreach (var index in new[] { 1, 3, 5 })
+            Assert.Equal("{StaticResource DirectorMoney}", (string?)columns[index].Attribute("ElementStyle"));
+        Assert.Equal("{StaticResource DirectorExtra}", (string?)columns[6].Attribute("ElementStyle"));
+        Assert.Equal("{StaticResource DirectorEarned}", (string?)columns[7].Attribute("ElementStyle"));
+        Assert.Equal("{StaticResource DirectorMoney}",
+            (string?)Assert.Single(columns[2].Descendants(W + "TextBlock")).Attribute("Style"));
+        Assert.Equal("{StaticResource DirectorCenter}",
+            (string?)Assert.Single(columns[8].Descendants(W + "TextBlock")).Attribute("Style"));
+    }
+
+    [Fact]
     public void DirectorPageRetainsNeutralRowsWarningTextAndPageSpacing()
     {
         var doc = XDocument.Parse(Source("DirectorView.xaml"));
@@ -301,9 +323,12 @@ public sealed class DirectorAndCardVisualSourceTests
         Assert.Contains("v is null ? \"—\" : $\"{v.Value:0}%\"", code);
         Assert.Contains("d.MarginPct is null ? \"—\"", code);
         Assert.Contains("d.SmrMargin is null ? (d.Smr != 0m ? \"не внесено\" : \"—\")", code);
-        Assert.Contains("d.OutCost != 0m ? Money.Format(d.OutCost) : \"—\"", code);
+        Assert.Contains("d.OutCost != 0m ? DisplayText(Money.Format(d.OutCost)) : \"—\"", code);
         Assert.Contains("d.Late > 0 ? d.Late.ToString() : \"—\"", code);
         Assert.Contains("data.Out != 0m ? Money.Format(data.Out) : \"нет\"", code);
+        Assert.Contains("value.Replace('\\u00A0', ' ').Replace('\\u202F', ' ')", code);
+        Assert.Contains("Total = DisplayText(Money.Format(d.Total))", code);
+        Assert.Contains("Earned = DisplayText(Money.Format(d.Earned))", code);
     }
 
     [Fact]

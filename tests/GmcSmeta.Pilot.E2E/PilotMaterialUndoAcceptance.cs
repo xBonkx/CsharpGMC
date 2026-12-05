@@ -27,10 +27,21 @@ internal static class PilotMaterialUndoAcceptance
                 PilotRunner.Execute(c,
                     "INSERT dbo.positions(system_id,name,qty,price) VALUES(@sys,N'Тестовая группа',2,60),(@sys,N'Тестовая группа',3,90);",
                     ("@sys", p.SmallSystem));
-            if (scenario == "director-home14")
-                SqlServerWorkspace.CreateEmptyContract(p.PilotConnection, p.ObjectId,
+            if (scenario is "director-home14" or "director-home18")
+            {
+                var directorContract = SqlServerWorkspace.CreateEmptyContract(p.PilotConnection, p.ObjectId,
                     new SqlServerWorkspace.NewContractData("main", "QA-DIRECTOR", "",
-                        "HOME-14 director fixture", null, null), p.Revision());
+                        "HOME-14/18 director fixture", null, null), p.Revision());
+                if (scenario == "director-home18")
+                    PilotRunner.Execute(c,
+                        "INSERT dbo.systems(contract_id,name,[order],heading,source_num,smr_amount) " +
+                        "VALUES(@doc,N'Раздел с длинными суммами',0,N'',N'',123456789.01);" +
+                        "DECLARE @section bigint=SCOPE_IDENTITY();" +
+                        "INSERT dbo.positions(system_id,name,unit,qty,price,purchase_price,work_sell,work_cost,out_of_kp) " +
+                        "VALUES(@section,N'Длинная денежная позиция',N'шт',1,123456789012345.67,98765432109876.54," +
+                        "8765432109.87,7654321098.76,1);",
+                        ("@doc", directorContract));
+            }
             if (scenario == "cost-tabs-toolbar")
                 PilotRunner.Execute(c,
                     "ALTER TABLE dbo.companies ADD address nvarchar(max) NULL,inn_kpp nvarchar(255) NULL," +
@@ -56,9 +67,12 @@ internal static class PilotMaterialUndoAcceptance
         PilotRunner.Check(root is not null, "Repository root");
         var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
         var mode = scenario ?? "material-undo";
-        var checkMode = mode == "director-home14"
-            ? "--director-home14-check outputs/home14-live"
-            : "--" + mode + "-check";
+        var checkMode = mode switch
+        {
+            "director-home14" => "--director-home14-check outputs/home14-live",
+            "director-home18" => "--director-home18-check outputs/home18-live",
+            _ => "--" + mode + "-check",
+        };
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", checkMode,
             "-Log", mode + "-wpf.log" })
