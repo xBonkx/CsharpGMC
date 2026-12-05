@@ -1,3 +1,5 @@
+05.12.2026 — KP-TOT-01–10 → DONE (+10). Проверены 170 ячеек «Итогов», парные Qt/WPF, 18 профильных xUnit. Исправлен фон строки «ИТОГО». [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md)
+
 05.12.2026 — TOT-11–15, GRID-35, BAR-11 → DONE (+7). BAR-05/06 → N/A по решению о белой подложке. TOT-16 остаётся CODE READY до физических 125% и 150% Windows. Qt/WPF, 59 xUnit и два профильных SQL Pilot прошли. [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md)
 
 05.12.2026 — HDR-01–03/07/08/15/17/20 и BAR-16 → DONE (+9). Шапка и широкая панель проверены в Qt/WPF, 61 профильный xUnit PASS. HDR-19 остаётся CODE READY до физических 125% и 150% Windows. [Приёмка шапки](ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md)
@@ -42,11 +44,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 131 | 0 | 112 | 0 | 0 | 2 |
+| Дизайн | 245 | 121 | 0 | 122 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 195 | 0 | 175 | 1 | 0 | 2 |
+| **Всего** | 373 | 185 | 0 | 185 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -202,16 +204,16 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HOME-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L194) | P1 | Вернуть нижнее пояснение о двойном щелчке, неполных данных и НДС. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L195) | P2 | Интервал до пояснения. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L196) | P2 | Поведение при изменении ширины и большом количестве объектов. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |
-| [KP-TOT-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L197) | P1 | Не заливать жёлтым всю строку. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L198) | P1 | Подсветка только редактируемых ячеек. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
-| [KP-TOT-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L199) | P1 | Нейтральное чередование строк. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L200) | P0 | Подсветка соответствует фактической редактируемости. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
-| [KP-TOT-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L201) | P1 | Отрицательная маржа в рублях красная. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L202) | P1 | Отрицательный процент маржи красный. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L203) | P1 | Нулевые/пустые значения по эталону. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
-| [KP-TOT-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L204) | P1 | Прочерки неприменимых значений. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
-| [KP-TOT-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L205) | P1 | Сетка видна и между редактируемыми ячейками. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L206) | P1 | Левая граница карточек и таблицы совпадает с вкладками. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
+| [KP-TOT-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L197) | P1 | Не заливать жёлтым всю строку. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L198) | P1 | Подсветка только редактируемых ячеек. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L199) | P1 | Нейтральное чередование строк. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L200) | P0 | Подсветка соответствует фактической редактируемости. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L201) | P1 | Отрицательная маржа в рублях красная. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L202) | P1 | Отрицательный процент маржи красный. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L203) | P1 | Нулевые/пустые значения по эталону. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L204) | P1 | Прочерки неприменимых значений. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L205) | P1 | Сетка видна и между редактируемыми ячейками. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
+| [KP-TOT-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L206) | P1 | Левая граница карточек и таблицы совпадает с вкладками. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
 | [KP-TOT-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L207) | P2 | Максимальная ширина блока. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
 | [KP-TOT-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L208) | P2 | Равная ширина трёх карточек. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
 | [KP-TOT-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L209) | P2 | Интервал карточки—таблица. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |

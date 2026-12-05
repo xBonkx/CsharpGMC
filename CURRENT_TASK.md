@@ -1,3 +1,5 @@
+05.12.2026 — KP-TOT-01–10 → DONE (+10). Проверены 170 ячеек «Итогов», парные Qt/WPF, 18 профильных xUnit. Исправлен фон строки «ИТОГО». [Приёмка таблицы итогов](docs/KP_TOTALS_GRID_ACCEPTANCE_20261205.md)
+
 05.12.2026 — TOT-11–15, GRID-35, BAR-11 → DONE (+7). BAR-05/06 → N/A по решению о белой подложке. TOT-16 остаётся CODE READY до физических 125% и 150% Windows. Qt/WPF, 59 xUnit и два профильных SQL Pilot прошли. [Приёмка итогов и кнопок](docs/ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md)
 
 05.12.2026 — HDR-01–03/07/08/15/17/20 и BAR-16 → DONE (+9). Шапка и широкая панель проверены в Qt/WPF, 61 профильный xUnit PASS. HDR-19 остаётся CODE READY до физических 125% и 150% Windows. [Приёмка шапки](docs/ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md)

@@ -57,7 +57,7 @@
                   HeadersVisibility="Column" GridLinesVisibility="All"
                   HorizontalGridLinesBrush="#E4E8EF" VerticalGridLinesBrush="#E4E8EF" Background="White"
                   BorderThickness="0"
-                  AlternatingRowBackground="#F9FAFC" AlternationCount="2"
+                  AlternationCount="2"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                   ScrollViewer.VerticalScrollBarVisibility="Disabled">
             <DataGrid.Resources><Style TargetType="TextBox" BasedOn="{StaticResource TotalsPageEditor}"/></DataGrid.Resources>
