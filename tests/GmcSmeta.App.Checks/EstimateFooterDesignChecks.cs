@@ -16,7 +16,7 @@ internal static class EstimateFooterDesignChecks
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run(string output, string database)
+    internal static void Run(string output, string database, Action<EstimateView, string>? gridCheck = null)
     {
         Require(DemoMode.Active && Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1",
             "Use the isolated desktop and bound demo profile.");
@@ -37,7 +37,7 @@ internal static class EstimateFooterDesignChecks
             Program.PumpUntil(() => startup.IsCompleted, "demo startup");
             Require(startup.GetAwaiter().GetResult(), "Demo startup failed");
             var workspace = Named<ContentControl>(window, "PageHost");
-            foreach (var id in new[] { 2, 5, 6 })
+            foreach (var id in gridCheck is null ? new[] { 2, 5, 6 } : new[] { 2 })
             {
                 window.RetentionOpen(id);
                 Program.PumpUntil(() => workspace.Content is EstimateView page && page.IsLoaded && page.IsEnabled &&
@@ -46,7 +46,9 @@ internal static class EstimateFooterDesignChecks
                 var snapshot = ReadSnapshot(view)!;
                 try
                 {
-                    if (id == 2) CheckScenarios(window, view, snapshot, output);
+                    if (gridCheck is not null)
+                        gridCheck(view, output);
+                    else if (id == 2) CheckScenarios(window, view, snapshot, output);
                     else
                     {
                         Apply(view, snapshot);
@@ -58,7 +60,7 @@ internal static class EstimateFooterDesignChecks
         }
         finally { window.Close(); }
         Require(Revision() == revision, "Footer acceptance changed the demo database");
-        Console.WriteLine("PASS footer geometry, display states and zero database writes.");
+        Console.WriteLine("PASS demo database revision unchanged.");
     }
 
     private static EstimateDocument? ReadSnapshot(EstimateView view) =>

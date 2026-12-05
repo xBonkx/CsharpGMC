@@ -1,3 +1,5 @@
+05.12.2026 — GRID-01–GRID-10 → DONE (+10). Проверены геометрия и выравнивание таблицы в WPF и Qt. Исправлено выравнивание заголовков площади. 25 профильных xUnit PASS, ревизия демо-БД совпала до и после. [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md)
+
 04.12.2026 — HDR-10/11/12 → DONE (+3): значки вкладок КП/договора, калькулятор себестоимости и Закупки/Выдача/КС приняты в 126 WPF-сочетаниях normal/selected/disabled, двух ширинах и трёх шрифтах; независимость выбора кешированных документов PASS, 18 профильных xUnit PASS. Код приложения не менялся, добавлена оснастка. Полный прогон отложен до релиза, QA-14 открыта. v1.35.1 сохранена, не опубликовано/не установлено. [приёмка HDR-10/11/12](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md).
 
 04.12.2026 — ICON-06/08/14 → DONE (+3): общий SvgGlyphViewbox в Материалах/Сводной, исходные viewport шапки 28/20/18 и по одному glyph на экспортах КС-3. Отдельный WPF без SQL: 171 измерение кнопок PASS; 150 подписей без двойных иконок; 29 профильных xUnit PASS. Полный прогон отложен до релиза, физическая DPI-приёмка QA-14 открыта. v1.35.1 сохранена, не опубликовано/не установлено. [приёмка ICON-06/08/14](TOOLBAR_ICONS_ACCEPTANCE_20261204.md).
@@ -32,11 +34,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED |
 |---|---:|---:|---:|---:|---:|---:|
-| Дизайн | 245 | 179 | 0 | 66 | 0 | 0 |
+| Дизайн | 245 | 169 | 0 | 76 | 0 | 0 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 |
-| **Всего** | 373 | 243 | 0 | 129 | 1 | 0 |
+| **Всего** | 373 | 233 | 0 | 139 | 1 | 0 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -107,16 +109,16 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [BAR-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L106) | P2 | Ширина поиска, padding, placeholder. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L107) | P2 | Интервалы внутри и между группами. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L109) | P1 | На 1920×1080 не переносить тулбар, если Python помещается в одну строку. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
-| [GRID-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L110) | P1 | Деньги вправо. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
-| [GRID-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L111) | P1 | Количество по центру. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
-| [GRID-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L112) | P1 | Единицы по центру. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
-| [GRID-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L113) | P1 | Положение номера строки. | Windows/DPI, build/xUnit, narrow/resize, expand/drag and short/empty table acceptance. | CODE READY | — |
-| [GRID-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L114) | P1 | Итоги систем вправо. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
-| [GRID-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L115) | P1 | Выравнивание каждого заголовка по эталону. | Windows/DPI, build/xUnit, same-data visual acceptance; no runtime claim. | CODE READY | — |
-| [GRID-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L116) | P1 | Стрелка раскрытия не перекрывает номер (строки 1,15 на снимке). | Windows/DPI, build/xUnit, narrow/resize, expand/drag and short/empty table acceptance. | CODE READY | — |
-| [GRID-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L117) | P1 | Отдельная область стрелки в первом столбце. | Windows/DPI, build/xUnit, narrow/resize, expand/drag and short/empty table acceptance. | CODE READY | — |
-| [GRID-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L118) | P1 | Убрать лишний отступ обычных позиций относительно системы. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
-| [GRID-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L119) | P2 | Отступы подсистем/разделов. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
+| [GRID-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L110) | P1 | Деньги вправо. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L111) | P1 | Количество по центру. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L112) | P1 | Единицы по центру. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L113) | P1 | Положение номера строки. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-05](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L114) | P1 | Итоги систем вправо. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-06](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L115) | P1 | Выравнивание каждого заголовка по эталону. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-07](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L116) | P1 | Стрелка раскрытия не перекрывает номер (строки 1,15 на снимке). | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L117) | P1 | Отдельная область стрелки в первом столбце. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L118) | P1 | Убрать лишний отступ обычных позиций относительно системы. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
+| [GRID-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L119) | P2 | Отступы подсистем/разделов. | — | DONE | [Приёмка таблицы сметы](ESTIMATE_GRID_ACCEPTANCE_20261205.md) |
 | [GRID-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L120) | P1 | Сверить шрифт при одинаковом масштабе (C# на снимке 90%). | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
 | [GRID-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L121) | P2 | Высоты строк, систем, подсистем, заголовков. | Windows/DPI, build/xUnit, offline row and scrollbar fixtures, nested/grouped/selected/editing/width acceptance. | CODE READY | — |
 | [GRID-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L122) | P1 | Проверить суммирование DataGridCell.Padding и TextBlock.Margin. | Windows/DPI, build/xUnit, selection/edit/zoom and stage visual acceptance. | CODE READY | — |

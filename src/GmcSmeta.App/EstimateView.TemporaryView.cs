@@ -616,8 +616,7 @@ public partial class EstimateView
             column.HeaderStyle = column.Header?.ToString() switch
             {
                 "№" or "Ед." or "Кол-во" => center,
-                "Цена" or "Сумма" or "Закупка" or "Работа за ед." or "Работа всего"
-                    or "м² за ед." or "м² всего" => right,
+                "Цена" or "Сумма" or "Закупка" or "Работа за ед." or "Работа всего" => right,
                 _ => left
             };
         }
