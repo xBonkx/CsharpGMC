@@ -146,7 +146,8 @@ internal static class Program
             // Paired design acceptance: the real workspace in its own --demo mode (the demo guard
             // binds the process to exactly this command line), output chosen through the environment.
             if (args.Length == 2 && args[0] == "--demo" &&
-                Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 } pairedOutput)
+                (Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } ||
+                 Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 }))
             {
                 GmcSmeta.Core.Demo.DemoMode.ConfigureProcess(args);
                 var pairedApp = CreateApplication();
@@ -157,9 +158,14 @@ internal static class Program
                 GridSortInteraction.Install();
                 try
                 {
-                    var documents = (Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_DOCUMENTS") ?? "3,2,4")
-                        .Split(',').Select(int.Parse).ToArray();
-                    PairedSurfaceDump.Run(pairedOutput, args[1], documents);
+                    if (Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } footerOutput)
+                        EstimateFooterDesignChecks.Run(footerOutput, args[1]);
+                    else
+                    {
+                        var documents = (Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_DOCUMENTS") ?? "3,2,4")
+                            .Split(',').Select(int.Parse).ToArray();
+                        PairedSurfaceDump.Run(Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT")!, args[1], documents);
+                    }
                 }
                 finally { pairedApp.Shutdown(); }
                 return 0;
