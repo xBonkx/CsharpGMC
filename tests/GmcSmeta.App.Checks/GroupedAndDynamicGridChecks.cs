@@ -41,7 +41,7 @@ internal static class GroupedAndDynamicGridChecks
                     int Group(int index) => singleGroup ? 0 : index / 250;
                     var buyingRows = Enumerable.Range(0, count).Select(i => new ProcurementPreviewRow
                     {
-                        PositionId = i + 1, SystemId = Group(i) + 1, Name = "Material " + i,
+                        PositionId = i + 1, SystemId = Group(i) + 1, Name = i % 5 == 0 ? "Material " + i + "\nLong imported description: " + new string('A', 180) : "Material " + i,
                         BuyName = "Material " + i, EstimateName = "Material " + i,
                         Qty = "1", Unit = "шт", GroupLabel = "System " + Group(i),
                         GroupTitle = "System " + Group(i), GroupIdentity = "system:" + (Group(i) + 1)
@@ -135,6 +135,22 @@ internal static class GroupedAndDynamicGridChecks
                 stopwatch.Stop();
                 Record("return", first, stopwatch.Elapsed.TotalMilliseconds,
                     grid.SelectedCells.Any(cell => ReferenceEquals(cell.Item, first)));
+                if (name.StartsWith("procurement", StringComparison.Ordinal) &&
+                    grid.Template?.FindName("DG_ScrollViewer", grid) is ScrollViewer scroll)
+                {
+                    for (int step = 0; step < 12; step++)
+                    {
+                        stopwatch.Restart();
+                        scroll.LineDown();
+                        Flush(window);
+                        stopwatch.Stop();
+                        var realized = Descendants(grid).OfType<DataGridRow>().Count();
+                        var ok = realized > 0 && realized < Math.Min(count, 200);
+                        if (!ok) failures++;
+                        output.WriteLine(FormattableString.Invariant(
+                            $"{name},{count},wheel_{step},{stopwatch.Elapsed.TotalMilliseconds:F4},{realized},{Descendants(grid).OfType<DataGridCell>().Count()},{scroll.ViewportHeight:F2},{scroll.VerticalOffset:F2},{(ok ? "PASS" : "FAIL")}"));
+                    }
+                }
             }
 
             void Record(string phase, object target, double elapsed, bool selectionRetained)

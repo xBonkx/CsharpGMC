@@ -330,7 +330,7 @@
                   SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader"
                   PreparingCellForEdit="BuyGrid_PreparingCellForEdit" BeginningEdit="BuyGrid_BeginningEdit" CellEditEnding="BuyGrid_CellEditEnding" RowEditEnding="BuyGrid_RowEditEnding"
                   ContextMenuOpening="BuyGrid_ContextMenuOpening"
-                  SelectedCellsChanged="BuyGrid_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.IsVirtualizingWhenGrouping="True" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="False">
+                  SelectedCellsChanged="BuyGrid_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.IsVirtualizingWhenGrouping="True" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="False">
             <DataGrid.Resources>
                 <Style TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}"/>
             </DataGrid.Resources>
@@ -341,13 +341,20 @@
                  Group headings select their physical children, not synthetic IDs. -->
             <DataGrid.GroupStyle>
                 <GroupStyle>
+                    <!-- Explicit virtualizing children for the grouped buying grid.
+                         The named header participates in WPF hierarchical viewport measurement. -->
+                    <GroupStyle.Panel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel/>
+                        </ItemsPanelTemplate>
+                    </GroupStyle.Panel>
                     <GroupStyle.ContainerStyle>
                         <Style TargetType="{x:Type GroupItem}">
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="{x:Type GroupItem}">
                                         <StackPanel>
-                                            <Grid MinHeight="27" Background="{Binding Items[0].GroupBackground, FallbackValue=#F1F4F9}">
+                                            <Grid x:Name="PART_Header" MinHeight="27" Background="{Binding Items[0].GroupBackground, FallbackValue=#F1F4F9}">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="44"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                                 <ToggleButton x:Name="GroupToggle" IsChecked="True" Cursor="Hand"
                                                               Loaded="ProcurementGroupToggle_Loaded" Click="ProcurementGroupToggle_Click" DataContextChanged="ProcurementGroupToggle_DataContextChanged"

@@ -781,8 +781,28 @@ public partial class ProcurementPane : UserControl
         await ApplyBulkProcAsync(dialog.Value.Trim(), null, "Поставщик обновлён");
     }
 
-    private void ProcurementFilter_Changed(object sender, RoutedEventArgs e) =>
+    private int _buySearchGeneration;
+
+    private async void ProcurementFilter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, ProcurementSearchBox))
+        {
+            ApplyProcurementFilters();
+            return;
+        }
+        // Avoid rebuilding groups for every character of a rapidly typed query.
+        var generation = ++_buySearchGeneration;
+        var attachment = _attachmentGeneration;
+        await Task.Delay(170);
+        if (!IsLoaded || !IsVisible || generation != _buySearchGeneration ||
+            attachment != _attachmentGeneration) return;
+        if (_batchBusy || BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+        {
+            _categoryRefreshPending = true;
+            return;
+        }
         ApplyProcurementFilters();
+    }
 
     public void RefreshFromSqlServer()
     {

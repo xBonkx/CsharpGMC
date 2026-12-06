@@ -30,6 +30,14 @@ public sealed class ProcurementGridVisualSourceTests
         Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));
         Assert.Equal("True", (string?)grid.Attribute("VirtualizingPanel.IsVirtualizingWhenGrouping"));
         Assert.Equal("Recycling", (string?)grid.Attribute("VirtualizingPanel.VirtualizationMode"));
+        Assert.Equal("Page", (string?)grid.Attribute("VirtualizingPanel.CacheLengthUnit"));
+        Assert.Equal("0.5,0.5", (string?)grid.Attribute("VirtualizingPanel.CacheLength"));
+        Assert.Equal("False", (string?)grid.Attribute("ScrollViewer.IsDeferredScrollingEnabled"));
+        var groupPanel = Assert.Single(grid.Descendants(p + "GroupStyle.Panel"));
+        Assert.Single(groupPanel.Descendants(p + "VirtualizingStackPanel"));
+        var groupHeader = Named("PART_Header");
+        Assert.Contains("Items[0].GroupBackground", (string?)groupHeader.Attribute("Background") ?? "");
+        Assert.NotNull(Named("GroupRows"));
         Assert.Contains(grid.Descendants(p + "Path"), e => (string?)e.Attribute("Data") == "{StaticResource GlyphAlert}");
         Assert.Contains(grid.Descendants(p + "Grid"), e => ((string?)e.Attribute("Background") ?? "").Contains("Items[0].GroupBackground"));
         Assert.Contains(grid.Descendants(p + "DataTrigger"), e => ((string?)e.Attribute("Binding") ?? "").Contains("NameWrapPreference.Current"));
