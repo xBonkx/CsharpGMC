@@ -111,6 +111,7 @@ public partial class ProcurementPane
                 {
                     _revision = cachedRevision;
                     _buySnapshotMayReuse = true;
+                    if (_categoryRefreshPending) RequestBuyFilter();
                     if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
                     if (!preserveStatus) FooterText.Text = "";
                     return true;

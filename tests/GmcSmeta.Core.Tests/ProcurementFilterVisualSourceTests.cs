@@ -82,7 +82,9 @@ public sealed class ProcurementFilterVisualSourceTests
         var loading = File.ReadAllText(Path.Combine(app, "ProcurementPane.Loading.cs"));
         var nav = File.ReadAllText(Path.Combine(app, "ProcurementPane.Navigation.cs"));
         Assert.Contains("liveRows.Select(row => row.CopyForFilter()).ToArray()", filtering);
-        Assert.Contains("await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems))", filtering);
+        Assert.Contains("await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems, token), token)", filtering);
+        Assert.Contains("token.ThrowIfCancellationRequested();", filtering);
+        Assert.Contains("if (_categoryRefreshPending) RequestBuyFilter();", loading);
         Assert.Contains("generation != _buyFilterGeneration || attachment != _attachmentGeneration", filtering);
         Assert.Contains("reload != _reloadGeneration || revision != _revision", filtering);
         Assert.Contains("!ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter()", filtering);

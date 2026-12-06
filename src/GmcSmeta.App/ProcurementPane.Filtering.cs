@@ -1,4 +1,5 @@
 using System.Windows.Data;
+using System.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
@@ -8,26 +9,34 @@ public partial class ProcurementPane
 {
     private int _buyFilterGeneration;
     private bool _buyFilterPending;
+    private CancellationTokenSource? _buyFilterCancellation;
 
     private void CancelBuyFilter()
     {
         ++_buyFilterGeneration;
         _buyFilterPending = false;
+        var cancellation = _buyFilterCancellation;
+        _buyFilterCancellation = null;
+        cancellation?.Cancel();
     }
 
     // Only the detached rows and captured filter values are read on the worker.
     // Never access WPF controls, the live list, or publish a view on that thread.
     private static IReadOnlyList<ProcurementViewEntry> BuildBuyFilterPlan(
-        IReadOnlyList<ProcurementPreviewRow> snapshot, BuyFilterKey filter, HashSet<long> systems)
+        IReadOnlyList<ProcurementPreviewRow> snapshot, BuyFilterKey filter, HashSet<long> systems,
+        CancellationToken token = default)
     {
         using var filterTiming = StartupTrace.Measure("procurement_filter");
         var words = ProcurementScopeFilter.PrepareSearch(filter.Search);
         IEnumerable<ProcurementPreviewRow> rows = snapshot.Where(row =>
-            ProcurementViewFilter.Matches(filter.Category, row.StatusCode,
+        {
+            token.ThrowIfCancellationRequested();
+            return ProcurementViewFilter.Matches(filter.Category, row.StatusCode,
                 row.Stage, row.Work, row.FlagItems, row.Source) &&
             ProcurementScopeFilter.MatchesPrepared(row.SystemId, row.ParentSystemId,
                 row.SystemName, row.Supplier, systems, filter.Supplier,
-                words, row.Name, row.OrderRef, row.InvoiceRef, row.Replacement));
+                words, row.Name, row.OrderRef, row.InvoiceRef, row.Replacement);
+        });
         if (filter.OpenOnly)
             rows = rows.Where(r => r.StatusCode is not ("zero" or "skip" or "issued"));
         if (filter.MissingCost)
@@ -38,7 +47,10 @@ public partial class ProcurementPane
             row.CostValue, row.LastIssueDate, row.OriginalIndex)).ToList();
         filterTiming?.Dispose();
         using var groupTiming = StartupTrace.Measure("procurement_group_plan");
-        return ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort);
+        token.ThrowIfCancellationRequested();
+        var plan = ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort);
+        token.ThrowIfCancellationRequested();
+        return plan;
     }
 
     // Publish only the validated current plan using the original editable rows.
@@ -89,7 +101,11 @@ public partial class ProcurementPane
         if (!IsLoaded || !IsVisible || _batchBusy || string.IsNullOrEmpty(_revision) ||
             BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
 
-        var generation = ++_buyFilterGeneration;
+        CancelBuyFilter();
+        var generation = _buyFilterGeneration;
+        using var cancellation = new CancellationTokenSource();
+        _buyFilterCancellation = cancellation;
+        var token = cancellation.Token;
         var attachment = _attachmentGeneration;
         var reload = _reloadGeneration;
         var revision = _revision;
@@ -102,12 +118,16 @@ public partial class ProcurementPane
         {
             // Copy mutable binding values on the Dispatcher; no WPF objects are copied.
             var snapshot = liveRows.Select(row => row.CopyForFilter()).ToArray();
-            var plan = await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems));
+            var plan = await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems, token), token);
             if (generation != _buyFilterGeneration || attachment != _attachmentGeneration ||
                 reload != _reloadGeneration || revision != _revision || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
                 BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
             PublishBuyFilterPlan(plan, filter);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // A newer filter or a new SQL snapshot superseded this worker.
         }
         catch (Exception ex)
         {
@@ -116,7 +136,11 @@ public partial class ProcurementPane
         }
         finally
         {
-            if (generation == _buyFilterGeneration) _buyFilterPending = false;
+            if (generation == _buyFilterGeneration)
+            {
+                _buyFilterPending = false;
+                _buyFilterCancellation = null;
+            }
         }
     }
 }
