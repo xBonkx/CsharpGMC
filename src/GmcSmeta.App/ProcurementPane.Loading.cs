@@ -32,6 +32,7 @@ public partial class ProcurementPane
 
     private void SuspendBuyReads()
     {
+        CancelBuyFilter();
         if (_ordinaryReloadCancellation is not null)
         {
             _needsReloadAfterAttach = true;
@@ -51,6 +52,7 @@ public partial class ProcurementPane
             // Revalidate the published revision before resuming history on a visible tab.
             // The tab-return handler observes the same ordinary-reload guard.
             _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
+        else if (_categoryRefreshPending) RequestBuyFilter();
     }
 
     // Default remains non-cancellable for every existing post-write caller.
@@ -63,6 +65,7 @@ public partial class ProcurementPane
             _needsReloadAfterAttach = true;
             return false;
         }
+        CancelBuyFilter();
         CancelOrdinaryBuyReload();
         CancelMovementHistory();
         using var cancellation = requiredReadback ? null : new CancellationTokenSource();

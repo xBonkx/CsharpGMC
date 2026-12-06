@@ -1,0 +1,122 @@
+using System.Windows.Data;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class ProcurementPane
+{
+    private int _buyFilterGeneration;
+    private bool _buyFilterPending;
+
+    private void CancelBuyFilter()
+    {
+        ++_buyFilterGeneration;
+        _buyFilterPending = false;
+    }
+
+    // Only the detached rows and captured filter values are read on the worker.
+    // Never access WPF controls, the live list, or publish a view on that thread.
+    private static IReadOnlyList<ProcurementViewEntry> BuildBuyFilterPlan(
+        IReadOnlyList<ProcurementPreviewRow> snapshot, BuyFilterKey filter, HashSet<long> systems)
+    {
+        using var filterTiming = StartupTrace.Measure("procurement_filter");
+        var words = ProcurementScopeFilter.PrepareSearch(filter.Search);
+        IEnumerable<ProcurementPreviewRow> rows = snapshot.Where(row =>
+            ProcurementViewFilter.Matches(filter.Category, row.StatusCode,
+                row.Stage, row.Work, row.FlagItems, row.Source) &&
+            ProcurementScopeFilter.MatchesPrepared(row.SystemId, row.ParentSystemId,
+                row.SystemName, row.Supplier, systems, filter.Supplier,
+                words, row.Name, row.OrderRef, row.InvoiceRef, row.Replacement));
+        if (filter.OpenOnly)
+            rows = rows.Where(r => r.StatusCode is not ("zero" or "skip" or "issued"));
+        if (filter.MissingCost)
+            rows = rows.Where(r => !r.Work && string.IsNullOrWhiteSpace(r.CostPrice));
+        var visible = rows.Select(row => new ProcurementViewSource(
+            row.PositionId, row.SystemId, row.SystemName, row.BuyName,
+            row.Unit, row.Supplier, row.StatusCode, row.QuantityValue,
+            row.CostValue, row.LastIssueDate, row.OriginalIndex)).ToList();
+        filterTiming?.Dispose();
+        using var groupTiming = StartupTrace.Measure("procurement_group_plan");
+        return ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort);
+    }
+
+    // Publish only the validated current plan using the original editable rows.
+    private void PublishBuyFilterPlan(IReadOnlyList<ProcurementViewEntry> plan, BuyFilterKey filter)
+    {
+        var index = _buyRowIndex ??= _allRows.Select((row, i) => (row.PositionId, Index: i))
+            .ToDictionary(x => x.PositionId, x => x.Index);
+        var display = new List<ProcurementPreviewRow>(plan.Count);
+        foreach (var entry in plan)
+        {
+            var row = _allRows[index[entry.PositionId]];
+            row.GroupLabel = entry.GroupLabel;
+            row.GroupTitle = filter.Mode == "kp" ? row.SystemName : entry.GroupLabel;
+            row.GroupDisplayNumber = filter.Mode == "kp" && filter.Sort == "kp" ? row.GroupNumber : "";
+            row.GroupIdentity = filter.Mode switch
+            {
+                "kp" => "system:" + row.SystemId,
+                "same" => "same:" + row.BuyName.Trim().ToUpperInvariant() + "\u001f" + row.Unit.Trim().ToUpperInvariant(),
+                _ => "supplier:" + row.Supplier.Trim().ToUpperInvariant()
+            };
+            display.Add(row);
+        }
+        StartupTrace.Sample("procurement_filter_rows", _allRows.Count, display.Count);
+        using var bindTiming = StartupTrace.Measure("procurement_filter_bind");
+        ApplyBuyDisplay(display, !(filter.Mode == "kp" && filter.Sort != "kp"));
+        _publishedBuyFilter = filter;
+        _categoryRefreshPending = false;
+    }
+
+    // Authoritative snapshot publication must remain atomic with the SQL revision.
+    // Ordinary interactive filter/group changes use RequestBuyFilter below.
+    private void ApplyProcurementFilters()
+    {
+        if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
+            _rebuildingScopeFilters || BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            return;
+        CancelBuyFilter();
+        using var operationTiming = StartupTrace.BeginOperation();
+        var filter = CurrentBuyFilter();
+        PublishBuyFilterPlan(BuildBuyFilterPlan(_allRows, filter, new HashSet<long>(_selectedSystemIds)), filter);
+    }
+
+    private async void RequestBuyFilter()
+    {
+        if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
+            _rebuildingScopeFilters) return;
+        _categoryRefreshPending = true;
+        if (!IsLoaded || !IsVisible || _batchBusy || string.IsNullOrEmpty(_revision) ||
+            BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+
+        var generation = ++_buyFilterGeneration;
+        var attachment = _attachmentGeneration;
+        var reload = _reloadGeneration;
+        var revision = _revision;
+        var liveRows = _allRows;
+        var filter = CurrentBuyFilter();
+        var systems = new HashSet<long>(_selectedSystemIds);
+        _buyFilterPending = true;
+        using var operationTiming = StartupTrace.BeginOperation();
+        try
+        {
+            // Copy mutable binding values on the Dispatcher; no WPF objects are copied.
+            var snapshot = liveRows.Select(row => row.CopyForFilter()).ToArray();
+            var plan = await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems));
+            if (generation != _buyFilterGeneration || attachment != _attachmentGeneration ||
+                reload != _reloadGeneration || revision != _revision || !IsLoaded || !IsVisible ||
+                _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
+                BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
+            PublishBuyFilterPlan(plan, filter);
+        }
+        catch (Exception ex)
+        {
+            if (generation == _buyFilterGeneration && IsLoaded)
+                SetStatus("Ошибка фильтра закупок: " + ex.Message);
+        }
+        finally
+        {
+            if (generation == _buyFilterGeneration) _buyFilterPending = false;
+        }
+    }
+}

@@ -154,7 +154,7 @@ public partial class ProcurementPane
         foreach (var option in ViewModes)
         {
             var code = option.Code;
-            MenuChoice(menu, option.Label, _viewMode == code, () => { _viewMode = code; ApplyProcurementFilters(); });
+            MenuChoice(menu, option.Label, _viewMode == code, () => { _viewMode = code; RequestBuyFilter(); });
         }
         NameWrapPreference.AddMenuItem(menu);
         menu.IsOpen = true;
@@ -166,7 +166,7 @@ public partial class ProcurementPane
         foreach (var option in ViewSorts)
         {
             var code = option.Code;
-            MenuChoice(menu, option.Label, _viewSort == code, () => { _viewSort = code; ApplyProcurementFilters(); });
+            MenuChoice(menu, option.Label, _viewSort == code, () => { _viewSort = code; RequestBuyFilter(); });
         }
         menu.IsOpen = true;
     }
@@ -209,8 +209,8 @@ public partial class ProcurementPane
         MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download");
         MenuAction(menu, "Обновить", ProcurementRefresh_Click, "Refresh");
         menu.Items.Add(new Separator());
-        MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; ApplyProcurementFilters(); });
-        MenuChoice(menu, "Без закупочной цены", _missingCost, () => { _missingCost = !_missingCost; ApplyProcurementFilters(); });
+        MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });
+        MenuChoice(menu, "Без закупочной цены", _missingCost, () => { _missingCost = !_missingCost; RequestBuyFilter(); });
         MenuChoice(menu, "Показать денежные колонки", _showMoney, () =>
         {
             _showMoney = !_showMoney;
@@ -220,7 +220,7 @@ public partial class ProcurementPane
         MenuAction(menu, "Как в КП (сброс вида)", (_, _) =>
         {
             _viewMode = _viewSort = "kp";
-            ApplyProcurementFilters();
+            RequestBuyFilter();
         });
         menu.IsOpen = true;
     }

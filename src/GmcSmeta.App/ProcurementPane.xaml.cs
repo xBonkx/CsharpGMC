@@ -16,6 +16,8 @@ namespace GmcSmeta.App;
 /// <summary>Строка окна «Закупки» — отображение строки закупки.</summary>
 public sealed class ProcurementPreviewRow
 {
+    // Detached snapshot for background filtering; only strings, values and read-only flags.
+    internal ProcurementPreviewRow CopyForFilter() => (ProcurementPreviewRow)MemberwiseClone();
     public long PositionId { get; init; }
     public long SystemId { get; init; }
     public long? ParentSystemId { get; init; }
@@ -179,7 +181,7 @@ public partial class ProcurementPane : UserControl
 
     // Only the revision of the successfully applied screen snapshot can authorize a write.
     private bool _snapshotCanWrite;
-    private bool CanStartReadOperation => IsLoaded && IsVisible && IsEnabled && !_batchBusy &&
+    private bool CanStartReadOperation => IsLoaded && IsVisible && IsEnabled && !_batchBusy && !_buyFilterPending &&
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
     internal bool HasCacheActivity => _batchBusy ||
@@ -245,6 +247,7 @@ public partial class ProcurementPane : UserControl
     {
         if (!(readOnly ? CanStartReadOperation : CanStartOperation))
         {
+            if (_buyFilterPending) { SetStatus("Применяется фильтр закупок…"); return null; }
             if (!_batchBusy) SetStatus(CanStartReadOperation
                 ? "Документ доступен только для чтения."
                 : "Данные закупок не подтверждены. Нажмите «Обновить».");
@@ -421,7 +424,7 @@ public partial class ProcurementPane : UserControl
             ? _selectedSystemIds.Add(id) : _selectedSystemIds.Remove(id);
         if (!changed) return;
         UpdateSystemFilterTitle();
-        ApplyProcurementFilters();
+        RequestBuyFilter();
     }
 
     private void ProcurementSystemsClear_Click(object sender, RoutedEventArgs e)
@@ -432,12 +435,12 @@ public partial class ProcurementPane : UserControl
         try { RebuildVisibleSystemChoices(); }
         finally { _rebuildingScopeFilters = false; }
         UpdateSystemFilterTitle();
-        ApplyProcurementFilters();
+        RequestBuyFilter();
     }
 
     private void ProcurementSupplier_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_rebuildingScopeFilters) ApplyProcurementFilters();
+        if (!_rebuildingScopeFilters) RequestBuyFilter();
     }
 
     private void UpdateCategoryCounts()
@@ -502,62 +505,8 @@ public partial class ProcurementPane : UserControl
                     return;
                 }
             }
-            ApplyProcurementFilters();
+            RequestBuyFilter();
         }));
-    }
-
-    private void ApplyProcurementFilters()
-    {
-        if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null) return;
-        if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true }) return;
-        if (_rebuildingScopeFilters) return;
-
-        using var operationTiming = StartupTrace.BeginOperation();
-        using var filterTiming = StartupTrace.Measure("procurement_filter");
-        var words = ProcurementScopeFilter.PrepareSearch(ProcurementSearchBox.Text);
-        var supplierChoice =
-            (ProcurementSupplierFilter.SelectedItem as ProcurementSupplierFilterChoice)?.Key;
-        IEnumerable<ProcurementPreviewRow> rows = _allRows.Where(row =>
-            ProcurementViewFilter.Matches(_activeCategory, row.StatusCode,
-                row.Stage, row.Work, row.FlagItems, row.Source) &&
-            ProcurementScopeFilter.MatchesPrepared(row.SystemId, row.ParentSystemId,
-                row.SystemName, row.Supplier, _selectedSystemIds, supplierChoice,
-                words, row.Name, row.OrderRef, row.InvoiceRef, row.Replacement));
-        if (_openOnly)
-            rows = rows.Where(r => r.StatusCode is not ("zero" or "skip" or "issued"));
-        if (_missingCost)
-            rows = rows.Where(r => !r.Work && string.IsNullOrWhiteSpace(r.CostPrice));
-
-        var visible = rows.ToList();
-        filterTiming?.Dispose();
-        using var groupTiming = StartupTrace.Measure("procurement_group_plan");
-        var plan = ProcurementViewPlanner.Build(
-            visible.Select(row => new ProcurementViewSource(
-                row.PositionId, row.SystemId, row.SystemName, row.BuyName,
-                row.Unit, row.Supplier, row.StatusCode, row.QuantityValue,
-                row.CostValue, row.LastIssueDate, row.OriginalIndex)).ToList(),
-            _viewMode, _viewSort);
-        var byId = visible.ToDictionary(row => row.PositionId);
-        var display = plan.Select(entry =>
-        {
-            var row = byId[entry.PositionId];
-            row.GroupLabel = entry.GroupLabel;
-            row.GroupTitle = _viewMode == "kp" ? row.SystemName : entry.GroupLabel;
-            row.GroupDisplayNumber = _viewMode == "kp" && _viewSort == "kp" ? row.GroupNumber : "";
-            row.GroupIdentity = _viewMode switch
-            {
-                "kp" => "system:" + row.SystemId,
-                "same" => "same:" + row.BuyName.Trim().ToUpperInvariant() + "\u001f" + row.Unit.Trim().ToUpperInvariant(),
-                _ => "supplier:" + row.Supplier.Trim().ToUpperInvariant()
-            };
-            return row;
-        }).ToList();
-        groupTiming?.Dispose();
-        StartupTrace.Sample("procurement_filter_rows", _allRows.Count, display.Count);
-        using var bindTiming = StartupTrace.Measure("procurement_filter_bind");
-        ApplyBuyDisplay(display, !(_viewMode == "kp" && _viewSort != "kp"));
-        _publishedBuyFilter = CurrentBuyFilter();
-        _categoryRefreshPending = false;
     }
 
     private void ProcurementSelectGroup_Click(object sender, RoutedEventArgs e)
@@ -788,7 +737,7 @@ public partial class ProcurementPane : UserControl
     {
         if (!ReferenceEquals(sender, ProcurementSearchBox))
         {
-            ApplyProcurementFilters();
+            RequestBuyFilter();
             return;
         }
         // Avoid rebuilding groups for every character of a rapidly typed query.
@@ -802,7 +751,7 @@ public partial class ProcurementPane : UserControl
             _categoryRefreshPending = true;
             return;
         }
-        ApplyProcurementFilters();
+        RequestBuyFilter();
     }
 
     public void RefreshFromSqlServer()

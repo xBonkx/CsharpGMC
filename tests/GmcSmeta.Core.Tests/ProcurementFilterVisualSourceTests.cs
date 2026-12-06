@@ -65,7 +65,32 @@ public sealed class ProcurementFilterVisualSourceTests
         Assert.Contains("if (_categoryRefreshPending) QueueCategoryRefresh(finishEdit: false);", code);
         Assert.Contains("_owner.QueueCategoryRefresh(finishEdit: false);", code);
         Assert.Contains("if (_batchBusy) return;", code);
-        Assert.Contains("_categoryRefreshPending = false;", code);
+        var filtering = File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs"));
+        Assert.Contains("_categoryRefreshPending = false;", filtering);
+    }
+
+    [Fact]
+    public void InteractiveFiltersUseDetachedWorkerAndRejectStalePlans()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Filtering.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var filtering = File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs"));
+        var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
+        var loading = File.ReadAllText(Path.Combine(app, "ProcurementPane.Loading.cs"));
+        var nav = File.ReadAllText(Path.Combine(app, "ProcurementPane.Navigation.cs"));
+        Assert.Contains("liveRows.Select(row => row.CopyForFilter()).ToArray()", filtering);
+        Assert.Contains("await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems))", filtering);
+        Assert.Contains("generation != _buyFilterGeneration || attachment != _attachmentGeneration", filtering);
+        Assert.Contains("reload != _reloadGeneration || revision != _revision", filtering);
+        Assert.Contains("!ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter()", filtering);
+        Assert.Contains("!_batchBusy && !_buyFilterPending", pane);
+        Assert.Contains("CancelBuyFilter();", loading);
+        Assert.Contains("ApplyProcurementFilters();", loading);
+        Assert.Contains("RequestBuyFilter();", nav);
+        Assert.Contains("_publishedBuyFilter = filter;", filtering);
     }
 
     [Fact]
