@@ -29,8 +29,27 @@ public sealed class ActQuantityInputTests
     }
 
     [Theory]
+    [InlineData("=2*3", "6", "=2*3")]
+    [InlineData("2*3", "6", "=2*3")]
+    [InlineData("=(100+200)*0,5", "150", "=(100+200)*0.5")]
+    [InlineData("=469.81/624.48", "ratio", "=469.81/624.48")]
+    [InlineData("=469,81/624,48", "ratio", "=469.81/624.48")]
+    [InlineData("=12", "12", "=12")]
+    public void Arithmetic_WithOrWithoutEquals_PreservesExpression(string raw, string expected, string formula)
+    {
+        var parsed = ActQuantityInput.Parse(raw, new Dictionary<long, int>());
+        var expectedQty = expected == "ratio"
+            ? 469.81m / 624.48m
+            : decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(expectedQty, parsed.Quantity);
+        Assert.Equal(formula, parsed.Formula);
+    }
+
+    [Theory]
     [InlineData("К99*2")]
-    [InlineData("=2*3")]
+    [InlineData("=")]
+    [InlineData("=1/0")]
+    [InlineData("=1+")]
     [InlineData("-1")]
     [InlineData("абв")]
     public void InvalidQuantity_DoesNotReachSqlServer(string text)

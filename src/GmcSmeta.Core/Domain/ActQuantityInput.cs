@@ -29,7 +29,7 @@ public static class ActQuantityInput
         // перечитать из ячейки как есть. '=' требуется только для видимых ссылок «К2».
         if (linked && !value.StartsWith('=') && !value.StartsWith("@"))
             throw new InvalidOperationException("Начните формулу со знака =, например =К12+К15.");
-        if (linked || value.StartsWith('='))
+        if (linked)
         {
             var raw = value.StartsWith('=') ? value[1..].Trim() : value;
             var bound = ActQuantityFormulas.Bind(raw, visibleNumbers);
@@ -41,7 +41,11 @@ public static class ActQuantityInput
         // обычное число или простая арифметика: «12*1,15» → 13,8 (формула «=12*1,15» — для показа)
         var body = value.Replace("\u00a0", "").Replace(" ", "").Replace(",", ".").Replace("₽", "")
             .Replace('−', '-').Replace('–', '-').TrimStart('=');
-        if (body.Length == 0) return new Parsed(0m, "");
+        if (body.Length == 0)
+        {
+            if (value.StartsWith('=')) throw new InvalidOperationException("Введите выражение после знака =.");
+            return new Parsed(0m, "");
+        }
         decimal qty;
         if (Plain.IsMatch(body))
         {
@@ -58,7 +62,7 @@ public static class ActQuantityInput
         }
         if (qty < 0m)
             throw new InvalidOperationException($"Отрицательное число здесь нельзя: «{value}»");
-        var formula = Plain.IsMatch(body) ? "" : "=" + body;
+        var formula = Plain.IsMatch(body) && !value.StartsWith('=') ? "" : "=" + body;
         return new Parsed(qty == 0m ? 0m : qty, formula);
     }
 
