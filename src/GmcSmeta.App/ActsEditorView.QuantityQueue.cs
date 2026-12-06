@@ -21,10 +21,11 @@ public partial class ActsEditorView
         public int Confirmed { get; set; }
         public bool Reconciling { get; set; }
         public bool Planning { get; set; }
+        public string? PresentationFailure { get; set; }
         public Window? Owner { get; set; }
     }
     private QuantitySession? _quantitySession;
-    private bool CanEditQueuedQuantity => _quantitySession is { Reconciling: false } session &&
+    private bool CanEditQueuedQuantity => _quantitySession is { Reconciling: false, Planning: false, PresentationFailure: null } session &&
         !_signingAct && !_loadingAct && !_loadFailed && !_building && !_signed && !_contractLocked &&
         !string.IsNullOrEmpty(_revision) && QuantityTargetCurrent(session);
 
@@ -47,9 +48,9 @@ public partial class ActsEditorView
     {
         var existing = _quantitySession;
         if (existing is not null && !CanEditQueuedQuantity) return QueueQuantityResult.Rejected;
-        if (existing is null && (_sheet is null || CaptureActCommand() is not { } target))
-            return QueueQuantityResult.Rejected;
-        var session = existing ?? new QuantitySession(CaptureActCommand()!, _sheet!);
+        var target = existing?.Target ?? CaptureActCommand();
+        if (target is null || _sheet is null) return QueueQuantityResult.Rejected;
+        var session = existing ?? new QuantitySession(target, _sheet);
         if (session.Edits.Count >= 10000)
         {
             SetStatus("Очередь КС-2 заполнена. Завершите сверку.", true);
@@ -92,12 +93,24 @@ public partial class ActsEditorView
             if (session.Owner is not null) session.Owner.Closing += QuantityQueueClosing;
         }
         session.Edits.Add(new(row.PositionId, input.Quantity, input.Formula, allowOver, raw, row.Name));
-        session.Preview.Apply(plan);
-        DetachQuantityEditor();
-        PublishQuantityPreview(plan.Rows);
-        // Keep WPF's subsequent binding commit from replacing the numeric display
-        // with the expression; the original expression is retained in NowRaw.
-        editor.Text = row.Now;
+        if (existing is null) _ = DrainQuantityQueueAsync(session);
+        try
+        {
+            session.Preview.Apply(plan);
+            DetachQuantityEditor();
+            PublishQuantityPreview(plan.Rows);
+            // Keep WPF's subsequent binding commit from replacing the numeric display
+            // with the expression; the original expression is retained in NowRaw.
+            editor.Text = row.Now;
+        }
+        catch (Exception ex)
+        {
+            // The drain owns recovery even if local presentation fails before sending SQL.
+            session.PresentationFailure = ex.Message;
+            DetachQuantityEditor();
+            SetStatus("Ошибка предварительного пересчёта: " + ex.Message, true);
+            return QueueQuantityResult.Accepted;
+        }
         if (step != 0)
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
             {
@@ -105,7 +118,6 @@ public partial class ActsEditorView
                     StepRow(row.PositionId, step, order, queued: true);
             }));
         SetStatus($"Сохранение КС-2… {session.Edits.Count - session.Confirmed} правок");
-        if (existing is null) _ = DrainQuantityQueueAsync(session);
         return QueueQuantityResult.Accepted;
     }
 
@@ -181,6 +193,8 @@ public partial class ActsEditorView
                 if (!QuantityTargetCurrent(session))
                     throw new InvalidOperationException("Акт изменился или закрыт.");
                 if (session.Planning) { await Task.Delay(60); continue; }
+                if (session.PresentationFailure is { } presentationFailure)
+                    throw new InvalidOperationException(presentationFailure);
                 if (session.Confirmed < session.Edits.Count)
                 {
                     var edit = session.Edits[session.Confirmed];
@@ -199,8 +213,11 @@ public partial class ActsEditorView
                 }
                 // Do not publish a readback over a live editor or modal confirmation.
                 await Task.Delay(180);
-                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null)
+                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null ||
+                    ActGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true })
                     continue;
+                if (session.PresentationFailure is { } finalPresentationFailure)
+                    throw new InvalidOperationException(finalPresentationFailure);
                 if (!QuantityTargetCurrent(session))
                     throw new InvalidOperationException("Контекст акта изменился.");
                 session.Reconciling = true;
@@ -262,9 +279,23 @@ public partial class ActsEditorView
         };
         if (Window.GetWindow(this) is { IsLoaded: true } owner) dialog.Owner = owner;
         var panel = new DockPanel { Margin = new Thickness(12) };
-        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(0, 8, 0, 0) };
-        DockPanel.SetDock(close, Dock.Bottom);
-        panel.Children.Add(close);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var copy = new Button { Content = "Копировать", Padding = new Thickness(12, 4, 12, 4) };
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(text); }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                MessageBox.Show(dialog, "Буфер обмена занят, повторите копирование.", "КС-2");
+            }
+        };
+        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(8, 0, 0, 0),
+            Padding = new Thickness(12, 4, 12, 4) };
+        buttons.Children.Add(copy);
+        buttons.Children.Add(close);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(buttons);
         panel.Children.Add(new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         dialog.Content = panel;

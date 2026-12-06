@@ -64,6 +64,14 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("(ActWritePending && !CanEditQueuedQuantity) || e.Row.Item is not KsRowVm row", editor);
         Assert.Contains("if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }", editor);
         Assert.Contains("TryQueueQuantity(row, editor, input, step)", editor);
+        var queue = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ActsEditorView.QuantityQueue.cs"));
+        Assert.Contains("session.Edits[session.Confirmed]", queue);
+        Assert.Contains("var revision = _revision;", queue);
+        Assert.Contains("_revision = saved.Revision;", queue);
+        Assert.Contains("session.Reconciling = true;", queue);
+        Assert.Contains("RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview)", queue);
+        Assert.Contains("StepRow(row.PositionId, step, order, queued: true)", queue);
+        Assert.Contains("await ReloadAsync(session.Target.ActId, reuseList: false, requiredReadback: true)", queue);
         var save = editor[editor.IndexOf("private async Task SaveQtyAsync", StringComparison.Ordinal)..
             editor.IndexOf("private decimal RemainingOf", StringComparison.Ordinal)];
         Assert.Contains("advance = await RefreshChangedRowsAsync(positionId)", save);
