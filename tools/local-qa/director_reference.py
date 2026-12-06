@@ -143,12 +143,51 @@ def table_detail(image, box):
         colWidths=[table.columnWidth(c) for c in range(table.columnCount())],
         headerAlign=[alignment(table.horizontalHeaderItem(c).textAlignment()) for c in range(table.columnCount())],
         headerBg=image.pixelColor(box["x"] + table.columnViewportPosition(4) + 3, box["y"] + 3).name().upper(),
-        headerSort=str(header.sortIndicatorOrder()).split(".")[-1] if header.isSortIndicatorShown() else None,
         headerFont=header.font().pointSizeF(), headerWeight="Bold" if header.font().bold() else "Normal",
         rowBg=[image.pixelColor(box["x"] + table.columnViewportPosition(5) + 2,
                                box["y"] + header.height() + table.rowViewportPosition(r) + 2).name().upper()
                for r in range(table.rowCount())],
         rows=rows)
+
+
+def yellow_bounds(image, rect):
+    """Colour (emoji) warning sign: saturated yellow pixels inside a page-relative rectangle."""
+    xs, ys = [], []
+    for y in range(rect[1], rect[1] + rect[3]):
+        for x in range(rect[0], rect[0] + rect[2]):
+            color = image.pixelColor(x, y)
+            if color.red() > 215 and 150 < color.green() < 235 and color.blue() < 110:
+                xs.append(x); ys.append(y)
+    if not xs:
+        return None
+    return dict(x=min(xs) - rect[0], y=min(ys) - rect[1], w=max(xs) - min(xs) + 1, h=max(ys) - min(ys) + 1)
+
+
+def extra_detail(image, box):
+    """Sort indicator, warning sign, empty progress track, frame and footer (HOME-25..35)."""
+    table_props = qss_props("QTableWidget")
+    effect = table.graphicsEffect()
+    footer = page.findChild(QLabel, "Muted") or next(l for l in page.findChildren(QLabel) if l.text().startswith("Двойной"))
+    footer_box = relative(footer)
+    section = header.sortIndicatorSection()
+    arrow_rect = (box["x"] + table.columnViewportPosition(section) + table.columnWidth(section) - 30, box["y"], 30, header.height())
+    text_rect = (box["x"] + table.columnViewportPosition(0), box["y"], table.columnWidth(0) - 30, header.height())
+    warn_row = next((r for r in range(table.rowCount()) if table.item(r, 0).text().startswith("⚠")), None)
+    zero_row = next((r for r in range(table.rowCount()) if table.item(r, 2).data(Qt.ItemDataRole.UserRole + 5) == 0), None)
+    def cell_rect(row, column):
+        return (box["x"] + table.columnViewportPosition(column), box["y"] + header.height() + table.rowViewportPosition(row),
+                table.columnWidth(column), table.rowHeight(row))
+    return dict(
+        sortShown=header.isSortIndicatorShown(), sortSection=int(section),
+        sortOrder=str(header.sortIndicatorOrder()).split(".")[-1] if header.isSortIndicatorShown() else None,
+        sortArrow=dark_bounds(image, arrow_rect), headerText=dark_bounds(image, text_rect),
+        warn=yellow_bounds(image, cell_rect(warn_row, 0)) if warn_row is not None else None,
+        zeroTrack=colored_bounds(image, cell_rect(zero_row, 2), TRACK) if zero_row is not None else None,
+        frameBorder=table_props.get("border"), frameRadius=qss_props("QTableWidget").get("border-radius"),
+        frameShadow=dict(blur=effect.blurRadius(), dy=effect.offset().y(), alpha=effect.color().alpha()) if effect else None,
+        footer=dict(footer_box, gap=footer_box["y"] - (box["y"] + box["h"]), text=footer.text(),
+                    color=qss_props("QLabel#Muted").get("color")),
+        pageBottom=page.height() - (footer_box["y"] + footer_box["h"]))
 
 
 def measure(image):
@@ -203,6 +242,7 @@ def measure(image):
                       rowHeights=[table.rowHeight(r) for r in range(table.rowCount())],
                       headerTexts=[table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]),
         "detail": table_detail(image, table_box),
+        "extra": extra_detail(image, table_box),
         "gaps": dict(pageTop=crumb_box["y"], crumbToHeading=heading_box["y"] - crumb_box["y"] - crumb_box["h"],
                      headToFilter=combo_box["y"] - head_bottom,
                      filterToTiles=tile_boxes[0]["y"] - combo_box["y"] - combo_box["h"],

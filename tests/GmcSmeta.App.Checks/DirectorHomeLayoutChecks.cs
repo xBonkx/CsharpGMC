@@ -49,6 +49,8 @@ internal static class DirectorHomeLayoutChecks
             foreach (var state in new[] { "normal", "selected", "sorted" })
             {
                 grid.Items.SortDescriptions.Clear();
+                foreach (var column in grid.Columns) column.SortDirection = state == "normal" || column == grid.Columns[0] ? column.SortDirection : null;
+                grid.Columns[0].SortDirection = state == "normal" ? null : state == "sorted" ? System.ComponentModel.ListSortDirection.Descending : System.ComponentModel.ListSortDirection.Ascending;
                 grid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(nameof(DirectorPreviewRow.DisplayObject),
                     state == "sorted" ? System.ComponentModel.ListSortDirection.Descending : System.ComponentModel.ListSortDirection.Ascending));
                 for (var pass = 0; pass < 2; pass++)
@@ -205,6 +207,29 @@ internal static class DirectorHomeLayoutChecks
                         combo.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.LeftAlt) { RoutedEvent = raised });
                 Pump();
             }
+            // HOME-31: a real header click sorts the table and shows the direction.
+            var firstHeader = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid).FirstOrDefault(h => h.Column == grid.Columns[0])
+                ?? throw new InvalidOperationException("Object header control is not realised.");
+            void ClickHeader()   // ButtonBase.OnClick -> DataGridColumnHeader.OnClick -> DataGrid sorting
+            {
+                typeof(System.Windows.Controls.Primitives.ButtonBase).GetMethod("OnClick",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(firstHeader, null);
+            }
+            string First() => (grid.Items.OfType<DirectorPreviewRow>().FirstOrDefault()?.DisplayObject ?? "") + "|" + grid.Items.Count;
+            var unsorted = First();
+            ClickHeader();
+            Pump(); Pump();
+            var ascending = grid.Columns[0].SortDirection;
+            var ascendingFirst = First();
+            ClickHeader();
+            Pump(); Pump();
+            var descending = grid.Columns[0].SortDirection;
+            var descendingFirst = First();
+            Console.WriteLine($"LIVE sort by header click: none={unsorted.Split('|')[1]} asc={ascending} '{ascendingFirst.Split('|')[0]}' desc={descending} '{descendingFirst.Split('|')[0]}'");
+            Require(ascending == System.ComponentModel.ListSortDirection.Ascending && descending == System.ComponentModel.ListSortDirection.Descending
+                && ascendingFirst != descendingFirst || ascendingFirst == descendingFirst && unsorted.EndsWith("|1"),
+                "Header click did not sort ascending then descending.");
+
             combo.Focus();
             Pump();
             PressKey(0x73);                                                      // F4
@@ -213,7 +238,7 @@ internal static class DirectorHomeLayoutChecks
             Require(!combo.IsDropDownOpen, "Esc did not close the filter.");
             Console.WriteLine("LIVE keyboard (routed key events on the focused filter): F4 open, Esc close: PASS");
             File.WriteAllText(Path.Combine(output, "home-live.txt"),
-                $"rows={grid.Items.Count} export normal={normal} hover={hover} pressed={pressed} ink={hoverInk} border={hoverBorder}; export route PASS; keyboard (F4/Esc) PASS");
+                $"rows={grid.Items.Count} export normal={normal} hover={hover} pressed={pressed} ink={hoverInk} border={hoverBorder}; export route PASS; keyboard (F4/Esc) PASS; header-click sort {ascending}/{descending} PASS");
         }
         finally { window.Close(); }
     }
@@ -399,6 +424,7 @@ internal static class DirectorHomeLayoutChecks
                 ["headerTexts"] = grid.Columns.Select(c => (c.Header?.ToString() ?? "").Replace("\r\n", "\n")).ToList(),
             }),
             ["detail"] = TableDetail(view, grid, headers, rows, pixels, bitmap.PixelWidth, dpi),
+            ["extra"] = ExtraDetail(view, grid, headers, rows, pixels, bitmap.PixelWidth),
             ["gaps"] = new Dictionary<string, object>
             {
                 ["pageTop"] = crumbBox["y"], ["crumbToHeading"] = (double)headingBox["y"] - (double)crumbBox["y"] - (double)crumbBox["h"],
@@ -441,7 +467,6 @@ internal static class DirectorHomeLayoutChecks
             { TextAlignment.Left => "Left", TextAlignment.Right => "Right", _ => "Center" }).ToList(),
             ["headerBg"] = PixelAt(pixels, width, headers[4].TransformToAncestor(view).Transform(new Point(3, 3)).X,
                 headers[0].TransformToAncestor(view).Transform(new Point(0, 3)).Y),
-            ["headerSort"] = grid.Columns.Select(c => c.SortDirection?.ToString()).FirstOrDefault(v => v is not null),
             ["headerFont"] = headers[0].FontSize * 72 / dpi.PixelsPerInchX, ["headerWeight"] = headers[0].FontWeight.ToString(),
         };
         var tableRows = new Dictionary<string, object>();
@@ -455,9 +480,9 @@ internal static class DirectorHomeLayoutChecks
                 var cell = Cell(row, column);
                 if (cell is null) { texts.Add(""); aligns.Add(""); bold.Add(false); colors.Add(""); continue; }
                 var blocks = Descendants<TextBlock>(cell).Where(t => t.Text.Length > 0).ToList();
-                var name = blocks[0];
+                var name = blocks[^1];   // the object name follows the warning sign
                 texts.Add(blocks[0].Text); aligns.Add(Align(name.TextAlignment)); bold.Add(name.FontWeight == FontWeights.Bold);
-                colors.Add(column == grid.Columns[0] ? Ink(blocks.Skip(1).First().Foreground) : Ink(name.Foreground));
+                colors.Add(Ink(name.Foreground));
                 var bar = Descendants<ProgressBar>(cell).FirstOrDefault();
                 if (bar is not null && bar.Visibility == Visibility.Visible)
                 {
@@ -478,6 +503,69 @@ internal static class DirectorHomeLayoutChecks
         table["rowBg"] = backgrounds;
         table["rows"] = tableRows;
         return table;
+    }
+
+
+    private static object? ColorBounds(byte[] pixels, int width, Func<byte, byte, byte, bool> match, int x0, int y0, int w, int h)
+    {
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+        for (var y = y0; y < y0 + h; y++) for (var x = x0; x < x0 + w; x++)
+        {
+            var i = (y * width + x) * 4;
+            if (match(pixels[i + 2], pixels[i + 1], pixels[i]))
+            { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
+        }
+        return maxX < 0 ? null : new Dictionary<string, object> { ["x"] = minX - x0, ["y"] = minY - y0, ["w"] = maxX - minX + 1, ["h"] = maxY - minY + 1 };
+    }
+
+    private static System.Drawing.Rectangle CellRect(DirectorView view, DataGridRow row, DataGridColumn column)
+    {
+        var cell = Cell(row, column)!;
+        var o = cell.TransformToAncestor(view).Transform(new Point(0, 0));
+        return new System.Drawing.Rectangle((int)Math.Round(o.X), (int)Math.Round(o.Y), (int)cell.ActualWidth, (int)cell.ActualHeight);
+    }
+
+    /// <summary>Sort indicator, warning sign, empty progress track, frame and footer (HOME-25..35).</summary>
+    private static Dictionary<string, object> ExtraDetail(DirectorView view, DataGrid grid, List<DataGridColumnHeader> headers,
+        List<DataGridRow> rows, byte[] pixels, int width)
+    {
+        static string Hex(Brush? brush) => brush is SolidColorBrush b ? "#" + b.Color.R.ToString("X2") + b.Color.G.ToString("X2") + b.Color.B.ToString("X2") : "null";
+        var frame = (Border)((FrameworkElement)grid.Parent!).Parent!;
+        var header = headers[0];
+        var ho = header.TransformToAncestor(view).Transform(new Point(0, 0));
+        var arrow = Descendants<System.Windows.Shapes.Path>(header).FirstOrDefault(e => e.Name == "SortArrow");
+        var arrowPoint = arrow?.TransformToAncestor(view).Transform(new Point(0, 0)) ?? new Point(0, 0);
+        var sorted = grid.Columns[0].SortDirection is not null;
+        static bool Dark(byte r, byte g, byte b) => 0.299 * r + 0.587 * g + 0.114 * b < 150;
+        static bool Yellow(byte r, byte g, byte b) => r > 215 && g > 150 && g < 235 && b < 110;
+        static bool Track(byte r, byte g, byte b) => Math.Abs(r - 0xF1) <= 8 && Math.Abs(g - 0xF4) <= 8 && Math.Abs(b - 0xF9) <= 8;
+        var warnRow = rows.First(r => (r.Item as DirectorPreviewRow)?.Incomplete == true);
+        var zeroRow = rows.First(r => (r.Item as DirectorPreviewRow)?.ClosedPercent == 0m);
+        var footerText = Descendants<TextBlock>(view).First(t => t.Text.StartsWith("Двойной щелчок"));
+        var footerPoint = footerText.TransformToAncestor(view).Transform(new Point(0, 0));
+        var framePoint = frame.TransformToAncestor(view).Transform(new Point(0, 0));
+        var shadow = frame.Effect as DropShadowEffect;
+        return new Dictionary<string, object>
+        {
+            ["sortShown"] = sorted, ["sortSection"] = sorted ? grid.Columns.IndexOf(grid.Columns.First(c => c.SortDirection is not null)) : -1,
+            ["sortOrder"] = grid.Columns[0].SortDirection?.ToString(),
+            ["sortArrow"] = arrow is null || arrow.Visibility != Visibility.Visible ? null :
+                ColorBounds(pixels, width, Dark, (int)Math.Round(arrowPoint.X), (int)Math.Round(arrowPoint.Y), (int)Math.Ceiling(arrow.ActualWidth), (int)Math.Ceiling(arrow.ActualHeight)),
+            ["headerText"] = ColorBounds(pixels, width, Dark, (int)Math.Round(ho.X), (int)Math.Round(ho.Y), (int)header.ActualWidth - 30, (int)header.ActualHeight),
+            ["warn"] = ColorBounds(pixels, width, Yellow, CellRect(view, warnRow, grid.Columns[0]).X, CellRect(view, warnRow, grid.Columns[0]).Y,
+                CellRect(view, warnRow, grid.Columns[0]).Width, CellRect(view, warnRow, grid.Columns[0]).Height),
+            ["zeroTrack"] = ColorBounds(pixels, width, Track, CellRect(view, zeroRow, grid.Columns[2]).X, CellRect(view, zeroRow, grid.Columns[2]).Y,
+                CellRect(view, zeroRow, grid.Columns[2]).Width, CellRect(view, zeroRow, grid.Columns[2]).Height),
+            ["frameBorder"] = "1px solid " + Hex(frame.BorderBrush), ["frameRadius"] = frame.CornerRadius.TopLeft + "px",
+            ["frameShadow"] = shadow is null ? new Dictionary<string, object>() : new Dictionary<string, object>
+                { ["blur"] = shadow.BlurRadius, ["dy"] = shadow.ShadowDepth, ["alpha"] = Math.Round(shadow.Opacity * 255) },
+            ["footer"] = new Dictionary<string, object>
+            {
+                ["x"] = footerPoint.X, ["y"] = footerPoint.Y, ["w"] = footerText.ActualWidth, ["h"] = footerText.ActualHeight,
+                ["gap"] = footerPoint.Y - (framePoint.Y + frame.ActualHeight), ["text"] = footerText.Text, ["color"] = Hex(footerText.Foreground),
+            },
+            ["pageBottom"] = view.ActualHeight - (footerPoint.Y + footerText.ActualHeight),
+        };
     }
 
     private static object? ColoredBounds(byte[] pixels, int width, DirectorView view, DataGridCell cell, Brush fill)

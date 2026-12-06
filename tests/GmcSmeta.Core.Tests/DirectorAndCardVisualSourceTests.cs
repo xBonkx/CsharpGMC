@@ -31,10 +31,13 @@ public sealed class DirectorAndCardVisualSourceTests
     public void DirectorWarningUsesPythonLiteralAndRowDoesNotUseWarningFill()
     {
         var doc = XDocument.Parse(Source("DirectorView.xaml"));
-        var warning = Assert.Single(doc.Descendants(W + "TextBlock").Where(t => (string?)t.Attribute("Text") == "⚠"));
-        Assert.Equal("{StaticResource DirectorObjectText}", (string?)warning.Attribute("Style"));
-        Assert.Contains("Incomplete", (string?)warning.Attribute("Visibility"));
+        var sign = Assert.Single(doc.Descendants(W + "Canvas").Where(c => (string?)c.Attribute(X + "Name") == "DirectorWarningSign"));
+        Assert.Contains("Incomplete", (string?)sign.Attribute("Visibility"));
+        Assert.Equal("#F5C518", (string?)Assert.Single(sign.Elements(W + "Path").Take(1)).Attribute("Fill"));
+        Assert.DoesNotContain(doc.Descendants(W + "TextBlock"), t => (string?)t.Attribute("Text") == "⚠");
         Assert.DoesNotContain("Incomplete", Style(doc, "DirectorRow").ToString());
+        var warnRow = Assert.Single(doc.Descendants(W + "Canvas").Where(c => (string?)c.Attribute(X + "Name") == "DirectorWarningSign").Ancestors(W + "DataTemplate"));
+        Assert.Contains("DirectorObjectText", warnRow.ToString());
     }
 
     [Fact]

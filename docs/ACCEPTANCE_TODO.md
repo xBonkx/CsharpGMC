@@ -1,3 +1,5 @@
+06.12.2026 — HOME-25–34 → DONE (+10). Парные Qt/WPF замеры строк главной, живой WPF на одноразовой SQL-базе (Pilot 4/4, сортировка кликом по заголовку) и 13 профильных xUnit. Исправлен значок неполных данных — векторный жёлтый треугольник вместо контура шрифта. [Приёмка строк](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+
 06.12.2026 — HOME-12/13/15/17/19–24 → DONE (+10). Парные Qt/WPF замеры таблицы главной, живой WPF на одноразовой SQL-базе (Pilot 4/4) и 13 профильных xUnit. Исправлены пропорции колонок (вес 3,0) и положение прогресс-бара (у низа строки, как ProgressDelegate). [Приёмка таблицы](DIRECTOR_HOME_TABLE_ACCEPTANCE_20261206.md)
 
 06.12.2026 — HOME-01/02/04–11 → DONE (+10). Парные Qt/WPF замеры настоящих страниц на одних данных, живой WPF на одноразовой SQL-базе (Pilot 4/4) и 12 профильных xUnit. Исправлены кнопка экспорта (собственный шаблон QToolButton), высота фильтра 34 и строки 40 с многоточием в имени. [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
@@ -55,16 +57,16 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 244 | 96 | 0 | 146 | 0 | 0 | 2 |
+| Дизайн | 244 | 86 | 0 | 156 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 161 | 0 | 209 | 1 | 0 | 2 |
-| Дизайн | 244 | 96 | 0 | 146 | 0 | 0 | 2 |
+| **Всего** | 373 | 151 | 0 | 219 | 1 | 0 | 2 |
+| Дизайн | 244 | 86 | 0 | 156 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 161 | 0 | 209 | 1 | 0 | 2 |
+| **Всего** | 373 | 151 | 0 | 219 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -208,16 +210,16 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HOME-22](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L182) | P1 | Чередование белых/серых строк. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_TABLE_ACCEPTANCE_20261206.md)
 | [HOME-23](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L183) | P1 | Полужирное Заработано. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_TABLE_ACCEPTANCE_20261206.md)
 | [HOME-24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L184) | P1 | Полосы прогресса Сдано по КС. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_TABLE_ACCEPTANCE_20261206.md)
-| [HOME-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L185) | P1 | Полосы прогресса Выдано на объект. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L186) | P2 | Высота, радиус и цвет прогресс-баров. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L187) | P1 | Оригинальная жёлтая иконка неполных данных. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-28](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L188) | P1 | Предупреждающий цвет названия объекта. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L189) | P1 | Убрать заливку целой строки, если в эталоне только цвет названия. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L190) | P1 | Предупреждающий цвет Закуп известен. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L191) | P2 | Индикатор сортировки. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L192) | P2 | Прочерки/отсутствующие значения. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | CODE READY | — |
-| [HOME-33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L193) | P1 | Белый скруглённый контейнер, рамка и лёгкая тень. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L194) | P1 | Вернуть нижнее пояснение о двойном щелчке, неполных данных и НДС. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
+| [HOME-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L185) | P1 | Полосы прогресса Выдано на объект. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L186) | P2 | Высота, радиус и цвет прогресс-баров. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-27](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L187) | P1 | Оригинальная жёлтая иконка неполных данных. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-28](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L188) | P1 | Предупреждающий цвет названия объекта. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-29](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L189) | P1 | Убрать заливку целой строки, если в эталоне только цвет названия. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-30](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L190) | P1 | Предупреждающий цвет Закуп известен. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-31](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L191) | P2 | Индикатор сортировки. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L192) | P2 | Прочерки/отсутствующие значения. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L193) | P1 | Белый скруглённый контейнер, рамка и лёгкая тень. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
+| [HOME-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L194) | P1 | Вернуть нижнее пояснение о двойном щелчке, неполных данных и НДС. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
 | [HOME-35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L195) | P2 | Интервал до пояснения. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
 | [HOME-36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L196) | P2 | Поведение при изменении ширины и большом количестве объектов. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |
 | [KP-TOT-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L197) | P1 | Не заливать жёлтым всю строку. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
