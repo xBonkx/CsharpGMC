@@ -12,10 +12,10 @@ public partial class ActsEditorView
         .Where(row => !row.IsSection).Select(row => row.PositionId).ToArray();
 
     /// <summary>Navigate in the displayed order, not the underlying unsorted source.</summary>
-    private void StepRow(long positionId, int step, long[] priorOrder)
+    private void StepRow(long positionId, int step, long[] priorOrder, bool queued = false)
     {
         if (_loadingAct || _loadFailed || _building || _signed || _contractLocked ||
-            ActWritePending || string.IsNullOrEmpty(_revision)) return;
+            (ActWritePending && !(queued && CanEditQueuedQuantity)) || string.IsNullOrEmpty(_revision)) return;
         var rows = ActGrid.Items.OfType<KsRowVm>().Where(row => !row.IsSection).ToArray();
         var order = rows.Select(row => row.PositionId).ToArray();
         var targetId = GmcSmeta.Core.Domain.KsGridNavigation.Next(positionId, step, order, priorOrder);
@@ -26,6 +26,8 @@ public partial class ActsEditorView
         if (target is null || column is null) return;
         ActGrid.ScrollIntoView(target, column);
         if (!GridSelectionScope.SelectSingleCell(ActGrid, new DataGridCellInfo(target, column))) return;
-        ActGrid.BeginEdit();
+        // A selected cell can start on typing; do not keep an idle editor open
+        // while the quantity queue is trying to reconcile its final snapshot.
+        if (!queued) ActGrid.BeginEdit();
     }
 }

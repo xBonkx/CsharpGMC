@@ -21,7 +21,7 @@ internal static class GridEditInteraction
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid") ||
+        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid" or "ActGrid") ||
             grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
             IsEditorInput(e.OriginalSource as DependencyObject) ||
             Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||

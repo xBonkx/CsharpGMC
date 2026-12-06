@@ -707,7 +707,7 @@ public partial class ActsEditorView : UserControl
     private void ActGrid_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
     {
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
-            ActWritePending || e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
+            (ActWritePending && !CanEditQueuedQuantity) || e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
             || _signed || _contractLocked || row.IsSection)
         {
             e.Cancel = true;
@@ -750,7 +750,7 @@ public partial class ActsEditorView : UserControl
             return;
         }
         if (_building) return;
-        if (ActWritePending) { e.Cancel = true; return; }
+        if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }
         if (e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
             || e.EditingElement is not TextBox editor) return;
         if (_signed || _contractLocked) return;
@@ -765,6 +765,12 @@ public partial class ActsEditorView : UserControl
         {
             SetStatus(ex.Message, true);
             e.Cancel = true;
+            return;
+        }
+        var queued = TryQueueQuantity(row, editor, input, step);
+        if (queued != QueueQuantityResult.Fallback)
+        {
+            e.Cancel = queued == QueueQuantityResult.Rejected;
             return;
         }
         DetachQuantityEditor();
@@ -848,13 +854,13 @@ public partial class ActsEditorView : UserControl
 
     /// <summary>Обновление одной строки (ks_view._refresh_rows): перечитать лист и поправить
     /// только изменившиеся ячейки, суммы разделов, плитки и список актов — без пересборки грида.</summary>
-    private async Task<bool> RefreshChangedRowsAsync(long editedPositionId)
+    private async Task<bool> RefreshChangedRowsAsync(long editedPositionId, SqlServerActs.ActSheetData? preview = null)
     {
         var connectionString = _connectionString;
         var contractId = _contractId;
         var actId = _actId;
         var revision = _revision;
-        var previousSheet = _sheet;
+        var previousSheet = preview ?? _sheet;
         ActLoadSnapshot loaded;
         IReadOnlyDictionary<long, SqlServerActs.ActSheetRow>? patch;
         try

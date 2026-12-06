@@ -54,15 +54,16 @@ public sealed class KsActTransitionSourceTests
     }
 
     [Fact]
-    public void QuantityWriteBlocksAnotherEditAndAdvancesAfterReadbackGuard()
+    public void QuantityWriteAllowsOnlyOwnedQueueAndKeepsLegacyReadbackGuard()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ActsEditorView.xaml.cs")))
             root = root.Parent;
         Assert.NotNull(root);
         var editor = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ActsEditorView.xaml.cs"));
-        Assert.Contains("ActWritePending || e.Row.Item is not KsRowVm row", editor);
-        Assert.Contains("if (ActWritePending) { e.Cancel = true; return; }", editor);
+        Assert.Contains("(ActWritePending && !CanEditQueuedQuantity) || e.Row.Item is not KsRowVm row", editor);
+        Assert.Contains("if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }", editor);
+        Assert.Contains("TryQueueQuantity(row, editor, input, step)", editor);
         var save = editor[editor.IndexOf("private async Task SaveQtyAsync", StringComparison.Ordinal)..
             editor.IndexOf("private decimal RemainingOf", StringComparison.Ordinal)];
         Assert.Contains("advance = await RefreshChangedRowsAsync(positionId)", save);

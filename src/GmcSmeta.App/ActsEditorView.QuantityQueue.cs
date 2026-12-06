@@ -1,0 +1,273 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class ActsEditorView
+{
+    private enum QueueQuantityResult { Accepted, Rejected, Fallback }
+    private sealed record QueuedQuantity(long PositionId, decimal Qty, string Formula,
+        bool AllowOver, string Input, string Label);
+    private sealed class QuantitySession(ActCommandTarget target, SqlServerActs.ActSheetData sheet)
+    {
+        public ActCommandTarget Target { get; } = target;
+        public KsQuantityPreview Preview { get; } = new(sheet);
+        public List<QueuedQuantity> Edits { get; } = new();
+        public int Confirmed { get; set; }
+        public bool Reconciling { get; set; }
+        public bool Planning { get; set; }
+        public Window? Owner { get; set; }
+    }
+    private QuantitySession? _quantitySession;
+    private bool CanEditQueuedQuantity => _quantitySession is { Reconciling: false } session &&
+        !_signingAct && !_loadingAct && !_loadFailed && !_building && !_signed && !_contractLocked &&
+        !string.IsNullOrEmpty(_revision) && QuantityTargetCurrent(session);
+
+    private bool QuantityTargetCurrent(QuantitySession session) =>
+        ReferenceEquals(_quantitySession, session) && IsLoaded &&
+        _connectionString == session.Target.ConnectionString && _contractId == session.Target.ContractId &&
+        _actId == session.Target.ActId &&
+        KsReadRevisionPolicy.IsSameGeneration(session.Target.ReadGeneration, session.Target.AttachmentGeneration,
+            _actLoadGeneration, _exportAttachmentGeneration);
+
+    private void QuantityQueueClosing(object? sender, CancelEventArgs e)
+    {
+        if (_quantitySession is null) return;
+        e.Cancel = true;
+        SetStatus("Завершите ввод и дождитесь сверки КС-2 перед закрытием.", true);
+    }
+
+    private QueueQuantityResult TryQueueQuantity(KsRowVm row, TextBox editor,
+        ActQuantityInput.Parsed input, int step)
+    {
+        var existing = _quantitySession;
+        if (existing is not null && !CanEditQueuedQuantity) return QueueQuantityResult.Rejected;
+        if (existing is null && (_sheet is null || CaptureActCommand() is not { } target))
+            return QueueQuantityResult.Rejected;
+        var session = existing ?? new QuantitySession(CaptureActCommand()!, _sheet!);
+        if (session.Edits.Count >= 10000)
+        {
+            SetStatus("Очередь КС-2 заполнена. Завершите сверку.", true);
+            return QueueQuantityResult.Rejected;
+        }
+        KsQuantityPreview.Plan plan;
+        try { plan = session.Preview.Prepare(row.PositionId, input.Quantity, input.Formula); }
+        catch (Exception ex) { SetStatus(ex.Message, true); return QueueQuantityResult.Rejected; }
+        if (plan.RequiresLegacy)
+        {
+            if (existing is null) return QueueQuantityResult.Fallback;
+            SetStatus("Дождитесь сохранения очереди перед изменением позиции вне сметы.", true);
+            return QueueQuantityResult.Rejected;
+        }
+        var allowOver = plan.Over.Count > 0;
+        if (allowOver)
+        {
+            session.Planning = true;
+            bool accepted;
+            try
+            {
+                accepted = Confirm("Больше, чем по смете",
+                    "Превышение остатка в позициях:\n" +
+                    string.Join("\n", plan.Over.Take(10).Select(p =>
+                        p.Name + " · доступно " + Qty(Math.Max(0m, p.QtyByKp - p.ClosedByOthers)))) +
+                    "\nПродолжить?");
+            }
+            finally { session.Planning = false; }
+            if (!accepted) return QueueQuantityResult.Rejected;
+            if (existing is not null ? !CanEditQueuedQuantity :
+                !IsCurrentActCommand(session.Target)) return QueueQuantityResult.Rejected;
+        }
+        var order = step == 0 ? Array.Empty<long>() : VisiblePositionOrder();
+        var raw = editor.Text;
+        if (existing is null)
+        {
+            _quantitySession = session;
+            _inSave = true;
+            session.Owner = Window.GetWindow(this);
+            if (session.Owner is not null) session.Owner.Closing += QuantityQueueClosing;
+        }
+        session.Edits.Add(new(row.PositionId, input.Quantity, input.Formula, allowOver, raw, row.Name));
+        session.Preview.Apply(plan);
+        DetachQuantityEditor();
+        PublishQuantityPreview(plan.Rows);
+        // Keep WPF's subsequent binding commit from replacing the numeric display
+        // with the expression; the original expression is retained in NowRaw.
+        editor.Text = row.Now;
+        if (step != 0)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (QuantityTargetCurrent(session) && CanEditQueuedQuantity)
+                    StepRow(row.PositionId, step, order, queued: true);
+            }));
+        SetStatus($"Сохранение КС-2… {session.Edits.Count - session.Confirmed} правок");
+        if (existing is null) _ = DrainQuantityQueueAsync(session);
+        return QueueQuantityResult.Accepted;
+    }
+
+    private void PublishQuantityPreview(IReadOnlyList<SqlServerActs.ActSheetRow> changes)
+    {
+        var map = changes.ToDictionary(p => p.PositionId);
+        if (_rows is not null)
+            foreach (var vm in _rows)
+            {
+                if (vm.IsSection || !map.TryGetValue(vm.PositionId, out var p)) continue;
+                var projected = MakeQuantityPreviewRow(p);
+                vm.Now = projected.Now;
+                vm.NowValue = projected.NowValue;
+                vm.NowRaw = projected.NowRaw;
+                vm.NowToolTip = projected.NowToolTip;
+                vm.Left = projected.Left;
+                vm.LeftRaw = projected.LeftRaw;
+                vm.InAct = projected.InAct;
+                vm.Price = projected.Price;
+                vm.Amount = projected.Amount;
+                vm.Warn = projected.Warn;
+                vm.OverLeft = projected.OverLeft;
+            }
+        var snapshot = _quantitySession!.Preview.Snapshot();
+        var sections = ProjectActSections(snapshot).ToDictionary(s => s.SystemId);
+        if (_rows is not null)
+            foreach (var vm in _rows.Where(r => r.IsSection))
+                if (sections.TryGetValue(vm.SystemId, out var section))
+                {
+                    vm.Name = section.Name;
+                    vm.InAct = section.InAct;
+                    vm.Amount = SectionAmountText(section);
+                }
+        // The aggregate is deliberately labelled provisional. Exact discount/VAT,
+        // positional SMR and all other totals are produced by authoritative readback.
+        MatValue.Text = Money.Format(snapshot.Positions.Where(p => p.LineId.HasValue)
+            .Sum(p => LineAmount(p.LineQty, p.LinePrice)));
+        TotalValue.Text = "Сверка…";
+        TotalTaxLine.Text = "Сохранение изменений в SQL Server";
+        TotLine.Text = "Предварительные материалы: " + MatValue.Text + " · Итоги на сверке…";
+        UpdateSelectionQty();
+    }
+
+    private KsRowVm MakeQuantityPreviewRow(SqlServerActs.ActSheetRow p)
+    {
+        var shown = ActQuantityFormulas.Display(p.LineFormula ?? "", RefNumbers());
+        var left = p.QtyByKp - p.ClosedByOthers - p.LineQty;
+        var inAct = p.LineId.HasValue;
+        var now = p.LineQty != 0m || shown.Length > 0 ? Qty(p.LineQty) : "";
+        return new KsRowVm
+        {
+            Now = now, NowValue = p.LineQty,
+            NowRaw = shown.Length > 0 ? shown : KsQuantityDisplay.Editor(p.LineQty, now.Length != 0),
+            NowToolTip = shown, Left = Math.Abs(left) > 0.000000001m ? Qty(left) : "—",
+            LeftRaw = left, InAct = inAct,
+            Price = Money.Format(inAct ? p.LinePrice : p.Price),
+            Amount = inAct ? Money.Format(LineAmount(p.LineQty, p.LinePrice)) : "",
+            Warn = p.TrackIssues && p.ClosedByOthers + p.LineQty - p.Issued > 0.000001m,
+            OverLeft = left < -0.000000001m,
+        };
+    }
+
+    private async Task DrainQuantityQueueAsync(QuantitySession session)
+    {
+        string? failure = null;
+        bool unknown = false;
+        try
+        {
+            // Let WPF finish the current commit; coalesce rapid typing into one session.
+            await Task.Delay(60);
+            while (true)
+            {
+                if (!QuantityTargetCurrent(session))
+                    throw new InvalidOperationException("Акт изменился или закрыт.");
+                if (session.Planning) { await Task.Delay(60); continue; }
+                if (session.Confirmed < session.Edits.Count)
+                {
+                    var edit = session.Edits[session.Confirmed];
+                    var revision = _revision;
+                    unknown = true;
+                    var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
+                        session.Target.ConnectionString, session.Target.ActId, edit.PositionId, edit.Qty,
+                        edit.Formula, revision, edit.AllowOver, session.Target.ContractId));
+                    unknown = false;
+                    if (!saved.Saved) throw new InvalidOperationException(saved.Error ?? "Запись отклонена.");
+                    session.Confirmed++;
+                    if (!QuantityTargetCurrent(session))
+                        throw new InvalidOperationException("Контекст акта изменился после записи.");
+                    _revision = saved.Revision;
+                    continue;
+                }
+                // Do not publish a readback over a live editor or modal confirmation.
+                await Task.Delay(180);
+                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null)
+                    continue;
+                if (!QuantityTargetCurrent(session))
+                    throw new InvalidOperationException("Контекст акта изменился.");
+                session.Reconciling = true;
+                var preview = session.Preview.Snapshot();
+                if (!await RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview))
+                    throw new InvalidOperationException("Не удалось сверить акт после записи.");
+                // Filtering was postponed during the edit series to avoid moving the cursor.
+                FilterRows();
+                SetStatus($"КС-2 сохранена · {session.Confirmed} правок");
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex.Message;
+            session.Reconciling = true;
+            if (QuantityTargetCurrent(session))
+            {
+                // Capture an active, not-yet-committed editor too.
+                if (_qtyEditor is { } active && ActGrid.CurrentCell.Item is KsRowVm row)
+                    session.Edits.Add(new(row.PositionId, 0m, "", false, active.Text, row.Name));
+                ActGrid.CancelEdit(DataGridEditingUnit.Cell);
+                ActGrid.CancelEdit(DataGridEditingUnit.Row);
+                DetachQuantityEditor();
+                _revision = "";
+                _actsRevision = "";
+            }
+        }
+        finally
+        {
+            if (session.Owner is not null) session.Owner.Closing -= QuantityQueueClosing;
+            if (ReferenceEquals(_quantitySession, session))
+            {
+                _quantitySession = null;
+                _inSave = false;
+            }
+        }
+        if (failure is null) return;
+        // Never retry an uncertain SQL commit. Read the actual server state first.
+        if (IsLoaded && _contractId == session.Target.ContractId && _actId == session.Target.ActId &&
+            _connectionString == session.Target.ConnectionString)
+            await ReloadAsync(session.Target.ActId, reuseList: false, requiredReadback: true);
+        SetStatus("Очередь КС-2 остановлена: " + failure, true);
+        if (session.Confirmed < session.Edits.Count)
+            ShowQuantityRecovery(session, failure, unknown);
+    }
+
+    private void ShowQuantityRecovery(QuantitySession session, string failure, bool unknown)
+    {
+        var text = $"Договор ID {session.Target.ContractId}, КС-2 ID {session.Target.ActId}\n" +
+            failure + "\nСравните с серверными данными перед повторным вводом.\n" +
+            (unknown ? "Первая запись могла быть применена сервером.\n" : "") +
+            string.Join("\n", session.Edits.Skip(session.Confirmed)
+                .Select(e => $"{e.PositionId} · {e.Label}: {e.Input}"));
+        var dialog = new Window
+        {
+            Title = "КС-2 — неподтверждённый ввод", Width = 700, Height = 400,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false
+        };
+        if (Window.GetWindow(this) is { IsLoaded: true } owner) dialog.Owner = owner;
+        var panel = new DockPanel { Margin = new Thickness(12) };
+        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(0, 8, 0, 0) };
+        DockPanel.SetDock(close, Dock.Bottom);
+        panel.Children.Add(close);
+        panel.Children.Add(new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        dialog.Content = panel;
+        dialog.ShowDialog();
+    }
+}

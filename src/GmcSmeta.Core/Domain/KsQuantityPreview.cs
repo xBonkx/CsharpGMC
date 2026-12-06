@@ -1,0 +1,69 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Domain;
+
+/// <summary>Session-local preview, never an authoritative SQL snapshot.
+/// Uses the same formula plan, balance check and SQL quantity round trip as the writer.</summary>
+public sealed class KsQuantityPreview
+{
+    private const decimal Eps = 0.000001m;
+    private readonly SqlServerActs.ActSheetData _base;
+    private readonly Dictionary<long, SqlServerActs.ActSheetRow> _rows;
+    private readonly Dictionary<long, (string QtyFormula, decimal Qty)> _lines;
+    private readonly HashSet<long> _sources;
+    public KsQuantityPreview(SqlServerActs.ActSheetData sheet)
+    {
+        _base = sheet;
+        _rows = sheet.Positions.ToDictionary(p => p.PositionId);
+        _lines = sheet.Positions.Where(p => p.LineId.HasValue)
+            .ToDictionary(p => p.PositionId, p => (p.LineFormula, p.LineQty));
+        _sources = sheet.Positions.Where(p => !p.OutOfKp).Select(p => p.PositionId).ToHashSet();
+    }
+
+    public sealed record Plan(IReadOnlyList<SqlServerActs.ActSheetRow> Rows,
+        IReadOnlyList<SqlServerActs.ActSheetRow> Over, bool RequiresLegacy);
+
+    public Plan Prepare(long id, decimal quantity, string formula)
+    {
+        if (!_rows.TryGetValue(id, out var own))
+            throw new InvalidOperationException("Позиция не найдена в текущем акте.");
+        if (own.OutOfKp) return new([], [], true);
+        var changes = new List<SqlServerActs.ActSheetRow>();
+        var over = new List<SqlServerActs.ActSheetRow>();
+        foreach (var (pid, qty, expression, _) in ActCommandPolicy.PlanFormulaUpdates(
+            _lines, _sources, id, quantity, formula))
+        {
+            if (!_rows.TryGetValue(pid, out var row))
+                throw new InvalidOperationException("Позиция формулы не найдена.");
+            // Deleting an extra may delete the underlying estimate position.
+            if (row.OutOfKp) return new([], [], true);
+            if (qty < -Eps) throw new InvalidOperationException("Количество не может быть отрицательным.");
+            if (ActQuantityPolicy.ExceedsKp(qty, row.QtyByKp, row.ClosedByOthers, row.LineQty, Eps))
+                over.Add(row);
+            var exists = qty > Eps;
+            changes.Add(row with
+            {
+                LineId = exists ? row.LineId ?? -1 : null,
+                LineQty = exists ? Money.FromDouble((double)qty) : 0m,
+                LineFormula = exists ? expression : "",
+                LinePrice = exists ? row.LineId.HasValue ? row.LinePrice : row.Price : 0m,
+                LineWorkPrice = exists ? row.LineId.HasValue ? row.LineWorkPrice : row.WorkPrice : 0m,
+            });
+        }
+        return new(changes, over, false);
+    }
+
+    public void Apply(Plan plan)
+    {
+        if (plan.RequiresLegacy) throw new InvalidOperationException("Нужна отдельная запись.");
+        foreach (var row in plan.Rows)
+        {
+            _rows[row.PositionId] = row;
+            if (row.LineId.HasValue) _lines[row.PositionId] = (row.LineFormula, row.LineQty);
+            else _lines.Remove(row.PositionId);
+        }
+    }
+
+    public SqlServerActs.ActSheetData Snapshot() =>
+        _base with { Positions = _base.Positions.Select(p => _rows[p.PositionId]).ToArray() };
+}
