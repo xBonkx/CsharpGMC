@@ -449,23 +449,49 @@ public static partial class SqlServerProcurement
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови закупки.", rev);
 
-        // All IDs must belong to the selected contract before any supplier is
-        // created or any procurement row changed. Bulk operations are atomic.
-        foreach (var positionId in positionIds.Distinct())
+        // Validate every target and read the previous procurement values in one
+        // bounded set per chunk, BEFORE creating a supplier or making any writes.
+        // Keep the same serializable transaction and revision lock for all chunks.
+        var targets = new Dictionary<long, (string Name, ExistingProcurement? Existing)>(positionIds.Count);
+        foreach (var chunk in positionIds.Chunk(512))
         {
+            var parameters = string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => "@pos" + i));
             using var scope = new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
+                "SELECT p.id,p.name,pr.id,pr.supplier_id,pr.stage,pr.order_ref,pr.invoice_ref,pr.cost_price,pr.due_date," +
+                "pr.replacement,pr.note,pr.direct_to_site,pr.source,pr.paid_date,pr.responsible " +
+                "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
                 "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-                "WHERE p.id=@position AND sy.contract_id=@contract AND c.locked=0 " +
+                "LEFT JOIN dbo.procurement pr WITH (UPDLOCK,HOLDLOCK) ON pr.position_id=p.id " +
+                "WHERE p.id IN (" + parameters + ") AND sy.contract_id=@contract AND c.locked=0 " +
                 "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx);
-            scope.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
             scope.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (SqlInteger.RequireInt64(scope.ExecuteScalar()) != 1)
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Часть позиций не принадлежит текущему договору. Изменения отменены.", rev);
+            for (var i = 0; i < chunk.Length; i++)
+                scope.Parameters.Add("@pos" + i, SqlDbType.BigInt).Value = chunk[i];
+            using var r = scope.ExecuteReader();
+            while (r.Read())
+            {
+                var id = SqlInteger.ReadInt64(r, 0);
+                if (targets.ContainsKey(id))
+                    return SqlServerDatabase.SaveResult.Fail("У позиции несколько записей закупки. Требуется сверка.", rev);
+                var name = Convert.ToString(r.GetValue(1), CultureInfo.InvariantCulture) ?? "";
+                string Text(int ordinal) => r.IsDBNull(ordinal) ? "" : r.GetString(ordinal);
+                var existing = r.IsDBNull(2) ? null : new ExistingProcurement(
+                    SqlInteger.ReadInt64(r, 2),
+                    r.IsDBNull(3) ? (long?)null : SqlInteger.ReadInt64(r, 3),
+                    Text(4), Text(5), Text(6),
+                    r.IsDBNull(7) ? (decimal?)null : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture)),
+                    r.IsDBNull(8) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(8), CultureInfo.InvariantCulture),
+                    Text(9), Text(10), !r.IsDBNull(11) && SqlFlag.Read(r, 11),
+                    Text(12), r.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(13), CultureInfo.InvariantCulture),
+                    Text(14));
+                targets.Add(id, (name, existing));
+            }
         }
+        if (targets.Count != positionIds.Count || positionIds.Any(id => !targets.ContainsKey(id)))
+            return SqlServerDatabase.SaveResult.Fail(
+                "Часть позиций не принадлежит текущему договору. Изменения отменены.", rev);
 
         long? supplierId = null;
         if (supplier is not null && supplier.Trim().Length > 0)
@@ -501,36 +527,8 @@ public static partial class SqlServerProcurement
         foreach (var positionId in positionIds.Distinct())
         {
             var changes = new List<string>();
-            ExistingProcurement? existing = null;
+            var existing = targets[positionId].Existing;
             long? procurementId = null;
-            using (var find = new SqlCommand(
-                "SELECT id, supplier_id, stage, order_ref, invoice_ref, cost_price, due_date, " +
-                "replacement, note, direct_to_site, source, paid_date, responsible FROM dbo.procurement WHERE position_id=@id", conn, tx))
-            {
-                find.Parameters.AddWithValue("@id", positionId);
-                using var r = find.ExecuteReader();
-                if (r.Read())
-                {
-                    // Строка читается целиком до закрытия reader: MARS выключен,
-                    // UPDATE на том же соединении должен идти после его закрытия.
-                    existing = new ExistingProcurement(
-                        SqlInteger.ReadInt64(r, 0),
-                        r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1),
-                        r.IsDBNull(2) ? "" : r.GetString(2),
-                        r.IsDBNull(3) ? "" : r.GetString(3),
-                        r.IsDBNull(4) ? "" : r.GetString(4),
-                        r.IsDBNull(5) ? (decimal?)null : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-                        r.IsDBNull(6) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(6), CultureInfo.InvariantCulture),
-                        r.IsDBNull(7) ? "" : r.GetString(7),
-                        r.IsDBNull(8) ? "" : r.GetString(8),
-                        !r.IsDBNull(9) && SqlFlag.Read(r, 9),
-                        r.IsDBNull(10) ? "" : r.GetString(10),
-                        r.IsDBNull(11) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(11), CultureInfo.InvariantCulture),
-                        r.IsDBNull(12) ? "" : r.GetString(12));
-                    if (r.Read())
-                        return SqlServerDatabase.SaveResult.Fail("У позиции несколько записей закупки. Требуется сверка.", rev);
-                }
-            }
             var same = existing;
             if (same is not null)
             {
@@ -635,7 +633,7 @@ public static partial class SqlServerProcurement
                 log.Parameters.AddWithValue("@ts", DateTime.Now);
                 log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                 log.Parameters.AddWithValue("@id", positionId);
-                var positionName = PositionName(conn, tx, positionId);
+                var positionName = targets[positionId].Name;
                 var shortName = positionName[..Math.Min(60, positionName.Length)];
                 log.Parameters.AddWithValue("@details", $"{shortName}: {string.Join("; ", changes)}");
                 log.ExecuteNonQuery();

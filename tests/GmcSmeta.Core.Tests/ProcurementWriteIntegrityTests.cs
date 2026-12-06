@@ -27,9 +27,32 @@ public sealed class ProcurementWriteIntegrityTests
     public void DuplicateStoredProcurementCannotBeSilentlyUpdated()
     {
         var source = Source("SqlServerProcurement.cs");
-        Assert.Contains("if (r.Read())", source);
+        Assert.Contains("if (targets.ContainsKey(id))", source);
         Assert.Contains("несколько записей закупки. Требуется сверка.", source);
         Assert.Contains("if (create.ExecuteNonQuery() != 1)", source);
+    }
+
+    [Fact]
+    public void BulkTargetsAndOldValuesAreReadBeforeAnyWriteInBoundedChunks()
+    {
+        var source = Source("SqlServerProcurement.cs");
+        var start = source.IndexOf("public static SqlServerDatabase.SaveResult SetProc(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovement(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var method = source[start..end];
+        var locked = method.IndexOf("LockRevision(conn, tx)", StringComparison.Ordinal);
+        var batch = method.IndexOf("positionIds.Chunk(512)", StringComparison.Ordinal);
+        var exact = method.IndexOf("positionIds.Any(id => !targets.ContainsKey(id))", StringComparison.Ordinal);
+        var supplier = method.IndexOf("INSERT dbo.suppliers", StringComparison.Ordinal);
+        var write = method.IndexOf("UPDATE dbo.procurement", StringComparison.Ordinal);
+        Assert.True(locked >= 0 && batch > locked && exact > batch && supplier > exact && write > supplier);
+        Assert.Contains("LEFT JOIN dbo.procurement pr WITH (UPDLOCK,HOLDLOCK)", method);
+        Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", method);
+        Assert.Contains("targets[positionId].Existing", method);
+        Assert.Contains("targets[positionId].Name", method);
+        Assert.DoesNotContain("PositionName(conn, tx, positionId)", method);
+        Assert.DoesNotContain("WHERE position_id=@id", method);
+        Assert.Contains("tx.Commit();", method);
     }
 
     [Fact]
