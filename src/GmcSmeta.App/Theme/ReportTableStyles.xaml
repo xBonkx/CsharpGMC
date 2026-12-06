@@ -251,12 +251,13 @@
         </Style>
         <Style x:Key="TotalsArticleHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ReportGridHeader}">
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <!-- cost_totals_view.py: header padding 8px + 9pt text + 1px bottom rule = 38; cell padding 4px with the delegate frame. -->
             <Setter Property="Padding" Value="5,6"/>
-            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="MinHeight" Value="38"/>
             <Setter Property="ContentTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/></DataTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="TotalsArticleCell" TargetType="DataGridCell" BasedOn="{StaticResource PythonGridCell}">
-            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Padding" Value="6,2"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>

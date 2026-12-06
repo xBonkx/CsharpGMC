@@ -74,12 +74,14 @@ internal static class KpTotalsDesignChecks
                 foreach (var dpi in new[] { 96, 120, 144 })
                     PairedDumpWriter.Capture(panel, Path.Combine(output, $"{name}-{dpi}.png"), dpi);
                 if (name == "normal") CheckRaster(grid, output);
+                PairedDumpWriter.Write(output, name + "-wide-geometry.json", Geometry(view, panel, grid, "wide"));
             }
             window.Width = 870;
             window.Height = 630;
             window.UpdateLayout();
             CheckLayout(view, panel, grid, tabs);
             PairedDumpWriter.Capture(panel, Path.Combine(output, "narrow-96.png"));
+            PairedDumpWriter.Write(output, "vat-narrow-geometry.json", Geometry(view, panel, grid, "narrow"));
         }
         finally
         {
@@ -89,6 +91,53 @@ internal static class KpTotalsDesignChecks
             window.Width = wide;
             window.Height = height;
         }
+    }
+
+    /// <summary>Geometry of the totals block in the schema of tools/local-qa/kp_totals_geometry.py (KP-TOT-11..22).</summary>
+    private static object Geometry(EstimateView view, EstimateTotalsPanel panel, DataGrid grid, string tag)
+    {
+        static string Hex(Brush? brush) => brush is SolidColorBrush b ? "#" + b.Color.R.ToString("X2") + b.Color.G.ToString("X2") + b.Color.B.ToString("X2") : "null";
+        Point At(FrameworkElement element) => element.TranslatePoint(new Point(), panel);
+        var frame = Walk<SummaryTableFrame>(panel).Single();
+        var costTile = (Border)((StackPanel)Named<TextBlock>(panel, "TotalsTileCostValue").Parent).Parent;
+        var tiles = ((Grid)costTile.Parent).Children.OfType<Border>().OrderBy(b => b.Margin.Left).ToArray();
+        var content = (StackPanel)frame.Parent;
+        var headers = Walk<DataGridColumnHeader>(grid).Where(h => h.Column is not null).OrderBy(h => grid.Columns.IndexOf(h.Column)).ToList();
+        var rows = Walk<DataGridRow>(grid).OrderBy(r => grid.ItemContainerGenerator.IndexFromContainer(r)).ToList();
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(panel.ActualWidth), (int)Math.Ceiling(panel.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(panel);
+        var pixels = new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4];
+        bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
+        string Pixel(double x, double y)
+        {
+            var o = ((int)Math.Round(y)) * bitmap.PixelWidth * 4 + (int)Math.Round(x) * 4;
+            if (x < 0 || y < 0 || (int)Math.Round(x) >= bitmap.PixelWidth || (int)Math.Round(y) >= bitmap.PixelHeight) return "n/a";
+            return "#" + pixels[o + 2].ToString("X2") + pixels[o + 1].ToString("X2") + pixels[o].ToString("X2");
+        }
+        var framePoint = At(frame); var tileBoxes = tiles.Select(At).ToArray();
+        var total = rows.Last();
+        var totalPoint = At(total);
+        var cell = rows.SelectMany(r => Walk<DataGridCell>(r)).FirstOrDefault();
+        return new Dictionary<string, object>
+        {
+            ["side"] = "wpf", ["tag"] = tag, ["width"] = panel.ActualWidth,
+            ["contentW"] = content.ActualWidth, ["contentMaxW"] = content.MaxWidth,
+            ["tiles"] = tiles.Select((t, i) => (object)new Dictionary<string, object>
+                { ["x"] = tileBoxes[i].X, ["y"] = tileBoxes[i].Y, ["w"] = t.ActualWidth, ["h"] = t.ActualHeight }).ToList(),
+            ["tileGap"] = tileBoxes[1].X - tileBoxes[0].X - tiles[0].ActualWidth,
+            ["tileMinW"] = tiles[0].MinWidth, ["tilePadding"] = $"{tiles[0].Padding.Left},{tiles[0].Padding.Top}",
+            ["tilesToTable"] = framePoint.Y - tileBoxes[0].Y - tiles[0].ActualHeight,
+            ["tableW"] = frame.ActualWidth, ["tableX"] = framePoint.X, ["headerH"] = headers.Max(h => h.ActualHeight),
+            ["headerAlign"] = headers.Select(h => Walk<TextBlock>(h).First().TextAlignment switch
+            { TextAlignment.Left => "Left", TextAlignment.Right => "Right", _ => "Center" }).ToList(),
+            ["headerBg"] = Pixel(At(headers[0]).X + 6, At(headers[0]).Y + 6),
+            ["colWidths"] = grid.Columns.Select(c => c.ActualWidth).ToList(),
+            ["rowH"] = rows.Select(r => r.ActualHeight).ToList(), ["fontPt"] = grid.FontSize * 72 / 96,
+            ["totalBg"] = Pixel(totalPoint.X + grid.Columns[0].ActualWidth - 6, totalPoint.Y + total.ActualHeight / 2),
+            ["totalBold"] = Walk<TextBlock>(total).All(t => t.FontWeight == FontWeights.Bold),
+            ["rightPad"] = cell?.Padding.Right ?? -1,
+            ["frameBorder"] = $"1px solid {Hex(frame.BorderBrush)}", ["radius"] = frame.CornerRadius.TopLeft,
+        };
     }
 
     private static void CheckLayout(EstimateView view, EstimateTotalsPanel panel, DataGrid grid, StackPanel tabs)

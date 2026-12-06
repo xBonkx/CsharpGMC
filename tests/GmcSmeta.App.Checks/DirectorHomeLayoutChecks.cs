@@ -79,7 +79,61 @@ internal static class DirectorHomeLayoutChecks
                 encoder.Save(stream);
             }
         }
+        RunScale(fixturePath, output);
         Console.WriteLine("PASS director layout captured: " + output);
+    }
+
+    /// <summary>HOME-36: 1/3/100/1000 objects at the wide and narrow shell — layout time,
+    /// realised row containers (virtualisation), row height and the footer position.</summary>
+    private static void RunScale(string fixturePath, string output)
+    {
+        var baseRows = ReadRows(fixturePath);
+        foreach (var count in new[] { 1, 3, 100, 1000 })
+        {
+            var rows = new List<DirectorPreviewRow>();
+            while (rows.Count < count)
+                foreach (var source in baseRows)
+                {
+                    if (rows.Count >= count) break;
+                    rows.Add(source);
+                }
+            foreach (var (width, height, tag) in new[] { (WideShellWidth, 1040d, "wide"), (NarrowShellWidth, 900d, "narrow") })
+            {
+                var view = new DirectorView("");
+                var grid = (DataGrid)view.FindName("DirectorGrid");
+                grid.ItemsSource = rows;
+                var root = new Border { Background = Brushes.White, Child = view };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    root.Measure(new Size(width, height));
+                    root.Arrange(new Rect(0, 0, width, height));
+                    root.UpdateLayout();
+                    Pump();
+                    root.UpdateLayout();
+                }
+                clock.Stop();
+                var containers = Descendants<DataGridRow>(grid).Count();
+                var rowsRealised = containers;
+                var rowHeights = Descendants<DataGridRow>(grid).Select(r => r.ActualHeight).Distinct().ToList();
+                var footer = Descendants<TextBlock>(view).First(t => t.Text.StartsWith("Двойной щелчок"));
+                var frame = (Border)((FrameworkElement)grid.Parent!).Parent!;
+                var gap = footer.TranslatePoint(new Point(), view).Y - (frame.TranslatePoint(new Point(), view).Y + frame.ActualHeight);
+                var sorted = grid.Items.SortDescriptions.Count == 0;
+                grid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(nameof(DirectorPreviewRow.TotalValue),
+                    System.ComponentModel.ListSortDirection.Descending));
+                root.UpdateLayout();
+                var firstTotal = (grid.Items[0] as DirectorPreviewRow)?.TotalValue;
+                grid.Items.SortDescriptions.Clear();
+                if (containers > 60 || Math.Abs(gap - 12) > 1 || rowHeights.Any(h => h < 40 - 0.5))
+                    throw new InvalidOperationException($"Scale {count}/{tag}: containers={containers} gap={gap:0.#} heights={string.Join(",", rowHeights)}");
+                File.WriteAllText(Path.Combine(output ?? "", $"scale-{count}-{tag}.txt"),
+                    $"rows={rows.Count} shell={width}x{height} layoutMs={clock.ElapsedMilliseconds} realisedRowContainers={rowsRealised} " +
+                    $"rowHeights={string.Join(",", rowHeights.Select(h => h.ToString("0.#", CultureInfo.InvariantCulture)))} footerGap={gap:0.#} " +
+                    $"sortDescendingFirstTotal={firstTotal}");
+                Console.WriteLine($"SCALE rows={rows.Count} {tag}: {clock.ElapsedMilliseconds} ms, {rowsRealised} realised rows, footer gap {gap:0.#}, first total {firstTotal}");
+            }
+        }
     }
 
     #region Live window (disposable GmcSmetaPilot_E2E_* database, isolated desktop)
@@ -207,6 +261,22 @@ internal static class DirectorHomeLayoutChecks
                         combo.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.LeftAlt) { RoutedEvent = raised });
                 Pump();
             }
+            // HOME-36: double click on a data row raises ObjectOpenRequested with that object; header does not.
+            var opened = new List<int>();
+            view.ObjectOpenRequested += opened.Add;
+            var dataRow = Descendants<DataGridRow>(grid).First();
+            var dataCell = Cell(dataRow, grid.Columns[0])!;
+            grid.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount,
+                System.Windows.Input.MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = dataCell });
+            Pump();
+            Require(opened.Count == 1 && opened[0] == (dataRow.Item as DirectorPreviewRow)!.ObjectId, "Double click did not open the clicked object.");
+            var anyHeader = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid).First();
+            grid.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount,
+                System.Windows.Input.MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = anyHeader });
+            Pump();
+            Require(opened.Count == 1, "Double click on the header opened an object.");
+            Console.WriteLine("LIVE double click: row -> ObjectOpenRequested(" + opened[0] + "), header -> nothing: PASS");
+
             // HOME-31: a real header click sorts the table and shows the direction.
             var firstHeader = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid).FirstOrDefault(h => h.Column == grid.Columns[0])
                 ?? throw new InvalidOperationException("Object header control is not realised.");

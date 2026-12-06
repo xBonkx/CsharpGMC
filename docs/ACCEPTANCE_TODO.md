@@ -1,3 +1,5 @@
+06.12.2026 — HOME-35/36 и KP-TOT-11–18 → DONE (+10). Масштабный тест «Главной» 1/3/100/1000 объектов (виртуализация, двойной щелчок в живом окне, Pilot 4/4) и парные Qt/WPF замеры «Итогов» КП; 19 профильных xUnit. Исправлены высота заголовка «Итогов» (38) и правый отступ чисел (6). Все HOME-01…36 закрыты. [Приёмка](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+
 06.12.2026 — HOME-25–34 → DONE (+10). Парные Qt/WPF замеры строк главной, живой WPF на одноразовой SQL-базе (Pilot 4/4, сортировка кликом по заголовку) и 13 профильных xUnit. Исправлен значок неполных данных — векторный жёлтый треугольник вместо контура шрифта. [Приёмка строк](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
 
 06.12.2026 — HOME-12/13/15/17/19–24 → DONE (+10). Парные Qt/WPF замеры таблицы главной, живой WPF на одноразовой SQL-базе (Pilot 4/4) и 13 профильных xUnit. Исправлены пропорции колонок (вес 3,0) и положение прогресс-бара (у низа строки, как ProgressDelegate). [Приёмка таблицы](DIRECTOR_HOME_TABLE_ACCEPTANCE_20261206.md)
@@ -57,16 +59,16 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 244 | 86 | 0 | 156 | 0 | 0 | 2 |
+| Дизайн | 244 | 76 | 0 | 166 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 151 | 0 | 219 | 1 | 0 | 2 |
-| Дизайн | 244 | 86 | 0 | 156 | 0 | 0 | 2 |
+| **Всего** | 373 | 141 | 0 | 229 | 1 | 0 | 2 |
+| Дизайн | 244 | 76 | 0 | 166 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 151 | 0 | 219 | 1 | 0 | 2 |
+| **Всего** | 373 | 141 | 0 | 229 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -220,8 +222,8 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HOME-32](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L192) | P2 | Прочерки/отсутствующие значения. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
 | [HOME-33](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L193) | P1 | Белый скруглённый контейнер, рамка и лёгкая тень. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
 | [HOME-34](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L194) | P1 | Вернуть нижнее пояснение о двойном щелчке, неполных данных и НДС. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_ROWS_ACCEPTANCE_20261206.md)
-| [HOME-35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L195) | P2 | Интервал до пояснения. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | CODE READY | — |
-| [HOME-36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L196) | P2 | Поведение при изменении ширины и большом количестве объектов. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | CODE READY | — |
+| [HOME-35](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L195) | P2 | Интервал до пояснения. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [HOME-36](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L196) | P2 | Поведение при изменении ширины и большом количестве объектов. | Code/runner authored; Windows paired actual execution, physical review and build/test evidence pending | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
 | [KP-TOT-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L197) | P1 | Не заливать жёлтым всю строку. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
 | [KP-TOT-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L198) | P1 | Подсветка только редактируемых ячеек. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
 | [KP-TOT-03](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L199) | P1 | Нейтральное чередование строк. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
@@ -232,14 +234,14 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [KP-TOT-08](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L204) | P1 | Прочерки неприменимых значений. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
 | [KP-TOT-09](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L205) | P1 | Сетка видна и между редактируемыми ячейками. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
 | [KP-TOT-10](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L206) | P1 | Левая граница карточек и таблицы совпадает с вкладками. | — | DONE | [Приёмка таблицы итогов](KP_TOTALS_GRID_ACCEPTANCE_20261205.md) |
-| [KP-TOT-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L207) | P2 | Максимальная ширина блока. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L208) | P2 | Равная ширина трёх карточек. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L209) | P2 | Интервал карточки—таблица. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L210) | P1 | Заголовки по центру. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L211) | P1 | Ширины пяти столбцов. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L212) | P2 | Правые отступы чисел. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L213) | P2 | Высоты строк и заголовка. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
-| [KP-TOT-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L214) | P1 | Скруглённый контейнер таблицы. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
+| [KP-TOT-11](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L207) | P2 | Максимальная ширина блока. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L208) | P2 | Равная ширина трёх карточек. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L209) | P2 | Интервал карточки—таблица. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L210) | P1 | Заголовки по центру. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L211) | P1 | Ширины пяти столбцов. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L212) | P2 | Правые отступы чисел. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L213) | P2 | Высоты строк и заголовка. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
+| [KP-TOT-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L214) | P1 | Скруглённый контейнер таблицы. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | DONE | 06.12.2026: [Приёмка масштаба и итогов](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
 | [KP-TOT-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L215) | P2 | Белый отступ после ИТОГО. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
 | [KP-TOT-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L216) | P2 | Фон, размер, жирность итоговой строки. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |
 | [KP-TOT-21](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L217) | P2 | Градиент Розница — всего. | Windows/DPI, build/xUnit, narrow/large values, VAT and edit/selection visual acceptance. | CODE READY | — |

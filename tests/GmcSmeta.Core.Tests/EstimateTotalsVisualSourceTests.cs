@@ -119,9 +119,9 @@ public sealed class EstimateTotalsVisualSourceTests
             Assert.Equal("True", (string?)col.Attribute("IsReadOnly"));
         var header = Style(shared, "TotalsArticleHeader");
         Assert.Equal("Center", Value(header, "HorizontalContentAlignment"));
-        Assert.Equal("36", Value(header, "MinHeight"));
+        Assert.Equal("38", Value(header, "MinHeight"));
         Assert.Equal("Center", (string?)Assert.Single(header.Descendants(W + "TextBlock")).Attribute("TextAlignment"));
-        Assert.Equal("8,2", Value(Style(shared, "TotalsArticleCell"), "Padding"));
+        Assert.Equal("6,2", Value(Style(shared, "TotalsArticleCell"), "Padding"));
         Assert.Equal("Right", Value(Style(shared, "TotalsArticleMoney"), "TextAlignment"));
         var editor = Style(shared, "TotalsArticleEditor");
         Assert.Equal("0", Value(editor, "Margin"));
