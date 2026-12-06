@@ -194,7 +194,7 @@ public partial class ProcurementPane
 
     private async Task LoadSelectedMovementHistoryAsync()
     {
-        if (!IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
+        if (_buyCellSession is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
             MovementHistoryGrid is null || MovementDetailsText is null) return;
         CancelMovementHistory();
         _historyNeedsResume = false;

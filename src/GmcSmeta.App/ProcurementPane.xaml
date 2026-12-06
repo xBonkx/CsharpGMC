@@ -519,7 +519,10 @@
                     <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding NoteCaption}" ToolTip="{Binding NoteCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding Note, Mode=OneWay}" Style="{StaticResource CompactCostEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn x:Name="ProcCostColumn" Header="Наша цена" Binding="{Binding CostPrice, Mode=TwoWay}" Width="90" Visibility="Collapsed" ElementStyle="{StaticResource CompactCostMoney}" EditingElementStyle="{StaticResource CompactCostMoneyEditor}" HeaderStyle="{StaticResource ProcurementMoneyHeader}"/>
+                <DataGridTemplateColumn x:Name="ProcCostColumn" Header="Наша цена" ClipboardContentBinding="{Binding CostPrice}" Width="90" Visibility="Collapsed" HeaderStyle="{StaticResource ProcurementMoneyHeader}" local:TableColumnMenu.FitDisplayPath="CostPrice">
+                    <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding CostPrice}" Style="{StaticResource CompactCostMoney}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding CostPrice, Mode=OneWay}" Style="{StaticResource CompactCostMoneyEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn x:Name="ProcPriceColumn" Header="Цена клиенту" Binding="{Binding Price}" Width="100" Visibility="Collapsed" IsReadOnly="True" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource ProcurementMoneyHeader}"/>
                 <DataGridTextColumn x:Name="ProcMarginColumn" Header="Маржа" Binding="{Binding MarginText}" Width="100" Visibility="Collapsed" IsReadOnly="True" ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource ProcurementMoneyHeader}"/>
             </DataGrid.Columns>

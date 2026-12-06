@@ -200,8 +200,8 @@ public partial class ProcurementPane
                     _allRows[x.Index].Work != x.Row.Work || _allRows[x.Index].Source != x.Row.Source ||
                     !_allRows[x.Index].FlagItems.SequenceEqual(x.Row.FlagItems));
                 foreach (var (i, row) in replacements) _allRows[i] = row;
-                if (suppliersChanged) RebuildScopeFilters();
-                if (categoriesChanged || _categoryRefreshPending) UpdateCategoryCounts();
+                if (suppliersChanged || _buyCellSession is not null) RebuildScopeFilters();
+                if (categoriesChanged || _categoryRefreshPending || _buyCellSession is not null) UpdateCategoryCounts();
                 ApplyProcurementFilters();
             }
             _revision = revision;

@@ -26,18 +26,26 @@ public sealed class ProcurementInlineEditScopeSourceTests
     public void DeferredEditorCannotCommitAfterTargetChanges()
     {
         var source = Source();
-        var start = source.IndexOf("private async void BuyGrid_CellEditEnding", StringComparison.Ordinal);
+        var start = source.IndexOf("private void BuyGrid_CellEditEnding", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var yield = source.IndexOf("Dispatcher.Yield", start, StringComparison.Ordinal);
-        var check = source.IndexOf("!operation.IsCurrent() || !CurrentBuyingRow(row)", yield, StringComparison.Ordinal);
-        var commit = source.IndexOf("BuyGrid.CommitEdit", check, StringComparison.Ordinal);
-        var write = source.IndexOf("operation.BeginWrite()", commit, StringComparison.Ordinal);
-        Assert.True(yield > start && check > yield && commit > check && write > commit);
+        Assert.Contains("TryEnqueueBuyCell(row, change)", source);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.CellQueue.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var queue = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.CellQueue.cs"));
+        Assert.Contains("session.Attachment == _attachmentGeneration", queue);
+        Assert.Contains("session.Generation == _reloadGeneration", queue);
+        Assert.Contains("session.Edits[session.Confirmed]", queue);
+        Assert.Contains("session.WriteRevision = saved.Revision;", queue);
+        Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision)", queue);
+        Assert.Contains("ShowBuyQueueRecovery(session, failure, unknown)", queue);
+        Assert.DoesNotContain("IsEnabled = false", queue);
     }
 
     [Fact]
     public void AutomaticStageChangeUsesOriginalStageNotMutableBinding()
     {
-        Assert.Contains("(original.Stage is \"\" or \"skip\" or \"plan\")", Source());
+        Assert.Contains("cost, due, original.Stage", Source());
     }
 }

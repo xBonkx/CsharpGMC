@@ -1,0 +1,243 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class ProcurementPane
+{
+    private sealed record QueuedBuyEdit(SqlServerProcurement.InlineChange Change, string Label);
+    private sealed class BuyCellSession(string revision, int attachment, int generation, DateTime day,
+        List<ProcurementPreviewRow> rows)
+    {
+        public string BaseRevision { get; } = revision;
+        public string WriteRevision { get; set; } = revision;
+        public int Attachment { get; } = attachment;
+        public int Generation { get; } = generation;
+        public DateTime Day { get; } = day;
+        public List<ProcurementPreviewRow> Rows { get; } = rows;
+        public List<QueuedBuyEdit> Edits { get; } = new();
+        public int Confirmed { get; set; }
+        public bool Reconciling { get; set; }
+        public string? PreviewError { get; set; }
+        public string? UnfinishedInput { get; set; }
+        public Window? Owner { get; set; }
+    }
+
+    private BuyCellSession? _buyCellSession;
+    private FrameworkElement? _buyEditorElement;
+    private bool BuyQueueContextCurrent(BuyCellSession session) =>
+        ReferenceEquals(_buyCellSession, session) && IsLoaded && !_needsReloadAfterAttach &&
+        session.Attachment == _attachmentGeneration && session.Generation == _reloadGeneration &&
+        session.Day == DateTime.Today && _snapshotDay == session.Day && _snapshotCanWrite &&
+        ReferenceEquals(session.Rows, _allRows) && _revision == session.BaseRevision;
+
+    private bool CanEditQueuedBuyCells => _buyCellSession is { Reconciling: false, PreviewError: null } session &&
+        IsVisible && IsEnabled && BuyQueueContextCurrent(session);
+
+    private bool TryEnqueueBuyCell(ProcurementPreviewRow row, SqlServerProcurement.InlineChange change)
+    {
+        var existing = _buyCellSession;
+        if (!(CanStartOperation || CanEditQueuedBuyCells) || row.SnapshotRow is not { } raw ||
+            !CurrentBuyingRow(row)) return false;
+        var session = existing ?? new BuyCellSession(_revision, _attachmentGeneration, _reloadGeneration, _snapshotDay, _allRows);
+        if (session.Edits.Count >= 10000)
+        {
+            SetStatus("Очередь заполнена. Завершите сверку закупок.");
+            return false;
+        }
+        ProcurementPreviewRow preview;
+        try
+        {
+            var projected = SqlServerProcurement.PreviewInlineChange(raw, change, session.Day);
+            preview = BuildBuyPreview(projected, row.RowNumber, row.GroupNumber, row.OriginalIndex);
+        }
+        catch (Exception ex) { SetStatus("Неверная правка: " + ex.Message); return false; }
+
+        if (existing is null)
+        {
+            _buyCellSession = session;
+            _batchBusy = true;
+            _buySnapshotMayReuse = false;
+            CancelBuyFilter();
+            CancelMovementHistory();
+            UpdateHistoryButtons();
+            session.Owner = Window.GetWindow(this);
+            if (session.Owner is not null) session.Owner.Closing += BuyQueueClosing;
+        }
+        session.Edits.Add(new(change, row.BuyName));
+        if (existing is null) _ = DrainBuyCellsAsync(session);
+        try
+        {
+            row.ApplyInlinePreview(preview);
+            // Keep the existing row object/group membership until final readback.
+            _publishedBuyFilter = null;
+            _categoryRefreshPending = true;
+            SetStatus("Фоновая запись…");
+        }
+        catch (Exception ex)
+        {
+            session.PreviewError = ex.Message;
+            SetStatus("Ошибка предварительного отображения: " + ex.Message);
+        }
+        return true;
+    }
+
+    private void BuyQueueClosing(object? sender, CancelEventArgs e)
+    {
+        if (_buyCellSession is null) return;
+        e.Cancel = true;
+        SetStatus("Завершите ввод и дождитесь сверки перед закрытием.");
+    }
+
+    private void CaptureUnfinishedBuyEditor()
+    {
+        if (_buyCellSession is not { } session || _buyEditSnapshot is not { } original) return;
+        var value = _buyEditorElement switch
+        {
+            TextBox box => box.Text,
+            ComboBox combo => combo.SelectedValue?.ToString(),
+            ContentPresenter presenter => FindVisualChild<ComboBox>(presenter)?.SelectedValue?.ToString()
+                ?? FindVisualChild<TextBox>(presenter)?.Text,
+            _ => null
+        };
+        if (value is not null)
+            session.UnfinishedInput = $"{original.Row.PositionId} · {original.Row.BuyName} · {original.Column.Header}: {value}";
+    }
+
+    private async Task DrainBuyCellsAsync(BuyCellSession session)
+    {
+        string? failure = null;
+        bool unknown = false;
+        try
+        {
+            await Task.Delay(60);
+            while (true)
+            {
+                if (!BuyQueueContextCurrent(session))
+                    throw new InvalidOperationException("Контекст закупок изменился.");
+                if (session.PreviewError is { } previewError)
+                    throw new InvalidOperationException(previewError);
+                if (session.Confirmed < session.Edits.Count)
+                {
+                    var edit = session.Edits[session.Confirmed];
+                    var revision = session.WriteRevision;
+                    unknown = true;
+                    var saved = await Task.Run(() => SqlServerProcurement.SaveInlineChange(
+                        _connectionString, _contractId, edit.Change, revision));
+                    unknown = false;
+                    if (!saved.Saved)
+                        throw new InvalidOperationException(saved.Error ?? "SQL отклонил правку.");
+                    session.Confirmed++;
+                    session.WriteRevision = saved.Revision;
+                    SetStatus("Фоновая запись…");
+                    continue;
+                }
+
+                await Task.Delay(180);
+                if (!BuyQueueContextCurrent(session))
+                    throw new InvalidOperationException("Контекст закупок изменился.");
+                if (session.Confirmed < session.Edits.Count || session.PreviewError is not null)
+                    continue;
+                if (_buyEditSnapshot is not null)
+                {
+                    SetStatus("Записи подтверждены. Завершите текущую ячейку для сверки.");
+                    continue;
+                }
+                if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true } &&
+                    !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
+                {
+                    SetStatus("Завершите редактирование строки для сверки.");
+                    continue;
+                }
+                if (session.Confirmed < session.Edits.Count || _buyEditSnapshot is not null)
+                    continue;
+                session.Reconciling = true;
+                _revision = "";
+                var ids = session.Edits.Select(edit => edit.Change.PositionId).Distinct().ToArray();
+                await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision);
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex.Message;
+            session.Reconciling = true;
+            CaptureUnfinishedBuyEditor();
+            if (IsLoaded && session.Attachment == _attachmentGeneration)
+            {
+                BuyGrid.CancelEdit(DataGridEditingUnit.Cell);
+                BuyGrid.CancelEdit(DataGridEditingUnit.Row);
+                _buyEditSnapshot = null;
+                _buyEditorElement = null;
+            }
+            _revision = "";
+            _buySnapshotMayReuse = false;
+            _needsReloadAfterAttach = true;
+            if (IsLoaded && session.Attachment == _attachmentGeneration)
+            {
+                try { await ReloadAsync(preserveStatus: true, requiredReadback: true); }
+                catch (Exception reload) { failure += " · Сверка: " + reload.Message; }
+            }
+        }
+        finally
+        {
+            if (session.Owner is not null) session.Owner.Closing -= BuyQueueClosing;
+            if (ReferenceEquals(_buyCellSession, session))
+            {
+                _buyCellSession = null;
+                _batchBusy = false;
+            }
+        }
+        if (IsLoaded)
+        {
+            UpdateHistoryButtons();
+            PublishBuySelection();
+            if (_needsReloadAfterAttach && IsVisible) ResumeVisibleBuyReads();
+            else if (_categoryRefreshPending && IsVisible) RequestBuyFilter();
+        }
+        if (failure is null)
+        {
+            SetStatus($"Закупки сохранены · {session.Confirmed} правок");
+            return;
+        }
+        SetStatus("Очередь закупок остановлена: " + failure);
+        if (session.Confirmed < session.Edits.Count || session.UnfinishedInput is not null)
+            ShowBuyQueueRecovery(session, failure, unknown);
+    }
+
+    private void ShowBuyQueueRecovery(BuyCellSession session, string failure, bool unknown)
+    {
+        var text = $"Договор ID {_contractId}\n{failure}\nСравните с серверными данными перед повторным вводом.\n" +
+            (unknown ? "Первая неподтверждённая запись могла сохраниться.\n" : "") +
+            string.Join("\n", session.Edits.Skip(session.Confirmed).Select(e =>
+                $"{e.Change.PositionId} · {e.Label} · {e.Change.Field}: {e.Change.Input}")) +
+            (session.UnfinishedInput is { } input ? "\nНезавершённая ячейка: " + input : "");
+        var dialog = new Window
+        {
+            Title = "Закупки — неподтверждённый ввод", Width = 700, Height = 420,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false
+        };
+        if (session.Owner is { IsLoaded: true } owner) dialog.Owner = owner;
+        var panel = new DockPanel { Margin = new Thickness(12) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var copy = new Button { Content = "Копировать", Padding = new Thickness(12, 4, 12, 4) };
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(text); }
+            catch (System.Runtime.InteropServices.ExternalException)
+            { MessageBox.Show(dialog, "Буфер обмена занят, повторите копирование."); }
+        };
+        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 4, 12, 4) };
+        buttons.Children.Add(copy);
+        buttons.Children.Add(close);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(buttons);
+        panel.Children.Add(new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        dialog.Content = panel;
+        dialog.ShowDialog();
+    }
+}

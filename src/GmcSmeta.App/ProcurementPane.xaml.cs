@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Data;
 using System.Globalization;
 using System.Threading.Tasks;
@@ -14,17 +15,45 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.App;
 
 /// <summary>Строка окна «Закупки» — отображение строки закупки.</summary>
-public sealed class ProcurementPreviewRow
+public sealed class ProcurementPreviewRow : INotifyPropertyChanged
 {
-    // Detached snapshot for background filtering; only strings, values and read-only flags.
-    internal ProcurementPreviewRow CopyForFilter() => (ProcurementPreviewRow)MemberwiseClone();
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal SqlServerProcurement.BuyRow? SnapshotRow { get; set; }
+    internal ProcurementPreviewRow CopyForFilter()
+    {
+        var copy = (ProcurementPreviewRow)MemberwiseClone();
+        copy.PropertyChanged = null;
+        return copy;
+    }
+
+    internal void ApplyInlinePreview(ProcurementPreviewRow next)
+    {
+        SnapshotRow = next.SnapshotRow;
+        Supplier = next.Supplier;
+        Stage = next.Stage;
+        Source = next.Source;
+        StatusLabel = next.StatusLabel;
+        StatusCode = next.StatusCode;
+        OrderRef = next.OrderRef;
+        CostPrice = next.CostPrice;
+        CostValue = next.CostValue;
+        DueDate = next.DueDate;
+        DueOn = next.DueOn;
+        Note = next.Note;
+        Flags = next.Flags;
+        FlagItems = next.FlagItems;
+        RowBackground = next.RowBackground;
+        RemainingText = next.RemainingText;
+        MarginText = next.MarginText;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
     public long PositionId { get; init; }
     public long SystemId { get; init; }
     public long? ParentSystemId { get; init; }
     internal SqlServerProcurement.BuyRowStructure SnapshotStructure { get; init; }
     public string SystemName { get; init; } = "";
-    public string Source { get; init; } = "buy";
-    public string StatusLabel { get; init; } = "";
+    public string Source { get; set; } = "buy";
+    public string StatusLabel { get; set; } = "";
     public string Name { get; init; } = "";
     public string Unit { get; init; } = "";
     public string Qty { get; init; } = "";
@@ -44,21 +73,21 @@ public sealed class ProcurementPreviewRow
             return string.IsNullOrWhiteSpace(label) ? Stage : label;
         }
     }
-    public string StatusCode { get; init; } = "";
+    public string StatusCode { get; set; } = "";
     public string OrderRef { get; set; } = "";
     public string InvoiceRef { get; set; } = "";
     public string CostPrice { get; set; } = "";
     public string DueDate { get; set; } = "";
     public string Replacement { get; set; } = "";
     public string Note { get; set; } = "";
-    public string Flags { get; init; } = "";
-    public IReadOnlyList<string> FlagItems { get; init; } = Array.Empty<string>();
-    public string RowBackground { get; init; } = "White";
+    public string Flags { get; set; } = "";
+    public IReadOnlyList<string> FlagItems { get; set; } = Array.Empty<string>();
+    public string RowBackground { get; set; } = "White";
     public bool Work { get; init; }
     public bool OutOfKp { get; init; }
     public string BuyName { get; init; } = "";
     public decimal QuantityValue { get; init; }
-    public decimal? CostValue { get; init; }
+    public decimal? CostValue { get; set; }
     public DateTime? LastIssueDate { get; init; }
     public int OriginalIndex { get; init; }
     public string GroupLabel { get; set; } = "";
@@ -74,7 +103,7 @@ public sealed class ProcurementPreviewRow
     public bool HasBuyName => BuyName != EstimateName;
     public decimal ReceivedValue { get; init; }
     public decimal IssuedValue { get; init; }
-    public DateTime? DueOn { get; init; }
+    public DateTime? DueOn { get; set; }
     public string ExpectedCaption => ProcurementDisplay.ExpectedCaption(DueOn, DateTime.Today);
     public string ExpectedState => ProcurementDisplay.ExpectedState(DueOn, StatusCode, DateTime.Today);
     public ProcurementBadgeLook StatusBadge => ProcurementBadgePalette.Status(StatusCode);
@@ -83,14 +112,14 @@ public sealed class ProcurementPreviewRow
     public string RowNumber { get; set; } = "";
     public bool IsSub { get; init; }
     public string StageChoice => string.IsNullOrEmpty(Stage) || Stage == "plan" ? "none" : Stage;
-    public string RemainingText { get; init; } = "";
+    public string RemainingText { get; set; } = "";
     public string IssueDateText => LastIssueDate?.ToString("dd.MM.yyyy") ?? "";
     public DateTime? PaidDate { get; init; }
     public string Responsible { get; init; } = "";
     public bool DirectToSite { get; init; }
     public string OrderCaption => ProcurementDisplay.OrderCaption(OrderRef, InvoiceRef, PaidDate);
     public string NoteCaption => ProcurementDisplay.NoteCaption(Note, Replacement);
-    public string MarginText { get; init; } = "";
+    public string MarginText { get; set; } = "";
 }
 
 public sealed class ProcurementSystemFilterChoice
@@ -167,6 +196,7 @@ public partial class ProcurementPane : UserControl
         };
         Unloaded += (_, _) =>
         {
+            CaptureUnfinishedBuyEditor();
             ++_attachmentGeneration;
             ++_reloadGeneration;
             SuspendBuyReads();
@@ -276,6 +306,7 @@ public partial class ProcurementPane : UserControl
         var buyName = string.IsNullOrWhiteSpace(row.PurchaseName) ? row.Name : row.PurchaseName;
         return new ProcurementPreviewRow
         {
+            SnapshotRow = row,
             PositionId = row.PositionId,
             SystemId = row.SystemId,
             ParentSystemId = row.ParentSystemId,
@@ -548,7 +579,7 @@ public partial class ProcurementPane : UserControl
         var count = selected.Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
-        var canChangeSelection = _snapshotCanWrite && CurrentBuyingSelection(selected);
+        var canChangeSelection = CanStartOperation && CurrentBuyingSelection(selected);
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
         if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
         // Loading is lazy: merely selecting cells does not query the network
@@ -574,7 +605,7 @@ public partial class ProcurementPane : UserControl
             DirectDetail.IsChecked = row?.DirectToSite ?? false;
             _detailTarget = row;
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
-                _snapshotCanWrite && row is not null && CurrentBuyingRow(row);
+                CanStartOperation && row is not null && CurrentBuyingRow(row);
         }
         if (MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
@@ -797,6 +828,7 @@ public partial class ProcurementPane : UserControl
 
     private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
     {
+        _buyEditorElement = e.EditingElement;
         if (Field(e.Column) == "supplier") SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
         GridEditInteraction.FocusTextEditor(BuyGrid, e);
     }
@@ -804,7 +836,8 @@ public partial class ProcurementPane : UserControl
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _buyEditSnapshot = null;
-        if (!CanStartOperation || e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row))
+        if (!(CanStartOperation || CanEditQueuedBuyCells) ||
+            e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row) || row.SnapshotRow is null)
         { e.Cancel = true; return; }
         var field = Field(e.Column);
         if (field is null) { e.Cancel = true; return; }
@@ -832,17 +865,18 @@ public partial class ProcurementPane : UserControl
         return null;
     }
 
-    private async void BuyGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
+    private void BuyGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
         if (e.EditAction != DataGridEditAction.Commit)
         {
             _buyEditSnapshot = null;
+            _buyEditorElement = null;
             return;
         }
         if (e.Row.Item is not ProcurementPreviewRow row) return;
         var field = Field(e.Column);
         if (field is null) return;
-        if (!CanStartOperation || _buyEditSnapshot is not { } original ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells) || _buyEditSnapshot is not { } original ||
             !ReferenceEquals(original.Row, row) || !ReferenceEquals(original.Column, e.Column) ||
             original.Field != field || original.Revision != _revision ||
             original.Attachment != _attachmentGeneration || original.Generation != _reloadGeneration ||
@@ -903,64 +937,21 @@ public partial class ProcurementPane : UserControl
             "due_date" => due?.Date == original.Due,
             _ => string.Equals(input, original.Text, StringComparison.Ordinal)
         };
-        if (unchanged) { _buyEditSnapshot = null; return; }
+        if (unchanged)
+        {
+            _buyEditSnapshot = null;
+            _buyEditorElement = null;
+            return;
+        }
+        var change = SqlServerProcurement.InlineChange.Create(row.PositionId, field, input,
+            cost, due, original.Stage);
+        if (!TryEnqueueBuyCell(row, change))
+        {
+            e.Cancel = true;
+            return;
+        }
         _buyEditSnapshot = null;
-        using var operation = TryBeginOperation(deferDisable: true);
-        if (operation is null) { e.Cancel = true; return; }
-        SetStatus("Сохранение…");
-        string resultMessage;
-        string? committedRevision = null;
-        try
-        {
-            // Finish the WPF edit before disabling/replacing its grid.
-            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
-            if (!operation.IsCurrent() || !CurrentBuyingRow(row))
-                throw new InvalidOperationException("Редактируемая строка или снимок изменились до фиксации ввода.");
-            if (!BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
-            {
-                SetStatus("Завершите редактирование строки. В SQL ничего не записано.");
-                return;
-            }
-            IsEnabled = false;
-            if (!CurrentBuyingRow(row))
-                throw new InvalidOperationException("Редактируемая строка изменилась.");
-            var revision = operation.BeginWrite();
-            var saved = await Task.Run(() => SqlServerProcurement.SetProc(
-                _connectionString, _contractId, new[] { row.PositionId },
-                field == "supplier" ? input : null,
-                field == "stage" ? (input == "none" ? "" : input) :
-                    field == "order_ref" && input.Length > 0 && (original.Stage is "" or "skip" or "plan") ? "ordered" : null,
-                field == "order_ref" ? input : null,
-                field == "invoice_ref" ? input : null,
-                field == "cost_price" ? cost : null,
-                field == "due_date" ? due : null,
-                field == "replacement" ? input : null,
-                field == "note" ? input : null,
-                null, revision,
-                clearCostPrice: clearCost, clearDueDate: clearDue));
-
-            if (saved.Saved) committedRevision = saved.Revision;
-            resultMessage = saved.Saved
-                ? "Сохранено в SQL Server."
-                : "Не сохранено: " + saved.Error;
-        }
-        catch (Exception ex)
-        {
-            _revision = "";
-            resultMessage = "Ошибка сохранения: " + ex.Message;
-        }
-
-        try
-        {
-            if (committedRevision is not null)
-                await RefreshCommittedBuyRowsAsync(new[] { row.PositionId }, committedRevision);
-            else await ReloadAsync();
-        }
-        catch (Exception ex)
-        {
-            resultMessage += " · Ошибка обновления: " + ex.Message;
-        }
-        SetStatus(resultMessage);
+        _buyEditorElement = null;
     }
 
     private void BuyGrid_OrderShortcut(object sender, System.Windows.Input.KeyEventArgs e)
@@ -1080,7 +1071,13 @@ public partial class ProcurementPane : UserControl
 
     private void SetStatus(string message)
     {
-        if (IsLoaded) FooterText.Text = message;
+        if (IsLoaded)
+        {
+            var pending = _buyCellSession;
+            FooterText.Text = pending is null ? message :
+                $"Закупки · сохранено {pending.Confirmed}/{pending.Edits.Count}" +
+                (string.IsNullOrEmpty(message) ? "" : " · " + message);
+        }
     }
     // Legacy name-only import has been replaced with the strict sheet preview flow.
     private void ImportPlan_Click(object sender, RoutedEventArgs e) =>

@@ -92,7 +92,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("if (!TryReuseBuyPlan(replacements))", incremental);
         Assert.Contains("_publishedBuyFilter != CurrentBuyFilter()", incremental);
         Assert.Contains("SameBuyPlanInputs(_allRows[x.Index], x.Row", incremental);
-        Assert.Contains("if (suppliersChanged) RebuildScopeFilters();", incremental);
+        Assert.Contains("if (suppliersChanged || _buyCellSession is not null) RebuildScopeFilters();", incremental);
         Assert.Contains("_publishedBuyFilter = filter;", File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs")));
         Assert.Contains("_snapshotDay == DateTime.Today", pane);
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs"));
