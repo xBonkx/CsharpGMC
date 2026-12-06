@@ -79,6 +79,7 @@ public sealed class DocumentColumnFitSourceTests
         Assert.Contains("_documentFit.Suspended = true", menu);
         Assert.Contains("_documentFit.Suspended = false", menu);
         Assert.Contains("_documentFit?.Invalidate()", menu);
+        Assert.Contains("_documentFit?.ReleaseMinWidths()", menu);
         var fit = File.ReadAllText(Path.Combine(app, "DocumentColumnFit.cs"));
         Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items", fit);
         Assert.Contains("DataGridEditAction.Commit", fit);
@@ -87,6 +88,10 @@ public sealed class DocumentColumnFitSourceTests
         Assert.Contains("DefaultDisplayPath(candidate)", fit);
         Assert.Contains("converter is MetalAreaConverter or MetalPaidTextConverter or KsActValueConverter", fit);
         Assert.Contains("item is DataRowView row", fit);
+        Assert.Contains("IsScalarDisplayColumn", fit);
+        Assert.Contains("column.MinWidth = contentMin", fit);
+        Assert.Contains("ReleaseMinWidths", fit);
+        Assert.Contains("Math.Clamp(widths[i], original, max)", fit);
         Assert.Contains("TableColumnMenu.RefreshDynamic(SummaryGrid", File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.SummaryPresentation.cs")));
         Assert.Contains("row.StageDisplay[index]", File.ReadAllText(Path.Combine(app, "EstimateView.ColumnLayout.cs")));
         Assert.Contains("ReferenceEquals(prior, source)", fit);

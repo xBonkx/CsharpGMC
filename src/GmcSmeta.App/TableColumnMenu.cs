@@ -281,6 +281,7 @@ public static class TableColumnMenu
             var retained = key == newKey ? _entries.Where(e => grid.Columns.Contains(e.Column)).ToArray() : [];
             _initialized = false;
             _resizeStart = null;
+            _documentFit?.ReleaseMinWidths();
             if (_summaryFit is not null) _summaryFit.Suspended = false;
             if (_legacyCostFit is not null) _legacyCostFit.Suspended = false;
             if (_documentFit is not null) _documentFit.Suspended = false;
@@ -622,6 +623,7 @@ public static class TableColumnMenu
         {
             if (!Ready() || HeaderFrom(e.OriginalSource as DependencyObject, grid) is null) return;
             _resizeStart = _entries.Where(x => !x.Excluded).ToDictionary(x => x.Column, x => x.Column.Width);
+            _documentFit?.ReleaseMinWidths();
             if (_summaryFit is not null) _summaryFit.Suspended = true;
             if (_legacyCostFit is not null) _legacyCostFit.Suspended = true;
             if (_documentFit is not null) _documentFit.Suspended = true;

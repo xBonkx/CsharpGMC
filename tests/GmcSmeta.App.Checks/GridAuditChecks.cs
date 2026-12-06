@@ -200,7 +200,10 @@ internal static class GridAuditChecks
             if (need > text.ActualWidth + 1 && text.TextTrimming != TextTrimming.None)
             {
                 var cell = Ancestors<DataGridCell>(text).FirstOrDefault();
-                clipped.Add($"{cell?.Column?.Header ?? "?"} | {text.Text} | cell {cell?.ActualWidth ?? 0:0.#} | text {text.ActualWidth:0.#} < {need:0.#}");
+                var column = cell?.Column ?? Ancestors<DataGridColumnHeader>(text).FirstOrDefault()?.Column;
+                // GRID-19 excludes prose columns that intentionally ellipsize.
+                if (column is not null && DocumentColumnFit.IsScalarDisplayColumn(column))
+                    clipped.Add($"{column.Header ?? "?"} | {text.Text} | cell {cell?.ActualWidth ?? 0:0.#} | text {text.ActualWidth:0.#} < {need:0.#}");
             }
         }
         return new Dictionary<string, object>

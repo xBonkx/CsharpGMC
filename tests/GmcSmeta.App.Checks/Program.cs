@@ -114,6 +114,13 @@ internal static class Program
                 finally { iconApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--materials-grid-check")
+            {
+                var materialsApp = CreateApplication();
+                try { MaterialsGridAuditChecks.Run(args[1]); }
+                finally { materialsApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--document-header-glyph-check")
             {
                 var headerApp = CreateApplication();
@@ -441,7 +448,7 @@ internal static class Program
     /// Builds the real App.xaml resource dictionary and ru-RU language override so the
     /// WPF checks see production templates. Shared by the offline and SQL modes.
     /// </summary>
-    private static Application CreateApplication()
+    internal static Application CreateApplication()
     {
         // Харнесс работает без Application.Run: у главного потока нет
         // DispatcherSynchronizationContext, поэтому продолжения async-загрузки

@@ -23,6 +23,7 @@ internal sealed class DocumentColumnFit
     private readonly Func<bool> _active;
     private WeakReference<object>? _source;
     private Input[] _last = [];
+    private readonly Dictionary<DataGridColumn, double> _originalMin = new();
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) _font;
     private bool _valid, _queued;
     internal bool Suspended { get; set; }
@@ -80,6 +81,7 @@ internal sealed class DocumentColumnFit
                 parameter = binding.ConverterParameter;
             }
             else if (column is not DataGridTemplateColumn) continue;
+            if (!_originalMin.ContainsKey(column)) _originalMin[column] = column.MinWidth;
             yield return new Input(column, path, TableColumnMenu.Title(column), width, format, culture,
                 TableColumnMenu.GetFitExtra(column), converter, parameter);
         }
@@ -88,6 +90,15 @@ internal sealed class DocumentColumnFit
     // Only known display-only converters are eligible; never call ConvertBack.
     private static bool ApprovedConverter(IValueConverter converter) =>
         converter is MetalAreaConverter or MetalPaidTextConverter or KsActValueConverter;
+
+    /// <summary>A column whose scalar display text GRID-19 measures. Prose
+    /// columns keep their intentional wrap/ellipsis and are out of scope.</summary>
+    internal static bool IsScalarDisplayColumn(DataGridColumn column)
+    {
+        if (TableColumnMenu.GetFitDisplayPath(column).Length > 0) return true;
+        return column is DataGridTextColumn { Binding: Binding { Path.Path: { } path } } &&
+            DefaultDisplayPath(path);
+    }
 
     // Common scalar roles across programmatically generated and auxiliary
     // tables. Prose, names, notes and arbitrary nested paths are deliberately
@@ -211,13 +222,29 @@ internal sealed class DocumentColumnFit
         for (int i = 0; i < inputs.Length; i++)
         {
             var column = inputs[i].Column;
-            var width = Math.Clamp(widths[i], column.MinWidth, Math.Max(column.MinWidth, column.MaxWidth));
+            var original = _originalMin.TryGetValue(column, out var min) ? min : column.MinWidth;
+            var max = Math.Max(original, column.MaxWidth);
+            var width = Math.Clamp(widths[i], original, max);
             if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > .01)
                 column.Width = new DataGridLength(width);
+            // A star column (a long name) can force WPF to compress every fixed
+            // column below its content instead of showing a horizontal scrollbar.
+            // Keep the measured content as the automatic minimum so overflow
+            // scrolls; a manual resize releases this minimum first.
+            var contentMin = Math.Min(Math.Max(original, width), column.MaxWidth);
+            if (Math.Abs(column.MinWidth - contentMin) > .01) column.MinWidth = contentMin;
         }
         _source = _grid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
         _last = inputs;
         _font = Font();
         _valid = true;
+    }
+
+    /// <summary>Manual column resizing must be allowed to shrink below the
+    /// content width; automatic fit re-applies the minimum on the next pass.</summary>
+    internal void ReleaseMinWidths()
+    {
+        foreach (var (column, min) in _originalMin)
+            if (Math.Abs(column.MinWidth - min) > .01) column.MinWidth = min;
     }
 }
