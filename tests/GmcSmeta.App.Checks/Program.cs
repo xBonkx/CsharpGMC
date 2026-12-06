@@ -156,9 +156,10 @@ internal static class Program
             var gridLayoutOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_LAYOUT_OUT");
             var gridOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_OUT");
             var kpTotalsOutput = Environment.GetEnvironmentVariable("GMC_KP_TOTALS_OUT");
+            var gridAuditOutput = Environment.GetEnvironmentVariable("GMC_GRID_AUDIT_OUT");
             var headerOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_HEADER_OUT");
             if (args.Length == 2 && args[0] == "--demo" &&
-                (kpTotalsOutput is { Length: > 0 } || headerOutput is { Length: > 0 } || gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
+                (gridAuditOutput is { Length: > 0 } || kpTotalsOutput is { Length: > 0 } || headerOutput is { Length: > 0 } || gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } ||
                  Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 }))
             {
@@ -171,7 +172,9 @@ internal static class Program
                 GridSortInteraction.Install();
                 try
                 {
-                    if (kpTotalsOutput is { Length: > 0 })
+                    if (gridAuditOutput is { Length: > 0 })
+                        EstimateFooterDesignChecks.Run(gridAuditOutput, args[1], GridAuditChecks.Run);
+                    else if (kpTotalsOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(kpTotalsOutput, args[1], KpTotalsDesignChecks.Run);
                     else if (headerOutput is { Length: > 0 })
                         EstimateFooterDesignChecks.Run(headerOutput, args[1], EstimateHeaderDesignChecks.Run, [2, 3, 4]);

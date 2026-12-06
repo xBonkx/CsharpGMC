@@ -48,7 +48,8 @@ public sealed class NumberTextTests
     [InlineData(0d, "0")]
     [InlineData(5d, "5")]
     [InlineData(1.5d, "1,5")]
-    [InlineData(1.2345d, "1,235")]
+    // common.py qty_text(): the double nearest to 1,2345 is below the tie
+    [InlineData(1.2345d, "1,234")]
     [InlineData(1234.56789d, "1234,568")]
     public void QtyText_Works(double value, string expected) =>
         Assert.Equal(expected, NumberText.QtyText((decimal)value));

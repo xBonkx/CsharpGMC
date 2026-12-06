@@ -1,3 +1,5 @@
+06.12.2026 — GRID-15, GRID-23, HDR-19, TOT-16 → DONE (+4). Текст денег и количества сведён с Python (обычный пробел в разрядах, округление половины к чётному), сохранение столбцов, шапка с длинными счётчиками и итоги при 1366/1920 измерены в живом окне. GRID-19 остаётся открытой: при 1366 в «Материалах» числовые столбцы сжаты без прокрутки. [Приёмка](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
+
 06.12.2026 — KP-TOT-19–22, ICON-07/11/12/13/15, SPACE-01 → DONE (+10). Парные Qt/WPF замеры «Итогов» КП (полоса под ИТОГО 15 DIP, белая подпись акцентной карточки, интервалы маржи) и каталог иконок 420 образцов × 2 фона; лупа поиска приведена к 16 DIP в 16 окнах, фильтры «Сводной» получили значок, «Убрать из этапов» — векторный крестик. 1041 профильный xUnit (1 отказ до этого блока). [Приёмка](KP_TOTALS_TILES_AND_ICON_ROLES_ACCEPTANCE_20261206.md)
 
 06.12.2026 — HOME-35/36 и KP-TOT-11–18 → DONE (+10). Масштабный тест «Главной» 1/3/100/1000 объектов (виртуализация, двойной щелчок в живом окне, Pilot 4/4) и парные Qt/WPF замеры «Итогов» КП; 19 профильных xUnit. Исправлены высота заголовка «Итогов» (38) и правый отступ чисел (6). Все HOME-01…36 закрыты. [Приёмка](HOME_SCALE_AND_KP_TOTALS_LAYOUT_ACCEPTANCE_20261206.md)
@@ -61,16 +63,16 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 244 | 66 | 0 | 176 | 0 | 0 | 2 |
+| Дизайн | 244 | 62 | 0 | 180 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 131 | 0 | 239 | 1 | 0 | 2 |
-| Дизайн | 244 | 66 | 0 | 176 | 0 | 0 | 2 |
+| **Всего** | 373 | 127 | 0 | 243 | 1 | 0 | 2 |
+| Дизайн | 244 | 62 | 0 | 180 | 0 | 0 | 2 |
 | Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 131 | 0 | 239 | 1 | 0 | 2 |
+| **Всего** | 373 | 127 | 0 | 243 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -124,7 +126,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [HDR-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L89) | P2 | Ширина и иконка Скопировать расценки. | — | DONE | [Приёмка шапки](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md#приёмка-шапки-05122026) |
 | [HDR-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L90) | P2 | Выровнять Отменить/Вернуть/Помощь/Действия/Экспорт. | — | DONE | [Приёмка шапки](ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md) |
 | [HDR-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L91) | P2 | Контраст многоточия Действия. | — | DONE | [Приёмка шапки](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md#приёмка-шапки-05122026) |
-| [HDR-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L92) | P2 | Счётчик позиций и систем не должен добавлять строку. | При 96 DPI проверено. Остались физические 125% и 150% Windows. | CODE READY | [Приёмка шапки](ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md) |
+| [HDR-19](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L92) | P2 | Счётчик позиций и систем не должен добавлять строку. | При 96 DPI проверено. Остались физические 125% и 150% Windows. | DONE | 06.12.2026: [Приёмка сетки, шапки и итогов](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
 | [HDR-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L93) | P1 | Стабильная высота шапки при переключении вкладок и состояний. | — | DONE | [Приёмка шапки](ESTIMATE_HEADER_LAYOUT_ACCEPTANCE_20261205.md) |
 | [BAR-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L94) | P1 | Единая split-кнопка + Строка, общая рамка. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
 | [BAR-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L95) | P1 | Ширина области раскрытия split-кнопки. | — | DONE | [Приёмка панели сметы](ESTIMATE_TOOLBAR_ACCEPTANCE_20261205.md) |
@@ -155,7 +157,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [GRID-12](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L121) | P2 | Высоты строк, систем, подсистем, заголовков. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L122) | P1 | Проверить суммирование DataGridCell.Padding и TextBlock.Margin. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L123) | P1 | Текст не сдвигается при редактировании. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
-| [GRID-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L124) | P2 | Формат чисел, разряды, знаки, прочерки. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | CODE READY | — |
+| [GRID-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L124) | P2 | Формат чисел, разряды, знаки, прочерки. | Windows paired visual/DPI and actual interaction acceptance pending; new tests not executed | DONE | 06.12.2026: [Приёмка сетки, шапки и итогов](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
 | [GRID-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L125) | P0 | Проверить видимость Работа за ед. и Закупка на одинаковых настройках СМР/Закуп/столбцов. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-17](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L126) | P1 | Перенести стандартные ширины столбцов Python. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-18](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L127) | P1 | Растягивание Примечания. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
@@ -163,7 +165,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [GRID-20](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L129) | P1 | Горизонтальный скролл только при необходимости. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-21](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L130) | P2 | Толщина и отступы скроллбаров. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
 | [GRID-22](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L131) | P2 | Скроллбары не перекрывают ячейки. | — | DONE | [Приёмка геометрии таблицы](ESTIMATE_GRID_LAYOUT_ACCEPTANCE_20261205.md) |
-| [GRID-23](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L132) | P1 | Сохранение порядка, ширины и видимости столбцов. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | CODE READY | — |
+| [GRID-23](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L132) | P1 | Сохранение порядка, ширины и видимости столбцов. | Windows build/xUnit/offline checks and applicable paired Python/physical DPI/mouse acceptance pending | DONE | 06.12.2026: [Приёмка сетки, шапки и итогов](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
 | [GRID-24](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L133) | P1 | Фон обычных строк, систем и подсистем. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
 | [GRID-25](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L134) | P1 | Красный фон отсутствующей цены на всю ячейку. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
 | [GRID-26](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L135) | P1 | Красный прочерк справа. | — | DONE | [Приёмка оформления таблицы](ESTIMATE_GRID_CHROME_ACCEPTANCE_20261205.md) |
@@ -190,7 +192,7 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [TOT-13](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L157) | P2 | Формат нулей 0/0,00 по полю. | — | DONE | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
 | [TOT-14](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L158) | P2 | Градиент, радиус и рамка итоговой карточки. | — | DONE | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
 | [TOT-15](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L159) | P2 | Подпись НДС и интервал. | — | DONE | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
-| [TOT-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L160) | P1 | Узкое окно, масштабирование, скрытие итогов. | Проверены 1366 и 1920 DIP при 96 DPI. Остались физические 125% и 150% Windows. | CODE READY | [Приёмка итогов и кнопок](ESTIMATE_FOOTER_DETAIL_ACCEPTANCE_20261205.md) |
+| [TOT-16](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L160) | P1 | Узкое окно, масштабирование, скрытие итогов. | Проверены 1366 и 1920 DIP при 96 DPI. Остались физические 125% и 150% Windows. | DONE | 06.12.2026: [Приёмка сетки, шапки и итогов](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
 | [HOME-01](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L161) | P1 | Положение Главная. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
 | [HOME-02](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L162) | P1 | Вертикальное положение заголовка. | Windows/DPI, build/xUnit, offline layout and actual visual acceptance, sorted and long values. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)
 | [HOME-04](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L164) | P1 | Прозрачный экспорт вместо синей кнопки. | Windows/DPI, build/xUnit, identical data, normal/selected/sorted and narrow window visual acceptance. | DONE | 06.12.2026: [Приёмка главной](DIRECTOR_HOME_LAYOUT_ACCEPTANCE_20261206.md)

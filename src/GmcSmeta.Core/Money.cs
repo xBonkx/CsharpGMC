@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 
 namespace GmcSmeta.Core;
 
@@ -31,5 +32,37 @@ public static class Money
         double.IsFinite(value) ? decimal.Round((decimal)value, 6, MidpointRounding.AwayFromZero) : 0m;
 
     /// <summary>Деньги для текста и подсказок: 1 234 567,89 (русский формат).</summary>
-    public static string Format(decimal value) => value.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+    public static string Format(decimal value)
+    {
+        // common.py money() formats a float and Python rounds the exact binary value half-to-even:
+        // 178,125 -> «178,12». The model keeps its half-up Round2; only the text follows the reference.
+        if (Math.Abs(value) >= 1_000_000_000_000_000m) return value.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+        var parts = PythonFixed((double)value, 2).Split('.');
+        var negative = parts[0].StartsWith('-');
+        var whole = parts[0].TrimStart('-', '0');
+        if (whole.Length == 0) whole = "0";
+        for (var at = whole.Length - 3; at > 0; at -= 3) whole = whole.Insert(at, " ");   // Python uses a plain space
+        return (negative ? "-" : "") + whole + "," + parts[1];
+    }
+
+    /// <summary>f"{value:.F}" of Python: the exact binary value rounded half-to-even, no group separators.</summary>
+    internal static string PythonFixed(double value, int decimals)
+    {
+        var bits = BitConverter.DoubleToUInt64Bits(Math.Abs(value));
+        var biased = (int)((bits >> 52) & 0x7FF);
+        var exponent = biased == 0 ? -1074 : biased - 1075;
+        var mantissa = new BigInteger(bits & ((1UL << 52) - 1) | (biased == 0 ? 0UL : 1UL << 52));
+        var numerator = mantissa * BigInteger.Pow(10, decimals);
+        var denominator = BigInteger.One;
+        if (exponent >= 0) numerator <<= exponent; else denominator <<= -exponent;
+        var scaled = BigInteger.DivRem(numerator, denominator, out var remainder);
+        if (remainder * 2 > denominator || (remainder * 2 == denominator && !scaled.IsEven)) scaled++;
+        var text = scaled.ToString();
+        if (decimals > 0)
+        {
+            if (text.Length <= decimals) text = text.PadLeft(decimals + 1, '0');
+            text = text.Insert(text.Length - decimals, ".");
+        }
+        return (double.IsNegative(value) ? "-" : "") + text;
+    }
 }

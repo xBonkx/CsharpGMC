@@ -59,9 +59,8 @@ public static class NumberText
     {
         if (value == decimal.Truncate(value))
             return decimal.Truncate(value).ToString(CultureInfo.InvariantCulture);
-        var text = decimal.Round(value, 3, MidpointRounding.AwayFromZero)
-            .ToString("0.###", CultureInfo.InvariantCulture);
-        return text.Replace('.', ',');
+        // common.py qty_text(): f"{v:.3f}" of the float, trailing zeros removed (1,2345 -> «1,234»)
+        return Money.PythonFixed((double)value, 3).TrimEnd('0').TrimEnd('.').Replace('.', ',');
     }
 
     /// <summary>Нормализация, общая для числа и формулы: пробелы, запятая, рубль, тире.</summary>
