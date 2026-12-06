@@ -498,6 +498,7 @@ internal static partial class Program
         var lines=original.Lines.Select((line,i)=>line with
         {
             Name="VOR-SERIAL-"+i,
+            PositionNumber=(145+i).ToString(System.Globalization.CultureInfo.InvariantCulture),
             Section=(i%4) switch { 0=>"Система П1",1=>"Без системы",2=>"Система В1",_=>"Система П1" },
             Quantity=i%11==0?0m:i%13==0?-1m:line.Quantity
         }).ToArray();
@@ -515,7 +516,10 @@ internal static partial class Program
                 var heading=form=="dns"?"Раздел "+(++sectionNumber)+". "+group.Key:group.Key;
                 Assert(sheet.Cell(row,nameCol).GetString()==heading,"VOR section order");
                 if(form=="dns")
-                    Assert(sheet.Cell(row,1).GetDouble()==++serial,"DNS heading serial");
+                    {
+                    Assert(sheet.Cell(row,1).GetString()=="","DNS section must not have a source position number");
+                    Assert(sheet.Cell(row,2).GetDouble()==++serial,"DNS heading serial");
+                }
                 else
                     Assert(sheet.Cell(row,1).GetString()=="","Heading must not consume a position serial");
                 row++;
@@ -523,7 +527,11 @@ internal static partial class Program
             foreach(var line in group)
             {
                 Assert(sheet.Cell(row,nameCol).GetString()==line.Name,"VOR line order or act scope");
-                Assert(sheet.Cell(row,1).GetDouble()==++serial,"VOR serial sequence");
+                Assert(sheet.Cell(row,form=="dns"?2:1).GetDouble()==++serial,"VOR serial sequence");
+                if(form=="dns")
+                    Assert(sheet.Cell(row,1).GetString()==line.PositionNumber,"DNS source estimate number in column A");
+                if(form=="r4")
+                    Assert(sheet.Cell(row,3).GetString()==(line.OutsideKp?"":line.PositionNumber),"R4 source estimate number in column C");
                 Assert((decimal)sheet.Cell(row,qtyCol).GetDouble()==line.Quantity,"VOR quantity");
                 row++;
             }

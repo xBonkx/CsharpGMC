@@ -174,7 +174,8 @@ public static class KsVorForms
             int row=first+i;
             var item=data[i];
             Style(ws,row,item.Heading is null?position:section);
-            ws.Cell(row,1).Value=++serial;
+            // DNS template A: № п/п по смете; B: № п/п ведомости.
+            ws.Cell(row,2).Value=++serial;
             if(item.Heading is { } heading)
             {
                 ws.Cell(row,4).Value="Раздел "+(++sectionNumber)+". "+heading;
@@ -182,7 +183,7 @@ public static class KsVorForms
             }
             else if(item.Line is { } line)
             {
-                ws.Cell(row,2).Value=line.PositionNumber;
+                ws.Cell(row,1).Value=line.PositionNumber;
                 ws.Cell(row,3).Value=line.Basis;
                 ws.Cell(row,4).Value=line.Name;
                 ws.Cell(row,5).Value=line.Unit;
