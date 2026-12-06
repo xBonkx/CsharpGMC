@@ -21,11 +21,13 @@ internal static class GridEditInteraction
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid" or "ActGrid") ||
+        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") ||
             grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
             IsEditorInput(e.OriginalSource as DependencyObject) ||
             Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
             grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
+        // The procurement status is a choice editor, not a text input.
+        if (grid.Name == "BuyGrid" && column.Header?.ToString() == "Статус ▾") return;
         // BeginEdit still raises the original row/lock/revision guards. Explicitly
         // deliver the first character to template editors instead of losing it on the cell.
         if (!grid.BeginEdit()) return;

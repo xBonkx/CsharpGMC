@@ -64,6 +64,9 @@ public partial class ProcurementPane
             CancelBuyFilter();
             CancelMovementHistory();
             UpdateHistoryButtons();
+            if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = false;
+            if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = false;
+            if (SaveDetailButton is not null) SaveDetailButton.IsEnabled = false;
             session.Owner = Window.GetWindow(this);
             if (session.Owner is not null) session.Owner.Closing += BuyQueueClosing;
         }
@@ -168,10 +171,20 @@ public partial class ProcurementPane
             CaptureUnfinishedBuyEditor();
             if (IsLoaded && session.Attachment == _attachmentGeneration)
             {
-                BuyGrid.CancelEdit(DataGridEditingUnit.Cell);
-                BuyGrid.CancelEdit(DataGridEditingUnit.Row);
-                _buyEditSnapshot = null;
-                _buyEditorElement = null;
+                try
+                {
+                    BuyGrid.CancelEdit(DataGridEditingUnit.Cell);
+                    BuyGrid.CancelEdit(DataGridEditingUnit.Row);
+                }
+                catch (Exception cancel)
+                {
+                    failure += " · Редактор: " + cancel.Message;
+                }
+                finally
+                {
+                    _buyEditSnapshot = null;
+                    _buyEditorElement = null;
+                }
             }
             _revision = "";
             _buySnapshotMayReuse = false;
@@ -193,10 +206,19 @@ public partial class ProcurementPane
         }
         if (IsLoaded)
         {
-            UpdateHistoryButtons();
-            PublishBuySelection();
-            if (_needsReloadAfterAttach && IsVisible) ResumeVisibleBuyReads();
-            else if (_categoryRefreshPending && IsVisible) RequestBuyFilter();
+            try
+            {
+                UpdateHistoryButtons();
+                PublishBuySelection();
+                if (_needsReloadAfterAttach && IsVisible) ResumeVisibleBuyReads();
+                else if (_categoryRefreshPending && IsVisible) RequestBuyFilter();
+            }
+            catch (Exception presentation)
+            {
+                _revision = "";
+                _needsReloadAfterAttach = true;
+                failure = (failure is null ? "Записи подтверждены, ошибка отображения" : failure) + " · " + presentation.Message;
+            }
         }
         if (failure is null)
         {

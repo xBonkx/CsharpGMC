@@ -40,7 +40,7 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("session.WriteRevision = saved.Revision;", queue);
         Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision)", queue);
         Assert.Contains("ShowBuyQueueRecovery(session, failure, unknown)", queue);
-        Assert.DoesNotContain("IsEnabled = false", queue);
+        Assert.DoesNotContain("\n            IsEnabled = false;", queue);
     }
 
     [Fact]

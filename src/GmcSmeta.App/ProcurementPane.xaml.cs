@@ -579,7 +579,7 @@ public partial class ProcurementPane : UserControl
         var count = selected.Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
-        var canChangeSelection = CanStartOperation && CurrentBuyingSelection(selected);
+        var canChangeSelection = _snapshotCanWrite && _buyCellSession is null && CurrentBuyingSelection(selected);
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
         if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
         // Loading is lazy: merely selecting cells does not query the network
@@ -605,7 +605,7 @@ public partial class ProcurementPane : UserControl
             DirectDetail.IsChecked = row?.DirectToSite ?? false;
             _detailTarget = row;
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
-                CanStartOperation && row is not null && CurrentBuyingRow(row);
+                _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
         }
         if (MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
@@ -929,8 +929,8 @@ public partial class ProcurementPane : UserControl
             return;
         }
 
-        // The grid editor may have updated its TwoWay binding already.
-        // Compare the normalized input against the captured original, not that mutable row.
+        // Compare normalized input with the captured original. All editors are
+        // OneWay so only an accepted queue entry changes the displayed row.
         var unchanged = field switch
         {
             "cost_price" => cost == original.Cost,
