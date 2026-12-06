@@ -29,7 +29,8 @@ public sealed class ProcurementWriteIntegrityTests
         var source = Source("SqlServerProcurement.cs");
         Assert.Contains("if (targets.ContainsKey(id))", source);
         Assert.Contains("несколько записей закупки. Требуется сверка.", source);
-        Assert.Contains("if (create.ExecuteNonQuery() != 1)", source);
+        Assert.Contains("pending.Add((create, true));", source);
+        Assert.Contains("item.Command.RecordsAffected != 1", source);
     }
 
     [Fact]
@@ -53,6 +54,25 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.DoesNotContain("PositionName(conn, tx, positionId)", method);
         Assert.DoesNotContain("WHERE position_id=@id", method);
         Assert.Contains("tx.Commit();", method);
+    }
+
+    [Fact]
+    public void ProcurementWritesAndAuditAreBatchedInsideOneTransaction()
+    {
+        var source = Source("SqlServerProcurement.cs");
+        var start = source.IndexOf("public static SqlServerDatabase.SaveResult SetProc(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovement(", start, StringComparison.Ordinal);
+        var method = source[start..end];
+        Assert.Contains("new SqlBatch(conn, tx)", method);
+        Assert.Contains("pending.Add((update, true));", method);
+        Assert.Contains("pending.Add((create, true));", method);
+        Assert.Contains("pending.Add((log, false));", method);
+        Assert.Contains("if (pending.Count >= 128) FlushWrites();", method);
+        Assert.Contains("item.Command.RecordsAffected != 1", method);
+        Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
+            method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.DoesNotContain("update.ExecuteNonQuery()", method);
+        Assert.DoesNotContain("log.ExecuteNonQuery()", method);
     }
 
     [Fact]

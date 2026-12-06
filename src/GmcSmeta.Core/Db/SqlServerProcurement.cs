@@ -524,6 +524,21 @@ public static partial class SqlServerProcurement
         }
 
         var changedAny = false;
+        // Keep individual statement/trigger semantics and audit order, but send
+        // up to 64 position changes per network round trip. A failed command
+        // or unexpected affected-row count rolls back the WHOLE transaction.
+        var pending = new List<(SqlBatchCommand Command, bool RequireOne)>(128);
+        void FlushWrites()
+        {
+            if (pending.Count == 0) return;
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var item in pending) batch.BatchCommands.Add(item.Command);
+            batch.ExecuteNonQuery();
+            foreach (var item in pending)
+                if (item.RequireOne && item.Command.RecordsAffected != 1)
+                    throw new DBConcurrencyException("Запись закупки изменилась во время пакетного сохранения.");
+            pending.Clear();
+        }
         foreach (var positionId in positionIds.Distinct())
         {
             var changes = new List<string>();
@@ -560,11 +575,11 @@ public static partial class SqlServerProcurement
                     if (same.Source != source)
                         changes.Add($"source → {source}");
                     if (changes.Count == 0) continue;
-                    using var update = new SqlCommand(
+                    var update = new SqlBatchCommand(
                         "UPDATE dbo.procurement SET supplier_id=@supplier, stage=@stage, order_ref=@order, " +
                         "invoice_ref=@invoice, cost_price=@cost, due_date=@due, replacement=@repl, " +
                         "note=@note, responsible=@responsible, direct_to_site=@direct, source=@source,paid_date=@paid,updated_at=SYSDATETIME(), " +
-                        "updated_by=@user WHERE id=@id", conn, tx);
+                        "updated_by=@user WHERE id=@id");
                     var updatedSupplierId = SupplierIdForUpdate(same.SupplierId, supplier, supplierId);
                     update.Parameters.AddWithValue("@supplier",
                         updatedSupplierId is null ? DBNull.Value : (object)updatedSupplierId.Value);
@@ -587,20 +602,19 @@ public static partial class SqlServerProcurement
                         paidDate is null ? (object?)same.PaidDate ?? DBNull.Value : paidDate.Value.Date);
                     update.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                     update.Parameters.AddWithValue("@id", procurementId.Value);
-                    if (update.ExecuteNonQuery() != 1)
-                        throw new DBConcurrencyException("Запись закупки изменилась во время сохранения.");
+                    pending.Add((update, true));
             }
             if (procurementId is null)
             {
                 // Закупки ещё нет: создаём с переданными полями.
                 // responsible/buy_name — NOT NULL без дефолта, как в эталоне (пустые строки).
-                using var create = new SqlCommand(
+                var create = new SqlBatchCommand(
                     "INSERT dbo.procurement (position_id,supplier_id,stage,order_ref,invoice_ref,cost_price," +
                     "due_date,replacement,note,direct_to_site,source,paid_date,responsible,buy_name," +
                     "updated_at,updated_by) " +
                     "VALUES (@id,@supplier,@stage,@order,@invoice,@cost,@due,@repl,@note,@direct,@source,@paid," +
                     "@responsible,(SELECT name FROM dbo.positions WHERE id=@id)," +
-                    "SYSDATETIME(),@user)", conn, tx);
+                    "SYSDATETIME(),@user)");
                 create.Parameters.AddWithValue("@id", positionId);
                 create.Parameters.AddWithValue("@supplier", supplierId is null ? DBNull.Value : supplierId.Value);
                 create.Parameters.AddWithValue("@stage", stage ?? "");
@@ -617,8 +631,7 @@ public static partial class SqlServerProcurement
                     supplier is not null && supplier.Trim().ToLowerInvariant().StartsWith("цех") ? "shop" : "buy"));
                 create.Parameters.AddWithValue("@paid", paidDate is null ? DBNull.Value : paidDate.Value.Date);
                 create.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-                if (create.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Не удалось создать ровно одну запись закупки.");
+                pending.Add((create, true));
                 changes.Add("создана запись закупки");
                 if (supplier is not null && supplier.Trim().Length > 0)
                     changes.Add($"поставщик → {supplier.Trim()}");
@@ -626,19 +639,21 @@ public static partial class SqlServerProcurement
             }
             if (changes.Count == 0) continue;
             changedAny = true;
-            using (var log = new SqlCommand(
-                "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details) " +
-                "VALUES (@ts,@user,N'procurement',@id,N'update',@details)", conn, tx))
             {
+                var log = new SqlBatchCommand(
+                    "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details) " +
+                    "VALUES (@ts,@user,N'procurement',@id,N'update',@details)");
                 log.Parameters.AddWithValue("@ts", DateTime.Now);
                 log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                 log.Parameters.AddWithValue("@id", positionId);
                 var positionName = targets[positionId].Name;
                 var shortName = positionName[..Math.Min(60, positionName.Length)];
                 log.Parameters.AddWithValue("@details", $"{shortName}: {string.Join("; ", changes)}");
-                log.ExecuteNonQuery();
+                pending.Add((log, false));
             }
+            if (pending.Count >= 128) FlushWrites();
         }
+        FlushWrites();
         var updated = changedAny ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);
