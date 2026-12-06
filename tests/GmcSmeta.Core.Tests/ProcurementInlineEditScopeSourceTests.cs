@@ -38,9 +38,18 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("session.Generation == _reloadGeneration", queue);
         Assert.Contains("session.Edits[session.Confirmed]", queue);
         Assert.Contains("session.WriteRevision = saved.Revision;", queue);
-        Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision)", queue);
+        Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision, forceFull: true)", queue);
         Assert.Contains("ShowBuyQueueRecovery(session, failure, unknown)", queue);
         Assert.DoesNotContain("\n            IsEnabled = false;", queue);
+        Assert.Contains("await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication)", queue);
+        Assert.Contains("session.Confirmed == checkpoint && session.Edits.Count == checkpoint", queue);
+        Assert.Contains("if (!CheckpointCurrent())", queue);
+        Assert.Contains("if (published) break;", queue);
+        var incremental = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.Incremental.cs"));
+        var gate = incremental.IndexOf("if (permitPublication is not null && !permitPublication()) return false;", StringComparison.Ordinal);
+        var replace = incremental.IndexOf("foreach (var (i, row) in replacements) _allRows[i] = row;", gate, StringComparison.Ordinal);
+        Assert.True(gate >= 0 && replace > gate);
+        Assert.Contains("if (!forceFull && await TryPatchCommittedBuyRowsAsync", incremental);
     }
 
     [Fact]

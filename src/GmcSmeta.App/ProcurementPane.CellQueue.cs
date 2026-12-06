@@ -157,10 +157,56 @@ public partial class ProcurementPane
                 }
                 if (session.Confirmed < session.Edits.Count || _buyEditSnapshot is not null)
                     continue;
+                var checkpoint = session.Confirmed;
+                var ids = session.Edits.Select(edit => edit.Change.PositionId).Distinct().ToArray();
+                var checkpointRevision = session.WriteRevision;
+
+                // Ordinary sparse readback is a checkpoint, not a blocking edit
+                // phase. Do not write newer edits until this read returns; they
+                // are still accepted locally and retain FIFO order.
+                bool CheckpointCurrent() => BuyQueueContextCurrent(session) &&
+                    session.PreviewError is null &&
+                    session.Confirmed == checkpoint && session.Edits.Count == checkpoint &&
+                    _buyEditSnapshot is null &&
+                    BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false };
+
+                bool PermitPublication()
+                {
+                    if (!CheckpointCurrent()) return false;
+                    // From here publication is synchronous on the Dispatcher.
+                    session.Reconciling = true;
+                    return true;
+                }
+
+                bool published = false;
+                try
+                {
+                    SetStatus("Сверка… можно продолжать ввод");
+                    published = await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication);
+                }
+                catch (Exception)
+                {
+                    // A read/presentation error must never retry a confirmed write.
+                    // If publication already began, the only safe fallback is a
+                    // full authoritative snapshot.
+                }
+                if (published) break;
+                if (!session.Reconciling)
+                {
+                    if (!BuyQueueContextCurrent(session))
+                        throw new InvalidOperationException("Контекст закупок изменился во время сверки.");
+                    if (session.PreviewError is { } checkpointError)
+                        throw new InvalidOperationException(checkpointError);
+                    if (!CheckpointCurrent())
+                        continue; // newer edits/editor: discard the stale readback
+                }
+
+                // Structural mismatch, oversized delta or conflicting revision:
+                // block inline input only for the full, authoritative reload.
                 session.Reconciling = true;
                 _revision = "";
-                var ids = session.Edits.Select(edit => edit.Change.PositionId).Distinct().ToArray();
-                await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision);
+                SetStatus("Полная сверка закупок…");
+                await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision, forceFull: true);
                 break;
             }
         }

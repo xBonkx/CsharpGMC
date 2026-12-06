@@ -153,7 +153,8 @@ public partial class ProcurementPane
 
 
 
-    private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision)
+    private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
+        Func<bool>? permitPublication = null)
     {
         if (!IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
             _snapshotDay != DateTime.Today ||
@@ -187,6 +188,9 @@ public partial class ProcurementPane
             replacements.Add((i, BuildBuyPreview(row, old.RowNumber, old.GroupNumber, old.OriginalIndex)));
         }
         if (replacements.Count != ids.Count) return false;
+        // The inline queue may accept newer edits while SQL reads the checkpoint.
+        // The caller can veto publication before we replace even one live row.
+        if (permitPublication is not null && !permitPublication()) return false;
         projectionTiming?.Dispose();
         using var bindTiming = StartupTrace.Measure("procurement_delta_bind");
         _applyingBuySnapshot = true;
@@ -213,7 +217,8 @@ public partial class ProcurementPane
         return true;
     }
 
-    private async Task RefreshCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision)
+    private async Task RefreshCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
+        bool forceFull = false)
     {
         if (!IsLoaded)
         {
@@ -223,7 +228,7 @@ public partial class ProcurementPane
         }
         try
         {
-            if (await TryPatchCommittedBuyRowsAsync(ids.Distinct().ToArray(), revision)) return;
+            if (!forceFull && await TryPatchCommittedBuyRowsAsync(ids.Distinct().ToArray(), revision)) return;
         }
         catch (Exception)
         {
