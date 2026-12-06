@@ -27,7 +27,7 @@
                          ToolTip="Ctrl+F — поиск. Кто, что, действие, название строки. Несколько слов — все должны совпасть."
                          AutomationProperties.Name="Поиск по журналу изменений"
                          TextChanged="SearchBox_TextChanged"/>
-                <Viewbox Width="18" Height="18" Margin="8,0,0,0" HorizontalAlignment="Left"
+                <Viewbox Width="16" Height="16" Margin="8,0,0,0" HorizontalAlignment="Left"
                          VerticalAlignment="Center" IsHitTestVisible="False">
                     <Canvas Width="24" Height="24">
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/>

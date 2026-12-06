@@ -32,7 +32,7 @@
             Background="White" BorderBrush="#D0D7E2" Padding="32,5,10,5" VerticalContentAlignment="Center"
             AutomationProperties.Name="Поиск комплектов"
             ToolTip="Поиск объекта, договора, акта или замечаний" TextChanged="Filter_Changed"/>
-          <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
+          <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                     <TextBlock Text="Найти комплект по объекту, договору или номеру акта"
             Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,10,0" VerticalAlignment="Center"
             IsHitTestVisible="False" TextTrimming="CharacterEllipsis">

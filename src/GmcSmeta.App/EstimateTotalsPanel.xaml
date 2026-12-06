@@ -33,7 +33,7 @@
             </Border>
             <Border Grid.Column="2" Style="{StaticResource PythonTileAccent}" MinWidth="0">
                 <StackPanel>
-                    <TextBlock x:Name="TotalsTileSellCaption" Text="Розница — всего" Style="{StaticResource PythonTileLabel}" Foreground="#DBEAFE"/>
+                    <TextBlock x:Name="TotalsTileSellCaption" Text="Розница — всего" Style="{StaticResource PythonTileLabel}" Foreground="White"/>
                     <TextBlock x:Name="TotalsTileSellValue" Foreground="White" Style="{StaticResource PythonTileValue}"/>
                 </StackPanel>
             </Border>
@@ -45,7 +45,7 @@
             </Border>
         </Grid>
         <!-- таблица статей (cost_totals_view._show) -->
-        <local:SummaryTableFrame Background="White" CornerRadius="12" BorderThickness="1"
+        <local:SummaryTableFrame x:Name="TotalsFrame" Background="White" CornerRadius="12" BorderThickness="1"
                                  Padding="{StaticResource LayoutTotalsTablePadding}" BorderBrush="#E4E8EF">
         <DataGrid local:TableColumnMenu.Key="estimate-totals" x:Name="TotalsGrid" AutoGenerateColumns="False" IsReadOnly="False"
                   MinRowHeight="{StaticResource LayoutTotalsRowHeight}" FontSize="{StaticResource UiTotalsTableSize}"

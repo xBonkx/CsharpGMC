@@ -224,8 +224,17 @@ public sealed class SidebarAgreementSourceTests
         var searchGlyph = Assert.Single(search.Parent!.Elements(w + "Viewbox"));
         Assert.Equal("False", (string?)searchGlyph.Attribute("IsHitTestVisible"));
         Assert.Equal("7,0,0,0", (string?)searchGlyph.Attribute("Margin"));
-        Assert.Equal("16", (string?)searchGlyph.Attribute("Width"));
-        Assert.Equal("16", (string?)searchGlyph.Attribute("Height"));
+        // the size comes from LayoutSmallSearchIcon, not from a local value (ICON-07)
+        Assert.Null(searchGlyph.Attribute("Width"));
+        Assert.Equal(16d, SharedSmallSearchIconSize(app));
         Assert.Equal("{StaticResource GlyphSearch}", (string?)Assert.Single(searchGlyph.Descendants(w + "Path")).Attribute("Data"));
+    }
+
+    private static double SharedSmallSearchIconSize(string app)
+    {
+        var metrics = XDocument.Load(Path.Combine(app, "Theme", "LayoutMetrics.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var style = metrics.Descendants().Single(e => (string?)e.Attribute(x + "Key") == "LayoutSmallSearchIcon");
+        return (double)style.Elements().Single(e => (string?)e.Attribute("Property") == "Width").Attribute("Value");
     }
 }

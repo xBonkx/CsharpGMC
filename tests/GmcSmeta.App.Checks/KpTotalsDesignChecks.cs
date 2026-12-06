@@ -14,6 +14,67 @@ internal static class KpTotalsDesignChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    /// <summary>Accent retail tile and the margin tile runs (KP-TOT-21/22).</summary>
+    private static Dictionary<string, object> TileDetail(EstimateTotalsPanel panel, Border[] tiles,
+        BitmapSource bitmap, byte[] pixels)
+    {
+        static string Hex(Color c) => "#" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
+        string? Brightest(FrameworkElement element)
+        {
+            var o = element.TranslatePoint(new Point(), panel);
+            int best = -1; string? color = null;
+            for (var y = (int)Math.Round(o.Y); y < o.Y + element.ActualHeight; y++)
+                for (var x = (int)Math.Round(o.X); x < o.X + element.ActualWidth; x++)
+                {
+                    if (x < 0 || y < 0 || x >= bitmap.PixelWidth || y >= bitmap.PixelHeight) continue;
+                    var i = (y * bitmap.PixelWidth + x) * 4;
+                    var key = pixels[i] + pixels[i + 1] + pixels[i + 2];
+                    if (key <= best) continue;
+                    best = key; color = Hex(Color.FromRgb(pixels[i + 2], pixels[i + 1], pixels[i]));
+                }
+            return color;
+        }
+        var sell = tiles[1];
+        var sellPoint = sell.TranslatePoint(new Point(), panel);
+        string Pixel(double x, double y)
+        {
+            var i = ((int)Math.Round(y)) * bitmap.PixelWidth * 4 + (int)Math.Round(x) * 4;
+            return Hex(Color.FromRgb(pixels[i + 2], pixels[i + 1], pixels[i]));
+        }
+        var gradient = sell.Background as LinearGradientBrush;
+        var caption = Named<TextBlock>(panel, "TotalsTileSellCaption");
+        var label = Named<TextBlock>(panel, "TotalsTileMarginValue");
+        var typeface = new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, FontStretches.Normal);
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        double Advance(string text) => new FormattedText(text, culture, FlowDirection.LeftToRight, typeface,
+            label.FontSize, Brushes.Black, 1).WidthIncludingTrailingWhitespace;
+        var parts = label.Text.Split("  ·  ");
+        var money = parts[0];
+        var pct = parts.Length > 1 ? parts[1] : "";
+        return new Dictionary<string, object>
+        {
+            ["accent"] = new Dictionary<string, object>
+            {
+                ["border"] = sell.BorderThickness.Left == 0 ? "none" : sell.BorderThickness.Left + "px solid " + Hex(((SolidColorBrush)sell.BorderBrush).Color),
+                ["radius"] = sell.CornerRadius.TopLeft + "px",
+                ["stops"] = gradient is null ? new List<object>() : gradient.GradientStops.Select(g => (object)new Dictionary<string, object> { ["offset"] = g.Offset, ["color"] = Hex(g.Color) }).ToList(),
+                ["direction"] = gradient is null ? "" : $"{gradient.StartPoint.X},{gradient.StartPoint.Y},{gradient.EndPoint.X},{gradient.EndPoint.Y}",
+                ["caption"] = caption.Text, ["captionColor"] = Brightest(caption), ["valueColor"] = Brightest(Named<TextBlock>(panel, "TotalsTileSellValue")),
+                ["pxTL"] = Pixel(sellPoint.X + 6, sellPoint.Y + 6), ["pxBR"] = Pixel(sellPoint.X + sell.ActualWidth - 7, sellPoint.Y + sell.ActualHeight - 7),
+                ["edge"] = Pixel(sellPoint.X + sell.ActualWidth / 2, sellPoint.Y + 1), ["h"] = sell.ActualHeight,
+            },
+            ["margin"] = new Dictionary<string, object>
+            {
+                ["text"] = label.Text, ["fontPt"] = label.FontSize * 72 / 96, ["bold"] = label.FontWeight == FontWeights.Bold,
+                ["color"] = Hex(((SolidColorBrush)label.Foreground).Color),
+                ["sumW"] = Advance(money), ["gap1"] = Advance(money + "  ") - Advance(money), ["dotW"] = Advance("·"),
+                ["gap2"] = Advance(money + "  ·  ") - Advance(money + "  ·"), ["pctW"] = Advance(pct), ["totalW"] = Advance(label.Text),
+                ["labelW"] = label.ActualWidth, ["labelH"] = label.ActualHeight, ["innerW"] = label.ActualWidth,
+                ["tileH"] = tiles[2].ActualHeight, ["wrap"] = label.TextWrapping.ToString(),
+            },
+        };
+    }
+
     internal static void Run(EstimateView view, string output)
     {
         var window = Window.GetWindow(view);
@@ -54,6 +115,11 @@ internal static class KpTotalsDesignChecks
                 {
                     Lines = lines.Select(line => line.Key == "mat" ? line with { Sell = 125.40m } : line).ToArray(),
                     VatTop = true, Vat = 41.89m, Total = 232.29m,
+                }),
+                // KP-TOT-22: a long margin sum must not run over the percentage
+                ("long", fixture with
+                {
+                    Lines = lines.Select(line => line.Key == "mat" ? line with { Cost = 123456789.12m, Sell = 234567890.34m } : line).ToArray(),
                 }),
             })
             {
@@ -118,7 +184,7 @@ internal static class KpTotalsDesignChecks
         var total = rows.Last();
         var totalPoint = At(total);
         var cell = rows.SelectMany(r => Walk<DataGridCell>(r)).FirstOrDefault();
-        return new Dictionary<string, object>
+        var geometry = new Dictionary<string, object>
         {
             ["side"] = "wpf", ["tag"] = tag, ["width"] = panel.ActualWidth,
             ["contentW"] = content.ActualWidth, ["contentMaxW"] = content.MaxWidth,
@@ -137,7 +203,21 @@ internal static class KpTotalsDesignChecks
             ["totalBold"] = Walk<TextBlock>(total).All(t => t.FontWeight == FontWeights.Bold),
             ["rightPad"] = cell?.Padding.Right ?? -1,
             ["frameBorder"] = $"1px solid {Hex(frame.BorderBrush)}", ["radius"] = frame.CornerRadius.TopLeft,
+            ["afterTotal"] = frame.ActualHeight - frame.BorderThickness.Bottom - (At(grid).Y - framePoint.Y) - grid.ActualHeight,
+            ["tableFontPt"] = grid.FontSize * 72 / 96,
+            ["totalFontPt"] = Walk<TextBlock>(total).Select(t => t.FontSize * 72 / 96).DefaultIfEmpty(-1).Min(),
+            ["lastBold"] = Walk<TextBlock>(total).All(t => t.FontWeight == FontWeights.Bold),
+            // a bold ИТОГО must keep the text of every column on the same baseline as ordinary rows
+            ["baseline"] = new[] { rows[0], total }.Select(r =>
+            {
+                var cellText = Walk<DataGridCell>(r).SelectMany(Walk<TextBlock>).First(t => t.Text.Length > 0);
+                var cellBox = (DataGridCell)cellText.Parent!;
+                return (object)new Dictionary<string, object>
+                { ["dy"] = cellText.TranslatePoint(new Point(), cellBox).Y, ["h"] = cellText.ActualHeight, ["fontSize"] = cellText.FontSize };
+            }).ToList(),
         };
+        foreach (var (key, value) in TileDetail(panel, tiles, bitmap, pixels)) geometry[key] = value;
+        return geometry;
     }
 
     private static void CheckLayout(EstimateView view, EstimateTotalsPanel panel, DataGrid grid, StackPanel tabs)

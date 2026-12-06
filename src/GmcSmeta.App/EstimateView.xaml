@@ -225,7 +225,7 @@
                 <Grid Width="178" MinHeight="34" Margin="0,0,0,4">
                 <TextBox x:Name="EstimateSearch" Style="{StaticResource PythonIconSearch}" TextChanged="EstimateSearch_TextChanged"
                          ToolTip="Найти в смете…" AutomationProperties.Name="Найти в смете"/>
-                 <Viewbox Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#94A3B8"/></Canvas></Viewbox>
+                 <Viewbox Width="16" Height="16" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#94A3B8"/></Canvas></Viewbox>
                 <TextBlock Text="Найти в смете…" Foreground="{StaticResource UiMutedTextBrush}" Margin="30,0,32,0"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False">
                     <TextBlock.Style><Style TargetType="TextBlock">

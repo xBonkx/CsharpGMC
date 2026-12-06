@@ -20,7 +20,8 @@ public sealed class HistoryTrashVisualTests
         _=XDocument.Parse(xaml);
         Assert.Contains("Width=\"300\"",xaml);
         Assert.Contains("Data=\"{StaticResource GlyphSearch}\" Stroke=\"#64748B\"",xaml);
-        Assert.Contains("Width=\"18\" Height=\"18\"",xaml);
+        // QLineEdit leading action icon: QStyle PM_SmallIconSize, 16 DIP (ICON-07).
+        Assert.Contains("Width=\"16\" Height=\"16\"",xaml);
         Assert.Contains("Найти: кто, что, название строки…",xaml);
         Assert.Equal(2,xaml.Split("Binding Text, ElementName=SearchBox",StringSplitOptions.None).Length-1);
         Assert.Contains("Click=\"ClearSearch_Click\"",xaml);

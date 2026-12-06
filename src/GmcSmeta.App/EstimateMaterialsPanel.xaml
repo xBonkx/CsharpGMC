@@ -95,7 +95,7 @@
                     <TextBox x:Name="MaterialsSearch" Style="{StaticResource PythonIconSearch}"
                              AutomationProperties.Name="Найти позицию…"  ToolTip="Найти позицию…"/>
                     <Viewbox Style="{StaticResource SvgGlyphViewbox}" HorizontalAlignment="Left"
-                             Margin="8,0,0,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
+                             Margin="8,0,0,0" Width="16" Height="16"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                     <TextBlock Text="Найти позицию…" Foreground="{StaticResource UiMutedTextBrush}" Margin="30,0,32,0"
                                VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
                         <TextBlock.Style>

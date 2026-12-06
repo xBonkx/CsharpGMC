@@ -443,7 +443,7 @@
             <Grid Width="190" Margin="0,0,0,4">
                 <TextBox x:Name="RowSearch" AutomationProperties.Name="Поиск позиций выдачи" Style="{StaticResource PythonIconSearch}" VerticalContentAlignment="Center" TextChanged="RowSearch_Changed"
                          ToolTip="Поиск по названию позиции или системы"/>
-                <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Center"
+                <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" HorizontalAlignment="Left" VerticalAlignment="Center"
                          Margin="9,0,0,0" IsHitTestVisible="False">
                     <Canvas Width="24" Height="24">
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#94A3B8"/>

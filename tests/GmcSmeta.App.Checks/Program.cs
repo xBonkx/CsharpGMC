@@ -122,6 +122,13 @@ internal static class Program
                 headerApp.Shutdown();
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--icon-states-check")
+            {
+                var statesApp = CreateApplication();
+                IconStatesChecks.Run(args[1]);
+                statesApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--toolbar-icon-check")
             {
                 var iconApp = CreateApplication();

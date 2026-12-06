@@ -153,7 +153,9 @@ public partial class EstimateView
 
         var remove = new Button
         {
-            Content = "✕ Убрать из этапов",
+            Content = "Убрать из этапов",
+            // stage_mode.py:382 button("Убрать из этапов", "x"): the same vector glyph, not a text sign
+            ContentTemplate = (DataTemplate)FindResource("IconLabelX"),
             Style = (Style)FindResource("PythonToolbarButton"),
             MinHeight = 28, Margin = LayoutSpacing.Get("LayoutStageBatchActionGap"),
             Padding = LayoutSpacing.Get("LayoutStageBatchActionPadding"),

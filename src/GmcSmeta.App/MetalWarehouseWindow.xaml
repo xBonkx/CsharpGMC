@@ -118,7 +118,7 @@
                             <TextBox x:Name="StockSearch" Style="{StaticResource PythonSearch}" AutomationProperties.Name="Поиск материала или толщины" Background="White"
                                      BorderBrush="#D0D7E2" Padding="32,5,10,5" VerticalContentAlignment="Center"
                                      ToolTip="Найти материал или толщину" TextChanged="StockFilter_Changed"/>
-                            <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
+                            <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                     <TextBlock Text="Найти материал или толщину" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,10,0" VerticalAlignment="Center"
                                        IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
                                 <TextBlock.Style><Style TargetType="TextBlock">
@@ -206,7 +206,7 @@
                                      BorderBrush="#D0D7E2" Padding="32,5,10,5" VerticalContentAlignment="Center"
                                      AutomationProperties.Name="Поиск операций склада"
                                      ToolTip="Поиск материала, объекта, операции или счёта"/>
-                            <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
+                            <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                             <TextBlock Text="Поиск материала, объекта, операции или счёта" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,10,0" VerticalAlignment="Center"
                                        IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
                                 <TextBlock.Style><Style TargetType="TextBlock">

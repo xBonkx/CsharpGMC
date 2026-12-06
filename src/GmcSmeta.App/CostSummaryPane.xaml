@@ -65,7 +65,7 @@
                     <Grid Width="200">
                     <TextBox x:Name="MaterialSearch" Style="{StaticResource PythonSearch}" Padding="32,5,32,5"
                              AutomationProperties.Name="Найти позицию…" TextChanged="MaterialsSearch_Changed" ToolTip="Найти позицию…"/>
-                    <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center"
+                    <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center"
                              Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                     <TextBlock Text="Найти позицию…" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,32,0"
                                VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
@@ -206,10 +206,10 @@
         </Grid.RowDefinitions>
         <WrapPanel Margin="0,0,0,8">
             <TextBlock Text="Без закупочных цен: " Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-            <CheckBox x:Name="FilterNoPrice" Style="{StaticResource PythonFilterChip}" Content="Мат: без цены" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNoCost" Style="{StaticResource PythonFilterChip}" Content="Мат: без закупа" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNowSell" Style="{StaticResource PythonFilterChip}" Content="Работы: без розницы" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNowCost" Style="{StaticResource PythonFilterChip}" Content="Работы: без закупа" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,16,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNoPrice" Style="{StaticResource PythonFilterChip}" Content="Мат: без цены" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNoCost" Style="{StaticResource PythonFilterChip}" Content="Мат: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNowSell" Style="{StaticResource PythonFilterChip}" Content="Работы: без розницы" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNowCost" Style="{StaticResource PythonFilterChip}" Content="Работы: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,16,0" VerticalAlignment="Center"/>
             <TextBlock x:Name="FilterCountText" Foreground="#B45309" FontWeight="SemiBold"
                        VerticalAlignment="Center" Margin="0,0,10,0"/>
             <Button Style="{StaticResource PythonToolbarMain}" Content="Excel" ContentTemplate="{StaticResource IconLabelDownload}"

@@ -89,6 +89,12 @@ public sealed class EstimateTotalsVisualSourceTests
         Assert.Equal("1060", Metric("LayoutTotalsMaxWidth"));
         Assert.Equal("0,0,0,12", Metric("LayoutTotalsTileSectionGap"));
         Assert.Equal("34", Metric("LayoutTotalsRowHeight"));
+        // KP-TOT-19/21: Python keeps an empty 11 DIP scrollbar strip under the last row and paints
+        // the accent tile caption white (theme.py:63).
+        Assert.Equal("11", Metric("LayoutTotalsScrollbarSizeHint"));
+        Assert.Contains("ComputedHorizontalScrollBarVisibility", Source("EstimateTotalsPanel.xaml.cs"));
+        var caption = frame.Parent!.Descendants().Single(e => (string?)e.Attribute(X + "Name") == "TotalsTileSellCaption");
+        Assert.Equal("White", (string?)caption.Attribute("Foreground"));
         var page = frame.Parent;
         Assert.Equal("Left", (string?)page.Attribute("HorizontalAlignment"));
         Assert.Equal("{Binding ViewportWidth, ElementName=TotalsScroll}", (string?)page.Attribute("Width"));

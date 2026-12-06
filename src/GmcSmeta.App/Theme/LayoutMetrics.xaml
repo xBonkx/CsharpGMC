@@ -22,6 +22,9 @@
     <sys:Double x:Key="LayoutTotalsTileGap">10</sys:Double>
     <Thickness x:Key="LayoutTotalsTileSectionGap">0,0,0,12</Thickness>
     <Thickness x:Key="LayoutTotalsTablePadding">0,0,0,4</Thickness>
+    <!-- cost_totals_view.py:212 always adds the horizontal scrollbar's size hint to the table height
+         (QScrollBar:horizontal height 11px): the strip stays empty when nothing scrolls. -->
+    <sys:Double x:Key="LayoutTotalsScrollbarSizeHint">11</sys:Double>
     <sys:Double x:Key="LayoutTotalsRowHeight">34</sys:Double>
     <Thickness x:Key="LayoutSummaryPageMargin">36,14,44,30</Thickness>
     <Thickness x:Key="LayoutDocumentFooterPadding">24,12,24,14</Thickness>
@@ -51,8 +54,9 @@
         <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style x:Key="LayoutSmallSearchIcon" TargetType="Viewbox" BasedOn="{StaticResource LayoutSmallAffordanceIcon}">
-        <Setter Property="Width" Value="14"/>
-        <Setter Property="Height" Value="14"/>
+        <!-- QLineEdit leading action draws the icon at QStyle PM_SmallIconSize (16 DIP), not 18. -->
+        <Setter Property="Width" Value="16"/>
+        <Setter Property="Height" Value="16"/>
     </Style>
     <Style x:Key="LayoutNavigationIcon" TargetType="Viewbox" BasedOn="{StaticResource LayoutSmallAffordanceIcon}">
         <Setter Property="Width" Value="17"/>

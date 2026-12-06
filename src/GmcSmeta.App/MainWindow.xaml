@@ -563,7 +563,7 @@
                                      ToolTip="Договор, приложение или КП: несколько слов в любом порядке. Esc — очистить; Ctrl+P — поиск по всей базе."
                                      TextChanged="ObjectSearch_TextChanged" KeyDown="ObjectSearch_KeyDown"/>
                             <!-- QLineEdit leading icon: a 16-DIP glyph 7 DIP inside the field. -->
-                            <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" Width="16" Height="16" HorizontalAlignment="Left" Margin="7,0,0,0" IsHitTestVisible="False">
+                            <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" HorizontalAlignment="Left" Margin="7,0,0,0" IsHitTestVisible="False">
                                 <Canvas Width="24" Height="24">
                                     <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/>
                                 </Canvas>

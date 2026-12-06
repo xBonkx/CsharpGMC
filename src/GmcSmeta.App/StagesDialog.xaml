@@ -23,7 +23,7 @@
             <Grid MaxWidth="220" HorizontalAlignment="Left" MinWidth="180">
                 <TextBox x:Name="SearchBox" TabIndex="0" Style="{StaticResource PythonSearch}" TextChanged="Search_Changed"
                          Padding="32,5,32,5" AutomationProperties.Name="Найти строку…" ToolTip="Найти строку…"/>
-                <Viewbox Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
+                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
                 <TextBlock Text="Найти строку…" Foreground="{StaticResource UiMutedTextBrush}" Margin="32,0,32,0" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" IsHitTestVisible="False">
                     <TextBlock.Style>
