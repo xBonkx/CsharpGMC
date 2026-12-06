@@ -556,6 +556,7 @@ public partial class ProcurementPane : UserControl
         StartupTrace.Sample("procurement_filter_rows", _allRows.Count, display.Count);
         using var bindTiming = StartupTrace.Measure("procurement_filter_bind");
         ApplyBuyDisplay(display, !(_viewMode == "kp" && _viewSort != "kp"));
+        _publishedBuyFilter = CurrentBuyFilter();
         _categoryRefreshPending = false;
     }
 

@@ -6,6 +6,7 @@ using System.Windows.Data;
 using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -19,6 +20,57 @@ public partial class ProcurementPane
     private bool _buyDisplayGrouped;
     private BuyDisplayKey[] _buyDisplayKeys = Array.Empty<BuyDisplayKey>();
     private Dictionary<long, int>? _buyRowIndex;
+
+    private sealed record BuyFilterKey(string Category, string Systems, string? Supplier,
+        string Search, bool OpenOnly, bool MissingCost, string Mode, string Sort);
+    private BuyFilterKey? _publishedBuyFilter;
+    private BuyFilterKey CurrentBuyFilter() => new(_activeCategory,
+        string.Join(",", _selectedSystemIds.OrderBy(id => id)),
+        (ProcurementSupplierFilter.SelectedItem as ProcurementSupplierFilterChoice)?.Key,
+        ProcurementSearchBox.Text, _openOnly, _missingCost, _viewMode, _viewSort);
+
+    // Keep this deliberately conservative: only unchanged view dependencies
+    // can reuse a previous filter/group plan. Notes are not searched; prices
+    // affect order only in cost sorts and membership in the missing-cost filter.
+    internal static bool SameBuyPlanInputs(ProcurementPreviewRow old, ProcurementPreviewRow next,
+        bool hasSearch, bool missingCost, string sort) =>
+        old.PositionId == next.PositionId && old.SystemId == next.SystemId &&
+        old.ParentSystemId == next.ParentSystemId && old.SystemName == next.SystemName &&
+        old.BuyName == next.BuyName && old.Name == next.Name && old.Unit == next.Unit &&
+        old.Supplier == next.Supplier && old.StatusCode == next.StatusCode &&
+        old.Stage == next.Stage && old.Work == next.Work && old.Source == next.Source &&
+        old.QuantityValue == next.QuantityValue && old.LastIssueDate == next.LastIssueDate &&
+        old.OriginalIndex == next.OriginalIndex && old.FlagItems.SequenceEqual(next.FlagItems) &&
+        (!hasSearch || (old.OrderRef == next.OrderRef && old.InvoiceRef == next.InvoiceRef &&
+            old.Replacement == next.Replacement)) &&
+        (!missingCost || (old.CostValue is null) == (next.CostValue is null)) &&
+        (sort is not ("cost_up" or "cost_down") || old.CostValue == next.CostValue);
+
+    private bool TryReuseBuyPlan(IReadOnlyList<(int Index, ProcurementPreviewRow Row)> replacements)
+    {
+        if (_buyDisplay is null || _publishedBuyFilter is null || _categoryRefreshPending ||
+            _publishedBuyFilter != CurrentBuyFilter() ||
+            BuyGrid.ItemsSource is not ListCollectionView view ||
+            !ReferenceEquals(view.SourceCollection, _buyDisplay)) return false;
+        var filter = _publishedBuyFilter;
+        if (!replacements.All(x => SameBuyPlanInputs(_allRows[x.Index], x.Row,
+            ProcurementScopeFilter.PrepareSearch(filter.Search).Length > 0, filter.MissingCost, filter.Sort)))
+            return false;
+        var next = replacements.ToDictionary(x => x.Row.PositionId, x => x.Row);
+        foreach (var (i, row) in replacements)
+        {
+            var old = _allRows[i];
+            row.GroupLabel = old.GroupLabel;
+            row.GroupTitle = old.GroupTitle;
+            row.GroupDisplayNumber = old.GroupDisplayNumber;
+            row.GroupIdentity = old.GroupIdentity;
+            _allRows[i] = row;
+        }
+        ApplyBuyDisplay(_buyDisplay.Select(row => next.GetValueOrDefault(row.PositionId, row)).ToList(),
+            _buyDisplayGrouped);
+        StartupTrace.Sample("procurement_delta_reused_plan", replacements.Count, _buyDisplay.Count);
+        return true;
+    }
 
     internal readonly record struct BuyDisplayKey(long Id, string Label, string Identity,
         string Title, string Number)
@@ -140,10 +192,18 @@ public partial class ProcurementPane
         _applyingBuySnapshot = true;
         try
         {
-            foreach (var (i, row) in replacements) _allRows[i] = row;
-            RebuildScopeFilters();
-            UpdateCategoryCounts();
-            ApplyProcurementFilters();
+            if (!TryReuseBuyPlan(replacements))
+            {
+                var suppliersChanged = replacements.Any(x => _allRows[x.Index].Supplier != x.Row.Supplier);
+                var categoriesChanged = replacements.Any(x =>
+                    _allRows[x.Index].StatusCode != x.Row.StatusCode ||
+                    _allRows[x.Index].Work != x.Row.Work || _allRows[x.Index].Source != x.Row.Source ||
+                    !_allRows[x.Index].FlagItems.SequenceEqual(x.Row.FlagItems));
+                foreach (var (i, row) in replacements) _allRows[i] = row;
+                if (suppliersChanged) RebuildScopeFilters();
+                if (categoriesChanged || _categoryRefreshPending) UpdateCategoryCounts();
+                ApplyProcurementFilters();
+            }
             _revision = revision;
         }
         finally { _applyingBuySnapshot = false; }
