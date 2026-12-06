@@ -61,6 +61,7 @@ public sealed class NameWrapPreferenceSourceTests
     [InlineData("EstimateView.xaml", "EstimateGrid")]
     [InlineData("EstimateMaterialsPanel.xaml", "MaterialsGrid")]
     [InlineData("ProcurementPane.xaml", "BuyGrid")]
+    [InlineData("EstimateSummaryPanel.xaml", "SummaryGrid")]
     public void CompactModeConstrictsEveryRowAndWrapModeRestoresAutoHeight(string path, string gridName)
     {
         var xaml = AppResourceSource.Load(Path.Combine(AppDirectory(), path));
@@ -79,6 +80,38 @@ public sealed class NameWrapPreferenceSourceTests
         Assert.Contains("nameof(NameWrapPreference.IsEnabled)", behavior);
         Assert.Contains("TableRowHeightPolicy.RowHeight", behavior);
         Assert.Contains("NameDisplayText.SingleLine(value as string)", code);
+    }
+
+    [Fact]
+    public void SummaryToggleFlattensExplicitNewlinesWithoutChangingRawName()
+    {
+        var path = Path.Combine(AppDirectory(), "EstimateSummaryPanel.xaml");
+        var xaml = AppResourceSource.Load(path);
+        XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var toggle = Assert.Single(xaml.Descendants(ns + "ToggleButton").Where(e =>
+            (string?)e.Attribute(x + "Name") == "SummaryNameWrapToggle"));
+        Assert.Equal("{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}, Mode=OneWay}",
+            (string?)toggle.Attribute("IsChecked"));
+        var column = Assert.Single(xaml.Descendants(ns + "DataGridTemplateColumn").Where(e =>
+            (string?)e.Attribute("SortMemberPath") == "name"));
+        Assert.Equal("{Binding Name}", (string?)column.Attribute("ClipboardContentBinding"));
+        var trigger = Assert.Single(column.Descendants(ns + "DataTrigger").Where(e =>
+            (string?)e.Attribute("Binding") == "{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}"));
+        Assert.Equal("False", (string?)trigger.Attribute("Value"));
+        Assert.Contains(trigger.Elements(ns + "Setter"), s =>
+            (string?)s.Attribute("Property") == "Text" &&
+            (string?)s.Attribute("Value") == "{Binding Name, Converter={StaticResource SummarySingleLineName}}");
+        Assert.Contains(trigger.Elements(ns + "Setter"), s =>
+            (string?)s.Attribute("Property") == "TextWrapping" && (string?)s.Attribute("Value") == "NoWrap");
+        Assert.Contains(trigger.Elements(ns + "Setter"), s =>
+            (string?)s.Attribute("Property") == "TextTrimming" && (string?)s.Attribute("Value") == "CharacterEllipsis");
+        var block = Assert.Single(column.Descendants(ns + "TextBlock").Where(e =>
+            e.Descendants(ns + "DataTrigger").Contains(trigger)));
+        Assert.Null(block.Attribute("Text"));
+        Assert.Equal("{Binding Name}", (string?)block.Attribute("ToolTip"));
+        var handler = File.ReadAllText(Path.Combine(AppDirectory(), "EstimateSummaryPanel.xaml.cs"));
+        Assert.Contains("NameWrapPreference.Current.SetEnabled(SummaryNameWrapToggle.IsChecked == true)", handler);
     }
 
     [Fact]

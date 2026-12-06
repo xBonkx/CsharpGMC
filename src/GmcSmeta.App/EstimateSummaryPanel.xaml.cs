@@ -12,6 +12,9 @@ public partial class EstimateSummaryPanel : Grid
 
     private void SummaryTransferSmr_Click(object sender, RoutedEventArgs e) => Owner?.SummaryTransferSmr_Click(sender, e);
     private void SummaryExcelMenu_Click(object sender, RoutedEventArgs e) => Owner?.SummaryExcelMenu_Click(sender, e);
+    private void SummaryNameWrap_Click(object sender, RoutedEventArgs e) =>
+        NameWrapPreference.Current.SetEnabled(SummaryNameWrapToggle.IsChecked == true);
+
     private void SummaryGroup_Click(object sender, RoutedEventArgs e) => Owner?.SummaryGroup_Click(sender, e);
     private void SummarySort_Click(object sender, RoutedEventArgs e) => Owner?.SummarySort_Click(sender, e);
     private void SummaryMissing_Changed(object sender, RoutedEventArgs e) => Owner?.SummaryMissing_Changed(sender, e);

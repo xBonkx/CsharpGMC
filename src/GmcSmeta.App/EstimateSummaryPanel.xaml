@@ -4,6 +4,7 @@
       xmlns:local="clr-namespace:GmcSmeta.App">
     <Grid.Resources>
         <BooleanToVisibilityConverter x:Key="OnlySystems"/>
+        <local:SingleLineNameConverter x:Key="SummarySingleLineName"/>
     </Grid.Resources>
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -43,6 +44,11 @@
                 <TextBlock Text="Сортировка" VerticalAlignment="Center"/>
             </StackPanel>
         </Button>
+        <ToggleButton x:Name="SummaryNameWrapToggle" Content="Перенос"
+                      Style="{StaticResource PythonToolToggle}" Height="34" MinHeight="0" Margin="0,0,6,0"
+                      IsChecked="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}, Mode=OneWay}"
+                      Click="SummaryNameWrap_Click"
+                      ToolTip="Переносить длинные наименования (общая настройка таблиц)"/>
         <Border x:Name="SummaryMissingChrome" CornerRadius="7" BorderThickness="1" Height="34" Margin="0,0,6,0" SnapsToDevicePixels="True">
             <Border.Style>
                 <Style TargetType="Border">
@@ -182,7 +188,7 @@
     <local:SummaryTableFrame Grid.Row="2" CornerRadius="9" BorderThickness="1" BorderBrush="#DAE3EF" Background="White">
         <Grid ClipToBounds="True">
         <DataGrid local:TableColumnMenu.Key="estimate-summary" x:Name="SummaryGrid" AutoGenerateColumns="False" IsReadOnly="False"
-              MinRowHeight="27" ColumnHeaderHeight="78" MinHeight="120"
+              local:AdaptiveGridRowHeight.Enabled="True" ColumnHeaderHeight="78" MinHeight="120"
               EnableRowVirtualization="True" EnableColumnVirtualization="True"
               VirtualizingPanel.VirtualizationMode="Recycling"
               VirtualizingPanel.ScrollUnit="Pixel"
@@ -354,7 +360,7 @@
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                         <DockPanel>
-                            <Button DockPanel.Dock="Left" Width="22" MinWidth="22" MinHeight="24" Margin="0,0,4,0" Padding="0"
+                            <Button DockPanel.Dock="Left" Width="22" MinWidth="22" Height="20" MinHeight="0" VerticalAlignment="Center" Margin="0,0,4,0" Padding="0"
                                     Background="Transparent" BorderThickness="0"
                                     Foreground="#475569"
                                     Click="SummaryToggleSystem_Click"
@@ -388,12 +394,19 @@
                                     </Canvas>
                                 </Viewbox>
                             </Button>
-                            <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                            <TextBlock ToolTip="{Binding Name}" VerticalAlignment="Center">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Margin" Value="0"/>
+                                        <Setter Property="Text" Value="{Binding Name}"/>
+                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                        <Setter Property="TextTrimming" Value="None"/>
                                         <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}}" Value="False">
+                                                <Setter Property="Text" Value="{Binding Name, Converter={StaticResource SummarySingleLineName}}"/>
+                                                <Setter Property="TextWrapping" Value="NoWrap"/>
+                                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding IsIndented}" Value="True">
                                                 <Setter Property="Margin" Value="14,0,0,0"/>
                                             </DataTrigger>
@@ -410,6 +423,7 @@
                 <DataGridTemplateColumn.CellEditingTemplate>
                     <DataTemplate>
                         <TextBox Text="{Binding Name, Mode=OneWay}" VerticalContentAlignment="Center"
+                                 TextWrapping="{Binding EditorWrapping, Source={x:Static local:NameWrapPreference.Current}}"
                                  ToolTip="Наименование меняется и в смете"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
