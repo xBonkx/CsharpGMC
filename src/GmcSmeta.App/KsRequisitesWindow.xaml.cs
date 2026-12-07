@@ -52,7 +52,7 @@ public partial class KsRequisitesWindow : Window
             WorksStartBox.Text = values.WorksStart;
             RequisitesFields.IsEnabled = !string.IsNullOrWhiteSpace(_revision);
             SaveButton.IsEnabled = RequisitesFields.IsEnabled;
-            StatusText.Text = "Изменения сохраняются в тестовой копии SQL Server.";
+            StatusText.Text = string.Empty;
         }
         catch (Exception ex)
         {
