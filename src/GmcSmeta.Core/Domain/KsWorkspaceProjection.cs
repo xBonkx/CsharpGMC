@@ -86,11 +86,52 @@ public static class KsWorkspaceProjection
         return GroupKey(number);
     }
 
+    private static readonly IComparer<string> ActNumberComparer =
+        Comparer<string>.Create(EstimateViewProjection.NaturalCompare);
+
+    private static IReadOnlyList<SqlServerActs.ActInfo> OrderedActs(
+        string key, IEnumerable<SqlServerActs.ActInfo> source)
+    {
+        var acts = source.ToArray();
+        // A stored permutation only applies to its complete current group.
+        if (acts.All(a => a.Ks3OrderGroup == key && a.Ks3OrderIndex.HasValue) &&
+            acts.Select(a => a.Ks3OrderIndex!.Value).OrderBy(i => i)
+                .SequenceEqual(Enumerable.Range(0, acts.Length)))
+            return acts.OrderBy(a => a.Ks3OrderIndex).ToArray();
+        return acts.OrderBy(a => a.Date).ThenBy(a => a.Number, ActNumberComparer)
+            .ThenBy(a => a.Id).ToArray();
+    }
+
+    public static IReadOnlyList<SqlServerActs.ActInfo> ApplyStoredOrder(
+        IReadOnlyList<SqlServerActs.ActInfo> acts, IReadOnlyDictionary<string, long[]> stored)
+    {
+        var indexes = new Dictionary<long, (string Key, int Index)>();
+        foreach (var group in acts.GroupBy(GroupKey))
+        {
+            if (!stored.TryGetValue(group.Key, out var ids) || ids is null ||
+                ids.Length != group.Count() || ids.Distinct().Count() != ids.Length ||
+                !group.Select(a => a.Id).ToHashSet().SetEquals(ids)) continue;
+            for (var i = 0; i < ids.Length; i++) indexes.Add(ids[i], (group.Key, i));
+        }
+        return acts.Select(a => indexes.TryGetValue(a.Id, out var rank)
+            ? a with { Ks3OrderGroup = rank.Key, Ks3OrderIndex = rank.Index }
+            : a with { Ks3OrderGroup = null, Ks3OrderIndex = null }).ToArray();
+    }
+
+    public static long[]? ReorderWithinGroup(Ks3Group group, long sourceId, long targetId, bool before)
+    {
+        if (sourceId == targetId || group.Acts.Any(a => a.Signed)) return null;
+        var ids = group.Acts.Select(a => a.Id).ToList();
+        if (!ids.Remove(sourceId) || !ids.Contains(targetId)) return null;
+        ids.Insert(ids.IndexOf(targetId) + (before ? 0 : 1), sourceId);
+        return ids.SequenceEqual(group.Acts.Select(a => a.Id)) ? null : ids.ToArray();
+    }
+
     public static IReadOnlyList<Ks3Group> Build(IReadOnlyList<SqlServerActs.ActInfo> source)
     {
         return source.GroupBy(GroupKey)
             .Select(g => new Ks3Group(g.Key, g.Count(), g.Sum(a => a.Total),
-                g.All(a => a.Signed), g.OrderBy(a => a.Date).ThenBy(a => a.Id).ToList()))
+                g.All(a => a.Signed), OrderedActs(g.Key, g)))
             .OrderBy(g => g.Acts.Min(a => a.ExplicitKs3Date ?? a.Date)).ThenBy(g => g.Key).ToList();
     }
 
