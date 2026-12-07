@@ -1,3 +1,5 @@
+07.12.2026 — SPACE-12 → DONE (+1). Соседние элементы cost-панели используют один trailing margin: кнопки затрат СМР 6 DIP вместо 12, «Excel»/«Наценка» — 6 DIP, левый margin режимов «Материалов» 0; при переносе строки сохраняется 4 DIP. Собранный `CostSummaryPane` на 1000/640 DIP, `SharedSpacingOwnershipTests` 9/9, `--toolbar-gap-check` и `--offline-check` PASS. [Приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md)
+
 07.12.2026 — SPACE-11 → DONE (+1). Вложенный `Border` не повторяет внешний inset: header-чипы 9/2 DIP, карточки итогов 16/11 DIP с собственной рамкой/тенью, layout-slot содержимого ровно `Padding + BorderThickness`; внешний край страницы один — 24 DIP. Собранный `EstimateView` на 1615 и 1061 DIP, source-guard 3/3, `--frame-ownership-check` и `--offline-check` PASS. [Приёмка](SPACE_11_FRAME_OWNERSHIP_ACCEPTANCE_20261207.md)
 
 07.12.2026 — FONT-11 → DONE (+1). Политика `Display`/`ClearType`/`UseLayoutRounding`/`SnapsToDevicePixels` теперь применяется и к `Window`, и к `UserControl` (39 корней: 28+11); локальные `False`/`Ideal`/`Grayscale` сохраняются. Новый guard проверяет все 55 XAML, Debug build 0 ошибок, 32/32 профильных xUnit, `--visual-audit` exit 0 при Windows DPI 96. [Приёмка](FONT_RENDERING_POLICY_ACCEPTANCE_20261207.md)
@@ -838,7 +840,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Проверить фактический padding ScrollViewer и шаблон ScrollContentPresenter. KsRequisites: внешний 22 + scroll padding 16 + TextBox 10; сравнить с Python.
 - [x] **SPACE-11 · P1** — Border внутри Border. **DONE 07.12.2026**, [приёмка](SPACE_11_FRAME_OWNERSHIP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Карточки, таблицы и формы: отделить рамку/тень от padding; вложенный Border не должен повторять outer page padding.
-- [ ] **SPACE-12 · P1** — Не удваивать интервалы соседних кнопок.
+- [x] **SPACE-12 · P1** — Не удваивать интервалы соседних кнопок. **DONE 07.12.2026**, [приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Использовать одно правило gap для соседней пары; горизонтальный и вертикальный интервал wrap-панели не суммируются из двух сторон.
 - [ ] **SPACE-13 · P1** — Верх/низ групп полей.
   - **Реализация и критерий приёмки:** Проверить label→field, group→group, поля форм и кнопки футера; одинаковые группы не имеют случайных 3/5/7/9/13 без причины.

@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-12 DONE: соседние кнопки используют один интервал
+
+07.12.2026 — SPACE-12 → DONE (+1). Соседние элементы cost-панели используют один trailing margin: кнопки затрат СМР 6 DIP вместо 12, «Excel»/«Наценка» — 6 DIP, левый margin режимов «Материалов» 0; при переносе строки сохраняется 4 DIP. Собранный `CostSummaryPane` на 1000/640 DIP, `SharedSpacingOwnershipTests` 9/9, `--toolbar-gap-check` и `--offline-check` PASS. [Приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md)
+
+Изменения приложения: `CostSummaryPane.xaml` — односторонние margin у кнопок затрат, действий «Сводной» и wrap-clearance у элементов панелей; добавлены WPF-контроль `ToolbarGapChecks` и CLI-флаг `--toolbar-gap-check`, source-guard `CostToolbarsUseSingleTrailingMargins`. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — SPACE-11 DONE: вложенная рамка не повторяет отступ страницы
 
 07.12.2026 — SPACE-11 → DONE (+1). Вложенный `Border` не повторяет внешний inset: header-чипы 9/2 DIP, карточки итогов 16/11 DIP с собственной рамкой/тенью, layout-slot содержимого ровно `Padding + BorderThickness`; внешний край страницы один — 24 DIP. Собранный `EstimateView` на 1615 и 1061 DIP, source-guard 3/3, `--frame-ownership-check` и `--offline-check` PASS. [Приёмка](SPACE_11_FRAME_OWNERSHIP_ACCEPTANCE_20261207.md)

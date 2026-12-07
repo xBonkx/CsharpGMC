@@ -59,6 +59,61 @@ public sealed class SharedSpacingOwnershipTests
     }
 
     [Fact]
+    public void CostToolbarsUseSingleTrailingMargins()
+    {
+        var doc = Load("CostSummaryPane.xaml");
+        var metrics = Load("Theme/LayoutMetrics.xaml");
+        var resources = metrics.Descendants()
+            .Where(e => e.Name.LocalName == "Thickness" && e.Attribute(X + "Key") is not null)
+            .ToDictionary(e => (string)e.Attribute(X + "Key")!, e => e.Value);
+        var toolbars = doc.Descendants(W + "WrapPanel")
+            .Where(panel => panel.Parent?.Name == W + "Grid")
+            .ToArray();
+        Assert.NotEmpty(toolbars);
+        foreach (var panel in toolbars)
+        {
+            var children = panel.Elements().ToArray();
+            for (var i = 0; i + 1 < children.Length; i++)
+            {
+                var left = Margin(children[i], resources);
+                var right = Margin(children[i + 1], resources);
+                Assert.False(left.Right > 0 && right.Left > 0,
+                    $"{Describe(children[i])} -> {Describe(children[i + 1])} doubles the horizontal interval");
+                Assert.False(left.Bottom > 0 && right.Top > 0,
+                    $"{Describe(children[i])} -> {Describe(children[i + 1])} doubles the wrap interval");
+            }
+        }
+    }
+
+    private static (double Left, double Top, double Right, double Bottom) Margin(
+        XElement element, IReadOnlyDictionary<string, string> resources)
+    {
+        var value = (string?)element.Attribute("Margin");
+        if (string.IsNullOrWhiteSpace(value)) return (0, 0, 0, 0);
+        if (value.StartsWith("{StaticResource ", StringComparison.Ordinal))
+        {
+            var key = value["{StaticResource ".Length..].TrimEnd('}').Trim();
+            Assert.True(resources.TryGetValue(key, out var resolved), "Unknown margin resource " + key);
+            value = resolved!;
+        }
+        var parts = value.Split(',').Select(part =>
+            double.Parse(part.Trim(), System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        return parts.Length switch
+        {
+            1 => (parts[0], parts[0], parts[0], parts[0]),
+            2 => (parts[0], parts[1], parts[0], parts[1]),
+            4 => (parts[0], parts[1], parts[2], parts[3]),
+            _ => throw new InvalidOperationException("Unexpected Margin " + value),
+        };
+    }
+
+    private static string Describe(XElement element) =>
+        (string?)element.Attribute(X + "Name") ??
+        (string?)element.Attribute("Content") ??
+        (string?)element.Attribute("Text") ??
+        element.Name.LocalName;
+
+    [Fact]
     public void RequisitesOwnOneScrollInsetAndSharedFormSpacing()
     {
         var doc = Load("KsRequisitesWindow.xaml");

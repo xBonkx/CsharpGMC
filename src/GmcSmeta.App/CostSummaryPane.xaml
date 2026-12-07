@@ -58,11 +58,11 @@
                         <ComboBoxItem Tag="markup" Content="По наценке"/>
                         <ComboBoxItem Tag="color" Content="По цвету"/>
                     </ComboBox>
-                    <CheckBox x:Name="MaterialMissingCost" Content="Без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Margin="0,0,7,0"
+                    <CheckBox x:Name="MaterialMissingCost" Content="Без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Margin="0,0,7,4"
                               VerticalAlignment="Center" Checked="MaterialsView_Changed" Unchecked="MaterialsView_Changed"/>
-                    <CheckBox x:Name="MaterialMissingPrice" Content="Без цены" ContentTemplate="{StaticResource IconLabelAlert}" Margin="0,0,8,0"
+                    <CheckBox x:Name="MaterialMissingPrice" Content="Без цены" ContentTemplate="{StaticResource IconLabelAlert}" Margin="0,0,8,4"
                               VerticalAlignment="Center" Checked="MaterialsView_Changed" Unchecked="MaterialsView_Changed"/>
-                    <Grid Width="200">
+                    <Grid Width="200" Margin="0,0,0,4">
                     <TextBox x:Name="MaterialSearch" Style="{StaticResource PythonSearch}" Padding="32,5,32,5"
                              AutomationProperties.Name="Найти позицию…" TextChanged="MaterialsSearch_Changed" ToolTip="Найти позицию…"/>
                     <Viewbox Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center"
@@ -138,16 +138,16 @@
                     <Button Style="{StaticResource PythonToolbarMain}" Content="Наценка выделенным…" ContentTemplate="{StaticResource IconLabelList}" Click="WorkMarkup_Click" Margin="{StaticResource LayoutCostToolbarItemGap}"/>
                     <Button Style="{StaticResource PythonToolbarMain}" Content="Розница из закупа…" ContentTemplate="{StaticResource IconLabelEdit}" Click="WorkFillEmpty_Click" Margin="{StaticResource LayoutCostToolbarItemGap}"/>
                     <Button Style="{StaticResource PythonToolbarMain}" Content="Очистить закуп" ContentTemplate="{StaticResource IconLabelX}" Click="WorkClearCost_Click" Margin="{StaticResource LayoutCostToolbarItemGap}"/>
-                    <Button Style="{StaticResource PythonToolbarMain}" Content="Очистить розницу" ContentTemplate="{StaticResource IconLabelX}" Click="WorkClearSell_Click" Margin="0,0,12,0"/>
-                    <Button Style="{StaticResource PythonToolbarMain}" Content="Экспорт СМР Excel" ContentTemplate="{StaticResource IconLabelDownload}" Click="SmrExport_Click" Margin="0,0,12,0"/>
-                    <TextBlock x:Name="SmrModeCaption" VerticalAlignment="Center" Foreground="{StaticResource UiMutedTextBrush}"/>
-                    <ComboBox x:Name="SmrModePicker" Width="160" Margin="10,0,5,0">
+                    <Button Style="{StaticResource PythonToolbarMain}" Content="Очистить розницу" ContentTemplate="{StaticResource IconLabelX}" Click="WorkClearSell_Click" Margin="0,0,12,4"/>
+                    <Button Style="{StaticResource PythonToolbarMain}" Content="Экспорт СМР Excel" ContentTemplate="{StaticResource IconLabelDownload}" Click="SmrExport_Click" Margin="0,0,12,4"/>
+                    <TextBlock x:Name="SmrModeCaption" VerticalAlignment="Center" Foreground="{StaticResource UiMutedTextBrush}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="SmrModePicker" Width="160" Margin="10,0,5,4">
                         <ComboBoxItem Tag="sum" Content="Сумма"/>
                         <ComboBoxItem Tag="pos" Content="По позициям"/>
                         <ComboBoxItem Tag="percent" Content="Процент"/>
                         <ComboBoxItem Tag="systems" Content="По системам"/>
                     </ComboBox>
-                    <Button Style="{StaticResource PythonToolbarMain}" Content="Сменить режим" ContentTemplate="{StaticResource IconLabelRefresh}" Click="SmrModeSwitch_Click"/>
+                    <Button Style="{StaticResource PythonToolbarMain}" Content="Сменить режим" ContentTemplate="{StaticResource IconLabelRefresh}" Click="SmrModeSwitch_Click" Margin="0,0,0,4"/>
                 </WrapPanel>
                 <DataGrid local:TableColumnMenu.Key="smr-work" x:Name="SmrWorkGrid" Grid.Row="1" Background="White"
                           ColumnHeaderStyle="{StaticResource ReportGridHeader}"
@@ -177,8 +177,8 @@
                 <WrapPanel Grid.Row="2" Margin="0,8,0,6">
                     <TextBlock Text="Прочие затраты на монтаж: аренда, техника, субподряд…" FontWeight="SemiBold"
                                VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,4"/>
-                        <Button Style="{StaticResource PythonToolbarMain}" Content="Добавить затрату" ContentTemplate="{StaticResource IconLabelPlus}" Click="ExpenseAdd_Click" Margin="6,0"/>
-                        <Button Style="{StaticResource PythonToolbarMain}" Content="Удалить выделенные" ContentTemplate="{StaticResource IconLabelTrash}" Click="ExpenseDelete_Click" Margin="6,0"/>
+                        <Button x:Name="ExpenseAddButton" Style="{StaticResource PythonToolbarMain}" Content="Добавить затрату" ContentTemplate="{StaticResource IconLabelPlus}" Click="ExpenseAdd_Click" Margin="{StaticResource LayoutCostToolbarItemGap}"/>
+                        <Button x:Name="ExpenseDeleteButton" Style="{StaticResource PythonToolbarMain}" Content="Удалить выделенные" ContentTemplate="{StaticResource IconLabelTrash}" Click="ExpenseDelete_Click" Margin="{StaticResource LayoutCostToolbarItemGap}"/>
                 </WrapPanel>
                 <DataGrid local:TableColumnMenu.Key="smr-expenses" x:Name="SmrExpenseGrid" Grid.Row="3" Background="White"
                           ColumnHeaderStyle="{StaticResource ReportGridHeader}"
@@ -205,17 +205,17 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <WrapPanel Margin="0,0,0,8">
-            <TextBlock Text="Без закупочных цен: " Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-            <CheckBox x:Name="FilterNoPrice" Style="{StaticResource PythonFilterChip}" Content="Мат: без цены" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNoCost" Style="{StaticResource PythonFilterChip}" Content="Мат: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNowSell" Style="{StaticResource PythonFilterChip}" Content="Работы: без розницы" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <CheckBox x:Name="FilterNowCost" Style="{StaticResource PythonFilterChip}" Content="Работы: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,16,0" VerticalAlignment="Center"/>
+            <TextBlock Text="Без закупочных цен: " Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" Margin="0,0,4,4"/>
+            <CheckBox x:Name="FilterNoPrice" Style="{StaticResource PythonFilterChip}" Content="Мат: без цены" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,4" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNoCost" Style="{StaticResource PythonFilterChip}" Content="Мат: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,4" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNowSell" Style="{StaticResource PythonFilterChip}" Content="Работы: без розницы" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,10,4" VerticalAlignment="Center"/>
+            <CheckBox x:Name="FilterNowCost" Style="{StaticResource PythonFilterChip}" Content="Работы: без закупа" ContentTemplate="{StaticResource IconLabelAlert}" Checked="Filter_Changed" Unchecked="Filter_Changed" Margin="0,0,16,4" VerticalAlignment="Center"/>
             <TextBlock x:Name="FilterCountText" Foreground="#B45309" FontWeight="SemiBold"
-                       VerticalAlignment="Center" Margin="0,0,10,0"/>
-            <Button Style="{StaticResource PythonToolbarMain}" Content="Excel" ContentTemplate="{StaticResource IconLabelDownload}"
-                    Click="SummaryRoundTripMenu_Click" ToolTip="Выгрузить сводную или загрузить изменения" Margin="6,0,0,0"/>
+                       VerticalAlignment="Center" Margin="0,0,10,4"/>
+            <Button x:Name="SummaryExcelButton" Style="{StaticResource PythonToolbarMain}" Content="Excel" ContentTemplate="{StaticResource IconLabelDownload}"
+                    Click="SummaryRoundTripMenu_Click" ToolTip="Выгрузить сводную или загрузить изменения" Margin="0,0,6,4"/>
             <Button x:Name="MarkupButton" Style="{StaticResource PythonToolbarMain}" Content="Наценка на СМР…" ContentTemplate="{StaticResource IconLabelList}" Click="Markup_Click"
-                    Margin="6,0,0,0" ToolTip="Применить наценку к выбранным позициям, либо ко всем"/>
+                    Margin="0,0,0,4" ToolTip="Применить наценку к выбранным позициям, либо ко всем"/>
         </WrapPanel>
         <DataGrid local:TableColumnMenu.Key="cost-summary" CellStyle="{StaticResource PythonGridCell}" ColumnHeaderStyle="{StaticResource ReportGridHeader}" MinRowHeight="27"
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"

@@ -245,6 +245,13 @@ internal static class Program
                 finally { frameApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
+            {
+                var gapApp = CreateApplication();
+                try { ToolbarGapChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { gapApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 6 && args[0] == "--wpf-document-open-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();
@@ -544,6 +551,7 @@ internal static class Program
         LazyEstimateTotalsChecks.Run();
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
+        ToolbarGapChecks.Run(null, writeEvidence: false);
         LazyEstimateMaterialsChecks.Run();
         LazyEstimateSummaryChecks.Run();
         CheckKsReferenceHighlights();
