@@ -106,7 +106,8 @@ public partial class EstimateView
                     RowKind.Position, depth, virtualKey, virtualKey, false, "",
                     group.Name, group.Unit, group.Quantity, group.CommonPrice ?? 0m,
                     group.Amount, group.CommonPurchase, false, note)
-                    { WorkPrice = group.CommonWork })
+                    { WorkPrice = group.CommonWork,
+                      CostColor = RowColorPalette.Common(group.Members.Select(p => p.CostColor)) })
                 {
                     GroupKey = group.Key,
                     IsAmountPending = _deleteMoneyPending || _moveMoneyPending || _cellMoneyPreviewActive,
