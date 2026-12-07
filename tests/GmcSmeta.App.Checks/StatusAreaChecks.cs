@@ -79,6 +79,7 @@ internal static class StatusAreaChecks
             Console.WriteLine(
                 "PASS STATUS-01/02: status host is non-docked and reserves no height at 1366/1920; technical server/database stay in read-only connection details without secrets.");
 
+            CheckStatusMessages(window, status, host);
             CheckScaleAccess();
         }
         finally
@@ -86,6 +87,37 @@ internal static class StatusAreaChecks
             window.Close();
             Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", previous);
         }
+    }
+
+    /// <summary>
+    /// STATUS-03: a completed load replaces the temporary loading text with the document
+    /// title instead of leaving "Смета загружена" forever. Errors stay in the existing
+    /// status value in red, and the Settings menu still exposes the last message.
+    /// </summary>
+    private static void CheckStatusMessages(MainWindow window, TextBlock status, FrameworkElement host)
+    {
+        window.SetEstimateStatus("Ошибка записи: проверка", true);
+        Require(status.Text == "Ошибка записи: проверка",
+            "error status was not retained");
+        Require(status.Foreground is SolidColorBrush errorBrush &&
+                errorBrush.Color == Color.FromRgb(0xC5, 0x30, 0x30),
+            "error status is not shown in the error colour");
+        Require(host.Visibility == Visibility.Collapsed && host.ActualHeight == 0,
+            "an error turned the status host into a permanent strip");
+
+        window.SetEstimateStatus("Смета № 1", false);
+        Require(status.Text == "Смета № 1",
+            "document title did not replace the previous status");
+        Require(status.Foreground is SolidColorBrush neutralBrush &&
+                neutralBrush.Color == Color.FromRgb(0x64, 0x74, 0x8B),
+            "normal status is not shown in the neutral colour");
+        Require(!status.Text.Contains("загружена", StringComparison.OrdinalIgnoreCase),
+            "completed load still leaves the permanent 'Смета загружена' text");
+        Require(host.Visibility == Visibility.Collapsed && host.ActualHeight == 0,
+            "normal status turned the status host into a permanent strip");
+
+        Console.WriteLine(
+            "PASS STATUS-03: completed load keeps the document title; errors stay in the status value and Settings menu without a permanent strip.");
     }
 
     /// <summary>
@@ -107,6 +139,9 @@ internal static class StatusAreaChecks
             var top = (MenuItem)window.FindName("MainMenuItem")!;
             var settingsMenu = top.Items.OfType<MenuItem>()
                 .Single(item => (item.Header as string) == "Настройки");
+            Require(settingsMenu.Items.OfType<MenuItem>()
+                    .Any(item => (item.Header as string) == "Последнее сообщение программы"),
+                "the last status message is not reachable from Settings");
             var fontMenu = settingsMenu.Items.OfType<MenuItem>()
                 .Single(item => item.Header is string header &&
                     header.StartsWith("Размер шрифта", StringComparison.Ordinal));

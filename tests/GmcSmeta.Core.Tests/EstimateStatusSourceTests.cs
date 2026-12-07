@@ -23,5 +23,13 @@ public sealed class EstimateStatusSourceTests
         Assert.Contains("SetEstimateStatus(loading ? $\"{doc.Title} · загрузка сметы…\" : doc.Title, false);", main);
         Assert.Contains("SetEstimateStatus(\"Смета не проверена · редактирование недоступно\", true);", main);
         Assert.Contains("StatusText.Foreground = new System.Windows.Media.SolidColorBrush(error", main);
+        // The completed load must not leave a permanent success banner; the startup
+        // message is shown in the page area and then replaced by the loaded page.
+        Assert.DoesNotContain("Смета загружена", main);
+        Assert.Contains("StatusText.Text = message;", main);
+        Assert.Contains("ShowPage(message);", main);
+        var navigation = File.ReadAllText(Path.Combine(app, "MainWindow.Navigation.cs"));
+        Assert.Contains("Последнее сообщение программы", navigation);
+        Assert.Contains("MessageBox.Show(this, StatusText.Text", navigation);
     }
 }
