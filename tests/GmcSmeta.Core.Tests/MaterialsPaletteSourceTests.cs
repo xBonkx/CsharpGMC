@@ -13,10 +13,11 @@ public sealed class MaterialsPaletteSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs"));
-        var start = code.IndexOf("MatRowColors =", StringComparison.Ordinal);
-        var end = code.IndexOf("private static string MatMoney", start, StringComparison.Ordinal);
+        var palette = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsOrder.cs"));
+        var start = palette.IndexOf("public static class RowColorPalette", StringComparison.Ordinal);
+        var end = palette.IndexOf("public static int Rank", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
-        var pairs = Regex.Matches(code[start..end], @"\(""([^""]+)"", ""(#[A-F0-9]{6})""\)")
+        var pairs = Regex.Matches(palette[start..end], @"\(""([^""]+)"", ""(#[A-F0-9]{6})""\)")
             .Select(m => (m.Groups[1].Value, m.Groups[2].Value)).ToArray();
         Assert.Equal(new[]
         {
@@ -28,6 +29,11 @@ public sealed class MaterialsPaletteSourceTests
             ("Сиреневый", "#E6DAFA"),
             ("Серый", "#E3E6EA"),
         }, pairs);
+        var estimate = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.TemporaryView.cs"));
+        Assert.Contains("MatRowColors = RowColorPalette.Colors;", code);
+        Assert.Contains("FillRowColorItems(items, MaterialsSetColor, canExecute)", code);
+        Assert.Contains("FillRowColorItems(items, async color =>", estimate);
+        Assert.Contains("SqlServerCostOperations.SetCostFormatting(connection, contract, ids,", estimate);
         Assert.Contains("Width = 16, Height = 16, CornerRadius = new CornerRadius(0)", code);
         Assert.Contains("MaterialsMarkup_Click, \"List\");", code);
         Assert.Contains("MaterialsSupplier_Click, \"Building\");", code);
