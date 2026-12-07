@@ -121,7 +121,11 @@ public sealed class SharedSpacingOwnershipTests
         var scroll = Assert.Single(fields.Ancestors(W + "ScrollViewer"));
         Assert.Equal("0", (string?)scroll.Attribute("Padding"));
         Assert.Equal("Disabled", (string?)scroll.Attribute("HorizontalScrollBarVisibility"));
+        Assert.Equal("Auto", (string?)scroll.Attribute("VerticalScrollBarVisibility"));
         Assert.Equal("{StaticResource LayoutFormScrollInset}", (string?)fields.Attribute("Margin"));
+        var inset = Assert.Single(Load("Theme/LayoutMetrics.xaml").Descendants().Where(e =>
+            (string?)e.Attribute(X + "Key") == "LayoutFormScrollInset"));
+        Assert.Equal("12", inset.Value);
         foreach (var field in new[] { "CustomerFullBox", "SiteFullBox", "SitePartBox", "SecondRoleBox", "WorkTitleBox", "WorksStartBox" })
             Assert.Equal("{StaticResource LayoutFormStackedFieldGap}", (string?)Named(doc, field).Attribute("Margin"));
         Assert.All(fields.Descendants(W + "Separator"), e =>
@@ -149,5 +153,31 @@ public sealed class SharedSpacingOwnershipTests
             Assert.Equal("{StaticResource LayoutFormGroupHeadingGap}", (string?)heading.Attribute("Margin"));
         var legacy = new[] { "0,0,0,9", "0,12,0,0", "0,7,0,0", "0,0,9,0" };
         Assert.DoesNotContain(doc.Descendants(), e => legacy.Contains((string?)e.Attribute("Margin")));
+    }
+
+    [Fact]
+    public void ScrollViewersDoNotAddInnerPadding()
+    {
+        var root = RepoRoot();
+        foreach (var file in Directory.EnumerateFiles(
+                     Path.Combine(root, "src", "GmcSmeta.App"), "*.xaml", SearchOption.AllDirectories))
+        {
+            var doc = XDocument.Load(file);
+            foreach (var scroll in doc.Descendants(W + "ScrollViewer"))
+            {
+                var padding = (string?)scroll.Attribute("Padding");
+                Assert.True(padding is null or "0",
+                    $"{Path.GetFileName(file)} ScrollViewer has Padding={padding}; the inner container must own the single inset.");
+            }
+        }
+    }
+
+    private static string RepoRoot()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return root!.FullName;
     }
 }

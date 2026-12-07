@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-10 DONE: прокрутка не добавляет второй отступ
+
+07.12.2026 — SPACE-10 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» прокрутка не добавляет второй отступ: `ScrollViewer.Padding` 0, `ScrollContentPresenter.Margin` 0, единственный inset 12 DIP принадлежит полям, футер вне прокрутки. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 11/11, `--scrollviewer-inset-check` и `--offline-check` PASS. [Приёмка](SPACE_10_SCROLLVIEWER_INSET_ACCEPTANCE_20261207.md)
+
+Изменения приложения: production-XAML не менялся — подтверждено, что 28.11-исправление уже корректно; добавлены WPF-контроль `ScrollViewerInsetChecks` и CLI-флаг `--scrollviewer-inset-check`, source-guard `ScrollViewersDoNotAddInnerPadding`. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — SPACE-13 DONE: группы полей КС-2/КС-3 используют общий ритм
 
 07.12.2026 — SPACE-13 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» верх/низ групп полей приведены к общему ритму 4/7/9/10 DIP: строки подписантов используют `LayoutFormFieldMargin`, футер — `LayoutFormFooterGap`, «Закрыть» — `LayoutDialogActionGap` 8 DIP вместо 9; убрана случайная подпись с 7 DIP. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 10/10, `--ks-requisites-spacing-check` и `--offline-check` PASS. [Приёмка](SPACE_13_FIELD_GROUP_SPACING_ACCEPTANCE_20261207.md)

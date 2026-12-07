@@ -259,6 +259,13 @@ internal static class Program
                 finally { spacingApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--scrollviewer-inset-check")
+            {
+                var scrollApp = CreateApplication();
+                try { ScrollViewerInsetChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { scrollApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 6 && args[0] == "--wpf-document-open-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();
@@ -560,6 +567,7 @@ internal static class Program
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
+        ScrollViewerInsetChecks.Run(null, writeEvidence: false);
         LazyEstimateMaterialsChecks.Run();
         LazyEstimateSummaryChecks.Run();
         CheckKsReferenceHighlights();
