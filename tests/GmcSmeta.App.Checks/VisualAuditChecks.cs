@@ -366,7 +366,34 @@ internal static class VisualAuditChecks
         Require(root.UseLayoutRounding && root.SnapsToDevicePixels &&
             TextOptions.GetTextFormattingMode(root) == TextFormattingMode.Display &&
             TextOptions.GetTextRenderingMode(root) == TextRenderingMode.ClearType,
-            "Shared window rendering defaults");
+            "Shared Window/UserControl rendering defaults");
+        var userControl = new UserControl { Content = new Grid() };
+        VisualRenderingPolicy.Apply(userControl);
+        Require(userControl.UseLayoutRounding && userControl.SnapsToDevicePixels &&
+            TextOptions.GetTextFormattingMode(userControl) == TextFormattingMode.Display &&
+            TextOptions.GetTextRenderingMode(userControl) == TextRenderingMode.ClearType,
+            "Embedded UserControl receives the same rendering defaults");
+        var optOut = new UserControl { UseLayoutRounding = false, SnapsToDevicePixels = false };
+        VisualRenderingPolicy.Apply(optOut);
+        Require(!optOut.UseLayoutRounding && !optOut.SnapsToDevicePixels,
+            "Explicit local rendering opt-out must survive");
+        VisualRenderingPolicy.Install();
+        var liveUserControl = new UserControl();
+        var liveHost = new Window
+        {
+            Content = liveUserControl, Width = 240, Height = 120,
+            ShowActivated = false, ShowInTaskbar = false, Left = -20000, Top = -20000
+        };
+        liveHost.Show();
+        try
+        {
+            Program.PumpUntil(() => liveUserControl.IsLoaded, "load UserControl rendering policy");
+            Require(liveUserControl.UseLayoutRounding && liveUserControl.SnapsToDevicePixels &&
+                TextOptions.GetTextFormattingMode(liveUserControl) == TextFormattingMode.Display &&
+                TextOptions.GetTextRenderingMode(liveUserControl) == TextRenderingMode.ClearType,
+                "Loaded UserControl must receive the installed rendering policy");
+        }
+        finally { liveHost.Close(); }
         var exception = new Grid();
         TextOptions.SetTextFormattingMode(exception, TextFormattingMode.Ideal);
         TextOptions.SetTextRenderingMode(exception, TextRenderingMode.Grayscale);

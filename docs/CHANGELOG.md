@@ -1,3 +1,15 @@
+## 07.12.2026 — FONT-11 DONE: округление и рендеринг текста согласованы для окон и UserControl
+
+07.12.2026 — FONT-11 → DONE (+1). `VisualRenderingPolicy` теперь применяет `Display`/`ClearType`/`UseLayoutRounding`/`SnapsToDevicePixels` и к `Window`, и к `UserControl` (39 корней: 28+11); локальные `False`/`Ideal`/`Grayscale` не перезаписываются. Добавлен guard на все 55 XAML. Debug build 0 ошибок, 32/32 профильных xUnit, `--visual-audit` exit 0 при Windows DPI 96. [Приёмка](FONT_RENDERING_POLICY_ACCEPTANCE_20261207.md)
+
+Изменения приложения: расширена `VisualRenderingPolicy`, усилены source/WPF проверки. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
+## 07.12.2026 — FONT-12 DONE: числовых FontSize в XAML и code-behind нет
+
+07.12.2026 — FONT-12 → DONE (+1). Числовых `FontSize` в C#/XAML приложения нет: два оставшихся XAML-литерала (`DeletePositionsDialog` 26, `LetterEditorWindow` 16) переведены в роли `UiWarningGlyphSize`/`UiLetterBodySize`, новый guard `XamlFontSizesUseNamedRoles` запрещает возврат числовых размеров. Debug build 0 ошибок, `DynamicTypographySourceTests` 8/8. [Приёмка](FONT_LOCAL_SIZES_ACCEPTANCE_20261207.md)
+
+Изменения приложения: два XAML-литерала заменены именованными ролями; добавлен source-guard в `DynamicTypographySourceTests`. Полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 07.12.2026 — SQL-STARTUP-DELAY-20261207 IN PROGRESS: при запуске установленной C# v1.35.1 пустая смета около двух минут, затем самостоятельная загрузка. SQL-подключение процесса подтверждено серверными DMV через master, причина задержки не установлена. Ошибка 15:50:36 относится к предыдущему запуску. Только документация, код/настройки/версия не менялись; сборки/тесты и публикация не выполнялись, полный прогон отложен до релиза. [Диагностика](SQL_STARTUP_DELAY_20261207.md).
 
 ## 07.12.2026 — SPACE-14/16 DONE: пустые строки не резервируют высоту, отрицательных отступов нет

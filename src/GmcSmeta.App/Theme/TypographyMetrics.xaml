@@ -7,6 +7,11 @@
     <sys:Double x:Key="UiSummaryValueSize">22</sys:Double>
     <sys:Double x:Key="UiSummaryCaptionSize">11</sys:Double>
     <sys:Double x:Key="UiMoneyInputSize">16</sys:Double>
+    <!-- LettersPdf body is 12 pt Times New Roman (16 DIP); the editor keeps the
+         document body separate from UI chrome roles. -->
+    <sys:Double x:Key="UiLetterBodySize">16</sys:Double>
+    <!-- Decorative "!" inside the 42 DIP warning badge of destructive prompts. -->
+    <sys:Double x:Key="UiWarningGlyphSize">26</sys:Double>
     <sys:Double x:Key="UiGrandTotalSize">24</sys:Double>
     <sys:Double x:Key="UiTotalDetailSize">12</sys:Double>
     <sys:Double x:Key="UiHelpBodySize">15.333333333333334</sys:Double>

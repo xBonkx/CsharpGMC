@@ -81,7 +81,7 @@
                     </WrapPanel>
                     <RichTextBox x:Name="BodyBox" AcceptsTab="True" VerticalScrollBarVisibility="Auto"
                                  Background="White" BorderBrush="#D0D7E2" Padding="10" FontFamily="Times New Roman"
-                                 FontSize="16"/>
+                                 FontSize="{StaticResource UiLetterBodySize}"/>
                 </DockPanel>
             </TabItem>
             <TabItem Header="3. Приложения и сканы">

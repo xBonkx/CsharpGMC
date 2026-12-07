@@ -94,7 +94,7 @@
                     <ColumnDefinition Width="32"/>
                 </Grid.ColumnDefinitions>
                 <Border Grid.Column="0" Width="42" Height="42" Background="#FEF2F2" CornerRadius="11">
-                    <TextBlock Text="!" Foreground="#DC2626" FontSize="26" FontWeight="SemiBold"
+                    <TextBlock Text="!" Foreground="#DC2626" FontSize="{StaticResource UiWarningGlyphSize}" FontWeight="SemiBold"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0,10,0">

@@ -39,6 +39,39 @@ public sealed class DynamicTypographySourceTests
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
 
+    [Fact]
+    public void XamlFontSizesUseNamedRoles()
+    {
+        // FONT-12: dialogs and pages must not reintroduce ad-hoc numeric font
+        // sizes next to the shared Ui* roles. Document/export font sizes live in
+        // C# workbook code and are intentionally out of scope.
+        var attribute = new Regex(@"\bFontSize\s*=\s*""\s*\d+(?:\.\d+)?\s*""");
+        var violations = new List<string>();
+        var app = AppDirectory();
+        foreach (var file in Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
+            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
+                .Any(part => part is "obj" or "bin")))
+        {
+            var text = File.ReadAllText(file);
+            void Report(int index, string line)
+            {
+                var lineNo = text[..index].Count(ch => ch == '\n') + 1;
+                violations.Add($"{Path.GetRelativePath(app, file)}:{lineNo}: {line.Trim()}");
+            }
+
+            foreach (Match match in attribute.Matches(text))
+                Report(match.Index, match.Value);
+
+            foreach (Match setter in Regex.Matches(text, @"<Setter\b[^>]*>", RegexOptions.Singleline))
+            {
+                if (Regex.IsMatch(setter.Value, @"\bProperty\s*=\s*""FontSize""")
+                    && Regex.IsMatch(setter.Value, @"\bValue\s*=\s*""\s*\d"))
+                    Report(setter.Index, setter.Value);
+            }
+        }
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
     [Theory]
     [InlineData("PtoVorWindow.cs")]
     [InlineData("PtoCertificatesWindow.cs")]

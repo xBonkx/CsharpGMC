@@ -1,3 +1,7 @@
+07.12.2026 — FONT-11 → DONE (+1). Политика `Display`/`ClearType`/`UseLayoutRounding`/`SnapsToDevicePixels` теперь применяется и к `Window`, и к `UserControl` (39 корней: 28+11); локальные `False`/`Ideal`/`Grayscale` сохраняются. Новый guard проверяет все 55 XAML, Debug build 0 ошибок, 32/32 профильных xUnit, `--visual-audit` exit 0 при Windows DPI 96. [Приёмка](FONT_RENDERING_POLICY_ACCEPTANCE_20261207.md)
+
+07.12.2026 — FONT-12 → DONE (+1). Числовых `FontSize` в C#/XAML приложения нет: два оставшихся XAML-литерала (`DeletePositionsDialog` 26, `LetterEditorWindow` 16) переведены в роли `UiWarningGlyphSize`/`UiLetterBodySize`, новый guard `XamlFontSizesUseNamedRoles` запрещает возврат числовых размеров. Debug build 0 ошибок, `DynamicTypographySourceTests` 8/8. [Приёмка](FONT_LOCAL_SIZES_ACCEPTANCE_20261207.md)
+
 07.12.2026 — STATUS-03 → DONE (+1). Загрузка сметы заменяется названием документа, «Смета загружена» не остаётся; ошибки сохраняются в `StatusText` красным и доступны через «Настройки» → «Последнее сообщение программы»; постоянной строки нет. SQL-free `--status-area-check` PASS; Release 0 ошибок, `EstimateStatusSourceTests`. [Приёмка](STATUS_LOAD_MESSAGE_ACCEPTANCE_20261207.md)
 
 07.12.2026 — SPACE-14/16 → DONE (+2). Обход реального главного окна при 1366/1920: 4 сетки и 4–5 Auto/Star-строк, пустых строк с высотой нет; отрицательных `Margin`/`Padding` и `new Thickness` с минусом нет, source-guard `NegativeMarginsAndPaddingsAreAbsent`. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 7/7. [Приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md)
@@ -882,9 +886,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Header главной с двумя строками: одинаковая высота строки текста и вертикальный центр, не обрезать нижнюю строку.
 - [ ] **FONT-10 · P1** — Контраст второстепенного/отключённого текста.
   - **Реализация и критерий приёмки:** Проверить normal/disabled/hover/selected: текст не выглядит отключённым в доступных действиях, muted читается, selection тёмный.
-- [ ] **FONT-11 · P2** — TextFormattingMode/TextRenderingMode/UseLayoutRounding/SnapsToDevicePixels.
+- [x] **FONT-11 · P2** — TextFormattingMode/TextRenderingMode/UseLayoutRounding/SnapsToDevicePixels. **DONE 07.12.2026**, [приёмка](FONT_RENDERING_POLICY_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Согласовать rounding/formatting/rendering на Window и UserControl; измерить при 100/125/150, избегать размытия и дробного смещения сетки.
-- [ ] **FONT-12 · P1** — Локальные случайные FontSize в динамических окнах.
+- [x] **FONT-12 · P1** — Локальные случайные FontSize в динамических окнах. **DONE 07.12.2026**, [приёмка](FONT_LOCAL_SIZES_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Пройти code-behind и окна: Attachment 18, ProcurementRequest 21, WorkspaceQuery 22, PeopleImport 20 и др.; привести к смысловым UiH* или обосновать исключение.
 - [ ] **FONT-13 · P2** — Вертикальное выравнивание текста/иконки.
   - **Реализация и критерий приёмки:** Сверить baseline TextBlock/ContentPresenter и иконки в тулбаре, chip, дереве, меню; не сдвигать текст отрицательным Margin.

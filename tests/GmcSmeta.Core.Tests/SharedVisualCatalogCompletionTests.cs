@@ -169,7 +169,7 @@ public sealed class SharedVisualCatalogCompletionTests
     }
 
     [Fact]
-    public void WindowsReceiveRenderingDefaultsWithoutOverridingPopupExceptions()
+    public void WindowsAndUserControlsReceiveRenderingDefaultsWithoutOverridingPopupExceptions()
     {
         var root = AppRoot();
         var policy = File.ReadAllText(Path.Combine(root, "VisualRenderingPolicy.cs"));
@@ -177,7 +177,35 @@ public sealed class SharedVisualCatalogCompletionTests
         Assert.Contains("UIElement.SnapsToDevicePixelsProperty, true", policy);
         Assert.Contains("TextFormattingMode.Display", policy);
         Assert.Contains("TextRenderingMode.ClearType", policy);
-        Assert.Contains("source.BaseValueSource is BaseValueSource.Default or BaseValueSource.Inherited", policy);
+        Assert.Contains("source.BaseValueSource is BaseValueSource.Default", policy);
+        Assert.Contains("replaceInherited && source.BaseValueSource is BaseValueSource.Inherited", policy);
+        Assert.Contains("typeof(Window)", policy);
+        Assert.Contains("typeof(UserControl)", policy);
         Assert.Contains("VisualRenderingPolicy.Install()", File.ReadAllText(Path.Combine(root, "App.xaml.cs")));
+    }
+
+    [Fact]
+    public void XamlRenderingOverridesUseReviewedValuesOnly()
+    {
+        var offenders = new List<string>();
+        var attribute = new Regex(
+            @"(?:TextOptions\.(TextFormattingMode|TextRenderingMode)|UseLayoutRounding|SnapsToDevicePixels)=""([^""]+)""");
+        foreach (var file in XamlFiles())
+        {
+            foreach (Match match in attribute.Matches(File.ReadAllText(file)))
+            {
+                var property = match.Groups[1].Value;
+                var value = match.Groups[2].Value;
+                var accepted = property switch
+                {
+                    "TextFormattingMode" => value is "Display" or "Ideal",
+                    "TextRenderingMode" => value is "ClearType" or "Grayscale",
+                    _ => value == "True"
+                };
+                if (!accepted)
+                    offenders.Add(Path.GetFileName(file) + ": " + match.Value);
+            }
+        }
+        Assert.Empty(offenders);
     }
 }
