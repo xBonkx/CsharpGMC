@@ -21,16 +21,8 @@ public static class CostSummaryGrouping
     public static readonly string[] Sorts =
         { "kp", "name", "cost_up", "cost_down", "costsum", "markup", "color" };
 
-    private static readonly string[] Palette =
-        { "#FFF1A8", "#D4F0C8", "#F9D0D0", "#D2E6FF",
-          "#FFDDB3", "#E6DAFA", "#E3E6EA" };
-
-    private static int ColorSortOrder(string color)
-    {
-        var i = Array.FindIndex(Palette,
-            p => string.Equals(p, color, StringComparison.OrdinalIgnoreCase));
-        return i < 0 ? Palette.Length : i;
-    }
+    private static int ColorSortOrder(string color) =>
+        GmcSmeta.Core.Domain.RowColorPalette.Rank(color);
 
     private static IEnumerable<CostSummaryRow> Sort(IEnumerable<CostSummaryRow> rows, string sort) =>
         sort switch
