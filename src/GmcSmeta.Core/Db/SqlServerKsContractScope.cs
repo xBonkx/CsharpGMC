@@ -162,11 +162,16 @@ public static class SqlServerKsContractScope
                 ? SqlServerKsExplicitGroups.ReadOptionalDeductionsActIds(conn, transaction, id, token)
                 : new HashSet<long>() };
         var groups = SqlServerKsExplicitGroups.Read(conn, transaction, id, token);
-        if (groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null) return scope;
+        var storedOrder = SqlServerKsExplicitGroups.ReadActOrder(conn, transaction, id, token);
+        if (groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null && storedOrder.Count == 0) return scope;
         var ownership = ReadLegalOwnership(conn, scope, token, transaction)
             ?? throw new InvalidOperationException("Нет юридической привязки КС-3.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
-        return groups.Groups is { Length: 0 } && groups.Version == 1 ? scope : groups.Apply(scope);
+        var resolved = groups.Groups is { Length: 0 } && groups.Version == 1 ? scope : groups.Apply(scope);
+        return storedOrder.Count == 0 ? resolved : resolved with
+        {
+            Acts = KsWorkspaceProjection.ApplyStoredOrder(resolved.Acts, storedOrder)
+        };
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32
