@@ -11,7 +11,7 @@ public partial class ObjectDialog : Window
         AgreementPresentation.Requisites? agreement = null, NavigationMode mode = NavigationMode.Contracts)
     {
         InitializeComponent();
-        Heading.Text = properties is null ? NavigationModeCaptions.For(mode).Create : "Свойства карточки";
+        Heading.Text = properties is null ? NavigationModeCaptions.For(mode).Create : "Свойства объекта";
         Title = Heading.Text;
         AgreementInfoText.Text = mode == NavigationMode.Kp ? "Укажите общие сведения группы КП. Смету можно добавить после создания карточки." :
             agreement is not null ? agreement.Heading + " · реквизиты из приложений (только просмотр)" :

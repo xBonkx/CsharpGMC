@@ -555,7 +555,7 @@ public partial class MainWindow : Window
         }
         AppendEmptyFolderMove(menu, obj, action => Run(action));
         menu.Items.Add(new Separator());
-        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать всю папку и все документы…", "Check", SqlWritesEnabled);
+        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать папку…", "Check", SqlWritesEnabled);
         finish.Click += (_, _) => Run(FinishSqlServerObject);
         menu.Items.Add(finish);
         // Python object_view.act_year is visible only for archived objects.
@@ -566,7 +566,7 @@ public partial class MainWindow : Window
             menu.Items.Add(year);
         }
         menu.Items.Add(new Separator());
-        var delete = ContextMenuIcons.Create("Удалить карточку и все документы…", "Trash",
+        var delete = ContextMenuIcons.Create("Удалить папку со всеми документами…", "Trash",
             SqlWritesEnabled && !obj.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
         delete.Click += (_, _) => Run(DeleteSqlServerObjectFlow);
         menu.Items.Add(delete);
@@ -626,7 +626,7 @@ public partial class MainWindow : Window
                 $"Будут скрыты из работы все документы ({documents.Length}), включая КП, договоры, ДС и этапы.\n" +
                 preview + $"\n\nВ архиве {DateTime.Today.Year} года. Ничего не удаляется. " +
                 "Это не архивирование отдельной сметы.";
-            if (MessageBox.Show(this, question, "Завершить карточку", MessageBoxButton.YesNo,
+            if (MessageBox.Show(this, question, "Архивирование папки", MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
         if (!ObjectMutationCurrent(obj, target)) return;
@@ -1025,15 +1025,19 @@ public partial class MainWindow : Window
         bool MenuCurrent() => !_startupClosed && _serverConn is not null &&
             CurrentMode == menuMode && menuConnection == _sqlConnectionString;
         bool CanWriteMenu() => MenuCurrent() && SqlWritesEnabled;
-        var create = ContextMenuIcons.Create(NavigationModeCaptions.For(CurrentMode).Create + "…", "FolderPlus", SqlWritesEnabled);
-        create.Click += (_, _) => { if (CanWriteMenu()) EditObjectProperties(null); };
-        menu.Items.Add(create);
+        // A folder/document menu is scoped to the clicked node. Creating an
+        // unrelated object belongs to the blank area/year menu or main toolbar.
+        if (target?.Tag is not (ObjectRow or DocRow))
+        {
+            var create = ContextMenuIcons.Create("Новая папка объекта…", "FolderPlus", SqlWritesEnabled);
+            create.Click += (_, _) => { if (CanWriteMenu()) EditObjectProperties(null); };
+            menu.Items.Add(create);
+        }
         // Global history and trash already live in the main menu (Python).
         // Keep only target-specific commands here.
 
         if (target is { Tag: ObjectRow selected })
         {
-            menu.Items.Add(new Separator());
             // Bind each command to the node under the cursor, never CommandObject()
             // or the previously opened object card.
             void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false)
@@ -1055,10 +1059,10 @@ public partial class MainWindow : Window
                 menu.Items.Add(item);
             }
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
-            AddObjectCommand("Импорт КП в эту группу…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
+            AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2");
-            AddObjectCommand("Свойства карточки…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived);
+            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived);
             AddObjectCommand("Список людей на допуск…", obj =>
                 OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
             AddObjectCommand("Приказы об ответственных…", obj =>
@@ -1073,12 +1077,12 @@ public partial class MainWindow : Window
                     action(fresh);
                 else StatusText.Text = "Объект изменился. Откройте меню заново.";
             });
-            AddObjectCommand(selected.Archived ? "Вернуть в работу" : "Архивировать всю папку и все документы…",
+            AddObjectCommand(selected.Archived ? "Вернуть в работу" : "Архивировать папку…",
                 FinishSqlServerObject, "Check");
             if (selected.Archived)
                 AddObjectCommand("Изменить год в архиве…", ChangeSqlServerObjectArchiveYear, "History");
             menu.Items.Add(new Separator());
-            AddObjectCommand("Удалить карточку и все документы…", DeleteSqlServerObjectFlow, "Trash",
+            AddObjectCommand("Удалить папку со всеми документами…", DeleteSqlServerObjectFlow, "Trash",
                 !selected.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
         }
         else if (target is { Tag: DocRow doc })
@@ -1100,7 +1104,6 @@ public partial class MainWindow : Window
             }
             var activeWrite = SqlWritesEnabled && parent is { Archived: false };
             var contractWorkspace = activeWrite && (doc.Kind is "main" or "dop") && !doc.IsStage && !doc.StageRest;
-            menu.Items.Add(new Separator());
             if (doc.Kind == "kp")
             {
                 var editable = activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest;

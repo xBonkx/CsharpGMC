@@ -50,7 +50,7 @@ public partial class MainWindow
                 (wholeObject && _selectedObject?.Id == objectId))
                 ShowEmptyPage();
             WorkspaceDeletionDialog.Warn(this, "Результат удаления неизвестен", ex.Message +
-                "\nНе повторяйте удаление. Проверьте карточку и корзину; для следующей операции откройте программу заново.");
+                "\nНе повторяйте удаление. Проверьте папку и корзину; для следующей операции откройте программу заново.");
             _ = ReloadNavigationAfterWriteAsync(rebuildTree: true);
             return;
         }
@@ -69,7 +69,7 @@ public partial class MainWindow
             ReferenceEquals(page, PageHost.Content);
         if (!DeletionDocumentsSettled(_docs.Where(d => d.ObjectId == obj.Id).Select(d => (long)d.Id)))
         {
-            StatusText.Text = "Сначала завершите сохранение всех документов карточки.";
+            StatusText.Text = "Сначала завершите сохранение всех документов папки.";
             return;
         }
 
@@ -80,7 +80,7 @@ public partial class MainWindow
         IReadOnlyList<long> affected = Array.Empty<long>();
         try
         {
-            StatusText.Text = "Проверка возможности восстановления карточки…";
+            StatusText.Text = "Проверка возможности восстановления папки…";
             var preview = await ReadOrDeleteAsync(() =>
                 SqlServerWorkspace.PrepareObjectDelete(target.Connection, obj.Id, target.Revision));
             affected = preview.DocumentIds;
@@ -89,15 +89,15 @@ public partial class MainWindow
             var info = preview.Info;
             var label = WorkspaceDeletePresentation.TargetLabel(info.Name, obj.Id);
             var bullets = string.Join("\n", info.Details.Select(d => "• " + d));
-            var question = $"Удалить карточку «{label}» и все её документы?\n\n" +
-                (bullets.Length > 0 ? bullets : "Карточка пуста.") +
-                "\n\nКопия сохранится в корзине. Если работы завершены — лучше отправить карточку в архив.";
-            if (!WorkspaceDeletionDialog.Confirm(this, "Удаление карточки", question)) return;
+            var question = $"Удалить папку «{label}» со всеми документами?\n\n" +
+                (bullets.Length > 0 ? bullets : "Папка пуста.") +
+                "\n\nКопия сохранится в корзине. Если работы завершены — лучше отправить папку в архив.";
+            if (!WorkspaceDeletionDialog.Confirm(this, "Удаление папки", question)) return;
             if (new ConfirmDeleteDialog(label, info.Details, "карточка") { Owner = this }.ShowDialog() != true ||
                 !Current() || !DeletionDocumentsSettled(preview.DocumentIds)) return;
 
             attempted = true;
-            StatusText.Text = "Удаление карточки…";
+            StatusText.Text = "Удаление папки…";
             await ReadOrDeleteAsync(() =>
             {
                 SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds);
@@ -145,7 +145,7 @@ public partial class MainWindow
 
             var label = WorkspaceDeletePresentation.TargetLabel(info.Title, doc.Id);
             var objectLabel = WorkspaceDeletePresentation.TargetLabel(info.ObjectName, doc.ObjectId);
-            var details = info.Details.Prepend($"карточка: {objectLabel}").ToArray();
+            var details = info.Details.Prepend($"объект: {objectLabel}").ToArray();
             var bullets = string.Join("\n", details.Select(d => "• " + d));
             var question = $"Удалить «{label}»?\n\n{bullets}\n\n" +
                 "Все системы и позиции документа будут удалены. Копия сохранится в корзине.";

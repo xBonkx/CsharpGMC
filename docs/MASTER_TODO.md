@@ -1,3 +1,5 @@
+07.12.2026 — уточнение меню объекта: [терминология и устранение дублирующего «Новое КП»](CONTEXT_MENU_TODO_20261124.md). Исходники и тест обновлены; Windows-приёмка не выполнена.
+
 07.12.2026 — STATUS-04 → DONE (+1). Текущий масштаб показан в меню «Настройки» («Размер шрифта · N %»), 90% остаётся доступным и нижней границей, Ctrl+0 сбрасывает масштаб таблицы на 100%, системный PerMonitorV2 DPI сохранён. SQL-free `--status-area-check` PASS; Release 0 ошибок, 9+32+13 профильных xUnit. [Приёмка](STATUS_SCALE_ACCESSIBILITY_ACCEPTANCE_20261207.md)
 
 07.12.2026 — SPACE-14/16 → DONE (+2). Обход реального главного окна при 1366/1920: 4 сетки и 4–5 Auto/Star-строк, пустых строк с высотой нет; отрицательных `Margin`/`Padding` и `new Thickness` с минусом нет, source-guard `NegativeMarginsAndPaddingsAreAbsent`. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 7/7. [Приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md)

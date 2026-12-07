@@ -1,3 +1,5 @@
+07.12.2026 — меню объекта: понятные названия и одна команда создания КП внутри папки; глобальное создание папки вне меню узла. [Описание](docs/CONTEXT_MENU_TODO_20261124.md). Сборка/тесты не запускались, SQL и релиз не менялись.
+
 07.12.2026 — SPACE-14/16 → DONE (+2). Обход реального главного окна при 1366/1920: 4 сетки и 4–5 Auto/Star-строк, пустых строк с высотой нет; отрицательных `Margin`/`Padding` и `new Thickness` с минусом нет, source-guard `NegativeMarginsAndPaddingsAreAbsent`. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 7/7. [Приёмка](docs/EMPTY_SPACE_ACCEPTANCE_20261207.md)
 
 07.12.2026 — SPACE-20/21 → DONE (+2). Скрытые элементы используют `Collapsed` (source-guard на `Visibility.Hidden`), скрытые кнопка и пустая страница нулевого размера; при скрытии боковой панели контент занимает освобождённые колонки (1366: 1061→1366 DIP, 1920: 1615→1920 DIP), кнопка не перекрывает контент, ширины восстанавливаются. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 6/6. [Приёмка](docs/HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md)

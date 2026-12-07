@@ -14,12 +14,12 @@ public partial class ConfirmDeleteDialog : Window
     public ConfirmDeleteDialog(string name, IReadOnlyList<string> details, string what = "объект")
     {
         InitializeComponent();
-        Title = what switch { "карточка" => "Удаление карточки", "объект" => "Удаление объекта", _ => "Удаление документа" };
-        HeadingText.Text = what == "карточка" ? "Удалить карточку и все её документы?" : $"Удалить {what}?";
+        Title = what switch { "карточка" => "Удаление папки", "объект" => "Удаление объекта", _ => "Удаление документа" };
+        HeadingText.Text = what == "карточка" ? "Удалить папку со всеми документами?" : $"Удалить {what}?";
         NameText.Text = "«" + name.Trim() + "»";
         DetailsText.Text = details.Count > 0
             ? "Вместе с ним удалится:\n• " + string.Join("\n• ", details)
-            : what == "карточка" ? "Карточка пуста." : "Нет дополнительных связанных записей.";
+            : what == "карточка" ? "Папка пуста." : "Нет дополнительных связанных записей.";
         var (question, answer) = Challenge();
         QuestionText.Text = question;
         _answer = answer;

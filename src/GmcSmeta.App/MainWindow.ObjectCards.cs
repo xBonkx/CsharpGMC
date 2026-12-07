@@ -225,7 +225,7 @@ public partial class MainWindow
         ObjectNewKpButton.Content = mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ";
         ObjectNewKpButton.ToolTip = mode == NavigationMode.Kp ? "Создать КП: пустое или копию существующего" :
             "Создать приложение, ДС или КП";
-        ObjectTitle.ToolTip = truncated ? o.Name : "Двойной щелчок — переименовать карточку";
+        ObjectTitle.ToolTip = truncated ? o.Name : "Двойной щелчок — переименовать объект";
         ObjectNewKpButton.Visibility = ObjectPropertiesButton.Visibility =
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
         ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived;
