@@ -37,11 +37,13 @@ internal static class LayoutToggleChecks
             var emptyPage = (FrameworkElement)window.FindName("EmptyPage");
             var surface = (FrameworkElement)window.FindName("DocumentsWorkspaceSurface");
 
+            AuditComboBoxItemPadding();
+
             CheckSize(root, workspace, sidebar, splitter, button, pageHost, emptyPage, surface, 1366, 768);
             CheckSize(root, workspace, sidebar, splitter, button, pageHost, emptyPage, surface, 1920, 1080);
 
             Console.WriteLine(
-                "PASS SPACE-14/20/21: empty rows and collapsed elements reserve no space; hiding the sidebar moves content into the freed columns at 1366/1920 without overlap, and the previous widths return exactly.");
+                "PASS SPACE-06/07/14/20/21: chrome padding belongs to the control and content presenters add no second inset; empty rows and collapsed elements reserve no space; hiding the sidebar moves content into the freed columns at 1366/1920 without overlap, and the previous widths return exactly.");
         }
         finally
         {
@@ -111,6 +113,40 @@ internal static class LayoutToggleChecks
         Console.WriteLine(
             $"PASS SPACE-14/20/21 {width:0}x{height:0}: sidebar {sidebarWidth:0.##} + splitter {splitterWidth:0.##} -> content {contentWidth:0.##}; " +
             $"hidden content {freedWidth:0.##}; restored exactly.");
+    }
+
+    /// <summary>SPACE-06/07: chrome padding is owned by the control and reaches the
+    /// item border exactly once, without a second presenter inset.</summary>
+    private static void AuditComboBoxItemPadding()
+    {
+        var comboStyle = (Style)Application.Current.FindResource(typeof(ComboBox));
+        var containerStyle = comboStyle.Setters.OfType<Setter>()
+            .First(setter => setter.Property == ItemsControl.ItemContainerStyleProperty)
+            .Value as Style;
+        Require(containerStyle is not null, "SPACE-06: the combo item style is missing");
+
+        var padded = new ComboBoxItem { Style = containerStyle, Content = "Смета" };
+        var bare = new ComboBoxItem { Style = containerStyle, Content = "Смета", Padding = new Thickness(0) };
+        padded.ApplyTemplate();
+        bare.ApplyTemplate();
+        padded.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        bare.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+        var chrome = padded.Template?.FindName("ItemChrome", padded) as Border;
+        Require(chrome is not null, "SPACE-06: the combo item template has no ItemChrome border");
+        Require(chrome!.Padding == new Thickness(10, 5, 10, 5),
+            $"SPACE-06: ItemChrome padding is {chrome.Padding}, not the control's 10,5");
+        var widthDelta = padded.DesiredSize.Width - bare.DesiredSize.Width;
+        var heightDelta = padded.DesiredSize.Height - bare.DesiredSize.Height;
+        Require(Math.Abs(widthDelta - 20) < 0.5 && Math.Abs(heightDelta - 10) < 0.5,
+            $"SPACE-06: padding does not reach the item once ({widthDelta:0.##}x{heightDelta:0.##}, expected 20x10)");
+
+        var presenter = chrome.Child;
+        Require(presenter is ContentPresenter { Margin.Left: 0, Margin.Top: 0, Margin.Right: 0, Margin.Bottom: 0 },
+            "SPACE-07: the combo item presenter adds a second inset");
+        Console.WriteLine(
+            $"PASS SPACE-06/07: ComboBoxItem chrome takes the control's 10,5 padding ({widthDelta:0.##}x{heightDelta:0.##}); " +
+            "the presenter adds no second inset.");
     }
 
     /// <summary>SPACE-14: a row without visible content must not keep Auto/Star height.</summary>

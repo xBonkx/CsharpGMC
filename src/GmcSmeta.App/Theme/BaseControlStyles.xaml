@@ -270,11 +270,12 @@
                 <Setter.Value>
                     <Style TargetType="ComboBoxItem">
                         <Setter Property="Foreground" Value="#0F172A"/>
+                        <Setter Property="Padding" Value="10,5"/>
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ComboBoxItem">
                                     <Border x:Name="ItemChrome" Background="Transparent" CornerRadius="6"
-                                            Padding="10,5" Margin="0,0,0,1">
+                                            Padding="{TemplateBinding Padding}" Margin="0,0,0,1">
                                         <ContentPresenter VerticalAlignment="Center"/>
                                     </Border>
                                     <ControlTemplate.Triggers>

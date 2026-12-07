@@ -1,4 +1,6 @@
-07.12.2026 — FONT-05/06 → DONE (+2), FONT-04 уточнён. `smeta.ui.theme.qss()` собирается как `''.join()` блоков, действует последнее правило: `#H1` 18 pt (24 DIP), `#TileLabel`/`#AppSub`/`#Chip` 8.5 pt/600, `#Crumb`/`#Muted` 10 pt, НДС 9 pt, `#TileValue`/`#Big` 15 pt/700. Ошибочное уменьшение H1 до 21.3333 откатано; дата/источник акта переведены с 8.5 pt на body+muted; проверены три типа карточек, включая accent white. 99/99 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md)
+07.12.2026 - SPACE-06/07 → DONE (+2). Все 79 шаблонов с `ContentPresenter` проверены: три chrome-рамки (`ComboBoxItem` 10,5; дерево актов 1,0; карточка отгрузок 10,7,8,7) больше не задают `Padding` литералом, а получают его от контрола через `Setter Padding` + `{TemplateBinding Padding}`; визуальные значения не менялись. Единственный `ContentPresenter.Margin` сверх `TemplateBinding`/семантического ресурса — документированный сдвиг иконки Qt `7,0,0,0`. Runtime-замер `ComboBoxItem`: 20×10 DIP, presenter без второго inset. Release 0 ошибок, `DesignClosureSourceTests` 9/9, `--layout-toggle-check` PASS. [Приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md)
+
+07.12.2026 - FONT-05/06 → DONE (+2), FONT-04 уточнён. `smeta.ui.theme.qss()` собирается как `''.join()` блоков, действует последнее правило: `#H1` 18 pt (24 DIP), `#TileLabel`/`#AppSub`/`#Chip` 8.5 pt/600, `#Crumb`/`#Muted` 10 pt, НДС 9 pt, `#TileValue`/`#Big` 15 pt/700. Ошибочное уменьшение H1 до 21.3333 откатано; дата/источник акта переведены с 8.5 pt на body+muted; проверены три типа карточек, включая accent white. 99/99 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md)
 
 07.12.2026 — FONT-03/04 → DONE (+2). Табличный шрифт: Python `_apply_zoom_style` (`pt = base × zoom`, `hpt = base × 0.95 × zoom`) совпадает с C# `EstimateVisualPolicy.TableFont` на 0.8/1.0/1.25/1.5/1.8; системные строки отличаются только весом. H1 приведён к Qt 16 pt (`UiH1Size` 24→21.3333 DIP), денежный итог акта — на `UiGrandTotalSize`. **Уточнено 07.12.2026:** эффективное правило `#H1` — 18 pt, `UiH1Size` возвращён в 24 DIP. 55/55 профильных xUnit, `--visual-audit` exit 0, HOME-14 10/10. [Приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md)
 
@@ -838,9 +840,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Сопоставить root.setContentsMargins и child.setContentsMargins Python с фактическими XAML ancestor; не удалять отступы, которые предусмотрены эталоном.
 - [ ] **SPACE-05 · P1** — Различать embedded UserControl и standalone Window.
   - **Реализация и критерий приёмки:** Procurement/Shipments/Cost/Acts используются встроенно и в отдельных окнах; host задаёт внешнее оформление по режиму, не удваивать margin при переиспользовании.
-- [ ] **SPACE-06 · P1** — Margin/Padding всех ControlTemplate.
+- [x] **SPACE-06 · P1** — Margin/Padding всех ControlTemplate. **DONE 07.12.2026**, [приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** App.xaml: кнопки, вкладки, TextBox, ComboBox, DataGridCell, меню, checkbox/radio. Проверить TemplateBinding Padding и локально заданный Border.Padding.
-- [ ] **SPACE-07 · P1** — Внутренние отступы ContentPresenter.
+- [x] **SPACE-07 · P1** — Внутренние отступы ContentPresenter. **DONE 07.12.2026**, [приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Проверить Horizontal/VerticalContentAlignment, Margin и Presenter; текст занимает доступную область и не получает второй внутренний padding.
 - [ ] **SPACE-08 · P1** — DataTemplate и содержимое ячеек.
   - **Реализация и критерий приёмки:** В таблицах учесть cell padding + ElementStyle margin + inline TextBlock + editor. Проверить деньги, заголовки, иконки и текст в edit/display.

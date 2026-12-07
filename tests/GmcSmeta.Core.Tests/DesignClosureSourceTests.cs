@@ -138,6 +138,87 @@ public sealed class DesignClosureSourceTests
     }
 
     [Fact]
+    public void ControlTemplatesTakeChromePaddingFromTheControl()
+    {
+        var app = App();
+        var violations = new List<string>();
+        foreach (var path in XamlFiles(app))
+        {
+            foreach (var template in XDocument.Load(path).Descendants(W + "ControlTemplate"))
+            {
+                var own = OwnTemplateNodes(template);
+                if (!own.Any(e => e.Name == W + "ContentPresenter")) continue;
+                foreach (var border in own.Where(e => e.Name == W + "Border" &&
+                    e.Descendants(W + "ContentPresenter").Any()))
+                {
+                    var padding = (string?)border.Attribute("Padding");
+                    if (padding is null || padding.TrimStart().StartsWith('{'))
+                        continue;
+                    violations.Add(Path.GetFileName(path) + ": " + border.Name.LocalName +
+                        " chrome hardcodes Padding=\"" + padding + "\"");
+                }
+            }
+        }
+        Assert.True(violations.Count == 0,
+            "A template chrome that shows a ContentPresenter must take Padding from the control:" +
+            Environment.NewLine + string.Join(Environment.NewLine, violations));
+
+        // SPACE-06: the combo item used to hardcode the 10,5 inset in its template.
+        var styles = XDocument.Load(Path.Combine(app, "Theme", "BaseControlStyles.xaml"))
+            .Descendants(W + "Style");
+        var comboItem = styles.Single(style => (string?)style.Attribute("TargetType") == "ComboBoxItem");
+        Assert.Contains(comboItem.Elements(W + "Setter"), setter =>
+            (string?)setter.Attribute("Property") == "Padding" &&
+            (string?)setter.Attribute("Value") == "10,5");
+        var itemChrome = comboItem.Descendants(W + "Border")
+            .Single(border => (string?)border.Attribute(X + "Name") == "ItemChrome");
+        Assert.Equal("{TemplateBinding Padding}", (string?)itemChrome.Attribute("Padding"));
+    }
+
+    [Fact]
+    public void ContentPresentersDoNotAddASecondInset()
+    {
+        var app = App();
+        // Qt NavDelegate offsets the 17-DIP navigation icon 7 DIP from the item start;
+        // this is icon alignment, not a second content inset.
+        var iconOffsets = new HashSet<string>(StringComparer.Ordinal) { "MainWindow.xaml|PART_Header|7,0,0,0" };
+        var violations = new List<string>();
+        foreach (var path in XamlFiles(app))
+        {
+            foreach (var template in XDocument.Load(path).Descendants(W + "ControlTemplate"))
+            {
+                var own = OwnTemplateNodes(template);
+                foreach (var presenter in own.Where(e => e.Name == W + "ContentPresenter"))
+                {
+                    var margin = (string?)presenter.Attribute("Margin");
+                    if (margin is null) continue;
+                    var name = (string?)presenter.Attribute(X + "Name") ?? "";
+                    var key = Path.GetFileName(path) + "|" + name + "|" + margin;
+                    var border = presenter.Ancestors(W + "Border")
+                        .FirstOrDefault(e => own.Contains(e));
+                    var borderPadding = (string?)border?.Attribute("Padding");
+                    if (!margin.TrimStart().StartsWith('{') && !iconOffsets.Contains(key))
+                        violations.Add(key + " uses a literal presenter margin");
+                    else if (borderPadding is not null && margin.TrimStart().StartsWith('{'))
+                        violations.Add(key + " doubles the border Padding=" + borderPadding);
+                }
+            }
+        }
+        Assert.True(violations.Count == 0,
+            "Content presenters must own one inset, not add a second one:" +
+            Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
+    private static IEnumerable<string> XamlFiles(string app) =>
+        Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"));
+
+    private static XElement[] OwnTemplateNodes(XElement template) =>
+        template.Descendants()
+            .Where(e => e.Ancestors(W + "ControlTemplate").FirstOrDefault() == template)
+            .ToArray();
+
+    [Fact]
     public void MainWindowMaximizesNativelyIntoTheWorkArea()
     {
         var app = App();
