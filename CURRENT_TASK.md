@@ -16,6 +16,8 @@
 
 07.12.2026 — FONT-12 → DONE (+1). Числовых `FontSize` в C#/XAML приложения нет: два оставшихся XAML-литерала (`DeletePositionsDialog` 26, `LetterEditorWindow` 16) переведены в роли `UiWarningGlyphSize`/`UiLetterBodySize`, новый guard `XamlFontSizesUseNamedRoles` запрещает возврат числовых размеров. Debug build 0 ошибок, `DynamicTypographySourceTests` 8/8. [Приёмка](FONT_LOCAL_SIZES_ACCEPTANCE_20261207.md)
 
+07.12.2026 — SPACE-06/07 → DONE (+2). Все 79 шаблонов с `ContentPresenter`: три chrome-рамки (`ComboBoxItem` 10,5; дерево актов 1,0; карточка отгрузок 10,7,8,7) получают `Padding` от контрола через `Setter Padding` + `{TemplateBinding Padding}`, визуальные значения не менялись. Второго inset у presenter нет, единственный литерал — документированный сдвиг иконки Qt `7,0,0,0`. Runtime-замер `ComboBoxItem` 20×10 DIP. Release 0 ошибок, `DesignClosureSourceTests` 9/9, `--layout-toggle-check` PASS; полный прогон отложен до релиза. [Приёмка](docs/PADDING_AND_GAP_ACCEPTANCE_20261207.md)
+
 07.12.2026 — SQL-STARTUP-DELAY-20261207 IN PROGRESS: при запуске установленной C# v1.35.1 пустая смета около двух минут, затем самостоятельная загрузка. SQL-подключение процесса подтверждено серверными DMV через master, причина задержки не установлена. Ошибка 15:50:36 относится к предыдущему запуску. Только документация, код/настройки/версия не менялись; сборки/тесты и публикация не выполнялись, полный прогон отложен до релиза. [Диагностика](docs/SQL_STARTUP_DELAY_20261207.md).
 
 07.12.2026 — меню объекта: понятные названия и одна команда создания КП внутри папки; глобальное создание папки вне меню узла. [Описание](docs/CONTEXT_MENU_TODO_20261124.md). Сборка/тесты не запускались, SQL и релиз не менялись.

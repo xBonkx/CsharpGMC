@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-06/07 DONE: отступ шаблона принадлежит контролу
+
+07.12.2026 — SPACE-06/07 → DONE (+2). Все 79 шаблонов с `ContentPresenter`: `ComboBoxItem` (10,5), дерево актов (1,0) и карточка отгрузок (10,7,8,7) получают `Padding` от контрола через `Setter Padding` + `{TemplateBinding Padding}`, визуальные значения не менялись. Второго inset у presenter нет; единственный литерал — документированный сдвиг иконки Qt `7,0,0,0`. Runtime-замер `ComboBoxItem` 20×10 DIP. Release 0 ошибок, `DesignClosureSourceTests` 9/9, `--layout-toggle-check` PASS. [Приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md)
+
+Изменения приложения: `BaseControlStyles.xaml`, `AllContractActsWindow.xaml`, `ShipmentsPane.xaml` — padding перенесён в `Setter` соответствующего стиля, рамки используют `TemplateBinding`; добавлены source-guard `ControlTemplatesTakeChromePaddingFromTheControl`, `ContentPresentersDoNotAddASecondInset` и runtime-проверка `AuditComboBoxItemPadding`. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — SPACE-10 DONE: прокрутка не добавляет второй отступ
 
 07.12.2026 — SPACE-10 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» прокрутка не добавляет второй отступ: `ScrollViewer.Padding` 0, `ScrollContentPresenter.Margin` 0, единственный inset 12 DIP принадлежит полям, футер вне прокрутки. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 11/11, `--scrollviewer-inset-check` и `--offline-check` PASS. [Приёмка](SPACE_10_SCROLLVIEWER_INSET_ACCEPTANCE_20261207.md)

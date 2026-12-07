@@ -100,12 +100,13 @@
         <Style TargetType="TreeViewItem">
             <Setter Property="IsExpanded" Value="True"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="1,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TreeViewItem">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                            <Border x:Name="HeaderBorder" Background="Transparent" CornerRadius="4" Padding="1,0">
+                            <Border x:Name="HeaderBorder" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <ToggleButton x:Name="Expander" Style="{StaticResource KsTreeExpander}" Focusable="False" ClickMode="Press"
