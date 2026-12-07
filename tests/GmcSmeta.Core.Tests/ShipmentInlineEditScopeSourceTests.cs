@@ -26,7 +26,7 @@ public sealed class ShipmentInlineEditScopeSourceTests
     [Fact]
     public void DetailEditorRespectsReadOnlySnapshot()
     {
-        Assert.Contains("_snapshotCanWrite && row is not null && CurrentBuyingRow(row)", Source("ProcurementPane.xaml.cs"));
+        Assert.Contains("_snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row)", Source("ProcurementPane.xaml.cs"));
         Assert.Contains("SaveDetailButton.IsEnabled = _snapshotCanWrite && SelectedHistoryRow() is { } selected && CurrentDetailTarget(selected)", Source("ProcurementPane.Navigation.cs"));
     }
 }

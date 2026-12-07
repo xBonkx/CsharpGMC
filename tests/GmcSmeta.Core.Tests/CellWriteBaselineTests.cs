@@ -1,0 +1,90 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class CellWriteBaselineTests
+{
+    private static CellWriteBaseline Baseline(double qty = 2, double price = 100,
+        string formulas = "", long system = 10, string context = "same", bool locked = false,
+        string note = "", double second = 3, string extra = "") => new(new UndoSnapshot(1,
+        new Dictionary<string, List<Dictionary<string, object?>>>
+        {
+            ["contract"] = [new() { ["id"] = 1L, ["locked"] = locked }],
+            ["positions"] =
+            [
+                new() { ["id"] = 11L, ["system_id"] = system, ["qty"] = qty, ["price"] = price,
+                    ["formulas"] = formulas, ["note"] = note, ["extra_json"] = extra },
+                new() { ["id"] = 12L, ["system_id"] = 10L, ["qty"] = second, ["formulas"] = "" }
+            ]
+        }), context);
+
+    [Fact]
+    public void IndependentPriceAndQuantityKeepBothValues() =>
+        Assert.Null(Baseline().Conflict(Baseline(price: 123), 11, "qty", "25"));
+
+    [Fact]
+    public void OtherRowMayChange() =>
+        Assert.Null(Baseline().Conflict(Baseline(second: 25), 11, "qty", "25"));
+
+    [Fact]
+    public void ConflictIncludesThreeExactValues()
+    {
+        var error = Baseline().Conflict(Baseline(qty: 4), 11, "qty", "=5*5");
+        Assert.Contains("«2»", error);
+        Assert.Contains("«4»", error);
+        Assert.Contains("«=5*5»", error);
+    }
+
+    [Fact]
+    public void EquivalentNumberWithChangedFormulaStillConflicts() =>
+        Assert.NotNull(Baseline().Conflict(Baseline(formulas: "{\"qty\":\"=1+1\"}"), 11, "qty", "25"));
+
+    [Fact]
+    public void IndependentFormulaIsPreserved() =>
+        Assert.Null(Baseline().Conflict(Baseline(formulas: "{\"price\":\"=50+50\"}"), 11, "qty", "25"));
+
+    [Fact]
+    public void UnknownFormulaDependencyIsNotIgnored() =>
+        Assert.NotNull(Baseline().Conflict(Baseline(formulas: "{\"area_manual\":\"=2+2\"}"), 11, "qty", "25"));
+
+    [Fact]
+    public void MoveSignatureAndDependencyChangesReject()
+    {
+        foreach (var now in new[] { Baseline(system: 20), Baseline(locked: true),
+            Baseline(context: "changed"), Baseline(extra: "area") })
+            Assert.NotNull(Baseline().Conflict(now, 11, "qty", "25"));
+    }
+
+    [Fact]
+    public void MissingPositionRejects() =>
+        Assert.NotNull(Baseline().Conflict(Baseline(), 99, "qty", "25"));
+
+    [Fact]
+    public void ChangedItemIdentityIsDependentOnItsQuantity()
+    {
+        var before = Baseline();
+        var after = Baseline();
+        after.Snapshot.Rows("positions")[0]["unit"] = "м²";
+        Assert.NotNull(before.Conflict(after, 11, "qty", "25"));
+        after = Baseline();
+        after.Snapshot.Rows("positions")[0]["catalog_item_id"] = 7L;
+        var advanced = before.Advance(after, 11, "note");
+        Assert.NotNull(advanced.Conflict(after, 11, "qty", "25"));
+    }
+
+    [Fact]
+    public void AdvanceAcknowledgesOnlyOwnCellAndCannotBlessQueuedForeignEdit()
+    {
+        var before = Baseline();
+        var after = Baseline(qty: 25, price: 123, formulas: "{\"qty\":\"=5*5\",\"price\":\"=100+23\"}");
+        var advanced = before.Advance(after, 11, "qty");
+        Assert.Null(advanced.Conflict(after, 11, "qty", "26"));
+        Assert.NotNull(advanced.Conflict(after, 11, "price", "150"));
+        Assert.Null(before.Conflict(Baseline(price: 123), 11, "qty", "25"));
+    }
+
+    [Fact]
+    public void MalformedFormulaFailsClosed() =>
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
+            Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));
+}

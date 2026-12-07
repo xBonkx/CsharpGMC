@@ -153,9 +153,8 @@ public sealed class StagesDialogLifecycleTests
         var trigger = xaml[selected..end];
         Assert.Contains("HeaderBorder", trigger);
         Assert.Contains("Foreground", trigger);
-        // 3497de03: активный заголовок становится SemiBold (TargetName=PART_Header), потомки не затрагиваются.
-        Assert.Contains("TargetName=\"PART_Header\" Property=\"TextElement.FontWeight\" Value=\"SemiBold\"", trigger);
-        Assert.DoesNotContain("<Setter Property=\"FontWeight\"", trigger);
+        // NAV acceptance: only accent/selection changes; existing per-row weight remains.
+        Assert.DoesNotContain("FontWeight", trigger);
         Assert.DoesNotContain("FontSize", trigger);
     }
 

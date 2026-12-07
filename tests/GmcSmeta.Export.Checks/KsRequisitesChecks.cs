@@ -68,8 +68,13 @@ internal static class KsRequisitesChecks
 
             var extra = act with { DsNo = "5", DsDate = "2026-09-09", DsExtra = "№6 от 10.10.2026\n№7 от 11.11.2026" };
             using var extraBook = KsCustomerForms.Create(p with { Report = p.Report with { Acts = new[] { extra } } });
-            Require(extraBook.Worksheets.First().CellsUsed().Any(c => c.GetString().Contains("№6 от 10.10.2026")),
-                "Additional DS lines lost: " + form);
+            if (form == "r4")
+                Require(!extraBook.Worksheets.SelectMany(sheet => sheet.CellsUsed()).Any(c =>
+                    c.GetString().Contains("№6 от 10.10.2026") || c.GetString().Contains("№7 от 11.11.2026")),
+                    "R4 must omit supplements per owner-approved form");
+            else
+                Require(extraBook.Worksheets.First().CellsUsed().Any(c => c.GetString().Contains("№6 от 10.10.2026")),
+                    "Additional DS lines lost: " + form);
             Console.WriteLine("PASS legal/DS requisites, extra lines and unchanged totals: " + form);
         }
     }

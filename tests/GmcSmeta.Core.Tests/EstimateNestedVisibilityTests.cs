@@ -56,7 +56,11 @@ public sealed class EstimateNestedVisibilityTests
         Assert.Contains("Как группировать", view);
         Assert.Contains("Как сортировать", view);
         Assert.Contains("Сортировка — один раз, как в Excel", view);
-        Assert.DoesNotContain("SqlServer", view);
+        // Persistent row colors now share this file; local view commands still never write SQL.
+        var colorStart = view.IndexOf("private static long[] EstimateColorIds", StringComparison.Ordinal);
+        Assert.True(colorStart > 0);
+        Assert.DoesNotContain("SqlServer", view[..colorStart]);
+        Assert.Contains("SqlServerCostOperations.SetCostFormatting", view[colorStart..]);
         var normal = Read("EstimateView.xaml.cs");
         var grouped = Read("EstimateView.Groups.cs");
         Assert.Contains("_expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed))", normal);

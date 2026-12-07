@@ -11,6 +11,9 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _saveAwaitingReadback;
+    private CellWriteBaseline? _cellWriteBaseline;
+    private string _cellWriteBaselineRevision = "";
+    private readonly System.Collections.Concurrent.ConcurrentQueue<SqlServerDatabase.SaveResult> _cellUndoReceipts = new();
     private Window? _saveClosingHost;
 
     // Invoked by ContractCellSaveQueue on a background worker; all estimate
@@ -53,7 +56,8 @@ public partial class EstimateView
                 "Смета устарела. Обнови документ прежде чем повторять правку.");
         SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
         var result = SqlServerDatabase.SaveCell(
-            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision, _contractId);
+            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision, _contractId,
+            _cellWriteBaselineRevision == _serverRevision ? _cellWriteBaseline : null);
         if (!result.Saved)
         {
             _serverConflict = true; // publish before releasing any next reservation
@@ -62,8 +66,26 @@ public partial class EstimateView
                 result.Error ?? "Сервер отказал в сохранении ячейки.", result.Revision);
         }
         _serverRevision = result.Revision;
-        NoteSparseCellWrite(edit.PositionId, edit.Field);
+        _cellWriteBaseline = result.CellBaseline;
+        _cellWriteBaselineRevision = result.Revision;
+        if (result.MergedConcurrentChanges || result.CellBefore is not null)
+            _cellUndoReceipts.Enqueue(result); // Undo state belongs to the dispatcher, not this SQL worker.
+        if (result.MergedConcurrentChanges)
+            InvalidateSparseReadback(); // Include every colleague's cell and all totals.
+        else
+            NoteSparseCellWrite(edit.PositionId, edit.Field);
         return ContractCellSaveQueue.Receipt.Success(result.Revision);
+    }
+
+    private void ApplyCellUndoReceipts(bool foreignRevision)
+    {
+        while (_cellUndoReceipts.TryDequeue(out var result))
+        {
+            if (foreignRevision) continue;
+            if (result.MergedConcurrentChanges) MainWindow.Undo?.Forget(_contractId);
+            if (result.CellBefore is not null && result.CellAfter is not null)
+                MainWindow.Undo?.RecordChange(_contractId, result.CellBefore, result.CellAfter);
+        }
     }
 
     /// <summary>

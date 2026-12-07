@@ -37,7 +37,7 @@ public sealed class ProcurementShipmentFinalTargetSourceTests
     public void ProcurementSelectionWriteButtonsRequireWritableMaterialSelection()
     {
         var ui = Source("ProcurementPane.xaml.cs");
-        Assert.Contains("_snapshotCanWrite && CurrentBuyingSelection(selected)", ui);
+        Assert.Contains("_snapshotCanWrite && _buyCellSession is null && CurrentBuyingSelection(selected)", ui);
         Assert.Contains("ProcurementSupplierButton.IsEnabled = canChangeSelection", ui);
         Assert.Contains("ProcurementStatusButton.IsEnabled = canChangeSelection", ui);
     }

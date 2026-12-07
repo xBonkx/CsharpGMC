@@ -40,7 +40,7 @@ public sealed class EstimateViewResourceDictionarySourceTests
             "Money", "EstimateGridEditor", "EstimateCenteredEditor", "EstimateMoneyEditor",
             "EstimateStageEditor", "PythonMoneyEdit", "CenterCell", "EstimateTextCell",
             "EstimateNoteDisplay", "Price", "WorkPrice", "{x:Type DataGridColumnHeader}",
-            "EstimateCenteredHeader", "EstimateMoneyHeader", "EstimateCell", "{x:Type DataGridCell}",
+            "EstimateCenteredHeader", "EstimateMoneyHeader", "EstimateCell", "EstimateFrozenNumberCell", "{x:Type DataGridCell}",
             "EstimatePriceCell", "EstimateWorkPriceCell", "EstimateRow", "Card", "CardCaption",
             "CardValue", "PythonToolbarToggle"
         }, dictionary.Elements().Select(AppResourceSource.ResourceKey).ToArray());

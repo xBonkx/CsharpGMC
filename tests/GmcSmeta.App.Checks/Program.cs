@@ -19,6 +19,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--concurrent-cell-check")
+            {
+                var concurrentApp = CreateApplication();
+                ConcurrentCellChecks.Run();
+                concurrentApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--summary-excel-check")
             {
                 SummaryExcelChecks.Run();

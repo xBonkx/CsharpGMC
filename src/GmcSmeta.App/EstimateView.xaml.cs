@@ -996,7 +996,8 @@ public partial class EstimateView : UserControl
                             if (EstimateReloadGate.CanReusePublishedRevision(
                                 reusableRevision, localRevisionAtStart, before, needUndoCheckpoint))
                                 return (Estimate: (EstimateDocument?)null, Revision: before,
-                                    Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null, StageParent: (DocRow?)null);
+                                    Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null, StageParent: (DocRow?)null,
+                                    CellBaseline: (CellWriteBaseline?)null);
                             // PERF-014 sparse readback: only confirmed single-cell
                             // edits take the narrow path; the drain happens once per
                             // read so a retry never builds on a partially stale base.
@@ -1033,6 +1034,7 @@ public partial class EstimateView : UserControl
                                 specHead = SqlServerSpecUpdate.LatestRevision(read, null, _contractId, token);
                             token.ThrowIfCancellationRequested();
                             UndoSnapshot? checkpoint = null;
+                            var cellBaseline = SqlServerDatabase.ReadCellWriteBaseline(read, null, _contractId, token);
                             if (captureUndo)
                             {
                                 StartupTrace.Mark("estimate_undo_read_begin");
@@ -1053,7 +1055,8 @@ public partial class EstimateView : UserControl
                             token.ThrowIfCancellationRequested();
                             if (before == after)
                                 return (Estimate: (EstimateDocument?)document, Revision: after,
-                                    Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata, StageParent: stageParent);
+                                    Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata, StageParent: stageParent,
+                                    CellBaseline: cellBaseline);
                         }
                         throw new InvalidOperationException(
                             "Смета изменилась во время чтения. Повтори обновление.");
@@ -1107,6 +1110,7 @@ public partial class EstimateView : UserControl
                 // a different observed revision belongs to another writer.
                 var foreignRevision = EstimateUndoRevisionPolicy.IsForeignRevision(
                     _serverRevision, loaded.Revision);
+                ApplyCellUndoReceipts(foreignRevision);
                 if (foreignRevision)
                 {
                     MainWindow.Undo?.Forget(_contractId);
@@ -1116,6 +1120,8 @@ public partial class EstimateView : UserControl
                 var identityChanged = !MatchesDocumentIdentity(metadata);
                 if (!identityChanged) _doc = metadata;
                 _serverRevision = loaded.Revision;
+                _cellWriteBaseline = loaded.CellBaseline;
+                _cellWriteBaselineRevision = loaded.Revision;
                 _serverConflict = identityChanged;
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;

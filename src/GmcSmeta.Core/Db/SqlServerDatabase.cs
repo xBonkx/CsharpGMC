@@ -23,6 +23,10 @@ public static partial class SqlServerDatabase
 
     public sealed record SaveResult(bool Saved, string? Error, string Revision)
     {
+        public CellWriteBaseline? CellBaseline { get; init; }
+        public UndoSnapshot? CellBefore { get; init; }
+        public UndoSnapshot? CellAfter { get; init; }
+        public bool MergedConcurrentChanges { get; init; }
         // Populated only by a confirmed batch insert, in source row/child order.
         public IReadOnlyList<long> InsertedPositionIds { get; init; } = Array.Empty<long>();
         public static SaveResult Fail(string error, string revision) => new(false, error, revision);
@@ -235,7 +239,8 @@ public static partial class SqlServerDatabase
 
     /// <summary>Save a single cell, including text and catalog bookkeeping, in one SQL transaction.</summary>
     public static SaveResult SaveCell(string connectionString, long positionId, string field,
-                                      string input, string expectedRevision, long? expectedContractId = null)
+                                      string input, string expectedRevision, long? expectedContractId = null,
+                                      CellWriteBaseline? baseline = null)
     {
         if (positionId <= 0 || expectedContractId is <= 0)
             return SaveResult.Fail("Некорректная позиция или договор.", expectedRevision);
@@ -256,7 +261,15 @@ public static partial class SqlServerDatabase
             currentRev = Convert.ToString(revCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         if (currentRev is null)
             return SaveResult.Fail("Нет метки ревизии в SQL Server.", expectedRevision);
-        if (!string.Equals(currentRev, expectedRevision, StringComparison.Ordinal))
+        var merged = !string.Equals(currentRev, expectedRevision, StringComparison.Ordinal);
+        CellWriteBaseline? before = null;
+        if (baseline is not null && CellWriteBaseline.Supports(field))
+        {
+            var conflict = CheckCellBaseline(conn, tx, baseline, positionId, expectedContractId,
+                field, input, currentRev, out before);
+            if (conflict is not null) return conflict;
+        }
+        else if (merged)
             return SaveResult.Fail("Данные на сервере изменились. Смета будет перечитана; повтори правку.", currentRev);
 
         var saved = SaveCellCore(conn, tx, positionId, expectedContractId, field, input, numeric, trimmed, value,
@@ -265,7 +278,7 @@ public static partial class SqlServerDatabase
         if (!changed)
         {
             using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
-            return saved;
+            return saved with { CellBaseline = baseline, MergedConcurrentChanges = merged };
         }
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
         var newRev = $"{identity}|{Guid.NewGuid():N}|{DateTime.Now:HH:mm:ss}";
@@ -276,8 +289,14 @@ public static partial class SqlServerDatabase
             if (updateRev.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Пропала строка ревизии meta.rev.");
         }
+        var after = before is null ? null : ReadCellWriteBaseline(conn, tx, before.ContractId);
         using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
-        return new SaveResult(true, null, newRev);
+        return new SaveResult(true, null, newRev)
+        {
+            CellBaseline = after is null ? null : baseline!.Advance(after, positionId, field),
+            CellBefore = before?.Snapshot, CellAfter = after?.Snapshot,
+            MergedConcurrentChanges = merged
+        };
     }
 
 
@@ -729,7 +748,7 @@ public static partial class SqlServerDatabase
                 "SELECT COUNT_BIG(*) FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@contract", conn, tx))
             {
                 exists.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                if (Convert.ToInt64(exists.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
+                if (SqlInteger.RequireInt64(exists.ExecuteScalar()) != 0)
                     return InsertPositionResult.Fail("В документе уже есть раздел. Обнови смету.", currentRev);
             }
             const string firstSectionName = "Новый раздел";
