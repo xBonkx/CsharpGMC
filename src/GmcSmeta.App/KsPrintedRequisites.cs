@@ -8,6 +8,8 @@ internal static class KsPrintedRequisites
 {
     internal static void DnsAct(IXLWorksheet ws, SqlServerKsPrintData.Package p, SqlServerActs.ActInfo act)
     {
+        // I15 is an empty legacy red marker outside the DNS KS-2 form.
+        ws.Cell("I15").Style.Fill.PatternType = XLFillPatternValues.None;
         var legal = KsLegalRequisites.ForDocument(p, act.ContractId);
         Parts(ws, legal.Date, "F12", "G12", "H12");
         Supplements(ws, KsLegalRequisites.ForActSupplements(p, act),
