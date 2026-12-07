@@ -245,6 +245,14 @@
             </Style.Triggers>
         </Style>
 
+        <!-- Frozen cells overlap the scrolling cells in WPF. Paint the row's
+             actual opaque background so the number/expander never shows text
+             from the column moving behind it, including selected sections. -->
+        <Style x:Key="EstimateFrozenNumberCell" TargetType="DataGridCell" BasedOn="{StaticResource EstimateCell}">
+            <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+
         <Style TargetType="DataGridCell" BasedOn="{StaticResource PythonGridCell}">
             <Setter Property="Padding" Value="3,0"/>
         </Style>

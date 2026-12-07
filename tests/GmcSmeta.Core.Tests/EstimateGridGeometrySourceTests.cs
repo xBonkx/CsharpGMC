@@ -97,6 +97,39 @@ public sealed class EstimateGridGeometrySourceTests
     }
 
     [Fact]
+    public void NumberColumnStaysVisibleInNarrowHorizontallyScrolledEstimate()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var view = AppResourceSource.Load(Path.Combine(app, "EstimateView.xaml"));
+        var grid = Assert.Single(view.Descendants(p + "DataGrid")
+            .Where(e => (string?)e.Attribute(xaml + "Name") == "EstimateGrid"));
+        Assert.Equal("1", (string?)grid.Attribute("FrozenColumnCount"));
+        Assert.Equal("True", (string?)grid.Attribute("ClipToBounds"));
+        Assert.Equal("True", (string?)grid.Attribute("CanUserReorderColumns"));
+        Assert.Equal("Auto", (string?)grid.Attribute("ScrollViewer.HorizontalScrollBarVisibility"));
+        var number = grid.Element(p + "DataGrid.Columns")!.Elements().First();
+        Assert.Equal("number", (string?)number.Attribute("SortMemberPath"));
+        Assert.Equal("False", (string?)number.Attribute("CanUserReorder"));
+        Assert.Equal("{StaticResource EstimateFrozenNumberCell}", (string?)number.Attribute("CellStyle"));
+        var style = Assert.Single(view.Descendants(p + "Style")
+            .Where(e => (string?)e.Attribute(xaml + "Key") == "EstimateFrozenNumberCell"));
+        Assert.Equal("{StaticResource EstimateCell}", (string?)style.Attribute("BasedOn"));
+        Assert.Contains(style.Elements(p + "Setter"), e => (string?)e.Attribute("Property") == "Background" &&
+            ((string?)e.Attribute("Value"))?.Contains("AncestorType=DataGridRow") == true);
+        // Old saved orders must normalize the now-fixed number column to slot zero.
+        Assert.Equal(new[] { "number", "qty", "name" },
+            GmcSmeta.Core.Domain.ColumnOrderPolicy.Normalize(
+                new[] { "number", "name", "qty" }, new[] { "qty", "number", "name" },
+                new HashSet<string> { "number" }));
+    }
+
+    [Fact]
     public void NumberColumnReservesExpanderSpaceOnlyForExpandableRows()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
