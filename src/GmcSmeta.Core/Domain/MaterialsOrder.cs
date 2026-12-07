@@ -2,6 +2,46 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Domain;
 
+/// <summary>One persistent row-marking palette for estimate and cost views.</summary>
+public static class RowColorPalette
+{
+    public static IReadOnlyList<(string Name, string Hex)> Colors { get; } =
+        Array.AsReadOnly(new (string Name, string Hex)[]
+        {
+            ("Жёлтый", "#FFF1A8"), ("Зелёный", "#D4F0C8"), ("Красный", "#F9D0D0"),
+            ("Голубой", "#D2E6FF"), ("Оранжевый", "#FFDDB3"), ("Сиреневый", "#E6DAFA"),
+            ("Серый", "#E3E6EA"),
+        });
+
+    public static int Rank(string color, IReadOnlyList<(string Name, string Hex)>? colors = null)
+    {
+        colors ??= Colors;
+        for (var i = 0; i < colors.Count; i++)
+            if (string.Equals(colors[i].Hex, color, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return colors.Count;
+    }
+
+    // Existing custom hex colors remain valid; malformed legacy values are not WPF brushes.
+    public static string Normalize(string? color) =>
+        color is { Length: 7 } && color[0] == '#' && color.Skip(1).All(Uri.IsHexDigit)
+            ? color.ToUpperInvariant() : "";
+
+    public static string Common(IEnumerable<string> colors)
+    {
+        using var e = colors.GetEnumerator();
+        if (!e.MoveNext()) return "";
+        var first = Normalize(e.Current);
+        if (first.Length == 0) return "";
+        while (e.MoveNext())
+            if (Normalize(e.Current) != first) return "";
+        return first;
+    }
+
+    public static string Background(string? color, string fallback = "White") =>
+        Normalize(color) is { Length: > 0 } valid ? valid : fallback;
+}
+
 /// <summary>Frozen display order of top material rows. Owns only the sort
 /// snapshot, not UI controls, prices, persistence or the SQL revision.</summary>
 public sealed class MaterialsOrder
@@ -46,13 +86,8 @@ public sealed class MaterialsOrder
         };
     }
 
-    private static decimal MatColorRank(string color, IReadOnlyList<(string Name, string Hex)> colors)
-    {
-        for (var i = 0; i < colors.Count; i++)
-            if (string.Equals(colors[i].Hex, color, StringComparison.OrdinalIgnoreCase))
-                return i;
-        return colors.Count;
-    }
+    private static decimal MatColorRank(string color, IReadOnlyList<(string Name, string Hex)> colors) =>
+        RowColorPalette.Rank(color, colors);
 
     /// <summary>Keep edited rows at their original sort rank until an explicit
     /// view choice or document/mode change; new rows receive new keys.</summary>
