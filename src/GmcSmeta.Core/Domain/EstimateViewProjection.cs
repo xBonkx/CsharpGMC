@@ -21,6 +21,7 @@ public static class EstimateViewProjection
     public const string ByWork = "work";
     public const string ByWorkTotal = "workTotal";
     public const string ByNote = "note";
+    public const string ByColor = "color";
     public const string ByAreaUnit = "areaUnit";
     public const string ByAreaTotal = "areaTotal";
     private const string ReverseSuffix = ":reverse";
@@ -31,7 +32,7 @@ public static class EstimateViewProjection
     public static bool IsValidSort(string sort) =>
         sort == DocumentOrder || SortField(sort) is ByName or ByAmount or ByPrice or ByQuantity
             or ByNumber or ByUnit or ByBasis or ByPurchase or ByWork or ByWorkTotal
-            or ByNote or ByAreaUnit or ByAreaTotal;
+            or ByNote or ByAreaUnit or ByAreaTotal or ByColor;
 
     public static bool IsDescending(string sort)
     {
@@ -214,6 +215,7 @@ public static class EstimateViewProjection
             ByUnit => NaturalCompare(left.Unit, right.Unit),
             ByBasis => NaturalCompare(left.Basis, right.Basis),
             ByNote => NaturalCompare(left.Note, right.Note),
+            ByColor => RowColorPalette.Rank(left.CostColor).CompareTo(RowColorPalette.Rank(right.CostColor)),
             ByAmount => left.Amount.CompareTo(right.Amount),
             ByPrice => left.Price.CompareTo(right.Price),
             ByQuantity => left.Qty.CompareTo(right.Qty),
