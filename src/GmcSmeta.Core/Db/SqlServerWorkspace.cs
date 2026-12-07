@@ -1001,6 +1001,7 @@ public static partial class SqlServerWorkspace
             Execute(conn, tx, "DELETE dbo.agreement_files WHERE agreement_id IN (SELECT id FROM dbo.agreements WHERE object_id=@id)", objectId);
             Execute(conn, tx, "DELETE dbo.agreements WHERE object_id=@id", objectId);
         }
+        ClearEmptyObjectMode(conn, tx, objectId);
         RequireSingleDeletion(conn, tx, "objects", objectId);
         BumpRevision(conn, tx);
         CommitDeletion(tx);

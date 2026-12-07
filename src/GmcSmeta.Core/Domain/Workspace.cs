@@ -10,6 +10,7 @@ public sealed record ObjectRow(int Id, string Name, string Customer, string Addr
     public string DisplayName => Archived ? Name + "   (архив)" : Name;
     public string CreatedAt { get; init; } = "";
     public string Folder { get; init; } = "";
+    public NavigationMode EmptyMode { get; init; } = NavigationMode.Kp;
 }
 
 /// <summary>Explicit schema-32 link; null on DocRow means a legacy schema, not an unlinked card.</summary>
@@ -103,14 +104,16 @@ public static class Workspace
 
     public static List<ObjectRow> Objects(DbConnection conn) => ReadObjects(conn, null);
 
-    private static string ObjectQuery(int? objectId) =>
-        "SELECT id, name, customer, address, archived, archived_on, created_at, folder " +
-        "FROM objects " + (objectId.HasValue ? "WHERE id=@object " : "") + "ORDER BY archived, name";
+    private static string ObjectQuery(int? objectId, bool sqlServer = false) =>
+        "SELECT id, name, customer, address, archived, archived_on, created_at, folder" +
+        (sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
+            "N'gmc_empty_object_mode:' + CONVERT(nvarchar(32),objects.id))" : "") +
+        " FROM objects " + (objectId.HasValue ? "WHERE id=@object " : "") + "ORDER BY archived, name";
 
     private static List<ObjectRow> ReadObjects(DbConnection conn, int? objectId)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = ObjectQuery(objectId);
+        cmd.CommandText = ObjectQuery(objectId, conn is Microsoft.Data.SqlClient.SqlConnection);
         if (objectId is int id) AddObjectParameter(cmd, id);
         using var r = cmd.ExecuteReader();
         return ReadObjectRows(r);
@@ -129,7 +132,8 @@ public static class Workspace
                 Str(r, 2),
                 Str(r, 3),
                 !r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4)),
-                Str(r, 5)) { CreatedAt = Str(r, 6), Folder = Str(r, 7) });
+                Str(r, 5)) { CreatedAt = Str(r, 6), Folder = Str(r, 7),
+                    EmptyMode = r.FieldCount > 8 && Str(r, 8) == "contracts" ? NavigationMode.Contracts : NavigationMode.Kp });
         }
         token.ThrowIfCancellationRequested();
         return list;
@@ -264,7 +268,7 @@ public static class Workspace
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = ObjectQuery(objectId) + ";" +
+        cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
             DocumentQuery(objectId, legal: LegalMetadataEnabled(conn, token));
         if (objectId is int id) AddObjectParameter(cmd, id);
         using var registration = SqlReadCancellation.Register(cmd, token);

@@ -553,8 +553,9 @@ public partial class MainWindow : Window
                 (conn, target) => new PassportsWindow(conn, target.Id, target.Name, target.Address)));
             menu.Items.Add(passports);
         }
+        AppendEmptyFolderMove(menu, obj, action => Run(action));
         menu.Items.Add(new Separator());
-        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Завершить карточку (в архив)", "Check", SqlWritesEnabled);
+        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать всю папку и все документы…", "Check", SqlWritesEnabled);
         finish.Click += (_, _) => Run(FinishSqlServerObject);
         menu.Items.Add(finish);
         // Python object_view.act_year is visible only for archived objects.
@@ -618,8 +619,13 @@ public partial class MainWindow : Window
         if (CaptureObjectMutation(obj) is not { } target) return;
         if (!obj.Archived)
         {
-            var question = $"Завершить карточку «{obj.Name}» и отправить все её документы в архив?\n\nОн уйдёт в «Архив» (вкладка над списком объектов), " +
-                $"в {DateTime.Today.Year} год. Ничего не удаляется, вернуть можно в любой момент.";
+            var documents = _docs.Where(d => d.ObjectId == obj.Id).ToArray();
+            var preview = string.Join("\n", documents.Take(12).Select(d => "• " + d.NavigationName));
+            if (documents.Length > 12) preview += $"\n… ещё {documents.Length - 12}";
+            var question = $"Архивировать ВСЮ папку «{obj.Name}»?\n\n" +
+                $"Будут скрыты из работы все документы ({documents.Length}), включая КП, договоры, ДС и этапы.\n" +
+                preview + $"\n\nВ архиве {DateTime.Today.Year} года. Ничего не удаляется. " +
+                "Это не архивирование отдельной сметы.";
             if (MessageBox.Show(this, question, "Завершить карточку", MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
@@ -1059,7 +1065,15 @@ public partial class MainWindow : Window
                 OpenObjectTool(obj, "Приказы", (connection, current) =>
                     new OrdersWindow(connection, current.Id)), "File");
             menu.Items.Add(new Separator());
-            AddObjectCommand(selected.Archived ? "Вернуть в работу" : "Завершить карточку (в архив)…",
+            AppendEmptyFolderMove(menu, selected, action =>
+            {
+                if (CanWriteMenu() && _objectNodes.TryGetValue(selected.Id, out var currentNode) &&
+                    ReferenceEquals(currentNode, target) &&
+                    _objects.FirstOrDefault(obj => obj.Id == selected.Id) is { } fresh && Equals(fresh, selected))
+                    action(fresh);
+                else StatusText.Text = "Объект изменился. Откройте меню заново.";
+            });
+            AddObjectCommand(selected.Archived ? "Вернуть в работу" : "Архивировать всю папку и все документы…",
                 FinishSqlServerObject, "Check");
             if (selected.Archived)
                 AddObjectCommand("Изменить год в архиве…", ChangeSqlServerObjectArchiveYear, "History");

@@ -32,6 +32,18 @@ public class NavigationTests
     }
 
     [Fact]
+    public void EmptyFolderCanBeInContractsWithoutCreatingDocument()
+    {
+        var moved = Objects[1] with { EmptyMode = NavigationMode.Contracts };
+        var objects = new[] { moved };
+        Assert.Empty(Navigation.Select(objects, Docs, NavigationMode.Kp));
+        Assert.Empty(Assert.Single(Navigation.Select(objects, Docs, NavigationMode.Contracts)).Documents);
+        Assert.Empty(Navigation.Select(objects, Docs, NavigationMode.Archive));
+        Assert.Empty(Navigation.Select(objects, new[] { Doc(12, moved.Id, "kp") }, NavigationMode.Contracts));
+        Assert.Single(Navigation.Select(objects, new[] { Doc(12, moved.Id, "kp") }, NavigationMode.Kp));
+    }
+
+    [Fact]
     public void Archive_ContainsOnlyArchivedObjects()
     {
         var group = Assert.Single(Navigation.Select(Objects, Docs, NavigationMode.Archive));

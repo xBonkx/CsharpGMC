@@ -53,6 +53,7 @@ public static class HistoryPresentation
         "detach" => "файл убран",
         "discount" => "скидка",
         "archive" => "в архив",
+        "empty_object_mode" => "раздел заготовки",
         "archive_year" => "год архива",
         "merge" => "объединено",
         "restore" => "возвращено из корзины",

@@ -4,6 +4,17 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class WorkspaceNavigationPolicyTests
 {
+    [Fact]
+    public void EmptyFolderRoutingUsesStoredSectionAndNeverOverridesDocumentKinds()
+    {
+        Assert.Equal(NavigationMode.Contracts, WorkspaceNavigationPolicy.ForObject(false,
+            NavigationMode.Kp, Array.Empty<string>(), NavigationMode.Contracts));
+        Assert.Equal(NavigationMode.Kp, WorkspaceNavigationPolicy.ForObject(false,
+            NavigationMode.Contracts, new[] { "kp" }, NavigationMode.Contracts));
+        Assert.Equal(NavigationMode.Archive, WorkspaceNavigationPolicy.ForObject(true,
+            NavigationMode.Contracts, Array.Empty<string>(), NavigationMode.Contracts));
+    }
+
     [Theory]
     [InlineData(true, "kp", NavigationMode.Archive)]
     [InlineData(false, "kp", NavigationMode.Kp)]

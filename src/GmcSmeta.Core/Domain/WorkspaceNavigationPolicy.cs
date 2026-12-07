@@ -6,15 +6,16 @@ public static class WorkspaceNavigationPolicy
     public static NavigationMode ForDocument(bool archived, string kind) =>
         archived ? NavigationMode.Archive : kind == "kp" ? NavigationMode.Kp : NavigationMode.Contracts;
 
-    public static NavigationMode ForObject(bool archived, NavigationMode current, IEnumerable<string> documentKinds)
+    public static NavigationMode ForObject(bool archived, NavigationMode current, IEnumerable<string> documentKinds, NavigationMode emptyMode = NavigationMode.Kp)
     {
         if (archived) return NavigationMode.Archive;
         var kinds = documentKinds.ToList();
+        if (kinds.Count == 0) return emptyMode == NavigationMode.Contracts ? NavigationMode.Contracts : NavigationMode.Kp;
         var hasKp = kinds.Contains("kp");
         var hasContract = kinds.Any(kind => kind is "main" or "dop");
         return current == NavigationMode.Kp && hasKp ? NavigationMode.Kp
             : current == NavigationMode.Contracts && hasContract ? NavigationMode.Contracts
-            : hasKp || kinds.Count == 0 ? NavigationMode.Kp : NavigationMode.Contracts;
+            : hasKp ? NavigationMode.Kp : NavigationMode.Contracts;
     }
 
     public static bool CanPublishData(long capturedGeneration, long currentGeneration,
