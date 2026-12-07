@@ -145,7 +145,7 @@ public sealed class ColumnMenuCoverageTests
             ["ExcelExistingUpdatePreviewWindow.cs"] = ["SetKey(_grid,"]
         };
         var constructor = new System.Text.RegularExpressions.Regex(
-            @"\bnew\s+DataGrid\b\s*(?:\(|\{|\r?\n)|\bDataGrid\s+\w+\s*=\s*(?:new\s*\(|WorkspaceWindowUi\.Table\s*\()",
+            @"\bnew\s+DataGrid\b\s*(?:\(|\{|\r?\n)|\bDataGrid\s+\w+\s*=\s*(?:new\s*\(|WorkspaceWindowUi\.Table\s*\(|NewGrid\s*\()",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         var found = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
@@ -157,7 +157,13 @@ public sealed class ColumnMenuCoverageTests
             var name = Path.GetFileName(file);
             Assert.True(routes.TryGetValue(name, out var markers), "Unreviewed programmatic DataGrid: " + name);
             found.Add(name);
-            foreach (var marker in markers!)
+            // Count creation sites as well as file-level markers. Otherwise a
+            // second unregistered table in an already reviewed file passes.
+            // These two files contain one shared factory each, in addition to
+            // the two registered consumers of that factory.
+            var factorySites = name is "PeopleImportPreviewWindow.cs" or "WorkspaceQueryWindows.cs" ? 1 : 0;
+            Assert.Equal(markers!.Length + factorySites, constructor.Matches(code).Count);
+            foreach (var marker in markers)
                 Assert.Contains("TableColumnMenu." + marker, code);
         }
         Assert.Equal(routes.Keys.Order(), found.Order());

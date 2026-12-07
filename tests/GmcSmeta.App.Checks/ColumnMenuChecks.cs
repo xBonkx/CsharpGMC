@@ -125,6 +125,7 @@ internal static class ColumnMenuChecks
             // become excluded, or inherit the old profile's width or order.
             var mixed = CreateGrid("mixed-compact");
             var mixedCost = mixed.Columns[1];
+            var mixedDefaultWidth = mixedCost.Width;
             Click(Item(Menu(mixed), "Закупка"), false);
             mixedCost.Width = new DataGridLength(147);
             mixed.Columns.Add(new DataGridTextColumn { Header = "Новый акт", SortMemberPath = "act" });
@@ -133,7 +134,9 @@ internal static class ColumnMenuChecks
             Require(Item(detailed, "Закупка").IsEnabled && Item(detailed, "Закупка").IsChecked,
                 "Retained user-hidden column became excluded in new dynamic profile.");
             Require(Item(detailed, "Новый акт").IsChecked, "New dynamic column missing from menu.");
-            Require(mixedCost.Width.IsAuto, "New dynamic profile inherited previous manual width.");
+            Require(mixedCost.Width.UnitType == mixedDefaultWidth.UnitType &&
+                mixedCost.Width.Value == mixedDefaultWidth.Value,
+                "New dynamic profile inherited previous manual width.");
             mixed.Columns.RemoveAt(mixed.Columns.Count - 1);
             TableColumnMenu.RefreshDynamic(mixed, "mixed-compact", ownHeaderMenu: true);
             Require(!Item(Menu(mixed), "Закупка").IsChecked, "Original profile lost hidden column after structural change.");
