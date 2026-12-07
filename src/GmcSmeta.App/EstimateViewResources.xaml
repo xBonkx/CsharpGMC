@@ -331,6 +331,9 @@
                     <Setter Property="Background" Value="#FFF8E6"/>
                     <Setter Property="Foreground" Value="#975A16"/>
                 </DataTrigger>
+                <DataTrigger Binding="{Binding HasRowColor}" Value="True">
+                    <Setter Property="Background" Value="{Binding RowColor}"/>
+                </DataTrigger>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="#F9FAFC"/>
                 </Trigger>
