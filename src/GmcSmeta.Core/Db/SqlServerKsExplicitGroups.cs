@@ -12,6 +12,64 @@ public static class SqlServerKsExplicitGroups
 {
     private static string Key(long agreementId) => $"ks3_explicit:v1:{agreementId}";
 
+    private static string OrderKey(long agreementId) => $"ks3_act_order:v1:{agreementId}";
+
+    internal static Dictionary<string, long[]> ReadActOrder(SqlConnection conn, SqlTransaction? tx,
+        long agreementId, CancellationToken token = default)
+    {
+        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OrderKey(agreementId);
+        var raw = SqlReadCancellation.Scalar(cmd, token);
+        if (raw is null or DBNull) return new Dictionary<string, long[]>(StringComparer.Ordinal);
+        return JsonSerializer.Deserialize<Dictionary<string, long[]>>(Convert.ToString(raw, CultureInfo.InvariantCulture)!)
+            ?? throw new InvalidOperationException("Не удалось прочитать порядок КС-2.");
+    }
+
+    public static SqlServerDatabase.SaveResult SaveActOrder(string connectionString, long documentId,
+        string number, long[] ids, string expectedRevision)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        var rev = SqlServerDatabase.LockRevision(conn, tx);
+        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+            return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
+        if (AgreementId(conn, tx, documentId) is not long agreementId)
+            return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
+        var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
+            ?? throw new InvalidOperationException("Нет юридической привязки.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        var group = KsWorkspaceProjection.Build(scope.Acts).SingleOrDefault(g => g.Key == number);
+        if (group is null || ids.Length < 2 || ids.Length != group.Acts.Count ||
+            ids.Distinct().Count() != ids.Length || !group.Acts.Select(a => a.Id).ToHashSet().SetEquals(ids))
+            return SqlServerDatabase.SaveResult.Fail("Состав КС-3 изменился.", rev);
+        if (ValidateMembers(conn, tx, agreementId, group.Acts) is { } error)
+            return SqlServerDatabase.SaveResult.Fail(error, rev);
+        var stored = ReadActOrder(conn, tx, agreementId);
+        stored[number] = ids.ToArray();
+        using (var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key; " +
+            "IF @@ROWCOUNT=0 INSERT dbo.meta ([key],[value]) VALUES (@key,@value);", conn, tx))
+        {
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OrderKey(agreementId);
+            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(stored);
+            write.ExecuteNonQuery();
+        }
+        using (var log = new SqlCommand("INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+            "VALUES (@ts,@user,N'act',@id,N'ks3_order',@details,@doc)", conn, tx))
+        {
+            log.Parameters.AddWithValue("@ts", DateTime.Now);
+            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+            log.Parameters.AddWithValue("@id", ids[0]);
+            log.Parameters.AddWithValue("@doc", documentId);
+            log.Parameters.AddWithValue("@details", $"Порядок КС-2 в КС-3 № {number}: {string.Join(", ", ids)}");
+            log.ExecuteNonQuery();
+        }
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, updated);
+    }
+
     private static string OptionalDeductionsKey(long agreementId) => $"ks3_optional_deductions:v1:{agreementId}";
 
     // Only acts created with the new policy default to no deductions on R4.
