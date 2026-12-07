@@ -72,8 +72,8 @@
                                 </Style.Triggers>
                             </Style>
                         </DockPanel.Style>
-                        <TextBlock DockPanel.Dock="Right" Text="{Binding Date}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" Margin="4,0,0,0"/>
-                        <TextBlock Text="{Binding Source}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiCaptionSize}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Date}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiBodySize}" Foreground="{StaticResource UiMutedTextBrush}" Margin="4,0,0,0"/>
+                        <TextBlock Text="{Binding Source}" Style="{StaticResource KsTreeText}" FontSize="{StaticResource UiBodySize}" Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
                 </StackPanel>
             </Grid>

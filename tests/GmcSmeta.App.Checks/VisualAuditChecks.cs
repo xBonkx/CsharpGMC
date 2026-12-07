@@ -463,10 +463,44 @@ internal static class VisualAuditChecks
             $"{firstInstalled} {fallbackSize.Width:F2}x{fallbackSize.Height:F2}");
         Require(Math.Abs(Size("UiBodySize") - 10 * 96d / 72) < .001, "Body pt conversion");
         Require(Math.Abs(Size("UiCaptionSize") - 8.5 * 96d / 72) < .001, "Caption pt conversion");
-        // Qt theme.py QSS: QLabel#H1 is 16 pt/700; grand totals are a separate 18 pt role.
-        Require(Math.Abs(Size("UiH1Size") - 16 * 96d / 72) < .001, "Page heading pt conversion (Qt H1 16pt)");
+        // Qt qss() appends its final rules last: the effective QLabel#H1 is 18 pt/700.
+        Require(Math.Abs(Size("UiH1Size") - 18 * 96d / 72) < .001, "Page heading pt conversion (Qt H1 18pt)");
         Require(Size("UiH1Size") > Size("UiH2Size"), "Page heading must stay above H2");
         Require(Math.Abs(Size("UiGrandTotalSize") - 18 * 96d / 72) < .001, "Grand total keeps Qt 18pt");
+        // FONT-05: Qt #TileLabel/#AppSub 8.5 pt/600, #Crumb/#Muted inherit 10 pt, VAT sub-line 9 pt.
+        Require(Math.Abs(Size("UiTotalDetailSize") - 9 * 96d / 72) < .001, "VAT sub-line keeps Qt 9pt");
+        var tileLabel = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("PythonTileLabel"),
+            Text = "Материалы · цена клиенту"
+        };
+        tileLabel.Measure(new Size(96, double.PositiveInfinity));
+        Require(tileLabel.FontSize == Size("UiCaptionSize") && tileLabel.FontWeight == FontWeights.SemiBold &&
+            tileLabel.TextWrapping == TextWrapping.Wrap && tileLabel.DesiredSize.Height > tileLabel.FontSize,
+            "Tile captions keep Qt 8.5 pt/600 and wrap long text instead of clipping");
+        var muted = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("UiSecondaryText"),
+            Text = "Объект · КП · организация"
+        };
+        muted.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var mutedStyle = (Style)Application.Current.FindResource("UiSecondaryText");
+        Require(mutedStyle.Setters.OfType<Setter>().All(s => s.Property != TextBlock.FontSizeProperty) &&
+            ((SolidColorBrush)muted.Foreground).Color == ((SolidColorBrush)Application.Current.FindResource("UiMutedTextBrush")).Color &&
+            Size("UiCaptionSize") < Size("UiBodySize"),
+            "Breadcrumb and muted captions inherit body size and use the shared muted brush");
+        // FONT-06: Qt #TileValue/#Big are 15 pt/700; accent tiles only override the colour.
+        var accentTile = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("PythonTileValue"),
+            Foreground = Brushes.White,
+            Text = "123 456 789,01 ₽"
+        };
+        accentTile.Measure(new Size(200, double.PositiveInfinity));
+        Require(accentTile.FontSize == Size("UiValueSize") && accentTile.FontWeight == FontWeights.Bold &&
+            ((SolidColorBrush)accentTile.Foreground).Color == Colors.White &&
+            Size("UiGrandTotalSize") > Size("UiValueSize"),
+            "Card values keep Qt 15 pt/700, accent white, and the grand total stays above them");
         Require(Size("UiSummaryTitleSize") == 19 && Size("UiSummaryValueSize") == 22 &&
                 Size("UiSummaryCaptionSize") == 11, "Explicit pixel roles must not be scaled twice");
         var heading = new TextBlock
