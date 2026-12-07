@@ -12,6 +12,7 @@ internal static class PilotCases
     public static void RunAll(PilotRunner p)
     {
         p.RunCase("public-object-contract-section-position", () => CreateWorkspace(p));
+        p.RunCase("empty-estimate-first-section-and-position", () => FirstPosition(p));
         var caseName = Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE");
         if (caseName == "streamed-sql-totals-parity")
         {
@@ -274,6 +275,31 @@ internal static class PilotCases
         using var conn2 = p.Conn();
         PilotRunner.Check(SqlServerWorkspace.ReadContract(conn2, p.SmallContract).Id ==
             p.SmallContract, "Public contract reader cannot reopen saved contract");
+    }
+
+    private static void FirstPosition(PilotRunner p)
+    {
+        var contract = SqlServerWorkspace.CreateEmptyContract(p.PilotConnection, p.ObjectId,
+            new SqlServerWorkspace.NewContractData("kp", "QA-FIRST", "", "QA first position",
+                null, null), p.Revision());
+        var revision = p.Revision();
+        var result = SqlServerDatabase.AddFirstPosition(p.PilotConnection, contract, revision);
+        PilotRunner.Check(result.Saved && result.PositionId.HasValue, result.Error ?? "First position failed");
+        using var conn = p.Conn();
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id AND name=N'Новый раздел' AND parent_id IS NULL",
+            ("@id", contract)) == 1, "Missing default root section");
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.id=@position",
+            ("@id", contract), ("@position", result.PositionId!.Value)) == 1, "Missing first position");
+        var current = p.Revision();
+        PilotRunner.Check(!SqlServerDatabase.AddFirstPosition(p.PilotConnection, contract, revision).Saved,
+            "Stale retry must fail");
+        PilotRunner.Check(!SqlServerDatabase.AddFirstPosition(p.PilotConnection, contract, current).Saved,
+            "Nonempty estimate must not get another default section");
+        PilotRunner.Check(p.Revision() == current && PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id", ("@id", contract)) == 1,
+            "Rejected insertion changed document");
     }
 
     private static void SeedAndRead(PilotRunner p, long system, int desired)

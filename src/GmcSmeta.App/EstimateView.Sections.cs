@@ -201,6 +201,58 @@ public partial class EstimateView
     private async void AddComponent_Click(object sender, RoutedEventArgs e) =>
         await AddPositionAsync(component: true);
 
+    private bool CanAutoCreateFirstSection() =>
+        _estimate is { Systems: 0, Positions: 0 } snapshot && snapshot.Rows.Count == 0 &&
+        !_doc.IsStage && !_inlineStagesOn && _visibleEstimateMode == "estimate" &&
+        _rows.Count == 0 && EstimateGrid.Items.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
+        string.IsNullOrWhiteSpace(EstimateSearch.Text) && CanAppendImport(_serverRevision);
+
+    private async Task AddFirstPositionAsync()
+    {
+        if (!CanAutoCreateFirstSection() || _estimate is not { } snapshot) return;
+        var revision = _serverRevision;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        Interlocked.Increment(ref _pendingWrites);
+        InvalidateSparseReadback();
+        SetStatus("Создание раздела и первой строки…", false);
+        var acquired = false;
+        try
+        {
+            await _writeLock.WaitAsync();
+            acquired = true;
+            if (!CommandWriteCurrent(snapshot, revision) || _doc.IsStage || _inlineStagesOn ||
+                _visibleEstimateMode != "estimate" || EstimateGrid.SelectedItems.Count != 0 ||
+                EstimateGrid.Items.Count != 0 || !string.IsNullOrWhiteSpace(EstimateSearch.Text))
+                throw new InvalidOperationException("Смета изменилась до создания первой строки.");
+            var result = await Task.Run(() => SqlServerDatabase.AddFirstPosition(
+                _sqlConnectionString, _contractId, revision));
+            if (!result.Saved)
+                throw new InvalidOperationException(result.Error ?? "Сервер отклонил создание первой строки.");
+            _serverRevision = result.Revision;
+            _saveAwaitingReadback = true;
+            _focusAfterReload = checked((int)result.PositionId!.Value);
+            _editAfterReload = true;
+        }
+        catch (Exception ex)
+        {
+            _serverConflict = true;
+            _saveAwaitingReadback = true;
+            _saveError ??= "Создание не подтверждено: " + ex.Message;
+        }
+        finally
+        {
+            if (acquired) _writeLock.Release();
+            if (Interlocked.Decrement(ref _pendingWrites) == 0)
+            {
+                SetStatus(_saveError is null ? "Раздел и строка добавлены; сверка с SQL Server…" :
+                    "Ошибка записи: " + _saveError, _saveError is not null);
+                _reloadTimer.Stop();
+                _reloadTimer.Start();
+            }
+        }
+    }
+
     /// <summary>
     /// Adds a row into the currently selected system, then opens its name for editing.
     /// Uses the same serialized write queue as cell edits, so quick edits cannot overtake inserts.
@@ -230,7 +282,10 @@ public partial class EstimateView
         }
         if (selected is null || selected.Source.SystemId <= 0)
         {
-            SetStatus("В смете пока нет разделов. Нажми «+ Раздел».", true);
+            if (!component && selected is null && CanAutoCreateFirstSection())
+                await AddFirstPositionAsync();
+            else
+                SetStatus("Выбери существующий раздел или дождись завершения сохранения.", true);
             return;
         }
         if (component && (selected.IsSystem || selected.Source.OutOfKp))

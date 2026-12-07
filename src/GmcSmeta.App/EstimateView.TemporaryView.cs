@@ -157,7 +157,9 @@ public partial class EstimateView
             await PasteRowsAsync(clipboardPreview);
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
-        Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Insert", glyph: "RowPlus");
+        Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()),
+            canWrite && (ordinaryAnchor || (emptyDocument && CanAutoCreateFirstSection())),
+            "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus");
         if (realSelected)
         {
             var block = selection.Length > 1 && positionsOnly && IsDragPilot();

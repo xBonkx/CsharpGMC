@@ -296,7 +296,7 @@ public partial class EstimateView
             {
                 e.Handled = true;
                 var positionInsert = modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift;
-                if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift)) return;
+                if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
             }
             if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e); e.Handled = true; return; }
             if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e); e.Handled = true; return; }
@@ -346,7 +346,8 @@ public partial class EstimateView
         }
         if (!EstimateGrid.IsEnabled || !EstimateGrid.IsKeyboardFocusWithin) return false;
         if (EstimateGrid.Items.Count == 0)
-            return allowEmptyRoot && _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0;
+            return allowEmptyRoot && _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
+                (!positionInsert || CanAutoCreateFirstSection());
 
         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
         if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor ||

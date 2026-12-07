@@ -15,7 +15,7 @@ public sealed class StructuralKeyboardScopeSourceTests
     public void InsertAndBracketRoutesShareExactKeyboardGate()
     {
         var source = Source("EstimateView.Undo.cs");
-        Assert.Contains("if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift)) return;", source);
+        Assert.Contains("if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;", source);
         Assert.Contains("if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))", source);
         Assert.Contains("AddRow_Click(sender, e);", source);
         Assert.Contains("AddComponent_Click(sender, e);", source);
@@ -48,6 +48,21 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("ReferenceEquals(row, ownedRow)", pending);
         Assert.DoesNotContain("anchor.IsPendingInsert && !anchor.IsVirtual", source);
         Assert.Contains("!positionInsert && (HasUnsettledCacheWrites || !CanAppendImport(_serverRevision))", source);
+    }
+
+    [Fact]
+    public void FirstPositionUsesAtomicServerRouteOnlyInActuallyEmptyEstimate()
+    {
+        var source = Source("EstimateView.Sections.cs");
+        Assert.Contains("Systems: 0, Positions: 0", source);
+        Assert.Contains("snapshot.Rows.Count == 0", source);
+        Assert.Contains("!_doc.IsStage", source);
+        Assert.Contains("string.IsNullOrWhiteSpace(EstimateSearch.Text) && CanAppendImport(_serverRevision)", source);
+        Assert.Contains("!component && selected is null && CanAutoCreateFirstSection()", source);
+        Assert.Contains("SqlServerDatabase.AddFirstPosition(", source);
+        Assert.Contains("_editAfterReload = true;", source);
+        Assert.Contains("(!positionInsert || CanAutoCreateFirstSection())", Source("EstimateView.Undo.cs"));
+        Assert.Contains("emptyDocument && CanAutoCreateFirstSection()", Source("EstimateView.TemporaryView.cs"));
     }
 
     [Fact]

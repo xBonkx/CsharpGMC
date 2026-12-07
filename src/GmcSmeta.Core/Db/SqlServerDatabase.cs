@@ -671,10 +671,19 @@ public static partial class SqlServerDatabase
     /// order shift and revision update in one transaction.
     /// </summary>
     public static InsertPositionResult AddPosition(string connectionString, long contractId, long systemId,
-                                                   long? afterId, long? parentId, string expectedRevision)
+                                                   long? afterId, long? parentId, string expectedRevision) =>
+        AddPositionCore(connectionString, contractId, systemId, afterId, parentId, expectedRevision, false);
+
+    /// <summary>Create the first section and its first ordinary position atomically.</summary>
+    public static InsertPositionResult AddFirstPosition(string connectionString, long contractId,
+        string expectedRevision) =>
+        AddPositionCore(connectionString, contractId, 0, null, null, expectedRevision, true);
+
+    private static InsertPositionResult AddPositionCore(string connectionString, long contractId, long systemId,
+        long? afterId, long? parentId, string expectedRevision, bool createFirstSection)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        if (contractId <= 0 || systemId <= 0 || afterId is <= 0 || parentId is <= 0 ||
+        if (contractId <= 0 || (!createFirstSection && systemId <= 0) || afterId is <= 0 || parentId is <= 0 ||
             string.IsNullOrWhiteSpace(expectedRevision))
             return InsertPositionResult.Fail("Некорректная цель вставки или ревизия.", expectedRevision);
         using var conn = Open(connectionString);
@@ -692,7 +701,11 @@ public static partial class SqlServerDatabase
         long objectId;
         string documentName;
         using (var system = new SqlCommand(
-            "SELECT c.locked, c.object_id, c.name FROM dbo.systems sy WITH (UPDLOCK, HOLDLOCK) " +
+            createFirstSection
+                ? "SELECT c.locked,c.object_id,c.name FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
+                  "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract " +
+                  "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND c.stage_of IS NULL"
+                : "SELECT c.locked, c.object_id, c.name FROM dbo.systems sy WITH (UPDLOCK, HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (UPDLOCK,HOLDLOCK) ON c.id = sy.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE sy.id = @system AND c.id = @contract AND ISNULL(o.archived,0)=0 " +
@@ -707,6 +720,37 @@ public static partial class SqlServerDatabase
                 return InsertPositionResult.Fail("Подписанная смета заблокирована.", currentRev);
             objectId = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
             documentName = reader.IsDBNull(2) ? "" : reader.GetString(2);
+        }
+
+        if (createFirstSection)
+        {
+            // Verify the empty document under the same revision and transaction locks.
+            using (var exists = new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@contract", conn, tx))
+            {
+                exists.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                if (Convert.ToInt64(exists.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
+                    return InsertPositionResult.Fail("В документе уже есть раздел. Обнови смету.", currentRev);
+            }
+            const string firstSectionName = "Новый раздел";
+            using (var insertSection = new SqlCommand(
+                "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
+                "OUTPUT INSERTED.id VALUES (@contract,@name,0,NULL,NULL,N'',N'',NULL)", conn, tx))
+            {
+                insertSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                insertSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = firstSectionName;
+                systemId = SqlInteger.RequireInt64(insertSection.ExecuteScalar());
+            }
+            using var sectionLog = new SqlCommand(
+                "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
+                "VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object)", conn, tx);
+            sectionLog.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
+            sectionLog.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+            sectionLog.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
+            sectionLog.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"{documentName}: {firstSectionName}";
+            sectionLog.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            sectionLog.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+            sectionLog.ExecuteNonQuery();
         }
 
         var positions = new List<(long Id, long? Parent, int Order, bool OutOfKp)>();
