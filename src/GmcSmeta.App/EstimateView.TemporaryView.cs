@@ -5,12 +5,13 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
 /// <summary>
 /// Python kp_editor.py's temporary "Вид" and table zoom. All operations in
-/// this file are presentation-only: no SQL writes, no changes to SortKey.
+/// view projection operations are presentation-only. Explicit row marking uses the shared SQL formatting writer.
 /// </summary>
 public partial class EstimateView
 {
@@ -246,6 +247,13 @@ public partial class EstimateView
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
             Add("Развернуть эту строку м² обратно", () => ExpandArea(selected.Id), canWrite && singleReal, glyph: "Undo");
+        if (document is not null && EstimateColorIds(document, selection).Length > 0)
+        {
+            var colors = ContextMenuIcons.Create("Цвет строки", "Edit");
+            colors.IsEnabled = canWrite && !_doc.IsStage;
+            FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);
+            menu.Items.Add(colors);
+        }
         menu.Items.Add(new Separator());
         if (realSelected)
         {
@@ -411,6 +419,77 @@ public partial class EstimateView
         ApplyFilter(expandAllGroups: true);
     }
 
+    // Resolve only actual positions of the captured document; virtual group IDs
+    // are never SQL targets. Section selection matches the materials policy.
+    private static long[] EstimateColorIds(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection)
+    {
+        if (selection.Count == 0 || selection.Any(row => row.IsPendingInsert || row.IsTypeHeader))
+            return Array.Empty<long>();
+        var byId = snapshot.Rows.Where(row => !row.IsSystem && row.Id > 0).ToDictionary(row => (long)row.Id);
+        var bySystem = byId.Values.Where(row => !row.IsSub && !row.OutOfKp)
+            .ToLookup(row => row.SystemId, row => (long)row.Id);
+        var ids = new HashSet<long>();
+        foreach (var row in selection)
+        {
+            if (row.IsGroup)
+            {
+                if (row.GroupMemberIds.Any(id => !byId.ContainsKey(id))) return Array.Empty<long>();
+                ids.UnionWith(row.GroupMemberIds);
+            }
+            else if (row.IsSystem)
+                ids.UnionWith(bySystem[row.Source.SystemId]);
+            else
+            {
+                if (row.IsVirtual || !byId.ContainsKey(row.Id)) return Array.Empty<long>();
+                ids.Add(row.Id);
+            }
+        }
+        return ids.Order().ToArray();
+    }
+
+    private void FillEstimateColorItems(ItemCollection items, EstimateDocument snapshot, string revision,
+        EditableEstimateRow[] selection, Func<bool> selectionCurrent)
+    {
+        var ids = EstimateColorIds(snapshot, selection);
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
+            contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
+            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
+        bool CanApply() => ids.Length > 0 && Current() && CanAppendImport(revision);
+        FillRowColorItems(items, async color =>
+        {
+            if (!CanApply()) return;
+            await RunEstimateMutationAsync("Сохранение цвета строк…", expected =>
+            {
+                if (expected != revision)
+                    return SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повторите действие.", expected);
+                var result = SqlServerCostOperations.SetCostFormatting(connection, contract, ids,
+                    "cost_color", color, expected);
+                return new SqlServerDatabase.SaveResult(true, null, result.Revision);
+            }, color.Length == 0 ? "Цвет снят" : "Цвет строк сохранён", Current);
+        }, CanApply);
+    }
+
+    private void EstimateColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _estimate is not { } snapshot || _doc.IsStage ||
+            !CanAppendImport(_serverRevision) || GridEditInteraction.HasActiveCellEditor(EstimateGrid)) return;
+        var revision = _serverRevision;
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (EstimateColorIds(snapshot, selection).Length == 0)
+        {
+            SetStatus("Выделите позиции, систему или группу для изменения цвета.", true);
+            return;
+        }
+        bool SelectionCurrent() => EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
+            .SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            selection.All(row => EstimateGrid.Items.Contains(row));
+        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        FillEstimateColorItems(menu.Items, snapshot, revision, selection, SelectionCurrent);
+        menu.IsOpen = true;
+    }
+
     private void SortMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
@@ -423,7 +502,8 @@ public partial class EstimateView
             (EstimateViewProjection.ByName, "По названию (А → Я)"),
             (EstimateViewProjection.ByAmount, "По сумме — дорогие сверху"),
             (EstimateViewProjection.ByPrice, "По цене — дорогие сверху"),
-            (EstimateViewProjection.ByQuantity, "По количеству — больше сверху")
+            (EstimateViewProjection.ByQuantity, "По количеству — больше сверху"),
+            (EstimateViewProjection.ByColor, "По цвету")
         })
         {
             var sortKey = key;
