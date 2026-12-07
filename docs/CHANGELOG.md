@@ -1,3 +1,9 @@
+## 07.12.2026 — STATUS-01 DONE: постоянная строка состояния не занимает высоту
+
+07.12.2026 — STATUS-01 → DONE (+1). Постоянной строки состояния нет: статус-хост Collapsed/non-docked, 0 высоты при 1366 и 1920, рабочая область заполняет корень, стартовое сообщение временное в PageHost; диагностика сохранена. SQL-free `--status-area-check` PASS; Release 0 ошибок, 1+3 профильных xUnit и offline WPF PASS. [Приёмка](STATUS_BAR_ACCEPTANCE_20261207.md)
+
+Изменения приложения: код приложения не менялся; расширен `StatusAreaChecks` и его режим `--status-area-check`. Полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — STATUS-02 DONE: сервер и база только в диагностике подключения
 
 07.12.2026 — STATUS-02 → DONE (+1). Технические сервер и база доступны только в «Сведениях о подключении SQL Server»: `ConnectionDetailsText` показывает `Сервер`/`База`, не выводит логин и пароль, статус-хост остаётся Collapsed. SQL-free `--status-area-check` на реальном MainWindow PASS; Release 0 ошибок, 1+3 профильных xUnit и offline WPF PASS. [Приёмка](STATUS_CONNECTION_DIAGNOSTICS_ACCEPTANCE_20261207.md)

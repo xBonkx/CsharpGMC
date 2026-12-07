@@ -5,9 +5,10 @@ using GmcSmeta.App;
 namespace GmcSmeta.App.Checks;
 
 /// <summary>
-/// STATUS-02: the technical SQL Server/database name is available in the connection
-/// diagnostics, but the status host never reserves workspace height and never exposes
-/// login or password. SQL-free; the window is measured without showing.
+/// STATUS-01/02: the status host never reserves workspace height, startup status is
+/// transient in the page area, and the technical SQL Server/database name is available
+/// in read-only connection diagnostics without login or password. SQL-free; the window
+/// is measured without showing.
 /// </summary>
 internal static class StatusAreaChecks
 {
@@ -20,7 +21,7 @@ internal static class StatusAreaChecks
         var window = new MainWindow();
         try
         {
-            var root = (FrameworkElement)window.FindName("RootLayout");
+            var root = (DockPanel)window.FindName("RootLayout");
             root.Measure(new Size(1366, 768));
             root.Arrange(new Rect(0, 0, 1366, 768));
             root.UpdateLayout();
@@ -34,6 +35,26 @@ internal static class StatusAreaChecks
                 $"status host reserves height: actual={host.ActualHeight}, desired={host.DesiredSize.Height}");
             Require(!status.IsVisible && !database.IsVisible,
                 "status values are visible in the workspace");
+            Require(ReferenceEquals(root.Children[0], host),
+                "status host is not the first, non-docked root child");
+            Require(host.ReadLocalValue(DockPanel.DockProperty) == DependencyProperty.UnsetValue,
+                "status host is docked and can reserve a root edge");
+            var workspace = (FrameworkElement)root.Children[1];
+            Require(Math.Abs(workspace.ActualHeight - root.ActualHeight) < 0.5,
+                $"workspace does not fill the root: root={root.ActualHeight}, workspace={workspace.ActualHeight}");
+            var pageHost = (ContentControl)window.FindName("PageHost");
+            Require(pageHost.ActualHeight > 0, "page host has no working height");
+            Require(pageHost.Content is TextBlock startup && startup.Text == status.Text,
+                "startup status is not transient in the page area");
+
+            // The same zero-height rule must hold at the wide reference size.
+            root.Measure(new Size(1920, 1080));
+            root.Arrange(new Rect(0, 0, 1920, 1080));
+            root.UpdateLayout();
+            Require(host.ActualHeight == 0 && host.DesiredSize.Height == 0,
+                "status host reserves height at 1920");
+            Require(Math.Abs(workspace.ActualHeight - root.ActualHeight) < 0.5,
+                "workspace does not fill the root at 1920");
 
             database.Text = "tcp:localhost · GmcSmetaPilot_Test_123";
             var details = window.ConnectionDetailsText();
@@ -52,7 +73,7 @@ internal static class StatusAreaChecks
                 "connection details expose credentials");
 
             Console.WriteLine(
-                "PASS STATUS-02: status host reserves no height; technical server/database stay in read-only connection details without secrets.");
+                "PASS STATUS-01/02: status host is non-docked and reserves no height at 1366/1920; technical server/database stay in read-only connection details without secrets.");
         }
         finally
         {
