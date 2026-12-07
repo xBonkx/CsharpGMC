@@ -789,6 +789,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 | [PERF-063](PERFORMANCE_TODO_20261124.md#perf-063) | P1 | Мгновенное перемещение позиций | PARTIAL | 01.12 r11: допустимые новые переносы во время финального чтения, отмена устаревшей сверки, один gate/Undo; обязательная живая приёмка; [критерии и остаток](PERFORMANCE_TODO_20261124.md#perf-063). | [PERF-063.01](EXECUTION_TODO_20261128.md), остаток реализации и живая приёмка. |
 | [PERF-064](PERFORMANCE_TODO_20261124.md#perf-064) | P1 | Оптимистичная массовая вставка | PARTIAL | 01.12 r5: Del/ПКМ новых черновиков, receipt/gate/readback и общие деньги; [детали](PERFORMANCE_TODO_20261124.md#perf-064). | [PERF-064.01](EXECUTION_TODO_20261128.md), зависимый перенос/смешанные операции/сложные режимы/приёмка. |
 | [PERF-065](PERFORMANCE_TODO_20261124.md#perf-065) | P1 | Оптимистичный ввод объёмов этапов | PARTIAL | 01.12 r1: FIFO SetStageQty, проекция qty/rest, формулы, точечные карточки, recovery и сверка распределения; [детали](PERFORMANCE_TODO_20261124.md#perf-065). | [PERF-065.01](EXECUTION_TODO_20261128.md), полная стоимость этапов/смешанная очередь/живая приёмка. |
+| [PERF-068](PERFORMANCE_TODO_20261124.md#perf-068) | P1 | Мгновенное создание разделов и подразделов сметы | OPEN | 07.12.2026: AddSectionAsync пишет SQL в фоне, но ждёт полного readback; пользователь запросил оптимистичную проекцию. | [PERF-068.01](EXECUTION_TODO_20261128.md), реализация и Windows/SQL Pilot приёмка. |
 
 ## Контекстные меню
 

@@ -104,11 +104,40 @@ public partial class EstimateView
         return null;
     }
 
+    // Reuse the guarded F2/context-menu rename route rather than enabling
+    // the position cell editor for a system header (it has no section save path).
+    private bool TryRenameSectionOnDoubleClick(MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || e.ClickCount != 2 ||
+            Keyboard.Modifiers != ModifierKeys.None || EstimateGrid.IsReadOnly ||
+            !EstimateGrid.IsEnabled || _visibleEstimateMode != "estimate" ||
+            e.OriginalSource is not DependencyObject hit ||
+            VisualAncestor<Button>(hit) is not null || GridEditInteraction.IsEditorInput(hit) ||
+            GridEditInteraction.HasActiveCellEditor(EstimateGrid))
+            return false;
+        var cell = VisualAncestor<DataGridCell>(hit);
+        var row = VisualAncestor<DataGridRow>(hit);
+        if (cell?.Column != NameColumn || VisualAncestor<DataGrid>(cell) != EstimateGrid ||
+            row?.Item is not EditableEstimateRow { IsSystem: true, IsVirtual: false } section ||
+            !ReferenceEquals(cell.DataContext, section) ||
+            !ReferenceEquals(EstimateGrid.CurrentCell.Item, section) ||
+            !ReferenceEquals(EstimateGrid.CurrentItem, section) ||
+            !ReferenceEquals(EstimateGrid.SelectedItem, section) ||
+            EstimateGrid.SelectedItems.Count != 1 || !IsRealCommandRow(section) ||
+            !CanAppendImport(_serverRevision))
+            return false;
+
+        e.Handled = true;
+        RenameSection_Click(EstimateGrid, e);
+        return true;
+    }
+
     private void EstimateGrid_DragMouseDown(object sender, MouseButtonEventArgs e)
     {
         _dragStart = null;
         _dragStartRow = null;
         _dragStartSelection = null;
+        if (TryRenameSectionOnDoubleClick(e)) return;
         if (!CanDragEstimate || e.ChangedButton != MouseButton.Left ||
             EstimateGrid.IsReadOnly || e.OriginalSource is not DependencyObject hit ||
             VisualAncestor<Button>(hit) is not null)

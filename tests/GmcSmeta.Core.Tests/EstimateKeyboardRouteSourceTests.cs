@@ -33,6 +33,29 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void SectionNameDoubleClickUsesGuardedRenameWithoutChangingDragOrCellEditing()
+    {
+        var source = Source("EstimateView.DragDrop.cs");
+        var start = source.IndexOf("private bool TryRenameSectionOnDoubleClick", StringComparison.Ordinal);
+        var end = source.IndexOf("private void EstimateGrid_DragMouseDown", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var route = source[start..end];
+        foreach (var guard in new[] { "e.ClickCount != 2", "MouseButton.Left", "ModifierKeys.None",
+            "cell?.Column != NameColumn", "VisualAncestor<DataGrid>(cell) != EstimateGrid",
+            "VisualAncestor<Button>(hit)", "GridEditInteraction.HasActiveCellEditor(EstimateGrid)",
+            "IsSystem: true, IsVirtual: false", "ReferenceEquals(EstimateGrid.CurrentItem, section)",
+            "ReferenceEquals(EstimateGrid.SelectedItem, section)", "EstimateGrid.SelectedItems.Count != 1",
+            "!IsRealCommandRow(section)", "!CanAppendImport(_serverRevision)" })
+            Assert.Contains(guard, route);
+        Assert.Contains("e.Handled = true;", route);
+        Assert.Contains("RenameSection_Click(EstimateGrid, e);", route);
+        var dispatch = source.IndexOf("if (TryRenameSectionOnDoubleClick(e)) return;", end, StringComparison.Ordinal);
+        Assert.True(dispatch > end && dispatch < source.IndexOf("if (!CanDragEstimate", end, StringComparison.Ordinal));
+        Assert.Contains("cell?.Column?.Header?.ToString() != \"№\"", source);
+        Assert.Contains("Click=\"ToggleSection_Click\"", Source("EstimateView.xaml"));
+    }
+
+    [Fact]
     public void SharedKeyboardMenuNeverFallsBackToStaleSelectedItem()
     {
         var source = Source("ContextMenuTarget.cs");
