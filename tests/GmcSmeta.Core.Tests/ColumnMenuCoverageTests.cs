@@ -79,6 +79,9 @@ public sealed class ColumnMenuCoverageTests
         Assert.Contains("_entries.Where(x => !x.Excluded)", code);
         Assert.Contains("if (!protectedColumn && canSet(item.IsChecked))", code);
         Assert.Contains("visible => Current() && (visible || CanHide(entry.Column))", code);
+        Assert.Contains("var retained = _entries.Where(e => grid.Columns.Contains(e.Column)).ToArray();", code);
+        Assert.Contains("foreach (var entry in retained.Where(x => !x.Excluded))", code);
+        Assert.Contains("ApplyProfile(Read(), restoreDefaults: retained is { Length: > 0 });", code);
     }
 
     [Fact]

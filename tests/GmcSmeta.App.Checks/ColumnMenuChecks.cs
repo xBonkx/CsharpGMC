@@ -120,6 +120,24 @@ internal static class ColumnMenuChecks
             Require(replacement.Visibility == Visibility.Collapsed && later.Visibility == Visibility.Visible,
                 "Duplicate column profiles are not independent.");
 
+            // A compact/detailed view may change both its key and its dynamic
+            // column set in one publication. Retained static columns must not
+            // become excluded, or inherit the old profile's width or order.
+            var mixed = CreateGrid("mixed-compact");
+            var mixedCost = mixed.Columns[1];
+            Click(Item(Menu(mixed), "Закупка"), false);
+            mixedCost.Width = new DataGridLength(147);
+            mixed.Columns.Add(new DataGridTextColumn { Header = "Новый акт", SortMemberPath = "act" });
+            TableColumnMenu.RefreshDynamic(mixed, "mixed-detailed", ownHeaderMenu: true);
+            var detailed = Menu(mixed);
+            Require(Item(detailed, "Закупка").IsEnabled && Item(detailed, "Закупка").IsChecked,
+                "Retained user-hidden column became excluded in new dynamic profile.");
+            Require(Item(detailed, "Новый акт").IsChecked, "New dynamic column missing from menu.");
+            Require(mixedCost.Width.IsAuto, "New dynamic profile inherited previous manual width.");
+            mixed.Columns.RemoveAt(mixed.Columns.Count - 1);
+            TableColumnMenu.RefreshDynamic(mixed, "mixed-compact", ownHeaderMenu: true);
+            Require(!Item(Menu(mixed), "Закупка").IsChecked, "Original profile lost hidden column after structural change.");
+
             // The estimate adapter uses exactly the same presentation/click
             // helper, but delegates its own storage and mode rules.
             var adapterMenu = new ContextMenu();

@@ -307,28 +307,31 @@ public static class TableColumnMenu
         {
             // Some ItemsSource changes reuse the same columns. Do not recapture
             // user-hidden columns as mode-controlled defaults.
-            if (key == newKey && SameColumns()) return;
-            if (key != newKey && SameColumns())
+            var sameColumns = SameColumns();
+            if (key == newKey && sameColumns) return;
+            var retained = _entries.Where(e => grid.Columns.Contains(e.Column)).ToArray();
+            if (key != newKey)
             {
-                // A reused grid must not carry the previous view's user-hidden
-                // columns, sizes or order into the new layout key. Keep columns
-                // hidden by the view itself (Excluded) untouched.
+                // A reused grid must not carry old preferences into a new key,
+                // even if the caller also replaced some dynamic columns. Retain
+                // original identities, widths and protection metadata for the
+                // surviving instances; never reclassify a user-hidden column.
+                // Mode-controlled columns (Excluded) remain untouched.
                 _applying = true;
                 try
                 {
-                    foreach (var entry in _entries.Where(x => !x.Excluded))
+                    foreach (var entry in retained.Where(x => !x.Excluded))
                     {
                         if (!entry.Protected)
                             entry.Column.Visibility = GetDefaultHidden(entry.Column)
                                 ? Visibility.Collapsed : Visibility.Visible;
                         entry.Column.Width = entry.Width;
                     }
-                    if (grid.CanUserReorderColumns)
+                    if (sameColumns && grid.CanUserReorderColumns)
                         ApplyOrder(Array.Empty<string>());
                 }
                 finally { _applying = false; }
             }
-            var retained = key == newKey ? _entries.Where(e => grid.Columns.Contains(e.Column)).ToArray() : [];
             _initialized = false;
             _resizeStart = null;
             _documentFit?.ReleaseMinWidths();
@@ -398,7 +401,12 @@ public static class TableColumnMenu
             if (_initialized || grid.Columns.Count == 0) return;
             var exclude = Names(GetExclude(grid));
             var protect = Names(GetProtect(grid));
-            var columns = grid.Columns.OrderBy(c => c.DisplayIndex).ToArray();
+            // Initial XAML layout uses declared DisplayIndex. On a structural
+            // dynamic rebuild, collection order is the builder's canonical
+            // order; the old user's DisplayIndex is not a new default.
+            var columns = retained is { Length: > 0 } && retained.Length != grid.Columns.Count
+                ? grid.Columns.ToArray()
+                : grid.Columns.OrderBy(c => c.DisplayIndex).ToArray();
             string Identity(DataGridColumn column)
             {
                 var stable = GetStableId(column);
@@ -442,7 +450,7 @@ public static class TableColumnMenu
                     protectedColumn, excluded, fixedOrder);
             }).ToArray();
             _initialized = true;
-            ApplyProfile(Read(), restoreDefaults: false);
+            ApplyProfile(Read(), restoreDefaults: retained is { Length: > 0 });
             if (key == "estimate-summary")
             {
                 _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit);
