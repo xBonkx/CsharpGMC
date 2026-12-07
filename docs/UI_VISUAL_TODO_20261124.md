@@ -1,3 +1,5 @@
+07.12.2026 — FONT-03/04 → DONE (+2). Табличный шрифт: Python `_apply_zoom_style` (`pt = base × zoom`, `hpt = base × 0.95 × zoom`) совпадает с C# `EstimateVisualPolicy.TableFont` на 0.8/1.0/1.25/1.5/1.8; системные строки отличаются только весом. H1 приведён к Qt 16 pt (`UiH1Size` 24→21.3333 DIP), денежный итог акта — на `UiGrandTotalSize`. 55/55 профильных xUnit, `--visual-audit` exit 0, HOME-14 10/10. [Приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md)
+
 07.12.2026 — FONT-01/02 → DONE (+2). Семейство шрифта сверено с фактическим Python-эталоном (`_pick_font` из установленной Python TEST-сборки = тот же порядок `Segoe UI Variable Text → Segoe UI Variable → Segoe UI`); на Windows 10 реальный WPF разрешается в `Segoe UI`, метрики body совпадают с установленным семейством. DIP-конверсия одна: 10 pt→13.3333, 8.5 pt→11.3333, 18 pt→24, px-роли 19/22/11/16 без повторного 4/3. 39/39 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_FAMILY_AND_PT_CONVERSION_20261207.md)
 
 07.12.2026 — SPACE-10 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» прокрутка не добавляет второй отступ: `ScrollViewer.Padding` 0, `ScrollContentPresenter.Margin` 0, единственный inset 12 DIP принадлежит полям, футер вне прокрутки. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 11/11, `--scrollviewer-inset-check` и `--offline-check` PASS. [Приёмка](SPACE_10_SCROLLVIEWER_INSET_ACCEPTANCE_20261207.md)
@@ -880,9 +882,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Сверить UiFontFamily Segoe UI Variable Text/Segoe UI с фактическим Python Qt-шрифтом на том же Windows; fallback не меняет вид неожиданно.
 - [x] **FONT-02 · P1** — Преобразование Qt pt в WPF DIP. **DONE 07.12.2026**, [приёмка](FONT_FAMILY_AND_PT_CONVERSION_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Сравнить Qt 10pt→13.33 DIP, 8.5pt→11.33, 18pt→24. Не смешивать physical pixel и DIP и не применять 4/3 к уже заданным px.
-- [ ] **FONT-03 · P1** — Размер текста таблиц при равном масштабе.
+- [x] **FONT-03 · P1** — Размер текста таблиц при равном масштабе. **DONE 07.12.2026**, [приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Выставить равный table zoom, сравнить шрифт обычных/системных строк и ширину чисел; C# снимок 90% не доказательство дефекта размера.
-- [ ] **FONT-04 · P2** — Размер заголовков.
+- [x] **FONT-04 · P2** — Размер заголовков. **DONE 07.12.2026**, [приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** H1/H2 и заголовок приложения сверить с Python; не использовать произвольный FontSize=17/19/21 вместо семантического ресурса.
 - [ ] **FONT-05 · P2** — Размер второстепенных подписей.
   - **Реализация и критерий приёмки:** Caption, muted, breadcrumb, дата, НДС, этап: размер и контраст по эталону; длинные подписи не обрезаются.

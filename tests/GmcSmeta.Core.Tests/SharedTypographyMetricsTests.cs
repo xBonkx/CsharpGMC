@@ -40,7 +40,7 @@ public sealed class SharedTypographyMetricsTests
     [Theory]
     [InlineData("UiBodySize", 10)]
     [InlineData("UiCaptionSize", 8.5)]
-    [InlineData("UiH1Size", 18)]
+    [InlineData("UiH1Size", 16)]
     [InlineData("UiH2Size", 12)]
     [InlineData("UiValueSize", 15)]
     [InlineData("UiAppTitleSize", 13)]
