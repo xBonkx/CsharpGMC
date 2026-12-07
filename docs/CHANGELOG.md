@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-20/21 DONE: скрытые элементы не резервируют место, боковая панель освобождает колонки целиком
+
+07.12.2026 — SPACE-20/21 → DONE (+2). В XAML/C# нет `Visibility.Hidden`: скрытые кнопка «Показать объекты» и пустая страница нулевого размера, это закреплено source-guard. При скрытии боковой панели контент занимает освобождённые колонки (1366: 1061→1366 DIP, 1920: 1615→1920 DIP), кнопка не перекрывает контент, обратное переключение возвращает ширины 300/5/1061 и 300/5/1615. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 6/6. [Приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md)
+
+Изменения приложения: код приложения не менялся; добавлены `LayoutToggleChecks` и source-guard. Полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — SPACE-19: восстановлены семантические отступы в диалогах очереди
 
 07.12.2026 — исправлена регрессия на `main`: литеральные `Thickness` в `ActsEditorView.QuantityQueue.cs` и `ProcurementPane.CellQueue.cs` заменены на существующие роли (`LayoutSmallPickerInset`, `LayoutCompactFooterGap`, `LayoutDialogTrailingActionGap`) и новую `LayoutRecoveryActionPadding` (12,4,12,4) в `Theme/LayoutMetrics.xaml`. Визуальные значения не изменились. `DesignClosureSourceTests` 5/5, `KsActTransitionSourceTests` + `ProcurementInlineEditScopeSourceTests` 6/6, Release 0 ошибок. Статус SPACE-19 остаётся CODE READY: Windows-приёмка не выполнялась, полный прогон отложен до релиза.

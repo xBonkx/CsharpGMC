@@ -284,6 +284,13 @@ internal static class Program
                 finally { statusApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--layout-toggle-check")
+            {
+                var toggleApp = CreateApplication();
+                try { LayoutToggleChecks.Run(); }
+                finally { toggleApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--offline-check")
             {
                 var offline = CreateApplication();

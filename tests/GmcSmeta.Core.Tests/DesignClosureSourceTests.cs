@@ -89,6 +89,28 @@ public sealed class DesignClosureSourceTests
     }
 
     [Fact]
+    public void HiddenElementsUseCollapsedInsteadOfReservingSpace()
+    {
+        var app = App();
+        var xaml = Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"));
+        var hiddenInXaml = xaml
+            .SelectMany(path => XDocument.Load(path).Descendants()
+                .Where(e => (string?)e.Attribute("Visibility") == "Hidden")
+                .Select(e => Path.GetFileName(path) + ": " + e.Name.LocalName))
+            .ToArray();
+        Assert.True(hiddenInXaml.Length == 0,
+            "Visibility=\"Hidden\" reserves space; use Collapsed unless the reservation is intentional:" +
+            Environment.NewLine + string.Join(Environment.NewLine, hiddenInXaml));
+        var hiddenInCode = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
+            .Where(path => Regex.IsMatch(File.ReadAllText(path), @"Visibility\.Hidden\b"))
+            .Select(Path.GetFileName).ToArray();
+        Assert.True(hiddenInCode.Length == 0,
+            "Visibility.Hidden reserves space; use Collapsed unless the reservation is intentional:" +
+            Environment.NewLine + string.Join(Environment.NewLine, hiddenInCode));
+    }
+
+    [Fact]
     public void MainWindowMaximizesNativelyIntoTheWorkArea()
     {
         var app = App();

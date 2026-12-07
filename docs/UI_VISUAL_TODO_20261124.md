@@ -1,5 +1,7 @@
 07.12.2026 — STATUS-03 → DONE (+1). Загрузка сметы заменяется названием документа, «Смета загружена» не остаётся; ошибки сохраняются в `StatusText` красным и доступны через «Настройки» → «Последнее сообщение программы»; постоянной строки нет. SQL-free `--status-area-check` PASS; Release 0 ошибок, `EstimateStatusSourceTests`. [Приёмка](STATUS_LOAD_MESSAGE_ACCEPTANCE_20261207.md)
 
+07.12.2026 — SPACE-20/21 → DONE (+2). Скрытые элементы используют `Collapsed` (source-guard на `Visibility.Hidden`), скрытые кнопка и пустая страница нулевого размера; при скрытии боковой панели контент занимает освобождённые колонки (1366: 1061→1366 DIP, 1920: 1615→1920 DIP), кнопка не перекрывает контент, ширины восстанавливаются. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 6/6. [Приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md)
+
 07.12.2026 — STATUS-05 → DONE (+1). `PageHost` доходит до нижней границы рабочей области при 1366/1920, освобождённая строка статуса 17 DIP доступна содержимому; таблица «Материалы» остаётся внутри панели, окно разворачивается нативно без `MaxWidth`/`MaxHeight`. `--status-area-check` и `--materials-grid-check` PASS; Release 0 ошибок, 20/20 xUnit. [Приёмка](WORKSPACE_HEIGHT_ACCEPTANCE_20261207.md)
 
 07.12.2026 — STATUS-04 → DONE (+1). Текущий масштаб показан в меню «Настройки» («Размер шрифта · N %»), 90% остаётся доступным и нижней границей, Ctrl+0 сбрасывает масштаб таблицы на 100%, системный PerMonitorV2 DPI сохранён. SQL-free `--status-area-check` PASS; Release 0 ошибок, 9+32+13 профильных xUnit. [Приёмка](STATUS_SCALE_ACCESSIBILITY_ACCEPTANCE_20261207.md)
@@ -848,9 +850,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Пройти все файлы динамического UI, например MainWindow.xaml.cs:831–844, PtoEditorWindow.xaml.cs:45–55, WorkspaceReferenceWindows.cs:40–88, procurement dialogs; присвоения используют общие метрики.
   - 28–29.11.2026 zcode-sess-design: D-дети SPACE-19.01-02 закрыты — общие метрики живут в Theme/LayoutMetrics.xaml (~120 ролей); корневые поля 4 окон переведены на LayoutDialogMargin; хвост 850 сырых XAML-margin классифицирован как малые Python-зазоры 4–12 DIP (обоснованные локальные); инвентарь ~200 `new Thickness` в 40+ .cs — read-only, конверсия на ключи — код-запрос в DESIGN_NOTES. [Отчёт](DESIGN_PASS_20261129_SEMANTICS_CLOSURE.md). Родитель открыт: .cs-конверсия.
   - 07.12.2026: регрессия закрыта — диалоги восстановления очереди КС-2 и закупок снова используют роли (`LayoutSmallPickerInset`, `LayoutCompactFooterGap`, `LayoutDialogTrailingActionGap`, `LayoutRecoveryActionPadding`); `DesignClosureSourceTests` 5/5. Статус остаётся CODE READY до Windows-приёмки. [CHANGELOG](CHANGELOG.md)
-- [ ] **SPACE-20 · P1** — Скрытые элементы Collapsed, если не должны занимать место.
+- [x] **SPACE-20 · P1** — Скрытые элементы Collapsed, если не должны занимать место. **DONE 07.12.2026**, [приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Проверить скрытые чипы, hint bars, панели СМР, ПНР, footer и режимы; Hidden используется только если намеренно резервирует место.
-- [ ] **SPACE-21 · P2** — Отступы при показе/скрытии боковой панели.
+- [x] **SPACE-21 · P2** — Отступы при показе/скрытии боковой панели. **DONE 07.12.2026**, [приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Python main_window.py:1500 предусматривает место для show-side; при Ctrl+B область контента меняется без двойного отступа и наложения кнопки.
 - [ ] **SPACE-22 · P2** — Компактный режим на меньшем разрешении.
   - **Реализация и критерий приёмки:** 1366×768 и DPI 125/150: тулбары корректно переносятся при реальной нехватке ширины, поля/таблицы прокручиваются, пустые зоны не растут.
