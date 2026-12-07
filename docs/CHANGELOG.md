@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-11 DONE: вложенная рамка не повторяет отступ страницы
+
+07.12.2026 — SPACE-11 → DONE (+1). Вложенный `Border` не повторяет внешний inset: header-чипы 9/2 DIP, карточки итогов 16/11 DIP с собственной рамкой/тенью, layout-slot содержимого ровно `Padding + BorderThickness`; внешний край страницы один — 24 DIP. Собранный `EstimateView` на 1615 и 1061 DIP, source-guard 3/3, `--frame-ownership-check` и `--offline-check` PASS. [Приёмка](SPACE_11_FRAME_OWNERSHIP_ACCEPTANCE_20261207.md)
+
+Изменения приложения: код приложения не менялся; добавлен WPF-контроль `FrameOwnershipChecks` в offline-набор и CLI-флаг `--frame-ownership-check`. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — FONT-11 DONE: округление и рендеринг текста согласованы для окон и UserControl
 
 07.12.2026 — FONT-11 → DONE (+1). `VisualRenderingPolicy` теперь применяет `Display`/`ClearType`/`UseLayoutRounding`/`SnapsToDevicePixels` и к `Window`, и к `UserControl` (39 корней: 28+11); локальные `False`/`Ideal`/`Grayscale` не перезаписываются. Добавлен guard на все 55 XAML. Debug build 0 ошибок, 32/32 профильных xUnit, `--visual-audit` exit 0 при Windows DPI 96. [Приёмка](FONT_RENDERING_POLICY_ACCEPTANCE_20261207.md)
