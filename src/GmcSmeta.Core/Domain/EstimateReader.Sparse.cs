@@ -19,7 +19,7 @@ public static partial class EstimateReader
     private const string SparsePositionsSql =
         "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, " +
         "p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
-        "p.area_manual, p.basis, p.extra_json, p.formulas " +
+        "p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color " +
         "FROM positions p JOIN systems sy ON sy.id = p.system_id " +
         "WHERE sy.contract_id = @id AND p.id IN ({0}) ORDER BY p.\"order\", p.id";
 
