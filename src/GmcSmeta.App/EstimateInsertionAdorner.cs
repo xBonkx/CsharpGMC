@@ -37,11 +37,13 @@ internal sealed class EstimateInsertionAdorner : Adorner
     }
 
     // A tree's item includes its children; the header alone defines the insertion edge.
-    public void ShowHeader(FrameworkElement header)
+    public void ShowHeader(FrameworkElement header) => ShowHeader(header, false);
+
+    public void ShowHeader(FrameworkElement header, bool before)
     {
         _row = header;
         _item = header.DataContext;
-        _before = false;
+        _before = before;
         InvalidateVisual();
     }
 
