@@ -35,6 +35,7 @@ public sealed record EstimateRow(
     public double? AreaManual { get; init; }
     public bool IsAreaSummary { get; init; }
     public string Basis { get; init; } = "";
+    public string CostColor { get; init; } = "";
 
     public bool IsSystem => Kind == RowKind.System;
 
@@ -162,7 +163,7 @@ public static partial class EstimateReader
         "WHERE contract_id = @id ORDER BY \"order\", id;" +
         "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, " +
         "       p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
-        "       p.area_manual, p.basis, p.extra_json, p.formulas " +
+        "       p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color " +
         "FROM positions p JOIN systems sy ON sy.id = p.system_id " +
         "WHERE sy.contract_id = @id ORDER BY p.\"order\", p.id";
 
@@ -195,6 +196,7 @@ public static partial class EstimateReader
         public string Basis = "";
         public string ExtraJson = "";
         public string Formulas = "";
+        public string CostColor = "";
     }
 
     public static EstimateDocument Load(DbConnection conn, int contractId)
@@ -410,7 +412,7 @@ public static partial class EstimateReader
         {
             SystemId = p.SystemId, ParentPositionId = p.ParentId, WorkPrice = p.WorkPrice,
             AreaManual = p.AreaManual, IsAreaSummary = Area.IsSummary(p.ExtraJson),
-            Basis = p.Basis, Formulas = p.Formulas
+            Basis = p.Basis, Formulas = p.Formulas, CostColor = p.CostColor
         };
     }
 
@@ -519,6 +521,7 @@ public static partial class EstimateReader
         Basis = Str(r, 14),
         ExtraJson = Str(r, 15),
         Formulas = Str(r, 16),
+        CostColor = Str(r, 17),
     };
 
     private static string Title(string kindTitle, string number, string date, string name)
