@@ -34,13 +34,15 @@ QTreeView ... { font-size: {pt:.1f}pt; } QHeaderView::section { font-size: {hpt:
 
 Критерий: H1/H2 и заголовок приложения сверить с Python; не использовать произвольный `FontSize=17/19/21` вместо семантического ресурса.
 
-**Python QSS** (`theme.py`): `QLabel#H1 { font-size: 16pt; font-weight: 700; }`, `QLabel#H2 { 12pt/600 }`, `QLabel#AppTitle { 13pt/700 }`. `#H1` используется в `ObjectPage` (заголовок объекта), `DirectorPage`, `EmptyPage` («Выберите объект слева»).
+**Python QSS** (`theme.py`): `QLabel#H2 { 12pt/600 }`, `QLabel#AppTitle { 13pt/700 }`. `#H1` используется в `ObjectPage` (заголовок объекта), `DirectorPage`, `EmptyPage` («Выберите объект слева»).
+
+**Исправление 07.12.2026 (проход FONT-05/06).** В этом проходе `#H1` был прочитан по первому вхождению в собранном QSS (16 pt) и `UiH1Size` уменьшили до 21.3333 DIP. Полный разбор `smeta.ui.theme.qss()` (Python TEST-сборка, `PYZ-00.pyz`) показал, что стиль — это `''.join([...])` из последовательных блоков и действует последнее правило: `QLabel#H1 { font-size: 18pt; font-weight: 700; letter-spacing: -0.3px; }`. Исходные 24 DIP были верны; изменение откатано. [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
 
 **Было / стало в C#**:
 
 | Роль | Python | Было | Стало |
 |---|---|---|---|
-| `UiH1Size` (страничные и объектные заголовки) | 16 pt = 21.3333 DIP | 24 DIP (18 pt) — расхождение на 2 pt | **21.333333333333332** |
+| `UiH1Size` (страничные и объектные заголовки) | 18 pt = 24 DIP (последнее правило qss()) | 24 DIP | **24 DIP** (изменение на 21.3333 откатано) |
 | `UiH2Size` | 12 pt = 16 DIP | 16 DIP | без изменений |
 | `UiAppTitleSize` | 13 pt = 17.3333 DIP | 17.3333 DIP | без изменений |
 | `UiGrandTotalSize` (денежный итог) | 18 pt = 24 DIP | 24 DIP (`ActsEditorView.TotalValue` брал `UiH1Size`) | 24 DIP через собственный ресурс |
@@ -49,15 +51,15 @@ QTreeView ... { font-size: {pt:.1f}pt; } QHeaderView::section { font-size: {hpt:
 
 **Проверки**
 
-- `dotnet test tests/GmcSmeta.Core.Tests --filter "…SharedTypographyMetricsTests|…EstimateTypographyAndToolsSourceTests|…VisualFontWeightRoleTests"` — 55/55 PASS (в `QtPointRolesConvertOnce` H1 теперь 16 pt).
-- `--visual-audit` — exit 0: H1 = 16 pt, H1 > H2, `UiGrandTotalSize` = 18 pt, плюс проверки FONT-03 выше.
-- `--director-home14-check` — `PASS HOME-14 director headers: 10/10 readable at 1615 DIP (1920 shell) and narrow 1013 DIP` — уменьшение H1 не ломает принятую раскладку заголовков главной.
+- `dotnet test tests/GmcSmeta.Core.Tests --filter "…SharedTypographyMetricsTests|…EstimateTypographyAndToolsSourceTests|…VisualFontWeightRoleTests|…DirectorAndCard"` — 99/99 PASS после исправления (`QtPointRolesConvertOnce` ожидает H1 = 18 pt).
+- `--visual-audit` — exit 0: H1 = 18 pt, H1 > H2, `UiGrandTotalSize` = 18 pt, плюс проверки FONT-03/05/06.
+- `--director-home14-check` — `PASS HOME-14 director headers: 10/10 readable at 1615 DIP (1920 shell) and narrow 1013 DIP`; в исправленном состоянии H1 снова 24 DIP, то есть совпадает с той версией, на которой HOME-14 был принят.
 
 **Ограничение**: физические 125/150 % DPI и парные пиксельные снимки Qt/WPF не выполнялись; полный прогон отложен до релиза по указанию владельца.
 
 ## Изменённые файлы
 
-- `src/GmcSmeta.App/Theme/BaseControlStyles.xaml` — `UiH1Size` 16 pt, комментарий с источником.
+- `src/GmcSmeta.App/Theme/BaseControlStyles.xaml` — `UiH1Size` 24 DIP (Qt 18 pt), комментарий с источником.
 - `src/GmcSmeta.App/ActsEditorView.xaml` — денежный итог на `UiGrandTotalSize`.
 - `src/GmcSmeta.App/Theme/TypographyMetrics.xaml` — комментарий H1 16 pt.
 - `tests/GmcSmeta.Core.Tests/SharedTypographyMetricsTests.cs` — ожидание H1 16 pt.
@@ -66,4 +68,4 @@ QTreeView ... { font-size: {pt:.1f}pt; } QHeaderView::section { font-size: {hpt:
 
 ## Итог
 
-FONT-03 → DONE, FONT-04 → DONE.
+FONT-03 → DONE, FONT-04 → DONE (размер H1 исправлен 07.12.2026: эффективное правило Python — 18 pt).

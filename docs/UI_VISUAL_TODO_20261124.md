@@ -1,4 +1,6 @@
-07.12.2026 — FONT-03/04 → DONE (+2). Табличный шрифт: Python `_apply_zoom_style` (`pt = base × zoom`, `hpt = base × 0.95 × zoom`) совпадает с C# `EstimateVisualPolicy.TableFont` на 0.8/1.0/1.25/1.5/1.8; системные строки отличаются только весом. H1 приведён к Qt 16 pt (`UiH1Size` 24→21.3333 DIP), денежный итог акта — на `UiGrandTotalSize`. 55/55 профильных xUnit, `--visual-audit` exit 0, HOME-14 10/10. [Приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md)
+07.12.2026 — FONT-05/06 → DONE (+2), FONT-04 уточнён. `smeta.ui.theme.qss()` собирается как `''.join()` блоков, действует последнее правило: `#H1` 18 pt (24 DIP), `#TileLabel`/`#AppSub`/`#Chip` 8.5 pt/600, `#Crumb`/`#Muted` 10 pt, НДС 9 pt, `#TileValue`/`#Big` 15 pt/700. Ошибочное уменьшение H1 до 21.3333 откатано; дата/источник акта переведены с 8.5 pt на body+muted; проверены три типа карточек, включая accent white. 99/99 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md)
+
+07.12.2026 — FONT-03/04 → DONE (+2). Табличный шрифт: Python `_apply_zoom_style` (`pt = base × zoom`, `hpt = base × 0.95 × zoom`) совпадает с C# `EstimateVisualPolicy.TableFont` на 0.8/1.0/1.25/1.5/1.8; системные строки отличаются только весом. H1 приведён к Qt 16 pt (`UiH1Size` 24→21.3333 DIP), денежный итог акта — на `UiGrandTotalSize`. **Уточнено 07.12.2026:** эффективное правило `#H1` — 18 pt, `UiH1Size` возвращён в 24 DIP. 55/55 профильных xUnit, `--visual-audit` exit 0, HOME-14 10/10. [Приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md)
 
 07.12.2026 — FONT-01/02 → DONE (+2). Семейство шрифта сверено с фактическим Python-эталоном (`_pick_font` из установленной Python TEST-сборки = тот же порядок `Segoe UI Variable Text → Segoe UI Variable → Segoe UI`); на Windows 10 реальный WPF разрешается в `Segoe UI`, метрики body совпадают с установленным семейством. DIP-конверсия одна: 10 pt→13.3333, 8.5 pt→11.3333, 18 pt→24, px-роли 19/22/11/16 без повторного 4/3. 39/39 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_FAMILY_AND_PT_CONVERSION_20261207.md)
 
@@ -885,11 +887,14 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
 - [x] **FONT-03 · P1** — Размер текста таблиц при равном масштабе. **DONE 07.12.2026**, [приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Выставить равный table zoom, сравнить шрифт обычных/системных строк и ширину чисел; C# снимок 90% не доказательство дефекта размера.
 - [x] **FONT-04 · P2** — Размер заголовков. **DONE 07.12.2026**, [приёмка](FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
+  - 07.12.2026 (проход FONT-05/06): уточнено — эффективное правило собранного `qss()` — `#H1` 18 pt/700, поэтому `UiH1Size` оставлен 24 DIP (изменение до 21.3333 откатано). [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** H1/H2 и заголовок приложения сверить с Python; не использовать произвольный FontSize=17/19/21 вместо семантического ресурса.
-- [ ] **FONT-05 · P2** — Размер второстепенных подписей.
+- [x] **FONT-05 · P2** — Размер второстепенных подписей. **DONE 07.12.2026**, [приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Caption, muted, breadcrumb, дата, НДС, этап: размер и контраст по эталону; длинные подписи не обрезаются.
-- [ ] **FONT-06 · P1** — Размер денежных значений карточек.
+  - 07.12.2026: Qt 8.5 pt/600 для `#TileLabel`/`#AppSub`/`#Chip`, 10 pt для `#Crumb`/`#Muted`, 9 pt для НДС — C# совпадает; дата/источник акта исправлены на `UiBodySize` + muted; длинные подписи переносятся с tooltip. muted `#526174` темнее Qt `#64748B` намеренно (6.3 : 1, AA).
+- [x] **FONT-06 · P1** — Размер денежных значений карточек. **DONE 07.12.2026**, [приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** UiValueSize и вес итоговых чисел проверить на трёх типах карточек, включая accent white; одинаковая иерархия.
+  - 07.12.2026: `#TileValue`/`#Big` 15 pt/700 = 20 DIP Bold (договор/объект, плитки сравнения, accent white), итог 18 pt/24 DIP — иерархия 20 < 24.
 - [ ] **FONT-07 · P1** — Размер редактируемых денежных полей.
   - **Реализация и критерий приёмки:** Поля СМР и транспорт в смете: деньги крупнее обычного body, по Python, текст сохраняет положение в edit и display.
 - [ ] **FONT-08 · P2** — Normal/Medium/SemiBold/Bold.
