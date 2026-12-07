@@ -1,3 +1,5 @@
+07.12.2026 - SPACE-08/09 → DONE (+2). Ячейка сметы: `EstimateCell` 4/4, `Money` right/stretch, editor 0/0, содержимое ровно внутри cell padding, текст edit/display совпадает; длинное примечание `CharacterEllipsis`, header 6/8. `PythonTabbedPane` Padding=0, тело `0,-1,0,0` с padding 0, header 14/7 без второго margin, все TabControl используют общий стиль. Release 0 ошибок, `CellAndTabInsetSourceTests` 3/3, `--cell-and-tab-inset-check` PASS (96/120/144 DPI). [Приёмка](SPACE_08_09_CELL_TAB_INSET_ACCEPTANCE_20261207.md)
+
 07.12.2026 - SPACE-06/07 → DONE (+2). Все 79 шаблонов с `ContentPresenter` проверены: три chrome-рамки (`ComboBoxItem` 10,5; дерево актов 1,0; карточка отгрузок 10,7,8,7) больше не задают `Padding` литералом, а получают его от контрола через `Setter Padding` + `{TemplateBinding Padding}`; визуальные значения не менялись. Единственный `ContentPresenter.Margin` сверх `TemplateBinding`/семантического ресурса — документированный сдвиг иконки Qt `7,0,0,0`. Runtime-замер `ComboBoxItem`: 20×10 DIP, presenter без второго inset. Release 0 ошибок, `DesignClosureSourceTests` 9/9, `--layout-toggle-check` PASS. [Приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md)
 
 07.12.2026 - FONT-05/06 → DONE (+2), FONT-04 уточнён. `smeta.ui.theme.qss()` собирается как `''.join()` блоков, действует последнее правило: `#H1` 18 pt (24 DIP), `#TileLabel`/`#AppSub`/`#Chip` 8.5 pt/600, `#Crumb`/`#Muted` 10 pt, НДС 9 pt, `#TileValue`/`#Big` 15 pt/700. Ошибочное уменьшение H1 до 21.3333 откатано; дата/источник акта переведены с 8.5 pt на body+muted; проверены три типа карточек, включая accent white. 99/99 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md)
@@ -844,9 +846,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** App.xaml: кнопки, вкладки, TextBox, ComboBox, DataGridCell, меню, checkbox/radio. Проверить TemplateBinding Padding и локально заданный Border.Padding.
 - [x] **SPACE-07 · P1** — Внутренние отступы ContentPresenter. **DONE 07.12.2026**, [приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Проверить Horizontal/VerticalContentAlignment, Margin и Presenter; текст занимает доступную область и не получает второй внутренний padding.
-- [ ] **SPACE-08 · P1** — DataTemplate и содержимое ячеек.
+- [x] **SPACE-08 · P1** — DataTemplate и содержимое ячеек. **DONE 07.12.2026**, [приёмка](SPACE_08_09_CELL_TAB_INSET_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** В таблицах учесть cell padding + ElementStyle margin + inline TextBlock + editor. Проверить деньги, заголовки, иконки и текст в edit/display.
-- [ ] **SPACE-09 · P1** — TabControl/TabItem.
+- [x] **SPACE-09 · P1** — TabControl/TabItem. **DONE 07.12.2026**, [приёмка](SPACE_08_09_CELL_TAB_INSET_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** PythonTabbedPane:1194 Padding=0, но содержимое может иметь свой margin; сверить локальные TabControl, header templates с Margin 0,0,6,6 и outer gaps.
 - [x] **SPACE-10 · P1** — ScrollViewer и внутренний контейнер. **DONE 07.12.2026**, [приёмка](SPACE_10_SCROLLVIEWER_INSET_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Проверить фактический padding ScrollViewer и шаблон ScrollContentPresenter. KsRequisites: внешний 22 + scroll padding 16 + TextBox 10; сравнить с Python.
