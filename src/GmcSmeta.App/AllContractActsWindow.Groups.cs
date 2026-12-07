@@ -18,6 +18,7 @@ public partial class AllContractActsWindow
     private AdornerLayer? _treeDragMarkerLayer;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
     private string? _acceptedDropTarget;
+    private (long TargetId, bool Before)? _acceptedReorder;
     private KsTreeDragFeedback? _treeDragFeedback;
 
     private void CloseGroupReport()
@@ -80,6 +81,7 @@ public partial class AllContractActsWindow
             return;
         }
         _acceptedDropTarget = null;
+        _acceptedReorder = null;
         _treeDragFeedback = KsTreeDragFeedback.Start(ActsTree, FindActTreeItem(id));
         DragDropEffects outcome;
         try { outcome = DragDrop.DoDragDrop(ActsTree, new DataObject(DragFormat, payload), DragDropEffects.Move); }
@@ -91,7 +93,14 @@ public partial class AllContractActsWindow
             QueueTreeSelection();
         }
         var target = _acceptedDropTarget;
+        var reorder = _acceptedReorder;
         _acceptedDropTarget = null;
+        _acceptedReorder = null;
+        if (outcome == DragDropEffects.Move && reorder is { } order)
+        {
+            await ReorderActAsync(payload, order.TargetId, order.Before);
+            return;
+        }
         // The native drag loop must be finished before opening a modal dialog
         // or starting a mutation that disables/rebuilds the tree.
         if (outcome != DragDropEffects.Move || target is null || !CanDropTreePayload(payload, target)) return;
@@ -167,8 +176,8 @@ public partial class AllContractActsWindow
         return null;
     }
 
-    // A drop changes membership, not the order of acts. Snap to the receiving
-    // group's header even when the pointer is over one of its children.
+    // Cross-group drops change membership; snap them to the receiving header.
+    // Same-group drops use the actual child row and an insertion edge.
     internal static TreeViewItem GroupDragTarget(TreeViewItem item) =>
         item.DataContext is Ks2RowVm && ItemsControl.ItemsControlFromItemContainer(item) is TreeViewItem parent
             ? parent : item;
@@ -184,6 +193,54 @@ public partial class AllContractActsWindow
             _treeDragMarkerLayer.Add(_treeDragMarker);
         }
         _treeDragMarker.ShowHeader(header);
+    }
+
+    private long[]? GetReorder(TreeTransferPayload payload, long targetId, bool before)
+    {
+        if (!ReferenceEquals(payload.Owner, this) || !ReferenceEquals(payload.Scope, _scope) ||
+            !CanUseTree || payload.Marked || payload.Ids.Length != 1 ||
+            !_visibleRows.TryGetValue(payload.Ids[0], out var source) || !source.CanMark ||
+            !_visibleRows.TryGetValue(targetId, out var target) || !target.CanMark ||
+            KsWorkspaceProjection.GroupKey(source.Info) != payload.From ||
+            KsWorkspaceProjection.GroupKey(target.Info) != payload.From)
+            return null;
+        var group = _groups.SingleOrDefault(g => g.Key == payload.From);
+        if (group is null || group.Acts.Any(a => !_visibleRows.ContainsKey(a.Id))) return null;
+        return KsWorkspaceProjection.ReorderWithinGroup(group, payload.Ids[0], targetId, before);
+    }
+
+    private static bool IsBeforeTarget(TreeViewItem item, DragEventArgs e) =>
+        item.Template?.FindName("HeaderBorder", item) is FrameworkElement header &&
+        e.GetPosition(header).Y < header.ActualHeight / 2;
+
+    private async Task ReorderActAsync(TreeTransferPayload payload, long targetId, bool before)
+    {
+        if (GetReorder(payload, targetId, before) is not { } ids ||
+            _scope is not { LegalAgreementId: not null, Revision: { } revision } scope ||
+            string.IsNullOrWhiteSpace(revision)) return;
+        if (!TryBeginGroupMutation())
+        {
+            OverviewStatus.Text = "Завершите редактирование или дождитесь сохранения.";
+            return;
+        }
+        try
+        {
+            OverviewStatus.Text = "Сохраняю порядок КС-2…";
+            var result = await Task.Run(() => SqlServerKsExplicitGroups.SaveActOrder(
+                _connectionString, _contractId, payload.From, ids, revision));
+            if (!result.Saved) throw new InvalidOperationException(result.Error);
+            RememberGroupMutationResult(scope, payload.From, ids);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) MessageBox.Show(Window.GetWindow(this),
+                "Изменение не подтверждено. Будет выполнена сверка без повтора.\n" + ex.Message,
+                "Порядок КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (_mutating) await FinishGroupMutationAsync();
+        }
     }
 
     private void ClearTreeDragMarker()
@@ -210,6 +267,22 @@ public partial class AllContractActsWindow
             ReferenceEquals(payload.Owner, this) && ReferenceEquals(payload.Scope, _scope) &&
             DragTargetAt(e) is { } item && DragTargetKey(item) is string key)
         {
+            if (key == payload.From && item.DataContext is Ks2RowVm target)
+            {
+                var before = IsBeforeTarget(item, e);
+                if (GetReorder(payload, target.Id, before) is not null &&
+                    item.Template?.FindName("HeaderBorder", item) is FrameworkElement header)
+                {
+                    e.Effects = DragDropEffects.Move;
+                    MarkTreeDragTarget(item);
+                    _treeDragMarker?.ShowHeader(header, before);
+                    OverviewStatus.Text = "Изменение порядка КС-2 в КС-3 № " + key;
+                    return;
+                }
+                OverviewStatus.Text = "Порядок не изменён. Перемещайте по одному акту в полностью видимой неподписанной группе.";
+                ClearTreeDragMarker();
+                return;
+            }
             if (CanDropTreePayload(payload, key))
             {
                 e.Effects = DragDropEffects.Move;
@@ -232,8 +305,18 @@ public partial class AllContractActsWindow
         e.Handled = true;
         e.Effects = DragDropEffects.None;
         _acceptedDropTarget = null;
+        _acceptedReorder = null;
         if (!e.Data.GetDataPresent(DragFormat, false) || e.Data.GetData(DragFormat, false) is not TreeTransferPayload payload ||
-            DragTargetKey(DragTargetAt(e)) is not string key || !CanDropTreePayload(payload, key)) return;
+            DragTargetAt(e) is not { } item || DragTargetKey(item) is not string key) return;
+        if (key == payload.From && item.DataContext is Ks2RowVm row)
+        {
+            var before = IsBeforeTarget(item, e);
+            if (GetReorder(payload, row.Id, before) is null) return;
+            _acceptedReorder = (row.Id, before);
+            e.Effects = DragDropEffects.Move;
+            return;
+        }
+        if (!CanDropTreePayload(payload, key)) return;
         _acceptedDropTarget = key;
         e.Effects = DragDropEffects.Move;
     }
