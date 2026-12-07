@@ -6,6 +6,7 @@ using System.Windows.Input;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -128,8 +129,40 @@ public partial class MainWindow
     }
 
     private void ShowConnectionDetails() =>
-        MessageBox.Show(this, DatabaseLabel.Text, "Подключение SQL Server",
+        MessageBox.Show(this, ConnectionDetailsText(), "Подключение SQL Server",
             MessageBoxButton.OK, MessageBoxImage.Information);
+
+    /// <summary>
+    /// Диагностика подключения: технические сервер и база остаются доступны,
+    /// но логин, пароль и полная строка подключения не раскрываются.
+    /// </summary>
+    internal string ConnectionDetailsText()
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(DatabaseLabel.Text))
+            lines.Add(DatabaseLabel.Text);
+        if (!string.IsNullOrWhiteSpace(_sqlConnectionString))
+        {
+            try
+            {
+                var builder = new SqlConnectionStringBuilder(_sqlConnectionString);
+                if (!string.IsNullOrWhiteSpace(builder.DataSource))
+                    lines.Add("Сервер: " + builder.DataSource);
+                if (!string.IsNullOrWhiteSpace(builder.InitialCatalog))
+                    lines.Add("База: " + builder.InitialCatalog);
+            }
+            catch (ArgumentException)
+            {
+                // Malformed or partially configured string: keep the safe label only.
+            }
+        }
+        if (lines.Count == 0)
+            lines.Add("SQL Server · не подключено");
+        lines.Add("");
+        lines.Add("Логин и пароль не отображаются.");
+        lines.Add("Окно только для диагностики; база не изменяется.");
+        return string.Join(Environment.NewLine, lines);
+    }
 
     // SQL Server backups belong to the server administrator, never a local file copy.
     private void ShowServerBackupInfo() =>

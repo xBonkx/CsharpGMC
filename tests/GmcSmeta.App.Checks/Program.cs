@@ -277,6 +277,13 @@ internal static class Program
                 tabs.Shutdown();
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--status-area-check")
+            {
+                var statusApp = CreateApplication();
+                try { StatusAreaChecks.Run(); }
+                finally { statusApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--offline-check")
             {
                 var offline = CreateApplication();

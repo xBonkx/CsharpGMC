@@ -1,3 +1,9 @@
+## 07.12.2026 — STATUS-02 DONE: сервер и база только в диагностике подключения
+
+07.12.2026 — STATUS-02 → DONE (+1). Технические сервер и база доступны только в «Сведениях о подключении SQL Server»: `ConnectionDetailsText` показывает `Сервер`/`База`, не выводит логин и пароль, статус-хост остаётся Collapsed. SQL-free `--status-area-check` на реальном MainWindow PASS; Release 0 ошибок, 1+3 профильных xUnit и offline WPF PASS. [Приёмка](STATUS_CONNECTION_DIAGNOSTICS_ACCEPTANCE_20261207.md)
+
+Изменения приложения: `MainWindow.Navigation.cs`; добавлен `StatusAreaChecks` и режим `--status-area-check`. Полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — GRID-19 DONE: числовые столбцы не сжимаются ниже содержимого
 
 07.12.2026 — GRID-19 → DONE (+1). Числовые столбцы документных таблиц больше не сжимаются ниже содержимого: DocumentColumnFit поднимает MinWidth до измеренной ширины, лишнее уходит в горизонтальную прокрутку, ручной resize возвращает минимумы. Реальная панель «Материалы» в WPF без SQL: 1366/1920, 96/144, 0 обрезанных числовых ячеек при свободном месте; Release 0 ошибок, 27 профильных xUnit и offline WPF PASS. [Приёмка](GRID_FORMAT_COLUMNS_HEADER_FOOTER_ACCEPTANCE_20261206.md)
