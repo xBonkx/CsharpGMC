@@ -56,6 +56,32 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void SectionRenamePublishesBeforeWaitAndRestoresOnFailure()
+    {
+        var source = Source("EstimateView.Sections.cs");
+        var start = source.IndexOf("private async void RenameSection_Click", StringComparison.Ordinal);
+        var end = source.IndexOf("private async void AddRow_Click", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var route = source[start..end];
+        var reserve = route.IndexOf("_writeLock.Reserve()", StringComparison.Ordinal);
+        var preview = route.IndexOf("selected.Name = name;", StringComparison.Ordinal);
+        var wait = route.IndexOf("await _writeLock.WaitReservedAsync(reservation);", StringComparison.Ordinal);
+        var sql = route.IndexOf("SqlServerDatabase.RenameSection(", StringComparison.Ordinal);
+        Assert.True(reserve >= 0 && preview > reserve && wait > preview && sql > wait);
+        Assert.Contains("!ReferenceEquals(snapshot, _estimate)", route);
+        Assert.Contains("_serverRevision != revision", route);
+        Assert.Contains("selected.Source.SystemId != systemId", route);
+        Assert.Contains("selected.Name = previousName;", route);
+        Assert.Contains("var previousName = selected.Source.Name;", route);
+        Assert.Contains("if (acquired) _writeLock.Release();", route);
+        Assert.Contains("else reservation.Dispose();", route);
+        Assert.Contains("InvalidateSparseReadback();", route);
+        Assert.Contains("if (ReferenceEquals(EstimateGrid.SelectedItem, selected))", route);
+        Assert.DoesNotContain("EstimateGrid.ItemsSource =", route);
+        Assert.DoesNotContain("selected.Source =", route);
+    }
+
+    [Fact]
     public void SharedKeyboardMenuNeverFallsBackToStaleSelectedItem()
     {
         var source = Source("ContextMenuTarget.cs");

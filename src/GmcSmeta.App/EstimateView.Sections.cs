@@ -140,7 +140,7 @@ public partial class EstimateView
         var prompt = new PromptDialog("Переименовать раздел", "Наименование раздела", selected.Name)
         { Owner = Window.GetWindow(this) };
         if (prompt.ShowDialog() != true) return;
-        var name = prompt.Value;
+        var name = prompt.Value.Trim();
         if (name.Length == 0 || name.Length > 255)
         {
             SetStatus("Название должно содержать от 1 до 255 символов.", true);
@@ -152,42 +152,63 @@ public partial class EstimateView
             !ReferenceEquals(primary, EstimateGrid.SelectedItem) ||
             !EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) ||
             (selected is not null && !_rows.Contains(selected))) return;
+        // Pin the accepted real section and reserve the common FIFO before
+        // publishing its presentation-only name. Later selection and ordinary
+        // cell edits must not retarget this accepted command.
+        var previousName = selected.Source.Name;
+        using var reservation = _writeLock.Reserve();
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         var count = Interlocked.Increment(ref _pendingWrites);
-        InvalidateSparseReadback(); // структурная правка: только полный reload
-        SetStatus($"Переименование… ({count})", false);
-        await _writeLock.WaitAsync();
+        InvalidateSparseReadback(); // name/section identity requires authoritative readback
+        var acquired = false;
+        var dispatched = false;
         try
         {
-            if (!CommandWriteCurrent(snapshot, revision) ||
-                !ReferenceEquals(primary, EstimateGrid.SelectedItem) ||
-                !EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) ||
-                (selected is not null && !IsRealCommandRow(selected)))
-                throw new InvalidOperationException("Смета или выделение изменились.");
+            selected.Name = name;
+            SetStatus($"Переименование в фоне… ({count})", false);
+            await _writeLock.WaitReservedAsync(reservation);
+            acquired = true;
+            // Do not require the old selection or _publishedEstimateRevision
+            // here: a later cell editor may legitimately have invalidated it.
+            // The pinned snapshot, target and actual server revision still must match.
+            if (!ActiveEstimateWriter() || _serverConflict || _cellSaveQueue.Blocked ||
+                _saveError is not null || !ReferenceEquals(snapshot, _estimate) ||
+                snapshot.Locked || _serverRevision != revision || !IsRealCommandRow(selected) ||
+                selected.Source.SystemId != systemId)
+                throw new InvalidOperationException("Смета изменилась до переименования.");
+            dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.RenameSection(
                 _sqlConnectionString, _contractId, systemId, name, revision));
             if (!result.Saved)
             {
-                _serverConflict = true;
+                dispatched = false; // explicit server rejection, not an unknown COMMIT
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил переименование.");
             }
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
-            _focusSystemAfterReload = systemId;
+            if (ReferenceEquals(EstimateGrid.SelectedItem, selected))
+                _focusSystemAfterReload = systemId;
         }
         catch (Exception ex)
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
-            _saveError = ex.Message;
+            // Restore confirmed presentation, never mutate the authoritative
+            // source or retry an uncertain commit. Readback resolves the outcome.
+            selected.Name = previousName;
+            _saveError ??= dispatched
+                ? "Переименование не подтверждено SQL; требуется сверка: " + ex.Message
+                : ex.Message;
+            InvalidateCellMoneyPreview();
         }
         finally
         {
-            _writeLock.Release();
+            if (acquired) _writeLock.Release();
+            else reservation.Dispose();
             if (Interlocked.Decrement(ref _pendingWrites) == 0)
             {
-                SetStatus(_saveError is null ? "Раздел переименован ✓" : "Ошибка записи: " + _saveError,
+                SetStatus(_saveError is null ? "Раздел переименован; сверка с SQL Server…" : "Ошибка записи: " + _saveError,
                     _saveError is not null);
                 _reloadTimer.Stop();
                 _reloadTimer.Start();
