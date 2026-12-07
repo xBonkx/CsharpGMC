@@ -33,6 +33,63 @@ public sealed class KsWorkspaceProjectionTests
     }
 
     [Fact]
+    public void GroupOrderUsesDateThenNaturalNumberRatherThanId()
+    {
+        var acts = new[] {
+            Sample[1] with { Id = 1, Number = "8.10", Date = Sample[0].Date },
+            Sample[1] with { Id = 2, Number = "8.2", Date = Sample[0].Date },
+            Sample[1] with { Id = 3, Number = "8.1", Date = Sample[0].Date },
+            Sample[1] with { Id = 4, Number = "8.0", Date = Sample[0].Date.AddDays(1) }
+        };
+        var group = Assert.Single(KsWorkspaceProjection.Build(acts));
+        Assert.Equal(new long[] { 3, 2, 1, 4 }, group.Acts.Select(a => a.Id));
+    }
+
+    [Fact]
+    public void StoredOrderChangesPresentationButNotFinancialDateOrAmounts()
+    {
+        var acts = new[] {
+            Sample[0] with { Signed = false, ContractId = 10 },
+            Sample[1] with { ContractId = 10 }
+        };
+        var original = Assert.Single(KsWorkspaceProjection.Build(acts));
+        var order = KsWorkspaceProjection.ReorderWithinGroup(original, 102, 101, true);
+        Assert.Equal(new long[] { 102, 101 }, order);
+        var stored = new Dictionary<string, long[]> { ["8"] = order! };
+        var reordered = KsWorkspaceProjection.ApplyStoredOrder(acts, stored);
+        var scope = new SqlServerKsContractScope.Scope(10, "Договор",
+            Array.Empty<SqlServerKsContractScope.Document>(), acts);
+        var baseline = KsGroupReport.Calculate(scope, "8");
+        var report = KsGroupReport.Calculate(scope with { Acts = reordered }, "8");
+        Assert.Equal(order, report.Acts.Select(a => a.Id));
+        Assert.Equal(baseline.Date, report.Date);
+        Assert.Equal(baseline.PeriodGross, report.PeriodGross);
+        Assert.Equal(baseline.PeriodNet, report.PeriodNet);
+        Assert.Equal(baseline.YearNet, report.YearNet);
+        Assert.Equal(baseline.SinceStartNet, report.SinceStartNet);
+        Assert.Equal(acts.Select(a => (a.Id, a.Number, a.Date, a.Total)),
+            reordered.Select(a => (a.Id, a.Number, a.Date, a.Total)));
+        Assert.Null(KsWorkspaceProjection.ReorderWithinGroup(original, 101, 102, true));
+        Assert.Null(KsWorkspaceProjection.ReorderWithinGroup(original, 101, 999, false));
+        Assert.Null(KsWorkspaceProjection.ReorderWithinGroup(
+            Assert.Single(KsWorkspaceProjection.Build(new[] { acts[0] with { Signed = true }, acts[1] })),
+            102, 101, true));
+    }
+
+    [Fact]
+    public void StaleStoredOrderDoesNotChangeGroupMembership()
+    {
+        var acts = new[] { Sample[0], Sample[1] };
+        foreach (var invalid in new[] { new long[] { 102 }, new long[] { 102, 102 }, new long[] { 102, 999 } })
+        {
+            var result = KsWorkspaceProjection.ApplyStoredOrder(acts,
+                new Dictionary<string, long[]> { ["8"] = invalid });
+            Assert.Equal(new long[] { 101, 102 },
+                Assert.Single(KsWorkspaceProjection.Build(result)).Acts.Select(a => a.Id));
+        }
+    }
+
+    [Fact]
     public void RequestedActIdWinsOverPreviouslyDisplayedAct()
     {
         Assert.Equal(103L, KsWorkspaceProjection.ResolveActId(Sample, 103L));
