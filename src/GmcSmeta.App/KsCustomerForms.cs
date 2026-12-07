@@ -431,7 +431,7 @@ public static class KsCustomerForms
         List<(string Name,int Total,int Vat)> refs)
     {
         var g=p.Report;
-        FillAgreement(ws,p,g.Acts[0].ContractId,"A7","A9","A10","G13");
+        FillAgreement(ws,p,g.Acts.OrderBy(a => a.Date).ThenBy(a => a.Id).First().ContractId,"A7","A9","A10","G13");
         KsPrintedRequisites.DnsSummary(ws, p);
         ws.Cell("C21").Value=g.Key;
         DateCell(ws,"D21",g.Date);
