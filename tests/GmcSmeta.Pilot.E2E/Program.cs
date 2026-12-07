@@ -12,6 +12,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--concurrent-cell-check")
+            return ConcurrentCellChecks.Run(args.Contains("--wpf"));
         if (args.Length > 0 && args[0] == "--kp-delete-link-check")
             return KpDeleteLinkChecks.Run(args.Contains("--expect-blocked"));
         if (args.Length > 0 && args[0] == "--verify-reopen")

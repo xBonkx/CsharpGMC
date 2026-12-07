@@ -1,0 +1,66 @@
+using System.Data;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerDatabase
+{
+    /// <summary>Call inside the same revision fence as the estimate read.</summary>
+    public static CellWriteBaseline? ReadCellWriteBaseline(SqlConnection conn, SqlTransaction? tx,
+        int contractId, CancellationToken token = default)
+    {
+        var snapshot = SqlServerUndo.Snapshot(conn, tx, contractId, token);
+        if (snapshot is null) return null;
+        // Undo deliberately omits object metadata, fixed issuance and downstream
+        // source links. They must still invalidate a stale cell write. These are
+        // comparison evidence only; no new schema or revision owner is introduced.
+        const string sql = """
+            SELECT
+              (SELECT o.* FROM dbo.objects o JOIN dbo.contracts c ON c.object_id=o.id
+               WHERE c.id=@id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT t.* FROM dbo.tags t JOIN dbo.contracts c ON c.form=t.[key]
+               WHERE c.id=@id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT co.* FROM dbo.companies co JOIN dbo.contracts c ON c.company_id=co.id
+               WHERE c.id=@id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT c.* FROM dbo.contracts c WHERE c.stage_of=@id OR c.base_contract_id=@id
+               ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+               JOIN dbo.contracts c ON c.id=s.contract_id WHERE c.stage_of=@id
+               ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT a.* FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+               WHERE c.stage_of=@id OR c.base_contract_id=@id
+               ORDER BY a.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT al.* FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+               JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.stage_of=@id OR c.base_contract_id=@id
+               ORDER BY al.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT m.* FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id
+               JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND m.shipment_id IS NOT NULL
+               ORDER BY m.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT sl.*,sh.fixed FROM dbo.shipment_lines sl JOIN dbo.shipments sh ON sh.id=sl.shipment_id
+               JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems s ON s.id=p.system_id
+               WHERE s.contract_id=@id ORDER BY sl.id FOR JSON PATH, INCLUDE_NULL_VALUES)
+            """;
+        using var cmd = new SqlCommand(sql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) throw new DBConcurrencyException("Не прочитан контекст сохранения.");
+        var context = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(0, reader.FieldCount)
+            .Select(i => reader.IsDBNull(i) ? null : reader.GetString(i)).ToArray());
+        token.ThrowIfCancellationRequested();
+        return new CellWriteBaseline(snapshot, context);
+    }
+
+    private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
+        CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
+        string revision, out CellWriteBaseline? now)
+    {
+        now = null;
+        if (contractId != baseline.ContractId)
+            return SaveResult.Fail("Исходный снимок относится к другому документу.", revision);
+        now = ReadCellWriteBaseline(conn, tx, baseline.ContractId);
+        var problem = now is null ? "Документ удалён." : baseline.Conflict(now, positionId, field, input);
+        return problem is null ? null : SaveResult.Fail(problem, revision);
+    }
+}

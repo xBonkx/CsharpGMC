@@ -18,7 +18,7 @@ public sealed class DocumentColumnFitSourceTests
 
     [Theory]
     [InlineData("ActsEditorView.xaml", 9)]
-    [InlineData("ProcurementPane.xaml", 11)]
+    [InlineData("ProcurementPane.xaml", 12)]
     [InlineData("ShipmentsPane.xaml", 6)]
     [InlineData("EstimateMaterialsPanel.xaml", 10)]
     [InlineData("EstimateTotalsPanel.xaml", 4)]

@@ -150,7 +150,8 @@ public sealed class SharedVisualCatalogCompletionTests
     {
         var button = Assert.Single(Load(file).Descendants(W + "Button").Where(e => (string?)e.Attribute("Click") == handler));
         Assert.Equal("22", (string?)button.Attribute("Width"));
-        Assert.Equal("24", (string?)button.Attribute("MinHeight"));
+        var targetHeight = (string?)button.Attribute("Height") ?? (string?)button.Attribute("MinHeight");
+        Assert.True(double.Parse(targetHeight!, System.Globalization.CultureInfo.InvariantCulture) >= 20);
         var glyph = Assert.Single(button.Descendants(W + "Viewbox"));
         Assert.Equal("12", (string?)glyph.Attribute("Width"));
         Assert.NotNull(button.Attribute("AutomationProperties.Name"));

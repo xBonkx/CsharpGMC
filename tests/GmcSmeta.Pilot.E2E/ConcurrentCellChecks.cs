@@ -1,0 +1,181 @@
+using System.Data;
+using System.Diagnostics;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+internal static class ConcurrentCellChecks
+{
+    internal static int Run(bool wpf)
+    {
+        var nonce = Guid.NewGuid().ToString("N");
+        var database = "GmcSmetaPilot_E2E_" + nonce[..12];
+        var admin = new SqlConnectionStringBuilder { DataSource = @".\SQLEXPRESS", InitialCatalog = "master",
+            IntegratedSecurity = true, Encrypt = false, ConnectTimeout = 15, ApplicationName = "BUG-F61 synthetic check" };
+        var cs = new SqlConnectionStringBuilder(admin.ConnectionString) { InitialCatalog = database }.ConnectionString;
+        using var master = new SqlConnection(admin.ConnectionString);
+        var created = false;
+        try
+        {
+            master.Open();
+            using (var create = new SqlCommand($"CREATE DATABASE [{database}]", master)) create.ExecuteNonQuery();
+            created = true;
+            using var sql = new SqlConnection(cs);
+            sql.Open();
+            void Execute(string text) { using var cmd = new SqlCommand(text, sql); cmd.CommandTimeout = 60; cmd.ExecuteNonQuery(); }
+            long Scalar(string text) { using var cmd = new SqlCommand(text, sql); return Convert.ToInt64(cmd.ExecuteScalar()); }
+            string Rev() => SqlServerDatabase.Revision(sql);
+            Execute(PilotSchema.Ddl);
+            Execute($"INSERT dbo.__pilot_provenance(token,database_name,server_name) VALUES(N'{nonce}',N'{database}',@@SERVERNAME)");
+            var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("BUG-F61 synthetic"), Rev());
+            int Create(string name) => checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                new("kp", name, "08.12.2026", name, null, null), Rev()));
+            var doc = Create("2501 rows");
+            var other = Create("Independent document");
+            var system = SqlServerDatabase.AddSection(cs, doc, "Rows", false, null, Rev()).SystemId!.Value;
+            var otherSystem = SqlServerDatabase.AddSection(cs, other, "Rows", false, null, Rev()).SystemId!.Value;
+            Execute($";WITH n AS(SELECT TOP(2501) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.positions(system_id,name,qty,price,[order]) SELECT {system},N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n");
+            var id = Scalar($"SELECT MIN(id) FROM dbo.positions WHERE system_id={system}");
+            var id2 = id + 1;
+            var otherId = SqlServerDatabase.AddPosition(cs, other, otherSystem, null, null, Rev()).PositionId!.Value;
+            CellWriteBaseline Baseline(int contract = 0)
+            {
+                using var c = SqlServerDatabase.Open(cs);
+                using var tx = c.BeginTransaction(IsolationLevel.Serializable);
+                using (var fence = new SqlCommand("SELECT [value] FROM dbo.meta WITH(UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", c, tx)) fence.ExecuteScalar();
+                var b = SqlServerDatabase.ReadCellWriteBaseline(c, tx, contract == 0 ? doc : contract)!;
+                tx.Commit(); return b;
+            }
+            SqlServerDatabase.SaveResult Save(long row, string field, string input, string rev, CellWriteBaseline? b = null, int contract = 0) =>
+                SqlServerDatabase.SaveCell(cs, row, field, input, rev, contract == 0 ? doc : contract, b);
+            void Saved(SqlServerDatabase.SaveResult result) => Require(result.Saved, result.Error ?? "Missing SQL receipt");
+            void Refused(SqlServerDatabase.SaveResult result, string label)
+            {
+                Require(!result.Saved, label + " must reject");
+                Console.WriteLine("PASS guard: " + label);
+            }
+
+            var initial = Baseline(); var head = Rev();
+            Saved(Save(otherId, "qty", "7", head, contract: other));
+            Refused(Save(id, "qty", "25", head), "legacy strict revision");
+            var first = Save(id, "qty", "25", head, initial); Saved(first);
+            Require(first.MergedConcurrentChanges, "Different contract must merge");
+            Console.WriteLine("PASS independent contracts / legacy compatibility / 2501 rows");
+
+            var a = Baseline(); var b = Baseline(); head = Rev();
+            var pair = Task.WhenAll(Task.Run(() => Save(id, "price", "=10+10", head, a)),
+                Task.Run(() => Save(id, "qty", "=5*6", head, b))).GetAwaiter().GetResult();
+            foreach (var r in pair) Saved(r);
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={id}") == 600,
+                "Exact independent quantity/price result");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={id} AND JSON_VALUE(formulas,'$.price')=N'=10+10' AND JSON_VALUE(formulas,'$.qty')=N'=5*6') THROW 51000,'Lost formula',1");
+            Console.WriteLine("PASS two independent SQL connections / simultaneous fields / formulas / exact total");
+
+            a = Baseline(); head = Rev();
+            Saved(Save(id2, "qty", "40", head));
+            Saved(Save(id, "note", "kept", head, a));
+            Console.WriteLine("PASS different rows");
+            a = Baseline(); head = Rev();
+            Saved(Save(id, "qty", "31", head));
+            var conflict = Save(id, "qty", "=5*5", head, a);
+            Refused(conflict, "same cell");
+            Require(conflict.Error!.Contains("30") && conflict.Error.Contains("31") && conflict.Error.Contains("=5*5"), "Three-way conflict diagnostic");
+
+            // After a safe merge of our quantity, the next queued price must
+            // still compare with its original price, not the colleague's price.
+            a = Baseline(); head = Rev();
+            Saved(Save(id, "price", "123", head));
+            var merged = Save(id, "qty", "32", head, a); Saved(merged);
+            Refused(Save(id, "price", "150", merged.Revision, merged.CellBaseline), "queued stale second cell");
+            var undo = SqlServerUndo.Apply(cs, doc, merged.CellBefore!, merged.CellAfter!, true);
+            Require(undo.Status == UndoApplyStatus.Applied, "Undo of merged own edit");
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={id}") == 31 &&
+                Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={id}") == 123, "Undo must preserve colleague");
+            var redo = SqlServerUndo.Apply(cs, doc, merged.CellAfter!, undo.Restored, false);
+            Require(redo.Status == UndoApplyStatus.Applied, "Redo");
+            Console.WriteLine("PASS queued input baseline / Undo/Redo preserves colleague");
+
+            foreach (var (mutation, restore, label) in new[]
+            {
+                ($"UPDATE dbo.contracts SET locked=1 WHERE id={doc}", $"UPDATE dbo.contracts SET locked=0 WHERE id={doc}", "signature"),
+                ($"UPDATE dbo.objects SET archived=1 WHERE id={obj}", $"UPDATE dbo.objects SET archived=0 WHERE id={obj}", "archive"),
+                ($"UPDATE dbo.positions SET system_id={otherSystem} WHERE id={id}", $"UPDATE dbo.positions SET system_id={system} WHERE id={id}", "move"),
+                ($"UPDATE dbo.positions SET extra_json=N'{{\"area_summary\":true}}' WHERE id={id}", $"UPDATE dbo.positions SET extra_json=N'' WHERE id={id}", "area dependency"),
+                ($"INSERT dbo.procurement(position_id,source) VALUES({id},N'buy')", $"DELETE dbo.procurement WHERE position_id={id}", "procurement"),
+                ($"INSERT dbo.acts(contract_id) VALUES({doc})", $"DELETE dbo.acts WHERE contract_id={doc}", "KS dependency"),
+                ($"UPDATE dbo.contracts SET stage_of={doc} WHERE id={other}", $"UPDATE dbo.contracts SET stage_of=NULL WHERE id={other}", "stage relationship")
+            })
+            {
+                a = Baseline(); head = Rev(); Execute(mutation);
+                Refused(Save(id, "qty", "999", head, a), label); // even a legacy writer that did not bump rev
+                Require(Rev() == head, label + " rejection changed revision"); Execute(restore);
+            }
+            a = Baseline(); head = Rev(); Execute($"DELETE dbo.positions WHERE id={id2}");
+            Refused(Save(id2, "qty", "999", head, a), "deleted row");
+            Execute("CREATE TRIGGER dbo.qa_f61_rollback ON dbo.change_log AFTER INSERT AS THROW 51000,'synthetic precommit rejection',1");
+            a = Baseline(); head = Rev();
+            try { Save(id, "qty", "888", head, a); throw new Exception("Expected trigger rejection"); }
+            catch (SqlException ex) when (ex.Number == 51000) { }
+            Require(Rev() == head && Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={id}") == 32, "Failed transaction must roll back cell and revision");
+            Execute("DROP TRIGGER dbo.qa_f61_rollback");
+            Console.WriteLine("PASS rollback before COMMIT");
+
+            // Lost acknowledgement after a real commit: the queue must stop,
+            // retain the input, and never repeat this write or later queued input.
+            var calls = 0; a = Baseline(); head = Rev();
+            var queue = new ContractCellSaveQueue(edit =>
+            {
+                calls++; Saved(Save(edit.PositionId, edit.Field, edit.Input, head, a));
+                throw new IOException("synthetic lost COMMIT acknowledgement");
+            }, TimeSpan.Zero);
+            var unknown = queue.Enqueue(new(id, "qty", "33")).GetAwaiter().GetResult();
+            var later = queue.Enqueue(new(id, "qty", "34")).GetAwaiter().GetResult();
+            Require(!unknown.Saved && unknown.UnknownCommit && !later.Saved && calls == 1 &&
+                Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={id}") == 33, "Unknown COMMIT must not replay");
+            using (var reopen = SqlServerDatabase.Open(cs))
+                Require(SqlServerDatabase.Revision(reopen) == Rev(), "Fresh connection receipt readback");
+            Console.WriteLine("PASS lost acknowledgement after actual COMMIT / queue stop / fresh readback");
+            if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
+            Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
+            return 0;
+        }
+        catch (Exception ex) { Console.WriteLine(ex); return 1; }
+        finally
+        {
+            if (created)
+            {
+                SqlConnection.ClearAllPools();
+                Require(database == "GmcSmetaPilot_E2E_" + nonce[..12], "Unsafe cleanup name");
+                using var owner = new SqlCommand($"SELECT COUNT(*) FROM [{database}].dbo.__pilot_provenance WHERE token=@token AND database_name=@db AND server_name=@@SERVERNAME", master);
+                owner.Parameters.AddWithValue("@token", nonce); owner.Parameters.AddWithValue("@db", database);
+                Require(Convert.ToInt32(owner.ExecuteScalar()) == 1, "Cleanup ownership");
+                using var drop = new SqlCommand($"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}]", master);
+                drop.ExecuteNonQuery(); Console.WriteLine("PASS owned synthetic database removed");
+            }
+        }
+    }
+
+    private static void RunWpf(string cs, string nonce, int doc, long id, int other, long otherId)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--concurrent-cell-check", "-Log", "bug-f61-wpf.log" })
+            start.ArgumentList.Add(arg);
+        foreach (var pair in new Dictionary<string, string> { ["GMC_F61_CONNECTION"] = cs, ["GMC_F61_NONCE"] = nonce,
+            ["GMC_F61_DOCUMENT"] = doc.ToString(), ["GMC_F61_POSITION"] = id.ToString(),
+            ["GMC_F61_OTHER_DOCUMENT"] = other.ToString(), ["GMC_F61_OTHER_POSITION"] = otherId.ToString() })
+            start.Environment[pair.Key] = pair.Value;
+        start.Environment["GMC_F61_ROLE"] = "a";
+        using var first = Process.Start(start)!;
+        start.Environment["GMC_F61_ROLE"] = "b";
+        // Each process writes its own log; no shared desktop or app-level lock.
+        start.ArgumentList[start.ArgumentList.Count - 1] = "bug-f61-wpf-b.log";
+        using var second = Process.Start(start)!;
+        Require(first.WaitForExit(180000) && second.WaitForExit(180000) && first.ExitCode == 0 && second.ExitCode == 0,
+            "Two WPF clients acceptance");
+    }
+
+    private static void Require(bool ok, string error) { if (!ok) throw new Exception(error); }
+}

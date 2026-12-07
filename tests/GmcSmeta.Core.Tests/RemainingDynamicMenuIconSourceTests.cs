@@ -46,7 +46,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("ShipmentsPane.xaml.cs", "ContextMenuIcons.Create(\"Удалить ведомость…\", \"Trash\", canDelete, danger: true)")]
     [InlineData("EstimateView.CostSummary.cs", "new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false }")]
     [InlineData("SummaryRoundTripUi.cs", "var item = new MenuItem { Header = text, IsEnabled = enabled }")]
-    [InlineData("TableColumnMenu.cs", "new MenuItem { Header = \"Показать все столбцы\" }")]
+    [InlineData("TableColumnMenu.cs", "LayoutCommand.ShowAll => \"Показать все столбцы\"")]
     public void RemainingMenuRoutesKeepPairedGlyphsOrExplicitTextOnlyItems(string file, string expected)
         => Assert.Contains(expected, Source(file));
 
@@ -76,6 +76,9 @@ public sealed class RemainingDynamicMenuIconSourceTests
     public void MaterialsSwatchesKeepOriginalPaletteAndSquareGeometry()
     {
         var source = Source("EstimateView.Materials.cs");
+        Assert.Contains("MatRowColors = RowColorPalette.Colors", source);
+        Assert.Contains("foreach (var (name, hex) in RowColorPalette.Colors)", source);
+        var palette = Source("../GmcSmeta.Core/Domain/MaterialsOrder.cs");
         foreach (var pair in new[]
         {
             "(\"Жёлтый\", \"#FFF1A8\")",
@@ -86,7 +89,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
             "(\"Сиреневый\", \"#E6DAFA\")",
             "(\"Серый\", \"#E3E6EA\")",
         })
-            Assert.Contains(pair, source);
+            Assert.Contains(pair, palette);
         Assert.Contains("Width = 16, Height = 16, CornerRadius = new CornerRadius(0)", source);
     }
 }
