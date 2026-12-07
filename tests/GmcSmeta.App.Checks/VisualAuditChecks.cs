@@ -413,6 +413,25 @@ internal static class VisualAuditChecks
         Console.WriteLine(face.TryGetGlyphTypeface(out var resolved)
             ? "Resolved UI font: " + string.Join(", ", resolved.FamilyNames.Values.Distinct())
             : "UI font uses composite/fallback resolution; inspect actual Windows text render.");
+        // Qt _pick_font prefers Segoe UI Variable Text, which only Windows 11 ships. The chain must
+        // therefore measure exactly like the first preferred family actually installed here, so the
+        // Windows 10 fallback to Segoe UI cannot change body text metrics unexpectedly.
+        var installed = new HashSet<string>(Fonts.SystemFontFamilies.Select(f => f.Source), StringComparer.OrdinalIgnoreCase);
+        var preferred = new[] { "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI" };
+        var firstInstalled = preferred.FirstOrDefault(installed.Contains);
+        Console.WriteLine("Font preference: " + string.Join(", ", preferred.Select(f => f + (installed.Contains(f) ? " (installed)" : " (missing)"))));
+        Require(firstInstalled is not null, "Qt font chain must reach an installed Segoe UI family");
+        static Size MeasureBody(FontFamily font, double size)
+        {
+            var probe = new TextBlock { FontFamily = font, FontSize = size, Text = "Смета WWWW 0123456789" };
+            probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return probe.DesiredSize;
+        }
+        var chainSize = MeasureBody(family, Size("UiBodySize"));
+        var fallbackSize = MeasureBody(new FontFamily(firstInstalled), Size("UiBodySize"));
+        Require(Math.Abs(chainSize.Width - fallbackSize.Width) < .01 && Math.Abs(chainSize.Height - fallbackSize.Height) < .01,
+            $"Font fallback changed body metrics: chain {chainSize.Width:F2}x{chainSize.Height:F2}, " +
+            $"{firstInstalled} {fallbackSize.Width:F2}x{fallbackSize.Height:F2}");
         Require(Math.Abs(Size("UiBodySize") - 10 * 96d / 72) < .001, "Body pt conversion");
         Require(Math.Abs(Size("UiCaptionSize") - 8.5 * 96d / 72) < .001, "Caption pt conversion");
         Require(Math.Abs(Size("UiH1Size") - 18 * 96d / 72) < .001, "Heading pt conversion");

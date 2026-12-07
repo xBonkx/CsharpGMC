@@ -1,3 +1,5 @@
+07.12.2026 — FONT-01/02 → DONE (+2). Семейство шрифта сверено с фактическим Python-эталоном (`_pick_font` из установленной Python TEST-сборки = тот же порядок `Segoe UI Variable Text → Segoe UI Variable → Segoe UI`); на Windows 10 реальный WPF разрешается в `Segoe UI`, метрики body совпадают с установленным семейством. DIP-конверсия одна: 10 pt→13.3333, 8.5 pt→11.3333, 18 pt→24, px-роли 19/22/11/16 без повторного 4/3. 39/39 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_FAMILY_AND_PT_CONVERSION_20261207.md)
+
 07.12.2026 — SPACE-10 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» прокрутка не добавляет второй отступ: `ScrollViewer.Padding` 0, `ScrollContentPresenter.Margin` 0, единственный inset 12 DIP принадлежит полям, футер вне прокрутки. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 11/11, `--scrollviewer-inset-check` и `--offline-check` PASS. [Приёмка](SPACE_10_SCROLLVIEWER_INSET_ACCEPTANCE_20261207.md)
 
 07.12.2026 — SPACE-13 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» верх/низ групп полей приведены к общему ритму 4/7/9/10 DIP: строки подписантов используют `LayoutFormFieldMargin`, футер — `LayoutFormFooterGap`, «Закрыть» — `LayoutDialogActionGap` 8 DIP вместо 9; убрана случайная подпись с 7 DIP. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 10/10, `--ks-requisites-spacing-check` и `--offline-check` PASS. [Приёмка](SPACE_13_FIELD_GROUP_SPACING_ACCEPTANCE_20261207.md)
@@ -874,9 +876,9 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
 ## Типографика — FONT
 Файлы: App.xaml и все UI.
 
-- [ ] **FONT-01 · P1** — Семейство шрифта Qt/WPF.
+- [x] **FONT-01 · P1** — Семейство шрифта Qt/WPF. **DONE 07.12.2026**, [приёмка](FONT_FAMILY_AND_PT_CONVERSION_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Сверить UiFontFamily Segoe UI Variable Text/Segoe UI с фактическим Python Qt-шрифтом на том же Windows; fallback не меняет вид неожиданно.
-- [ ] **FONT-02 · P1** — Преобразование Qt pt в WPF DIP.
+- [x] **FONT-02 · P1** — Преобразование Qt pt в WPF DIP. **DONE 07.12.2026**, [приёмка](FONT_FAMILY_AND_PT_CONVERSION_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Сравнить Qt 10pt→13.33 DIP, 8.5pt→11.33, 18pt→24. Не смешивать physical pixel и DIP и не применять 4/3 к уже заданным px.
 - [ ] **FONT-03 · P1** — Размер текста таблиц при равном масштабе.
   - **Реализация и критерий приёмки:** Выставить равный table zoom, сравнить шрифт обычных/системных строк и ширину чисел; C# снимок 90% не доказательство дефекта размера.
