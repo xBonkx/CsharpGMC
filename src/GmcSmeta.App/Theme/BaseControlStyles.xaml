@@ -25,7 +25,9 @@
         <sys:Double x:Key="UiCaptionSize">11.333333333333334</sys:Double>
         <sys:Double x:Key="UiSectionSize">10.666666666666666</sys:Double>
         <sys:Double x:Key="UiHeaderSize">12</sys:Double>
-        <sys:Double x:Key="UiH1Size">24</sys:Double>
+        <!-- Qt theme.py QSS QLabel#H1 is 16 pt/700: page and object titles, empty state.
+             Money totals keep their own 18 pt role (UiGrandTotalSize). -->
+        <sys:Double x:Key="UiH1Size">21.333333333333332</sys:Double>
         <sys:Double x:Key="UiH2Size">16</sys:Double>
         <sys:Double x:Key="UiValueSize">20</sys:Double>
         <sys:Double x:Key="UiAppTitleSize">17.333333333333332</sys:Double>

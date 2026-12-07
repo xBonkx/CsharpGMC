@@ -22,6 +22,7 @@ internal static class VisualAuditChecks
         RunEqualGapAndRenderingChecks();
         RunDirectorTextLayoutChecks();
         RunSharedTypographyChecks();
+        RunEqualZoomTableTypographyChecks();
         RunDisabledTextContrastChecks();
         RunEstimateHeaderToolbarParityChecks();
         RunDynamicFormLayoutChecks();
@@ -403,6 +404,34 @@ internal static class VisualAuditChecks
             "Explicit popup rendering exception must survive");
     }
 
+    private static void RunEqualZoomTableTypographyChecks()
+    {
+        // FONT-03: Python kp_editor._apply_zoom_style uses pt = base x zoom and
+        // hpt = base x 0.95 x zoom, so ordinary and system rows share the table size
+        // and the header keeps the Qt 0.95 ratio at every zoom step.
+        var body = (double)Application.Current.FindResource("UiBodySize");
+        var ratio = (double)Application.Current.FindResource("UiEstimateHeaderZoomRatio");
+        double bodyDip = 10 * 96d / 72;
+        Require(Math.Abs(body - bodyDip) < .001, "Table body is Qt 10 pt at 100 %");
+        foreach (var zoom in new[] { 0.8, 1.0, 1.25, 1.5, 1.8 })
+        {
+            var font = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(body, ratio, zoom);
+            Require(Math.Abs(font.Body - bodyDip * zoom) < .001, $"Table body scales once at {zoom}");
+            Require(Math.Abs(font.Header / font.Body - .95) < .001, $"Table header keeps Qt 0.95 ratio at {zoom}");
+        }
+        var font100 = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(body, ratio, 1.0);
+        static Size MeasureNumber(double size, FontWeight weight)
+        {
+            var text = new TextBlock { FontSize = size, FontWeight = weight, Text = "1 234 567,89" };
+            text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return text.DesiredSize;
+        }
+        var normal = MeasureNumber(font100.Body, FontWeights.Normal);
+        var system = MeasureNumber(font100.Body, FontWeights.SemiBold);
+        Require(Math.Abs(normal.Height - system.Height) < .5,
+            "System (bold) rows keep the same table font size as ordinary rows");
+    }
+
     private static void RunSharedTypographyChecks()
     {
         double Size(string key) => (double)Application.Current.FindResource(key);
@@ -434,7 +463,10 @@ internal static class VisualAuditChecks
             $"{firstInstalled} {fallbackSize.Width:F2}x{fallbackSize.Height:F2}");
         Require(Math.Abs(Size("UiBodySize") - 10 * 96d / 72) < .001, "Body pt conversion");
         Require(Math.Abs(Size("UiCaptionSize") - 8.5 * 96d / 72) < .001, "Caption pt conversion");
-        Require(Math.Abs(Size("UiH1Size") - 18 * 96d / 72) < .001, "Heading pt conversion");
+        // Qt theme.py QSS: QLabel#H1 is 16 pt/700; grand totals are a separate 18 pt role.
+        Require(Math.Abs(Size("UiH1Size") - 16 * 96d / 72) < .001, "Page heading pt conversion (Qt H1 16pt)");
+        Require(Size("UiH1Size") > Size("UiH2Size"), "Page heading must stay above H2");
+        Require(Math.Abs(Size("UiGrandTotalSize") - 18 * 96d / 72) < .001, "Grand total keeps Qt 18pt");
         Require(Size("UiSummaryTitleSize") == 19 && Size("UiSummaryValueSize") == 22 &&
                 Size("UiSummaryCaptionSize") == 11, "Explicit pixel roles must not be scaled twice");
         var heading = new TextBlock
