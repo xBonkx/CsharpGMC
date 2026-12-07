@@ -1,5 +1,7 @@
 07.12.2026 — STATUS-03 → DONE (+1). Загрузка сметы заменяется названием документа, «Смета загружена» не остаётся; ошибки сохраняются в `StatusText` красным и доступны через «Настройки» → «Последнее сообщение программы»; постоянной строки нет. SQL-free `--status-area-check` PASS; Release 0 ошибок, `EstimateStatusSourceTests`. [Приёмка](STATUS_LOAD_MESSAGE_ACCEPTANCE_20261207.md)
 
+07.12.2026 — SPACE-14/16 → DONE (+2). Обход реального главного окна при 1366/1920: 4 сетки и 4–5 Auto/Star-строк, пустых строк с высотой нет; отрицательных `Margin`/`Padding` и `new Thickness` с минусом нет, source-guard `NegativeMarginsAndPaddingsAreAbsent`. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 7/7. [Приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md)
+
 07.12.2026 — SPACE-20/21 → DONE (+2). Скрытые элементы используют `Collapsed` (source-guard на `Visibility.Hidden`), скрытые кнопка и пустая страница нулевого размера; при скрытии боковой панели контент занимает освобождённые колонки (1366: 1061→1366 DIP, 1920: 1615→1920 DIP), кнопка не перекрывает контент, ширины восстанавливаются. `--layout-toggle-check` PASS; Release 0 ошибок, `DesignClosureSourceTests` 6/6. [Приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md)
 
 07.12.2026 — STATUS-05 → DONE (+1). `PageHost` доходит до нижней границы рабочей области при 1366/1920, освобождённая строка статуса 17 DIP доступна содержимому; таблица «Материалы» остаётся внутри панели, окно разворачивается нативно без `MaxWidth`/`MaxHeight`. `--status-area-check` и `--materials-grid-check` PASS; Release 0 ошибок, 20/20 xUnit. [Приёмка](WORKSPACE_HEIGHT_ACCEPTANCE_20261207.md)
@@ -834,12 +836,12 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Использовать одно правило gap для соседней пары; горизонтальный и вертикальный интервал wrap-панели не суммируются из двух сторон.
 - [ ] **SPACE-13 · P1** — Верх/низ групп полей.
   - **Реализация и критерий приёмки:** Проверить label→field, group→group, поля форм и кнопки футера; одинаковые группы не имеют случайных 3/5/7/9/13 без причины.
-- [ ] **SPACE-14 · P2** — Пустые строки Grid.RowDefinitions.
+- [x] **SPACE-14 · P2** — Пустые строки Grid.RowDefinitions. **DONE 07.12.2026**, [приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Просмотреть Auto/Star/fixed row, скрытые элементы и MinHeight; пустая строка не резервирует высоту при Collapsed.
 - [ ] **SPACE-15 · P2** — Необоснованные фиксированные Height/Width/MinHeight/MinWidth. **CODE READY; Windows multi-monitor/DPI acceptance pending.**
   - **Реализация и критерий приёмки:** Фиксированные размеры сверить с Qt и минимумом текста; при resize не обрезать подписи, поддерживать корректное растягивание.
   - 28–29.11.2026 zcode-sess-design: D-дети SPACE-15.01-02 закрыты — инвентарь window-level fixed/min/max всех 46 XAML; 16 окнам без caps добавлены monitor-aware MaxWidth/MaxHeight по WorkArea (всего 23), ConfirmDeleteDialog: Height=360 → SizeToContent=Height, MainWindow остаётся задокументированным исключением (comment в XAML:11); Min-размеры обоснованы, контентные фиксированные 24/12 — иконные роли LayoutMetrics. [Отчёт](DESIGN_PASS_20261129_SEMANTICS_CLOSURE.md). Родитель открыт: SPACE-15.03 (узкое окно/DPI) + multi-monitor ограничение WorkArea-биндинга.
-- [ ] **SPACE-16 · P1** — Отрицательные Margin: оставить только обоснованные.
+- [x] **SPACE-16 · P1** — Отрицательные Margin: оставить только обоснованные. **DONE 07.12.2026**, [приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Например SummaryMissingArrow Margin=-1 соединяет split-рамку; отрицательный margin не должен скрывать иконку или компенсировать неверный layout.
 - [ ] **SPACE-17 · P2** — Влияние теней на интервалы.
   - **Реализация и критерий приёмки:** Сравнить визуальные края и фактические границы карточек, DropShadowEffect blur/shadow depth; не считать тень отдельным layout margin.

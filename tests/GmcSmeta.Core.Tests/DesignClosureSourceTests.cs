@@ -111,6 +111,33 @@ public sealed class DesignClosureSourceTests
     }
 
     [Fact]
+    public void NegativeMarginsAndPaddingsAreAbsent()
+    {
+        var app = App();
+        var xaml = Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"));
+        var negativeXaml = xaml
+            .SelectMany(path => XDocument.Load(path).Descendants()
+                .SelectMany(e => new[] { "Margin", "Padding" }
+                    .Select(name => (name, value: (string?)e.Attribute(name)))
+                    .Where(pair => pair.value is not null &&
+                        Regex.IsMatch(pair.value, @"(?:^|[\s,])-\d"))
+                    .Select(pair => Path.GetFileName(path) + ": " + e.Name.LocalName +
+                        "." + pair.name + "=" + pair.value)))
+            .ToArray();
+        Assert.True(negativeXaml.Length == 0,
+            "Negative Margin/Padding must be limited to a documented split-frame join:" +
+            Environment.NewLine + string.Join(Environment.NewLine, negativeXaml));
+        var negativeCode = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
+            .Where(path => Regex.IsMatch(File.ReadAllText(path),
+                @"new\s+(?:System\.Windows\.)?Thickness\s*\([^)]*-\d"))
+            .Select(Path.GetFileName).ToArray();
+        Assert.True(negativeCode.Length == 0,
+            "Negative Thickness must be limited to a documented split-frame join:" +
+            Environment.NewLine + string.Join(Environment.NewLine, negativeCode));
+    }
+
+    [Fact]
     public void MainWindowMaximizesNativelyIntoTheWorkArea()
     {
         var app = App();

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using GmcSmeta.App;
 
 namespace GmcSmeta.App.Checks;
@@ -40,7 +41,7 @@ internal static class LayoutToggleChecks
             CheckSize(root, workspace, sidebar, splitter, button, pageHost, emptyPage, surface, 1920, 1080);
 
             Console.WriteLine(
-                "PASS SPACE-20/21: collapsed elements reserve no space; hiding the sidebar moves content into the freed columns at 1366/1920 without overlap, and the previous widths return exactly.");
+                "PASS SPACE-14/20/21: empty rows and collapsed elements reserve no space; hiding the sidebar moves content into the freed columns at 1366/1920 without overlap, and the previous widths return exactly.");
         }
         finally
         {
@@ -54,6 +55,7 @@ internal static class LayoutToggleChecks
         FrameworkElement surface, double width, double height)
     {
         Arrange(root, width, height);
+        AuditEmptyRows(root, width, "start");
 
         // SPACE-20: the initially hidden controls occupy no workspace at all.
         Require(sidebar.Visibility == Visibility.Visible,
@@ -75,6 +77,7 @@ internal static class LayoutToggleChecks
 
         button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Arrange(root, width, height);
+        AuditEmptyRows(root, width, "hidden");
 
         Require(sidebar.Visibility == Visibility.Collapsed && splitter.Visibility == Visibility.Collapsed,
             $"{width}: sidebar/splitter stay visible after hiding");
@@ -106,8 +109,51 @@ internal static class LayoutToggleChecks
         Require(button.Visibility == Visibility.Collapsed && button.ActualHeight == 0,
             $"{width}: the restored sidebar leaves the show-sidebar button in the workspace");
         Console.WriteLine(
-            $"PASS SPACE-20/21 {width:0}x{height:0}: sidebar {sidebarWidth:0.##} + splitter {splitterWidth:0.##} -> content {contentWidth:0.##}; " +
+            $"PASS SPACE-14/20/21 {width:0}x{height:0}: sidebar {sidebarWidth:0.##} + splitter {splitterWidth:0.##} -> content {contentWidth:0.##}; " +
             $"hidden content {freedWidth:0.##}; restored exactly.");
+    }
+
+    /// <summary>SPACE-14: a row without visible content must not keep Auto/Star height.</summary>
+    private static void AuditEmptyRows(DependencyObject root, double width, string state)
+    {
+        var grids = 0;
+        var rows = 0;
+        foreach (var grid in Descendants<Grid>(root))
+        {
+            if (grid.Visibility != Visibility.Visible || grid.RowDefinitions.Count == 0) continue;
+            grids++;
+            for (var row = 0; row < grid.RowDefinitions.Count; row++)
+            {
+                if (grid.RowDefinitions[row].ActualHeight <= 0.5) continue;
+                if (grid.RowDefinitions[row].Height.IsAbsolute) continue;
+                rows++;
+                var occupied = grid.Children.OfType<FrameworkElement>().Any(child =>
+                    child.Visibility == Visibility.Visible &&
+                    row >= Grid.GetRow(child) && row < Grid.GetRow(child) + Math.Max(1, Grid.GetRowSpan(child)) &&
+                    child.ActualHeight > 0.5);
+                if (!occupied)
+                    throw new InvalidOperationException(
+                        $"SPACE-14: empty row {row} in {Describe(grid)} keeps {grid.RowDefinitions[row].ActualHeight:0.##} DIP.");
+            }
+        }
+        Console.WriteLine(
+            $"PASS SPACE-14 {width:0} {state}: {grids} grids / {rows} non-zero Auto/Star rows audited, no empty row keeps height.");
+    }
+
+    private static string Describe(FrameworkElement element) =>
+        string.IsNullOrEmpty(element.Name)
+            ? element.GetType().Name
+            : $"{element.GetType().Name} '{element.Name}'";
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
     }
 
     private static void Arrange(FrameworkElement root, double width, double height)
