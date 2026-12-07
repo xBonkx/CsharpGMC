@@ -1,3 +1,7 @@
+## 07.12.2026 — SPACE-19: восстановлены семантические отступы в диалогах очереди
+
+07.12.2026 — исправлена регрессия на `main`: литеральные `Thickness` в `ActsEditorView.QuantityQueue.cs` и `ProcurementPane.CellQueue.cs` заменены на существующие роли (`LayoutSmallPickerInset`, `LayoutCompactFooterGap`, `LayoutDialogTrailingActionGap`) и новую `LayoutRecoveryActionPadding` (12,4,12,4) в `Theme/LayoutMetrics.xaml`. Визуальные значения не изменились. `DesignClosureSourceTests` 5/5, `KsActTransitionSourceTests` + `ProcurementInlineEditScopeSourceTests` 6/6, Release 0 ошибок. Статус SPACE-19 остаётся CODE READY: Windows-приёмка не выполнялась, полный прогон отложен до релиза.
+
 ## 07.12.2026 — STATUS-05 DONE: рабочая область доходит до низа без потери высоты
 
 07.12.2026 — STATUS-05 → DONE (+1). `PageHost` доходит до нижней границы рабочей области при 1366/1920, освобождённая строка статуса 17 DIP доступна содержимому; таблица «Материалы» остаётся внутри панели, окно разворачивается нативно без `MaxWidth`/`MaxHeight`. `--status-area-check` и `--materials-grid-check` PASS; Release 0 ошибок, 20/20 xUnit. [Приёмка](WORKSPACE_HEIGHT_ACCEPTANCE_20261207.md)

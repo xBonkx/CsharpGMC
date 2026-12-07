@@ -140,6 +140,7 @@
     <Thickness x:Key="LayoutCompactActionPadding">10,6</Thickness>
     <Thickness x:Key="LayoutPickerActionPadding">12,7</Thickness>
     <Thickness x:Key="LayoutDialogActionPadding">14,6</Thickness>
+<Thickness x:Key="LayoutRecoveryActionPadding">12,4,12,4</Thickness>
     <Thickness x:Key="LayoutLargeActionPadding">16,8</Thickness>
     <Thickness x:Key="LayoutCompactToolbarItemGap">0,0,6,4</Thickness>
     <Thickness x:Key="LayoutCompactFieldPadding">7,5</Thickness>

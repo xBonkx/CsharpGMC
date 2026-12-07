@@ -289,16 +289,16 @@ public partial class ProcurementPane
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false
         };
         if (session.Owner is { IsLoaded: true } owner) dialog.Owner = owner;
-        var panel = new DockPanel { Margin = new Thickness(12) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutSmallPickerInset") };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var copy = new Button { Content = "Копировать", Padding = new Thickness(12, 4, 12, 4) };
+        var copy = new Button { Content = "Копировать", Padding = LayoutSpacing.Get("LayoutRecoveryActionPadding") };
         copy.Click += (_, _) =>
         {
             try { Clipboard.SetText(text); }
             catch (System.Runtime.InteropServices.ExternalException)
             { MessageBox.Show(dialog, "Буфер обмена занят, повторите копирование."); }
         };
-        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 4, 12, 4) };
+        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap"), Padding = LayoutSpacing.Get("LayoutRecoveryActionPadding") };
         buttons.Children.Add(copy);
         buttons.Children.Add(close);
         DockPanel.SetDock(buttons, Dock.Bottom);

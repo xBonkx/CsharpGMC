@@ -278,10 +278,10 @@ public partial class ActsEditorView
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false
         };
         if (Window.GetWindow(this) is { IsLoaded: true } owner) dialog.Owner = owner;
-        var panel = new DockPanel { Margin = new Thickness(12) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutSmallPickerInset") };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var copy = new Button { Content = "Копировать", Padding = new Thickness(12, 4, 12, 4) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutCompactFooterGap") };
+        var copy = new Button { Content = "Копировать", Padding = LayoutSpacing.Get("LayoutRecoveryActionPadding") };
         copy.Click += (_, _) =>
         {
             try { Clipboard.SetText(text); }
@@ -290,8 +290,8 @@ public partial class ActsEditorView
                 MessageBox.Show(dialog, "Буфер обмена занят, повторите копирование.", "КС-2");
             }
         };
-        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = new Thickness(8, 0, 0, 0),
-            Padding = new Thickness(12, 4, 12, 4) };
+        var close = new Button { Content = "Закрыть", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap"),
+            Padding = LayoutSpacing.Get("LayoutRecoveryActionPadding") };
         buttons.Children.Add(copy);
         buttons.Children.Add(close);
         DockPanel.SetDock(buttons, Dock.Bottom);
