@@ -31,6 +31,9 @@ public static partial class SqlServerActs
         public string? PreviewKs3Group { get; init; }
         public string? ExplicitKs3Group { get; init; }
         public DateTime? ExplicitKs3Date { get; init; }
+        // Presentation only; never used to calculate individual act history.
+        public string? Ks3OrderGroup { get; init; }
+        public int? Ks3OrderIndex { get; init; }
     }
 
     /// <summary>
