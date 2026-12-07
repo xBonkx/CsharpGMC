@@ -88,7 +88,7 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("FirstOrDefault(c => c.Visibility == Visibility.Visible)", code);
         var menu = Source("GmcSmeta.App/EstimateView.xaml.cs");
         Assert.Contains("_inlineStageIds.ContainsKey(c)", menu);
-        Assert.Contains("SetInlineStageColumnVisibility(column, checkItem.IsChecked)", menu);
+        Assert.Contains("SetInlineStageColumnVisibility(column, visible)", menu);
         Assert.Contains("SetInlineStageColumnVisibility(column, true)", menu);
         // CTX-022: предпочтения базовых колонок снимает CaptureEstimateVisibilityPreferences,
         // stage-колонки проходят через SetInlineStageColumnVisibility и не попадают в _uiSettings.

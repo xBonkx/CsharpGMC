@@ -1291,96 +1291,74 @@ public partial class EstimateView : UserControl
 
     private void ShowEstimateColumns(FrameworkElement anchor, PlacementMode placement, bool includePurchase)
     {
-        if (HasActiveEstimateEdit()) return;
+        if (HasActiveEstimateEdit() || _detached) return;
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
-        menu.Items.Add(new MenuItem { Header = "Показывать столбцы", IsEnabled = false });
         bool Allowed(DataGridColumn c) => EstimateGrid.Columns.Contains(c) &&
             (_inlineStageIds.ContainsKey(c) ||
              (c != WorkColumn && c != WorkTotalColumn && (includePurchase || c != PurchaseColumn) &&
               (c != BasisColumn || _estimate is { } est && (est.Form == "r4" || est.BasisAllowed))));
-        var items = new List<(MenuItem Item, DataGridColumn Column)>();
-        // Порядок пунктов — как колонки на экране (DisplayIndex), у DataGrid.Columns
-        // перечисление идёт в порядке объявления.
-        foreach (var column in EstimateGrid.Columns
-                     .OrderBy(c => c.DisplayIndex)
-                     .Where(Allowed))
+        bool Protected(DataGridColumn c) => c == NumberColumn || c == NameColumn ||
+            c == BasisColumn && _estimate?.Form == "r4";
+        var snapshot = EstimateGrid.Columns.Where(Allowed).OrderBy(c => c.DisplayIndex).ToArray();
+        var protectedSnapshot = snapshot.Where(Protected).ToHashSet();
+        bool Current() => !_detached && !HasActiveEstimateEdit() &&
+            snapshot.ToHashSet().SetEquals(EstimateGrid.Columns.Where(Allowed)) &&
+            protectedSnapshot.SetEquals(snapshot.Where(Protected));
+        bool Editable(DataGridColumn c) => Allowed(c) && !Protected(c);
+
+        // Only the adapter knows the estimate-specific storage and mode rules.
+        void SetVisibility(DataGridColumn column, bool visible)
         {
-            if (column == NumberColumn || column == NameColumn || column == BasisColumn && _estimate?.Form == "r4")
+            if (SetInlineStageColumnVisibility(column, visible)) return;
+            column.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (ReferenceEquals(column, PurchaseColumn))
             {
-                menu.Items.Add(new MenuItem
-                {
-                    Header = column.Header,
-                    IsCheckable = true,
-                    IsChecked = true,
-                    IsEnabled = false,
-                    StaysOpenOnClick = true,
-                    ToolTip = "Этот столбец скрыть нельзя",
-                });
-                continue;
+                _uiSettings.ChoosePurchaseVisibility(visible);
+                PurchaseToggle.IsChecked = visible;
             }
-            var checkItem = new MenuItem
-            {
-                Header = column == PurchaseColumn ? "Закупочная цена (видна только нам)" : column.Header,
-                IsCheckable = true,
-                IsChecked = column.Visibility == Visibility.Visible,
-                StaysOpenOnClick = true,
-            };
-            checkItem.Click += (_, _) =>
-            {
-                if (HasActiveEstimateEdit() || !Allowed(column) || column == BasisColumn && _estimate?.Form == "r4")
-                { checkItem.IsChecked = column.Visibility == Visibility.Visible; return; }
-                if (SetInlineStageColumnVisibility(column, checkItem.IsChecked)) return;
-                column.Visibility = checkItem.IsChecked ? Visibility.Visible : Visibility.Collapsed;
-                if (ReferenceEquals(column, PurchaseColumn))
-                {
-                    _uiSettings.ChoosePurchaseVisibility(checkItem.IsChecked);
-                    PurchaseToggle.IsChecked = checkItem.IsChecked;
-                }
-                if (ReferenceEquals(column, AreaUnitColumn)) _uiSettings.AreaUnitVisible = checkItem.IsChecked;
-                if (ReferenceEquals(column, AreaTotalColumn)) _uiSettings.AreaTotalVisible = checkItem.IsChecked;
-                if (ReferenceEquals(column, BasisColumn) && _estimate?.Form != "r4")
-                    _uiSettings.BasisVisible = checkItem.IsChecked;
-                RefreshAreaColumnValues();
-                CaptureEstimateVisibilityPreferences();
-                SaveEstimateUiSettings();
-            };
-            items.Add((checkItem, column));
-            menu.Items.Add(checkItem);
+            if (ReferenceEquals(column, AreaUnitColumn)) _uiSettings.AreaUnitVisible = visible;
+            if (ReferenceEquals(column, AreaTotalColumn)) _uiSettings.AreaTotalVisible = visible;
+            if (ReferenceEquals(column, BasisColumn) && _estimate?.Form != "r4")
+                _uiSettings.BasisVisible = visible;
         }
-        menu.Items.Add(new Separator());
-        var showAll = new MenuItem { Header = "Показать все столбцы" };
-        showAll.Click += (_, _) =>
+        void SaveVisibility()
         {
-            if (HasActiveEstimateEdit()) return;
-            foreach (var (item, column) in items)
-            {
-                if (!Allowed(column) || column == BasisColumn && _estimate?.Form == "r4") continue;
-                item.IsChecked = true;
-                if (SetInlineStageColumnVisibility(column, true)) continue;
-                column.Visibility = Visibility.Visible;
-                if (column == PurchaseColumn)
-                {
-                    _uiSettings.ChoosePurchaseVisibility(true);
-                    PurchaseToggle.IsChecked = true;
-                }
-                if (column == AreaUnitColumn) _uiSettings.AreaUnitVisible = true;
-                if (column == AreaTotalColumn) _uiSettings.AreaTotalVisible = true;
-                if (column == BasisColumn && _estimate?.Form != "r4") _uiSettings.BasisVisible = true;
-            }
             RefreshAreaColumnValues();
             CaptureEstimateVisibilityPreferences();
             SaveEstimateUiSettings();
-        };
-        menu.Items.Add(showAll);
-        var resetVisibility = new MenuItem { Header = "Вернуть видимость столбцов по умолчанию" };
-        resetVisibility.Click += (_, _) =>
+        }
+
+        TableColumnMenu.AddVisibilityHeading(menu);
+        var items = new List<(MenuItem Item, DataGridColumn Column)>();
+        foreach (var column in snapshot)
         {
-            if (HasActiveEstimateEdit() || _detached) return;
+            var item = TableColumnMenu.AddVisibilityToggle(menu, column,
+                column == PurchaseColumn ? "Закупочная цена (видна только нам)" : TableColumnMenu.Title(column),
+                Protected(column), _ => Current() && Editable(column), visible =>
+                {
+                    SetVisibility(column, visible);
+                    if (!_inlineStageIds.ContainsKey(column)) SaveVisibility();
+                });
+            if (!Protected(column)) items.Add((item, column));
+        }
+        menu.Items.Add(new Separator());
+        TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ShowAll, Current, () =>
+        {
             foreach (var (item, column) in items)
             {
-                if (!Allowed(column) || column == BasisColumn && _estimate?.Form == "r4") continue;
+                if (!Editable(column)) continue;
+                SetVisibility(column, true);
+                item.IsChecked = column.Visibility == Visibility.Visible;
+            }
+            SaveVisibility();
+        });
+        TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ResetVisibility, Current, () =>
+        {
+            foreach (var (item, column) in items)
+            {
+                if (!Editable(column)) continue;
                 if (SetInlineStageColumnVisibility(column, true)) { item.IsChecked = true; continue; }
-                if (column == PurchaseColumn) continue; // automatic rule is restored below
+                if (column == PurchaseColumn) continue; // restore automatic rule below
                 var visible = column != AreaUnitColumn && column != AreaTotalColumn && column != BasisColumn;
                 column.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
                 item.IsChecked = visible;
@@ -1393,15 +1371,10 @@ public partial class EstimateView : UserControl
                 foreach (var (item, column) in items)
                     if (column == PurchaseColumn) item.IsChecked = column.Visibility == Visibility.Visible;
             }
-            RefreshAreaColumnValues();
-            CaptureEstimateVisibilityPreferences();
-            SaveEstimateUiSettings();
-        };
-        menu.Items.Add(resetVisibility);
-        var resetWidths = new MenuItem { Header = "Вернуть ширину столбцов по умолчанию" };
-        resetWidths.Click += (_, _) =>
+            SaveVisibility();
+        });
+        TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ResetWidths, Current, () =>
         {
-            if (HasActiveEstimateEdit()) return;
             _uiSettings.ColumnWidths = new();
             foreach (var (column, width) in _defaultEstimateWidths)
                 column.Width = width;
@@ -1411,16 +1384,12 @@ public partial class EstimateView : UserControl
             _estimateMeasuredMinimums = null;
             RequestEstimateColumnFit();
             SaveEstimateUiSettings();
-        };
-        menu.Items.Add(resetWidths);
-        var resetOrder = new MenuItem { Header = "Вернуть порядок столбцов" };
-        resetOrder.Click += (_, _) =>
+        });
+        TableColumnMenu.AddLayoutCommand(menu, TableColumnMenu.LayoutCommand.ResetOrder, Current, () =>
         {
-            if (HasActiveEstimateEdit()) return;
             ResetEstimateOrder();
             SaveEstimateUiSettings();
-        };
-        menu.Items.Add(resetOrder);
+        });
         menu.IsOpen = true;
     }
 

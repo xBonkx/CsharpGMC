@@ -77,7 +77,39 @@ public sealed class ColumnMenuCoverageTests
         Assert.Contains("ApplyOrder(latest.Order);", code);
         Assert.Contains("generation == _profileGeneration", code);
         Assert.Contains("_entries.Where(x => !x.Excluded)", code);
-        Assert.Contains("if (!Current() || entry.Protected", code);
+        Assert.Contains("if (!protectedColumn && canSet(item.IsChecked))", code);
+        Assert.Contains("visible => Current() && (visible || CanHide(entry.Column))", code);
+    }
+
+    [Fact]
+    public void EstimateAndOrdinaryTablesShareMenuPresentationButKeepTheirOwnPolicies()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "TableColumnMenu.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var common = File.ReadAllText(Path.Combine(app, "TableColumnMenu.cs"));
+        var code = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
+        var start = code.IndexOf("private void ShowEstimateColumns(", StringComparison.Ordinal);
+        var end = code.IndexOf("private void ToggleTotals_Click(", start, StringComparison.Ordinal);
+        var estimate = code[start..end];
+        Assert.Contains("TableColumnMenu.AddVisibilityHeading(menu)", estimate);
+        Assert.Contains("TableColumnMenu.AddVisibilityToggle(menu, column", estimate);
+        Assert.Contains("AddVisibilityToggle(menu, entry.Column", common);
+        Assert.Contains("StaysOpenOnClick = true", common);
+        Assert.Contains("item.IsChecked = column.Visibility == Visibility.Visible;", common);
+        Assert.DoesNotContain("new MenuItem", estimate);
+        foreach (var command in new[] { "ShowAll", "ResetVisibility", "ResetWidths", "ResetOrder" })
+        {
+            Assert.Contains("TableColumnMenu.LayoutCommand." + command, estimate);
+            Assert.Contains("AddLayoutCommand(menu, LayoutCommand." + command, common);
+        }
+        Assert.Contains("protectedSnapshot.SetEquals(snapshot.Where(Protected))", estimate);
+        Assert.Contains("_uiSettings.ResetPurchaseVisibility();", estimate);
+        Assert.Contains("SetInlineStageColumnVisibility(column, visible)", estimate);
+        Assert.Contains("ResetEstimateOrder();", estimate);
+        Assert.Contains("SaveEstimateUiSettings();", estimate);
     }
 
     [Fact]

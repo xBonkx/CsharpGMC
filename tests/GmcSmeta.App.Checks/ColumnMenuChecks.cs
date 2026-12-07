@@ -120,6 +120,36 @@ internal static class ColumnMenuChecks
             Require(replacement.Visibility == Visibility.Collapsed && later.Visibility == Visibility.Visible,
                 "Duplicate column profiles are not independent.");
 
+            // The estimate adapter uses exactly the same presentation/click
+            // helper, but delegates its own storage and mode rules.
+            var adapterMenu = new ContextMenu();
+            TableColumnMenu.AddVisibilityHeading(adapterMenu);
+            var adapterColumn = new DataGridTextColumn { Header = "Поле" };
+            var allowed = true;
+            var applied = 0;
+            var adapterToggle = TableColumnMenu.AddVisibilityToggle(adapterMenu, adapterColumn, "Поле", false,
+                _ => allowed, visible =>
+                {
+                    applied++;
+                    adapterColumn.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                });
+            Require(adapterToggle.StaysOpenOnClick && adapterToggle.IsChecked, "Common toggle presentation diverged.");
+            Click(adapterToggle, false);
+            Require(applied == 1 && adapterColumn.Visibility == Visibility.Collapsed, "Adapter did not receive toggle.");
+            allowed = false;
+            Click(adapterToggle, true);
+            Require(applied == 1 && !adapterToggle.IsChecked, "Rejected adapter toggle did not restore actual state.");
+            var requiredToggle = TableColumnMenu.AddVisibilityToggle(adapterMenu, adapterColumn, "Обязательное", true,
+                _ => true, _ => applied++);
+            Click(requiredToggle, true);
+            Require(!requiredToggle.IsEnabled && applied == 1, "Protected adapter column accepted a mutation.");
+            TableColumnMenu.AddLayoutCommand(adapterMenu, TableColumnMenu.LayoutCommand.ResetWidths, () => allowed, () => applied++);
+            Item(adapterMenu, "Вернуть ширину столбцов по умолчанию").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Require(applied == 1, "Stale reset command was executed.");
+            allowed = true;
+            Item(adapterMenu, "Вернуть ширину столбцов по умолчанию").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Require(applied == 2, "Current reset command was not executed.");
+
             Console.WriteLine("Column menu profile/visibility/width/order checks passed (no SQL).");
         }
         finally

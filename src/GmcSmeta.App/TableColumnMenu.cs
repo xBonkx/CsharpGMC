@@ -191,6 +191,56 @@ public static class TableColumnMenu
             string.Join(" ", title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
+    // Shared presentation and click contract for ordinary profiles and the
+    // estimate-specific layout adapter. Only the supplied callbacks know how
+    // each table stores its preferences or handles special columns.
+    internal static void AddVisibilityHeading(ItemsControl menu) =>
+        menu.Items.Add(new MenuItem { Header = "Показывать столбцы", IsEnabled = false });
+
+    internal static MenuItem AddVisibilityToggle(ItemsControl menu, DataGridColumn column,
+        string title, bool protectedColumn, Func<bool, bool> canSet, Action<bool> set)
+    {
+        var item = new MenuItem
+        {
+            Header = title,
+            IsCheckable = true,
+            IsChecked = column.Visibility == Visibility.Visible,
+            IsEnabled = !protectedColumn,
+            StaysOpenOnClick = true,
+            ToolTip = protectedColumn ? "Этот столбец скрыть нельзя" : null
+        };
+        item.Click += (_, _) =>
+        {
+            if (!protectedColumn && canSet(item.IsChecked)) set(item.IsChecked);
+            // Rejected/stale commands and special adapters must reflect actual
+            // visibility, not WPF's automatic checkbox toggle.
+            item.IsChecked = column.Visibility == Visibility.Visible;
+        };
+        menu.Items.Add(item);
+        return item;
+    }
+
+    internal enum LayoutCommand { ShowAll, ResetVisibility, ResetWidths, ResetOrder }
+
+    internal static void AddLayoutCommand(ItemsControl menu, LayoutCommand command,
+        Func<bool> current, Action execute, bool enabled = true)
+    {
+        var item = new MenuItem
+        {
+            Header = command switch
+            {
+                LayoutCommand.ShowAll => "Показать все столбцы",
+                LayoutCommand.ResetVisibility => "Вернуть видимость столбцов по умолчанию",
+                LayoutCommand.ResetWidths => "Вернуть ширину столбцов по умолчанию",
+                LayoutCommand.ResetOrder => "Вернуть порядок столбцов",
+                _ => throw new ArgumentOutOfRangeException(nameof(command))
+            },
+            IsEnabled = enabled
+        };
+        item.Click += (_, _) => { if (item.IsEnabled && current()) execute(); };
+        menu.Items.Add(item);
+    }
+
     private sealed class Preferences
     {
         public Preferences() { }
@@ -498,41 +548,28 @@ public static class TableColumnMenu
             var snapshot = _entries;
             var generation = _profileGeneration;
             bool Current() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration && Ready();
-            menu.Items.Add(new MenuItem { Header = "Показывать столбцы", IsEnabled = false });
+            AddVisibilityHeading(menu);
             var items = new List<(Entry Entry, MenuItem Item)>();
             foreach (var entry in _entries.Where(x => !x.Excluded).OrderBy(x => x.Column.DisplayIndex))
             {
-                var item = new MenuItem
-                {
-                    Header = Title(entry.Column), IsCheckable = true,
-                    IsChecked = entry.Column.Visibility == Visibility.Visible,
-                    IsEnabled = !entry.Protected, StaysOpenOnClick = true,
-                    ToolTip = entry.Protected ? "Этот столбец скрыть нельзя" : null
-                };
-                item.Click += (_, _) =>
-                {
-                    if (!Current() || entry.Protected || !item.IsChecked && !CanHide(entry.Column))
-                    { item.IsChecked = entry.Column.Visibility == Visibility.Visible; return; }
-                    entry.Column.Visibility = item.IsChecked ? Visibility.Visible : Visibility.Collapsed;
-                    SaveVisibility(new[] { entry });
-                };
+                var item = AddVisibilityToggle(menu, entry.Column, Title(entry.Column), entry.Protected,
+                    visible => Current() && (visible || CanHide(entry.Column)),
+                    visible =>
+                    {
+                        entry.Column.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                        SaveVisibility(new[] { entry });
+                    });
                 items.Add((entry, item));
-                menu.Items.Add(item);
             }
             menu.Items.Add(new Separator());
-            var show = new MenuItem { Header = "Показать все столбцы" };
-            show.Click += (_, _) =>
+            AddLayoutCommand(menu, LayoutCommand.ShowAll, Current, () =>
             {
-                if (!Current()) return;
                 foreach (var (entry, item) in items.Where(x => !x.Entry.Protected))
                 { entry.Column.Visibility = Visibility.Visible; item.IsChecked = true; }
                 SaveVisibility(items.Where(x => !x.Entry.Protected).Select(x => x.Entry));
-            };
-            menu.Items.Add(show);
-            var resetVisibility = new MenuItem { Header = "Вернуть видимость столбцов по умолчанию" };
-            resetVisibility.Click += (_, _) =>
+            });
+            AddLayoutCommand(menu, LayoutCommand.ResetVisibility, Current, () =>
             {
-                if (!Current()) return;
                 // Restore only the visibility profile. Do not expose mode columns
                 // or touch widths/order; protected columns stay visible.
                 foreach (var (entry, item) in items.Where(x => !x.Entry.Protected && !GetDefaultHidden(x.Entry.Column)))
@@ -548,19 +585,15 @@ public static class TableColumnMenu
                 }
                 Save(prefs => { prefs.Hidden.Clear(); prefs.Shown.Clear(); });
                 RequestSummaryFit();
-            };
-            menu.Items.Add(resetVisibility);
-            var widths = new MenuItem { Header = "Вернуть ширину столбцов по умолчанию" };
-            widths.Click += (_, _) =>
+            });
+            AddLayoutCommand(menu, LayoutCommand.ResetWidths, Current, () =>
             {
-                if (!Current()) return;
                 foreach (var entry in _entries.Where(x => !x.Excluded)) entry.Column.Width = entry.Width;
                 Save(prefs => prefs.Widths.Clear());
                 _legacyCostFit?.Invalidate();
                 _documentFit?.Invalidate();
                 RequestSummaryFit();
-            };
-            menu.Items.Add(widths);
+            });
             // Restore only the flexible KS name column, retaining other preferences.
             if (IsKsNameFlexKey(key) && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded) is { } flex)
             {
@@ -574,10 +607,8 @@ public static class TableColumnMenu
                 };
                 menu.Items.Add(fill);
             }
-            var order = new MenuItem { Header = "Вернуть порядок столбцов", IsEnabled = grid.CanUserReorderColumns };
-            order.Click += (_, _) =>
+            AddLayoutCommand(menu, LayoutCommand.ResetOrder, () => Current() && grid.CanUserReorderColumns, () =>
             {
-                if (!Current() || !grid.CanUserReorderColumns) return;
                 _applying = true;
                 try
                 {
@@ -585,8 +616,7 @@ public static class TableColumnMenu
                     Save(prefs => prefs.Order.Clear());
                 }
                 finally { _applying = false; }
-            };
-            menu.Items.Add(order);
+            }, grid.CanUserReorderColumns);
             return true;
         }
 
