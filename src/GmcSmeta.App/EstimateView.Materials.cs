@@ -141,12 +141,7 @@ public partial class EstimateView
         }
     }
 
-    private static readonly (string Name, string Hex)[] MatRowColors =
-    {
-        ("Жёлтый", "#FFF1A8"), ("Зелёный", "#D4F0C8"), ("Красный", "#F9D0D0"),
-        ("Голубой", "#D2E6FF"), ("Оранжевый", "#FFDDB3"), ("Сиреневый", "#E6DAFA"),
-        ("Серый", "#E3E6EA"),
-    };
+    private static readonly IReadOnlyList<(string Name, string Hex)> MatRowColors = RowColorPalette.Colors;
 
     private static string MatMoney(decimal v) => Money.Format(v);
 
@@ -351,7 +346,7 @@ public partial class EstimateView
             FactRaw = p.Fact is decimal ? NumberText.QtyText(p.Fact!.Value) : "",
             Supplier = p.Supplier,
             NoteText = p.CostNote,
-            RowBackground = string.IsNullOrWhiteSpace(p.CostColor) ? "White" : p.CostColor,
+            RowBackground = RowColorPalette.Background(p.CostColor),
             SystemLabel = label,
             UnitCost = cu,
             Plan = p.Plan,
@@ -489,7 +484,7 @@ public partial class EstimateView
                 MarginText = costSum != 0m ? MatMoney(Money.Round2(cov - costSum)) : "",
                 Supplier = suppliers.Count == 1 ? suppliers.First() : "разные",
                 NoteText = notes.Count == 1 ? notes.First() : "разные",
-                RowBackground = "#E8F0FE",
+                RowBackground = RowColorPalette.Background(RowColorPalette.Common(ps.Select(p => p.CostColor)), "#E8F0FE"),
                 MemberIds = ps.Select(p => p.Id).ToArray(),
                 SystemLabel = labels.GetValueOrDefault(p0.SystemId),
             };
@@ -1086,9 +1081,12 @@ public partial class EstimateView
     }
 
     /// <summary>Палитра строк — общая для кнопки «Цвет» и ПКМ (cost_view._color_menu).</summary>
-    private void FillMaterialsColorItems(ItemCollection items, Func<bool>? canExecute = null)
+    private void FillMaterialsColorItems(ItemCollection items, Func<bool>? canExecute = null) =>
+        FillRowColorItems(items, MaterialsSetColor, canExecute);
+
+    private static void FillRowColorItems(ItemCollection items, Action<string> apply, Func<bool>? canExecute = null)
     {
-        foreach (var (name, hex) in MatRowColors)
+        foreach (var (name, hex) in RowColorPalette.Colors)
         {
             var item = new MenuItem { Header = name };
             item.Icon = new Border
@@ -1097,12 +1095,12 @@ public partial class EstimateView
                 Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)),
             };
             var color = hex;
-            item.Click += (_, _) => { if (canExecute?.Invoke() != false) MaterialsSetColor(color); };
+            item.Click += (_, _) => { if (canExecute?.Invoke() != false) apply(color); };
             items.Add(item);
         }
         items.Add(new Separator());
         var none = ContextMenuIcons.Create("Без цвета", "X");
-        none.Click += (_, _) => { if (canExecute?.Invoke() != false) MaterialsSetColor(""); };
+        none.Click += (_, _) => { if (canExecute?.Invoke() != false) apply(""); };
         items.Add(none);
     }
 
