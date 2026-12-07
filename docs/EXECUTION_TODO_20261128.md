@@ -1,5 +1,7 @@
 07.12.2026 — STATUS-03 → DONE (+1). Загрузка сметы заменяется названием документа, «Смета загружена» не остаётся; ошибки сохраняются в `StatusText` красным и доступны через «Настройки» → «Последнее сообщение программы»; постоянной строки нет. SQL-free `--status-area-check` PASS; Release 0 ошибок, `EstimateStatusSourceTests`. [Приёмка](STATUS_LOAD_MESSAGE_ACCEPTANCE_20261207.md)
 
+07.12.2026 — STATUS-05 → DONE (+1). `PageHost` доходит до нижней границы рабочей области при 1366/1920, освобождённая строка статуса 17 DIP доступна содержимому; таблица «Материалы» остаётся внутри панели, окно разворачивается нативно без `MaxWidth`/`MaxHeight`. `--status-area-check` и `--materials-grid-check` PASS; Release 0 ошибок, 20/20 xUnit. [Приёмка](WORKSPACE_HEIGHT_ACCEPTANCE_20261207.md)
+
 07.12.2026 — STATUS-04 → DONE (+1). Текущий масштаб показан в меню «Настройки» («Размер шрифта · N %»), 90% остаётся доступным и нижней границей, Ctrl+0 сбрасывает масштаб таблицы на 100%, системный PerMonitorV2 DPI сохранён. SQL-free `--status-area-check` PASS; Release 0 ошибок, 9+32+13 профильных xUnit. [Приёмка](STATUS_SCALE_ACCESSIBILITY_ACCEPTANCE_20261207.md)
 
 07.12.2026 — STATUS-01 → DONE (+1). Постоянной строки состояния нет: статус-хост Collapsed/non-docked, 0 высоты при 1366 и 1920, рабочая область заполняет корень, стартовое сообщение временное в PageHost; диагностика сохранена. SQL-free `--status-area-check` PASS; Release 0 ошибок, 1+3 профильных xUnit и offline WPF PASS. [Приёмка](STATUS_BAR_ACCEPTANCE_20261207.md)

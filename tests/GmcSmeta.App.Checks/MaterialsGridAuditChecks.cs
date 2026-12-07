@@ -55,8 +55,11 @@ internal static class MaterialsGridAuditChecks
                 var state = (Dictionary<string, object>)raw;
                 Require((int)state["clippedWithRoom"]! == 0,
                     $"GRID-19: {state["clippedWithRoom"]} clipped cells with free width at {(double)state["width"]:0} DIP.");
+                Require((double)state["bottomGap"]! >= -0.5,
+                    $"STATUS-05: table bottom is below the panel at {(double)state["width"]:0} DIP: " +
+                    $"grid={(double)state["gridBottom"]:0.##}, panel={(double)state["panelBottom"]:0.##}.");
             }
-            Console.WriteLine("PASS GRID-19 materials: long values measured at 1366/1920 DIP, no clipping while width is available.");
+            Console.WriteLine("PASS GRID-19/STATUS-05 materials: long values measured at 1366/1920 DIP, no clipping while width is available, table bottom stays inside the panel.");
         }
         finally
         {
@@ -106,6 +109,9 @@ internal static class MaterialsGridAuditChecks
                 ["width"] = c.Width.IsAbsolute ? c.Width.Value : -1,
                 ["actual"] = c.ActualWidth,
             }).ToList();
+        var panel = (FrameworkElement)window.Content;
+        var gridBottom = grid.TranslatePoint(new Point(0, grid.ActualHeight), panel).Y;
+        var panelBottom = panel.ActualHeight;
         return new Dictionary<string, object>
         {
             ["width"] = width,
@@ -117,6 +123,9 @@ internal static class MaterialsGridAuditChecks
             ["clippedSamples"] = clipped.Take(20).ToList(),
             ["columns"] = columns,
             ["gridWidth"] = grid.ActualWidth,
+            ["gridBottom"] = gridBottom,
+            ["panelBottom"] = panelBottom,
+            ["bottomGap"] = panelBottom - gridBottom,
             ["rows"] = rows.Count,
         };
     }

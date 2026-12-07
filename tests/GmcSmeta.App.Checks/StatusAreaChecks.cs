@@ -60,6 +60,21 @@ internal static class StatusAreaChecks
             Require(Math.Abs(workspace.ActualHeight - root.ActualHeight) < 0.5,
                 "workspace does not fill the root at 1920");
 
+            // STATUS-05: the page content reaches the workspace bottom, so the former
+            // status row is available to the table/cards instead of being reserved.
+            var pageBottom = pageHost.TranslatePoint(new Point(0, pageHost.ActualHeight), root).Y;
+            Require(Math.Abs(pageBottom - root.ActualHeight) < 0.5,
+                $"page content bottom {pageBottom:0.##} does not reach the workspace bottom {root.ActualHeight:0.##}");
+            status.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            database.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var formerStatusRow = Math.Max(status.DesiredSize.Height, database.DesiredSize.Height);
+            Require(formerStatusRow > 0,
+                "the former status row height is not measurable");
+            Require(pageHost.ActualHeight >= formerStatusRow,
+                $"page content height {pageHost.ActualHeight:0.##} is smaller than the former status row {formerStatusRow:0.##}");
+            Console.WriteLine(
+                $"PASS STATUS-05: page content bottom reaches {pageBottom:0.##} at 1920; the former status row {formerStatusRow:0.##} DIP is available to content.");
+
             database.Text = "tcp:localhost · GmcSmetaPilot_Test_123";
             var details = window.ConnectionDetailsText();
             Require(details.Contains("Сервер: tcp:localhost", StringComparison.Ordinal),

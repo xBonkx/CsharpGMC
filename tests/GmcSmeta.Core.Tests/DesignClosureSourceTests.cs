@@ -88,4 +88,19 @@ public sealed class DesignClosureSourceTests
         Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
     }
 
+    [Fact]
+    public void MainWindowMaximizesNativelyIntoTheWorkArea()
+    {
+        var app = App();
+        var root = XDocument.Load(Path.Combine(app, "MainWindow.xaml")).Root!;
+        // Native maximize fills the monitor work area; fixed caps would leave a strip
+        // at the taskbar edge. The shell deliberately does not opt into WindowWorkArea.Fit.
+        Assert.Null(root.Attribute("MaxWidth"));
+        Assert.Null(root.Attribute("MaxHeight"));
+        var code = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
+        Assert.Contains("WindowState = WindowState.Maximized;", code);
+        Assert.Contains("SystemParameters.WorkArea.Width", code);
+        Assert.Contains("SystemParameters.WorkArea.Height", code);
+    }
+
 }
