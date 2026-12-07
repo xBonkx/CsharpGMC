@@ -127,6 +127,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     public bool IsSystem => Source.IsSystem;
     public bool IsSub => Source.IsSub;
     public bool OutOfKp => Source.OutOfKp;
+    public string RowColor => RowColorPalette.Normalize(Source.CostColor);
+    public bool HasRowColor => RowColor.Length != 0;
     public bool IsCollapsed
     {
         get => _isCollapsed;
