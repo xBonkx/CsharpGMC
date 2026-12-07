@@ -210,6 +210,8 @@
                 <Button x:Name="SortButton" Style="{StaticResource DocumentEstimateTool}" Padding="9,6" Content="Сортировка" ContentTemplate="{StaticResource IconLabelSort}"
                         Click="SortMenu_Click" Margin="0,0,2,4"
                         ToolTip="Порядок строк на экране: как в КП, по названию, сумме, цене, количеству"/>
+                <Button x:Name="EstimateColorButton" Style="{StaticResource DocumentEstimateTool}" Content="Цвет" ContentTemplate="{StaticResource IconLabelEdit}"
+                        Click="EstimateColor_Click" Margin="0,0,2,4" ToolTip="Покрасить выделенные строки, как заливку в Excel"/>
                 <Button x:Name="NoPriceFilterButton" Style="{StaticResource DocumentEstimateTool}" Content="Без цены" ContentTemplate="{StaticResource IconLabelAlert}" Click="NoPriceFilter_Click"
                         Margin="0,0,2,4" Visibility="Collapsed"
                         ToolTip="Показать только позиции без цены. Проставленная цена убирает строку из фильтра"/>
