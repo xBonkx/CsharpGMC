@@ -73,8 +73,16 @@ public sealed class HeaderAndSidebarCompletionTests
     [Fact]
     public void CurrentScaleIsAvailableWithoutStatusStrip()
     {
-        Assert.Contains("Размер шрифта ·", Source("MainWindow.Navigation.cs"));
-        Assert.Contains("AutomationProperties.SetHelpText(EstimateColumnsButton", Source("EstimateView.TemporaryView.cs"));
-        Assert.Contains("Ctrl+0", Source("EstimateView.TemporaryView.cs"));
+        var navigation = Source("MainWindow.Navigation.cs");
+        Assert.Contains("Размер шрифта ·", navigation);
+        Assert.Contains("Текущий масштаб", navigation);
+        Assert.Contains("Math.Clamp(scale, 0.9, 1.3)", Source("MainWindow.xaml.cs"));
+        var editor = Source("EstimateView.TemporaryView.cs");
+        Assert.Contains("step == 0 ? 1.0", editor);
+        Assert.Contains("Key.D0 or Key.NumPad0 => 0", editor);
+        Assert.Contains("AutomationProperties.SetHelpText(EstimateColumnsButton", editor);
+        Assert.Contains("Ctrl+0", editor);
+        // System accessibility scaling stays authoritative: WPF is PerMonitorV2 aware.
+        Assert.Contains("PerMonitorV2", Source("app.manifest"));
     }
 }

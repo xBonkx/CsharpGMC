@@ -1,14 +1,18 @@
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using GmcSmeta.App;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
 
 /// <summary>
-/// STATUS-01/02: the status host never reserves workspace height, startup status is
-/// transient in the page area, and the technical SQL Server/database name is available
-/// in read-only connection diagnostics without login or password. SQL-free; the window
-/// is measured without showing.
+/// STATUS-01/02/04: the status host never reserves workspace height, startup status is
+/// transient in the page area, the technical SQL Server/database name is available in
+/// read-only connection diagnostics without login or password, and the 90% scale plus
+/// Ctrl+0 reset remain available from the existing menu and table zoom. SQL-free; the
+/// window is measured without showing.
 /// </summary>
 internal static class StatusAreaChecks
 {
@@ -74,6 +78,8 @@ internal static class StatusAreaChecks
 
             Console.WriteLine(
                 "PASS STATUS-01/02: status host is non-docked and reserves no height at 1366/1920; technical server/database stay in read-only connection details without secrets.");
+
+            CheckScaleAccess();
         }
         finally
         {
@@ -82,8 +88,75 @@ internal static class StatusAreaChecks
         }
     }
 
+    /// <summary>
+    /// STATUS-04: the current scale is visible in the existing Settings submenu, 90% is
+    /// still accepted (and remains the floor), and the table zoom model still supports
+    /// 90% with Ctrl+0 resetting to 100%. No window size, DPI or database is changed.
+    /// </summary>
+    private static void CheckScaleAccess()
+    {
+        var window = new MainWindow();
+        try
+        {
+            var settings = (EstimateUiSettings)typeof(MainWindow)
+                .GetField("_uiSettings", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+            settings.FontScale = 0.9;
+            window.InitializeWorkspaceNavigation();
+
+            var top = (MenuItem)window.FindName("MainMenuItem")!;
+            var settingsMenu = top.Items.OfType<MenuItem>()
+                .Single(item => (item.Header as string) == "Настройки");
+            var fontMenu = settingsMenu.Items.OfType<MenuItem>()
+                .Single(item => item.Header is string header &&
+                    header.StartsWith("Размер шрифта", StringComparison.Ordinal));
+            Require(fontMenu.Header is string fontHeader && fontHeader.Contains("90 %", StringComparison.Ordinal),
+                "settings menu does not show the current 90% scale");
+            var presets = fontMenu.Items.OfType<MenuItem>()
+                .Where(item => item.Tag is double).Select(item => (double)item.Tag!).ToArray();
+            Require(presets.SequenceEqual(new[] { 1.0, 1.1, 1.2 }),
+                "font scale presets changed");
+            var current = fontMenu.Items.OfType<MenuItem>()
+                .Single(item => item.Tag is not double);
+            Require(current.IsChecked && !current.IsEnabled &&
+                    current.Header is string currentHeader &&
+                    currentHeader.Contains("90", StringComparison.Ordinal),
+                "non-preset 90% scale is not shown as the current value");
+
+            var root = (FrameworkElement)window.FindName("RootLayout")!;
+            window.ApplyFontScale(0.9);
+            Require(root.LayoutTransform is ScaleTransform { ScaleX: 0.9, ScaleY: 0.9 },
+                "90% app scale is not applied");
+            window.ApplyFontScale(0.5);
+            Require(root.LayoutTransform is ScaleTransform { ScaleX: 0.9, ScaleY: 0.9 },
+                "app scale below 90% is not clamped to the 90% floor");
+            window.ApplyFontScale(1.5);
+            Require(root.LayoutTransform is ScaleTransform { ScaleX: 1.3, ScaleY: 1.3 },
+                "app scale above 130% is not clamped");
+            window.ApplyFontScale(1.0);
+            Require(root.LayoutTransform is null,
+                "100% app scale must clear the layout transform");
+
+            Require(Math.Abs(EstimateVisualPolicy.NormalizeZoom(0.9) - 0.9) < 1e-9,
+                "90% table zoom is no longer accepted");
+            Require(Math.Abs(EstimateVisualPolicy.NormalizeZoom(0) - 0.8) < 1e-9,
+                "table zoom floor changed");
+            var body90 = EstimateVisualPolicy.TableFont(10, 0.95, 0.9).Body;
+            var body100 = EstimateVisualPolicy.TableFont(10, 0.95, 1.0).Body;
+            Require(body90 < body100,
+                "90% table zoom does not reduce the table font");
+
+            Console.WriteLine(
+                "PASS STATUS-04: 90% stays available in Settings and table zoom; Ctrl+0 reset remains wired in the editor.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private static void Require(bool condition, string message)
     {
-        if (!condition) throw new InvalidOperationException("STATUS-02 check failed: " + message);
+        if (!condition) throw new InvalidOperationException("status/scale check failed: " + message);
     }
 }
