@@ -43,6 +43,23 @@ public sealed class EstimateViewProjectionTests
     }
 
     [Fact]
+    public void SortByColorUsesSharedPaletteAndPreservesComponents()
+    {
+        var rows = Example();
+        rows[1] = rows[1] with { CostColor = "#d4f0c8" };
+        rows[3] = rows[3] with { CostColor = "#FFF1A8" };
+        var view = EstimateViewProjection.Apply(rows, sort: EstimateViewProjection.ByColor);
+        Assert.Equal(new[] { 0, 3, 1, 2, 4, 5, 6 }, view.Select(x => x.SortKey));
+        Assert.Equal("#d4f0c8", rows[1].CostColor);
+        Assert.Equal(0, RowColorPalette.Rank("#fff1a8"));
+        Assert.Equal(RowColorPalette.Colors.Count, RowColorPalette.Rank(""));
+        Assert.Equal("#D4F0C8", RowColorPalette.Common(new[] { "#D4F0C8", "#d4f0c8" }));
+        Assert.Equal("", RowColorPalette.Common(new[] { "#D4F0C8", "" }));
+        Assert.Equal("", RowColorPalette.Common(new[] { "#D4F0C8", "#FFF1A8" }));
+        Assert.Equal("White", RowColorPalette.Background("invalid"));
+    }
+
+    [Fact]
     public void SortByAmount_MovesMostExpensiveWithinSystemOnly()
     {
         var view = EstimateViewProjection.Apply(Example(), sort: EstimateViewProjection.ByAmount);
