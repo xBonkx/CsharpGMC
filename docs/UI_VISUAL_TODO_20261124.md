@@ -1,3 +1,5 @@
+07.12.2026 — SPACE-13 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» верх/низ групп полей приведены к общему ритму 4/7/9/10 DIP: строки подписантов используют `LayoutFormFieldMargin`, футер — `LayoutFormFooterGap`, «Закрыть» — `LayoutDialogActionGap` 8 DIP вместо 9; убрана случайная подпись с 7 DIP. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 10/10, `--ks-requisites-spacing-check` и `--offline-check` PASS. [Приёмка](SPACE_13_FIELD_GROUP_SPACING_ACCEPTANCE_20261207.md)
+
 07.12.2026 — SPACE-12 → DONE (+1). Соседние элементы cost-панели используют один trailing margin: кнопки затрат СМР 6 DIP вместо 12, «Excel»/«Наценка» — 6 DIP, левый margin режимов «Материалов» 0; при переносе строки сохраняется 4 DIP. Собранный `CostSummaryPane` на 1000/640 DIP, `SharedSpacingOwnershipTests` 9/9, `--toolbar-gap-check` и `--offline-check` PASS. [Приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md)
 
 07.12.2026 — SPACE-11 → DONE (+1). Вложенный `Border` не повторяет внешний inset: header-чипы 9/2 DIP, карточки итогов 16/11 DIP с собственной рамкой/тенью, layout-slot содержимого ровно `Padding + BorderThickness`; внешний край страницы один — 24 DIP. Собранный `EstimateView` на 1615 и 1061 DIP, source-guard 3/3, `--frame-ownership-check` и `--offline-check` PASS. [Приёмка](SPACE_11_FRAME_OWNERSHIP_ACCEPTANCE_20261207.md)
@@ -842,7 +844,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Карточки, таблицы и формы: отделить рамку/тень от padding; вложенный Border не должен повторять outer page padding.
 - [x] **SPACE-12 · P1** — Не удваивать интервалы соседних кнопок. **DONE 07.12.2026**, [приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Использовать одно правило gap для соседней пары; горизонтальный и вертикальный интервал wrap-панели не суммируются из двух сторон.
-- [ ] **SPACE-13 · P1** — Верх/низ групп полей.
+- [x] **SPACE-13 · P1** — Верх/низ групп полей. **DONE 07.12.2026**, [приёмка](SPACE_13_FIELD_GROUP_SPACING_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Проверить label→field, group→group, поля форм и кнопки футера; одинаковые группы не имеют случайных 3/5/7/9/13 без причины.
 - [x] **SPACE-14 · P2** — Пустые строки Grid.RowDefinitions. **DONE 07.12.2026**, [приёмка](EMPTY_SPACE_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Просмотреть Auto/Star/fixed row, скрытые элементы и MinHeight; пустая строка не резервирует высоту при Collapsed.

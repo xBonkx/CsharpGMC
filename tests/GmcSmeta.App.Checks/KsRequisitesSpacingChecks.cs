@@ -1,0 +1,236 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using GmcSmeta.App;
+using Microsoft.Data.SqlClient;
+
+/// <summary>
+/// SPACE-13 acceptance: the top/bottom spacing of the KS requisites field
+/// groups must come from the shared form metrics, not from random local
+/// values. The compiled window is measured offline at its default and minimum
+/// width (no SQL connection is opened). Consecutive fields, headings and group
+/// separators are checked against their declared margins, the three-column
+/// signer rows against LayoutFormColumnGap, the footer against
+/// LayoutFormFooterGap, and every field against MinHeight instead of Height.
+/// </summary>
+internal static class KsRequisitesSpacingChecks
+{
+    private const double DefaultWidth = 780;
+    private const double NarrowWidth = 650;
+    private const double Height = 700;
+    private const double Tolerance = 0.6;
+    private static readonly HashSet<double> AllowedGroupGaps = [4, 7, 9, 10];
+
+    internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
+    {
+        var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "space13"));
+        if (writeEvidence) Directory.CreateDirectory(output);
+        var report = new List<string> { "scope\twidth\tleft\tright\tgap\texpected" };
+
+        foreach (var (width, scope) in new[] { (DefaultWidth, "wide"), (NarrowWidth, "narrow") })
+        {
+            var window = CreateWindow();
+            var content = (FrameworkElement)window.Content;
+            var fields = Named<StackPanel>(window, "RequisitesFields");
+            var body = Named<Border>(window, "RequisitesBody");
+            var footer = Named<Grid>(window, "RequisitesFooter");
+            var customerRow = Named<Grid>(window, "CustomerSignerRow");
+            var secondRow = Named<Grid>(window, "SecondSignerRow");
+            window.Content = null;
+            var host = new Border { Background = Brushes.White, Child = content };
+            try
+            {
+                Layout(host, width);
+                CheckVertical(fields, width, scope, report);
+                CheckColumns(customerRow, "customer", width, scope, report);
+                CheckColumns(secondRow, "second", width, scope, report);
+                CheckFooter(content, body, footer, width, scope, report);
+                CheckFieldHeights(fields, scope);
+                if (writeEvidence)
+                    Render(host, Path.Combine(output, $"space13-requisites-{(int)width}.png"),
+                        dpiVariants: width == DefaultWidth);
+            }
+            finally
+            {
+                host.Child = null;
+            }
+        }
+
+        if (writeEvidence)
+            File.WriteAllLines(Path.Combine(output, "space13-spacing.txt"), report);
+
+        Console.WriteLine("PASS SPACE-13 field group spacing: label->field 4 DIP, field->next 9 DIP, " +
+            "heading 7 DIP, separator 10 DIP, signer columns 8 DIP, footer 10 DIP; " +
+            "multiline fields use MinHeight, not a fixed Height, at 780 and 650 DIP.");
+        if (writeEvidence) Console.WriteLine("SPACE-13 evidence: " + output);
+    }
+
+    private static KsRequisitesWindow CreateWindow()
+    {
+        var connection = new SqlConnectionStringBuilder
+        {
+            DataSource = ".",
+            InitialCatalog = "GmcSmetaPilot_E2E_Space13",
+            IntegratedSecurity = true,
+            TrustServerCertificate = true,
+        }.ConnectionString;
+        return new KsRequisitesWindow(connection, 1);
+    }
+
+    private static void CheckVertical(StackPanel fields, double width, string scope, List<string> report)
+    {
+        var children = fields.Children.OfType<FrameworkElement>()
+            .Where(child => child.Visibility == Visibility.Visible).ToArray();
+        Require(children.Length >= 20,
+            $"{scope}: the requisites form was not fully realized ({children.Length} children).");
+        for (var i = 0; i + 1 < children.Length; i++)
+        {
+            var previous = children[i];
+            var next = children[i + 1];
+            var expected = previous.Margin.Bottom + next.Margin.Top;
+            var gap = Bounds(next, fields).Top - Bounds(previous, fields).Bottom;
+            Require(AllowedGroupGaps.Contains(Math.Round(expected, 1)),
+                $"{scope}: {Describe(previous)} -> {Describe(next)} uses an unexpected {expected:0.#}-DIP group gap.");
+            Require(Math.Abs(gap - expected) <= Tolerance,
+                $"{scope}: {Describe(previous)} -> {Describe(next)} gap is {gap:0.#} DIP, expected {expected:0.#} DIP.");
+            report.Add($"{scope}\t{width:0}\t{Describe(previous)}\t{Describe(next)}\t{gap:0.##}\t{expected:0.##}");
+        }
+    }
+
+    private static void CheckColumns(Grid row, string name, double width, string scope, List<string> report)
+    {
+        var columns = row.Children.OfType<StackPanel>().OrderBy(column => Grid.GetColumn(column)).ToArray();
+        Require(columns.Length == 3, $"{scope}: the {name} signer row has {columns.Length} columns instead of 3.");
+        var columnGap = (Thickness)row.FindResource("LayoutFormColumnGap");
+        for (var i = 0; i + 1 < columns.Length; i++)
+        {
+            var gap = Bounds(columns[i + 1], row).Left - Bounds(columns[i], row).Right;
+            Require(Math.Abs(gap - columnGap.Right) <= Tolerance,
+                $"{scope}: {name} column {i}->{i + 1} gap is {gap:0.#} DIP, expected {columnGap.Right:0.#} DIP.");
+            report.Add($"{scope}\t{width:0}\t{name}Col{i}\t{name}Col{i + 1}\t{gap:0.##}\t{columnGap.Right:0.##}");
+        }
+        foreach (var column in columns)
+        {
+            var label = column.Children.OfType<TextBlock>().First();
+            var field = column.Children.OfType<TextBox>().First();
+            var expected = field.Margin.Top;
+            var gap = Bounds(field, column).Top - Bounds(label, column).Bottom;
+            Require(expected == 4,
+                $"{scope}: {name} {label.Text} label->field uses a {expected:0.#}-DIP margin instead of LayoutFormLabelFieldGap 4 DIP.");
+            Require(Math.Abs(gap - expected) <= Tolerance,
+                $"{scope}: {name} {label.Text} label->field gap is {gap:0.#} DIP, expected {expected:0.#} DIP.");
+            report.Add($"{scope}\t{width:0}\t{name}:{label.Text}\t{field.Name}\t{gap:0.##}\t{expected:0.##}");
+        }
+    }
+
+    private static void CheckFooter(FrameworkElement content, Border body, Grid footer,
+        double width, string scope, List<string> report)
+    {
+        var expected = (Thickness)footer.FindResource("LayoutFormFooterGap");
+        var gap = Bounds(footer, content).Top - Bounds(body, content).Bottom;
+        Require(Math.Abs(gap - expected.Top) <= Tolerance,
+            $"{scope}: footer top gap is {gap:0.#} DIP, expected LayoutFormFooterGap {expected.Top:0.#} DIP.");
+        report.Add($"{scope}\t{width:0}\tRequisitesBody\tRequisitesFooter\t{gap:0.##}\t{expected.Top:0.##}");
+        var buttons = footer.Children.OfType<Button>().OrderBy(button => Grid.GetColumn(button)).ToArray();
+        Require(buttons.Length == 2, $"{scope}: the footer has {buttons.Length} action buttons instead of 2.");
+        var actionGap = (Thickness)footer.FindResource("LayoutDialogActionGap");
+        var buttonGap = Bounds(buttons[1], footer).Left - Bounds(buttons[0], footer).Right;
+        Require(Math.Abs(buttonGap - actionGap.Right) <= Tolerance,
+            $"{scope}: footer action gap is {buttonGap:0.#} DIP, expected LayoutDialogActionGap {actionGap.Right:0.#} DIP.");
+        report.Add($"{scope}\t{width:0}\tCloseButton\tSaveButton\t{buttonGap:0.##}\t{actionGap.Right:0.##}");
+    }
+
+    private static void CheckFieldHeights(StackPanel fields, string scope)
+    {
+        var boxes = Descendants<TextBox>(fields).ToArray();
+        Require(boxes.Length >= 12, $"{scope}: expected all requisites fields, got {boxes.Length}.");
+        foreach (var box in boxes)
+        {
+            Require(double.IsNaN(box.Height),
+                $"{scope}: {box.Name} uses a fixed Height {box.Height:0.#} instead of MinHeight.");
+            Require(box.MinHeight > 0, $"{scope}: {box.Name} has no MinHeight.");
+        }
+        TextBox Find(string name) =>
+            boxes.FirstOrDefault(box => box.Name == name)
+            ?? throw new InvalidOperationException(name + " was not found.");
+        foreach (var name in new[] { "CustomerFullBox", "SiteFullBox" })
+        {
+            var box = Find(name);
+            Require(box.MinHeight == 54,
+                $"{scope}: {name} MinHeight {box.MinHeight:0.#} differs from the reviewed 54 DIP.");
+        }
+        foreach (var name in new[] { "SitePartBox", "CustOrgBox", "CustPostBox", "CustNameBox", "SecondRoleBox",
+            "SecondOrgBox", "SecondPostBox", "SecondNameBox", "WorkTitleBox", "WorksStartBox" })
+        {
+            var box = Find(name);
+            Require(box.MinHeight == 32,
+                $"{scope}: {name} MinHeight {box.MinHeight:0.#} differs from LayoutFieldMinHeight 32 DIP.");
+        }
+    }
+
+    private static void Layout(Border host, double width)
+    {
+        for (var pass = 0; pass < 2; pass++)
+        {
+            host.Measure(new Size(width, Height));
+            host.Arrange(new Rect(0, 0, width, Height));
+            host.UpdateLayout();
+        }
+    }
+
+    private static Rect Bounds(FrameworkElement element, FrameworkElement ancestor) =>
+        element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+
+    private static string Describe(FrameworkElement element)
+    {
+        if (!string.IsNullOrEmpty(element.Name)) return element.Name;
+        if (element is TextBlock text)
+            return (text.FontWeight.ToOpenTypeWeight() >= FontWeights.Bold.ToOpenTypeWeight() ? "Heading:" : "Label:") + Short(text.Text);
+        if (element is TextBox) return "TextBox";
+        if (element is Separator) return "Separator";
+        if (element is Grid) return "Grid";
+        return element.GetType().Name;
+    }
+
+    private static string Short(string value) =>
+        value.Length <= 24 ? value : value[..21] + "…";
+
+    private static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement =>
+        root.FindName(name) as T ?? throw new InvalidOperationException(name + " was not found.");
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void Render(FrameworkElement root, string path, bool dpiVariants)
+    {
+        var dpiValues = dpiVariants ? new[] { 96, 120, 144 } : new[] { 96 };
+        foreach (var dpi in dpiValues)
+        {
+            var bitmap = new RenderTargetBitmap(
+                Math.Max(1, (int)Math.Ceiling(root.ActualWidth * dpi / 96d)),
+                Math.Max(1, (int)Math.Ceiling(root.ActualHeight * dpi / 96d)),
+                dpi, dpi, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            var target = dpi == 96 ? path : Path.Combine(
+                Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + $"-{dpi}.png");
+            using var stream = File.Create(target);
+            encoder.Save(stream);
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

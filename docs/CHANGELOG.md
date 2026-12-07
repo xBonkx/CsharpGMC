@@ -1,3 +1,9 @@
+## 07.12.2026 — SPACE-13 DONE: группы полей КС-2/КС-3 используют общий ритм
+
+07.12.2026 — SPACE-13 → DONE (+1). В окне «Реквизиты для КС-2 / КС-3» верх/низ групп полей приведены к общему ритму 4/7/9/10 DIP: строки подписантов используют `LayoutFormFieldMargin`, футер — `LayoutFormFooterGap`, «Закрыть» — `LayoutDialogActionGap` 8 DIP вместо 9; убрана случайная подпись с 7 DIP. Собранное окно на 780/650 DIP, `SharedSpacingOwnershipTests` 10/10, `--ks-requisites-spacing-check` и `--offline-check` PASS. [Приёмка](SPACE_13_FIELD_GROUP_SPACING_ACCEPTANCE_20261207.md)
+
+Изменения приложения: `KsRequisitesWindow.xaml` — общие метрики для строк подписантов, подписи, футера и кнопки «Закрыть»; добавлены WPF-контроль `KsRequisitesSpacingChecks` и CLI-флаг `--ks-requisites-spacing-check`, source-guard `RequisitesFieldGroupsUseSharedVerticalRhythm`. Физические 125/150 % DPI и парная Python-приёмка отложены; полный прогон отложен до релиза; v1.35.1 не опубликовано.
+
 ## 07.12.2026 — SPACE-12 DONE: соседние кнопки используют один интервал
 
 07.12.2026 — SPACE-12 → DONE (+1). Соседние элементы cost-панели используют один trailing margin: кнопки затрат СМР 6 DIP вместо 12, «Excel»/«Наценка» — 6 DIP, левый margin режимов «Материалов» 0; при переносе строки сохраняется 4 DIP. Собранный `CostSummaryPane` на 1000/640 DIP, `SharedSpacingOwnershipTests` 9/9, `--toolbar-gap-check` и `--offline-check` PASS. [Приёмка](SPACE_12_TOOLBAR_GAP_ACCEPTANCE_20261207.md)

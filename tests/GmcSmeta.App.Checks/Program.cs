@@ -252,6 +252,13 @@ internal static class Program
                 finally { gapApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--ks-requisites-spacing-check")
+            {
+                var spacingApp = CreateApplication();
+                try { KsRequisitesSpacingChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { spacingApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 6 && args[0] == "--wpf-document-open-check")
             {
                 WorkspaceRetentionChecks.RequireIsolatedPilot();
@@ -552,6 +559,7 @@ internal static class Program
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
+        KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         LazyEstimateMaterialsChecks.Run();
         LazyEstimateSummaryChecks.Run();
         CheckKsReferenceHighlights();

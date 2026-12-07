@@ -128,4 +128,26 @@ public sealed class SharedSpacingOwnershipTests
             Assert.Equal("{StaticResource LayoutFormGroupSeparatorGap}", (string?)e.Attribute("Margin")));
         Assert.Empty(Named(doc, "SaveButton").Ancestors(W + "ScrollViewer"));
     }
+
+    [Fact]
+    public void RequisitesFieldGroupsUseSharedVerticalRhythm()
+    {
+        var doc = Load("KsRequisitesWindow.xaml");
+        foreach (var row in new[] { "CustomerSignerRow", "SecondSignerRow" })
+            Assert.Equal("{StaticResource LayoutFormFieldMargin}", (string?)Named(doc, row).Attribute("Margin"));
+        Assert.Equal("{StaticResource LayoutFormFooterGap}", (string?)Named(doc, "RequisitesFooter").Attribute("Margin"));
+        Assert.Null(Named(doc, "RequisitesNote").Attribute("Margin"));
+        Assert.Equal("{StaticResource LayoutDialogActionGap}", (string?)Named(doc, "CloseButton").Attribute("Margin"));
+        foreach (var box in new[]
+                 {
+                     "CustOrgBox", "CustPostBox", "CustNameBox",
+                     "SecondOrgBox", "SecondPostBox", "SecondNameBox",
+                 })
+            Assert.Equal("{StaticResource LayoutFormLabelFieldGap}", (string?)Named(doc, box).Attribute("Margin"));
+        foreach (var heading in doc.Descendants(W + "TextBlock")
+                     .Where(e => (string?)e.Attribute("FontWeight") == "Bold"))
+            Assert.Equal("{StaticResource LayoutFormGroupHeadingGap}", (string?)heading.Attribute("Margin"));
+        var legacy = new[] { "0,0,0,9", "0,12,0,0", "0,7,0,0", "0,0,9,0" };
+        Assert.DoesNotContain(doc.Descendants(), e => legacy.Contains((string?)e.Attribute("Margin")));
+    }
 }

@@ -18,7 +18,7 @@
             <TextBlock x:Name="ObjectTitle" Text="Данные объекта и подписантов"
                        Foreground="{StaticResource UiMutedTextBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
         </StackPanel>
-        <Border Grid.Row="1" Background="White" BorderBrush="#E4E8EF"
+        <Border x:Name="RequisitesBody" Grid.Row="1" Background="White" BorderBrush="#E4E8EF"
                 BorderThickness="1" CornerRadius="12">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
                 <StackPanel x:Name="RequisitesFields" IsEnabled="False" Margin="{StaticResource LayoutFormScrollInset}">
@@ -35,7 +35,7 @@
                     <Separator Margin="{StaticResource LayoutFormGroupSeparatorGap}"/>
                     <TextBlock Text="Подписывает со стороны заказчика" TextWrapping="Wrap" FontWeight="Bold"
                                Foreground="#2563EB" Margin="{StaticResource LayoutFormGroupHeadingGap}"/>
-                    <Grid Margin="0,0,0,9">
+                    <Grid x:Name="CustomerSignerRow" Margin="{StaticResource LayoutFormFieldMargin}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="*"/>
@@ -59,7 +59,7 @@
                                Foreground="#2563EB" Margin="{StaticResource LayoutFormGroupHeadingGap}"/>
                     <TextBlock Text="Роль: генподрядчик / технический заказчик"/>
                     <TextBox MinHeight="{StaticResource LayoutFieldMinHeight}" x:Name="SecondRoleBox" Margin="{StaticResource LayoutFormStackedFieldGap}"/>
-                    <Grid Margin="0,0,0,9">
+                    <Grid x:Name="SecondSignerRow" Margin="{StaticResource LayoutFormFieldMargin}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="*"/>
@@ -86,12 +86,13 @@
                     <TextBlock Text="Дата начала работ · дд.мм.гггг" TextWrapping="Wrap"/>
                     <TextBox MinHeight="{StaticResource LayoutFieldMinHeight}" x:Name="WorksStartBox" Margin="{StaticResource LayoutFormStackedFieldGap}" Width="190"
                              HorizontalAlignment="Left"/>
-                    <TextBlock Text="Общие реквизиты заказчика и подписантов сохраняются у объекта, часть объекта — у выбранного договора."
-                               Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="RequisitesNote"
+                               Text="Общие реквизиты заказчика и подписантов сохраняются у объекта, часть объекта — у выбранного договора."
+                               Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
             </ScrollViewer>
         </Border>
-        <Grid Grid.Row="2" Margin="0,12,0,0">
+        <Grid x:Name="RequisitesFooter" Grid.Row="2" Margin="{StaticResource LayoutFormFooterGap}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -99,7 +100,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" Foreground="{StaticResource UiMutedTextBrush}"
                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="2,0,12,0"/>
-            <Button Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" Click="Close_Click" Margin="0,0,9,0"/>
+            <Button x:Name="CloseButton" Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" Click="Close_Click" Margin="{StaticResource LayoutDialogActionGap}"/>
             <Button x:Name="SaveButton" Grid.Column="2" Content="Сохранить реквизиты"
                     IsEnabled="False" Click="Save_Click" Style="{StaticResource PrimaryButton}"/>
         </Grid>
