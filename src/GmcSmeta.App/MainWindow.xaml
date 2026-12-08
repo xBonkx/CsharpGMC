@@ -278,7 +278,19 @@
                     </TextBlock>
                     <TextBlock Text="{Binding Meta}" Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" ToolTip="{Binding Meta}"/>
                   </StackPanel>
-                  <StackPanel DockPanel.Dock="Bottom">
+                  <StackPanel>
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="DockPanel.Dock" Value="Bottom"/>
+                            <Style.Triggers>
+                                <!-- A proposal has no progress legend or document actions:
+                                     keep its amount next to the metadata, not at the row bottom. -->
+                                <DataTrigger Binding="{Binding IsProposal}" Value="True">
+                                    <Setter Property="DockPanel.Dock" Value="Top"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
                     <TextBlock Text="{Binding Total, StringFormat={}{0:N2} ₽}" FontSize="{StaticResource UiValueSize}" FontWeight="Bold" Margin="0,10,0,4" TextWrapping="Wrap"/>
                     <TextBlock Text="{Binding SplitText}" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap"/>
                     <StackPanel Margin="0,8,0,0">
