@@ -8,7 +8,7 @@ public partial class EstimateView
 {
     private async Task MoveSelectedBlockAsync(EditableEstimateRow[] selection, int direction)
     {
-        if (!IsDragPilot() || !CommandSelectionCurrent(selection) || selection.Any(r => r.IsSystem) ||
+        if (!IsDragPilot() || !CommandSelectionCurrent(selection, allowAreaSummary: true) || selection.Any(r => r.IsSystem) ||
             _estimate is not { } snapshot || !CanAppendImport(_publishedEstimateRevision))
         {
             SetStatus("Пакетный перенос доступен для обычных позиций в GmcSmetaPilot_*.", true);
@@ -64,7 +64,7 @@ public partial class EstimateView
         // changes between commands are explicit, never inferred from old IDs.
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         if (selected.Length == 0 || selected.Length != EstimateGrid.SelectedItems.Count ||
-            selected.Any(r => r.IsVirtual || r.IsAreaSummary ||
+            selected.Any(r => r.IsVirtual || (r.IsAreaSummary && !IsAreaStructuralRoot(r)) ||
                 !ReferenceEquals(r.IsSystem ? _movePreviewIndex.FindSection(r.Source.SystemId)
                     : _movePreviewIndex.ByPositionId.GetValueOrDefault(r.Id), r))) return false;
         var step = EstimateMovePreview.TryPlanArrowStep(current,
@@ -270,7 +270,7 @@ public partial class EstimateView
         long targetSystem, long? after, EditableEstimateRow[] selected, string caption,
         bool allowFollowupSteps = false)
     {
-        if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected) ||
+        if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected, allowAreaSummary: true) ||
             !CanAppendImport(revision) || !IsDragPilot() || roots.Length == 0) return;
         // A preview never updates _estimate, the revision, or the Undo/export
         // snapshot. Cross-system money is never inferred; stage modes retain
@@ -289,7 +289,7 @@ public partial class EstimateView
     {
         var revision = _publishedEstimateRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) ||
-            !CommandSelectionCurrent(new[] { row }) || row.IsSystem ||
+            !CommandSelectionCurrent(new[] { row }, allowAreaSummary: true) || row.IsSystem ||
             direction is not (-1 or 1) || !IsDragPilot()) return;
         // Root fallback (oversized document) retains the original SQL route.
         // Components use their actual ID, not their parent's ID.
