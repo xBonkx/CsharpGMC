@@ -451,7 +451,8 @@ public static partial class SqlServerWorkspace
     private static void CopyStructure(SqlConnection conn, SqlTransaction tx, long sourceId, long targetId)
     {
         var made = new Dictionary<long, long>();
-        foreach (var sy in LoadSystemCopies(conn, tx, sourceId))
+        var systems = LoadSystemCopies(conn, tx, sourceId);
+        foreach (var sy in systems)
         {
             var parent = sy.ParentId is long parentId && made.TryGetValue(parentId, out var mapped)
                 ? mapped : (long?)null;
@@ -469,15 +470,19 @@ public static partial class SqlServerWorkspace
             insert.Parameters.Add("@sourceNum", SqlDbType.NVarChar, 32).Value = sy.SourceNum;
             var newSystem = SqlInteger.RequireInt64(insert.ExecuteScalar());
             made[sy.Id] = newSystem;
-            CopyPositions(conn, tx, sy.Id, newSystem);
         }
+        // Every original system must be mapped before copying collapsed details:
+        // whole-contract summaries can contain rows originating in any section.
+        foreach (var sy in systems)
+            CopyPositions(conn, tx, sy.Id, made[sy.Id], made);
     }
 
     /// <summary>
     /// Позиции раздела: порядок показа (верхняя строка, сразу её комплектующие), ссылки
     /// parent → новые id; строки «вне КП» и их комплектующие пропускаются, как в Python.
     /// </summary>
-    private static void CopyPositions(SqlConnection conn, SqlTransaction tx, long sourceSystemId, long targetSystemId)
+    private static void CopyPositions(SqlConnection conn, SqlTransaction tx, long sourceSystemId, long targetSystemId,
+        IReadOnlyDictionary<long, long> systemMap)
     {
         var rows = LoadPositionCopies(conn, tx, sourceSystemId);
         var byId = rows.ToDictionary(p => p.Id);
@@ -527,7 +532,8 @@ public static partial class SqlServerWorkspace
             insert.Parameters.Add("@purchase", SqlDbType.Float).Value =
                 p.PurchasePrice is double purchase ? purchase : DBNull.Value;
             insert.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = p.Note;
-            insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = p.ExtraJson;
+            insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value =
+                AreaCollapsePlan.RemapOriginalLocation(p.ExtraJson, systemMap);
             insert.Parameters.Add("@sourceRow", SqlDbType.BigInt).Value =
                 p.SourceRow is long sourceRow ? sourceRow : DBNull.Value;
             insert.Parameters.Add("@order", SqlDbType.BigInt).Value = p.Order;

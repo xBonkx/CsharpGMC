@@ -29,6 +29,25 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void ApprovedOrdinaryTargetAllowedWithoutBroadeningSqlPolicy()
+    {
+        Assert.True(GmcSmeta.Core.Db.SqlSchemaCompatibility.IsWritablePilot(
+            GmcSmeta.Core.Db.SqlSchemaCompatibility.ApprovedCutoverDatabase,
+            GmcSmeta.Core.Db.SqlSchemaCompatibility.ApprovedCutoverNetworkSource));
+        Assert.False(GmcSmeta.Core.Db.SqlSchemaCompatibility.IsWritablePilot(
+            GmcSmeta.Core.Db.SqlSchemaCompatibility.ApprovedCutoverDatabase, "other-server"));
+        Assert.False(GmcSmeta.Core.Db.SqlSchemaCompatibility.IsWritablePilot("Production", "other-server"));
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        Assert.Contains("SqlSchemaCompatibility.IsWritablePilot(actual, builder.DataSource)", sql);
+        Assert.Contains("DATABASEPROPERTYEX(DB_NAME(),'Updateability')", sql);
+        Assert.Contains("string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)", sql);
+        Assert.DoesNotContain("actual.StartsWith(\"GmcSmetaPilot_\"", sql);
+        var copy = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerWorkspace.cs"));
+        Assert.Contains("CopyPositions(conn, tx, sy.Id, made[sy.Id], made)", copy);
+        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(p.ExtraJson, systemMap)", copy);
+    }
+
+    [Fact]
     public void CollapsedAreaDocumentsMatchOriginalRowsAndKeepSummaryPricing()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));

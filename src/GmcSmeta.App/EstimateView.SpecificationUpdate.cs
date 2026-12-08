@@ -42,7 +42,7 @@ public partial class EstimateView
         _specificationUpdateOpening = true;
         try
         {
-            // Keep the existing pilot-only policy, including before preview.
+            // Same approved writable-target policy as ordinary КП editing, including before preview.
             SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
             var dialog = new Microsoft.Win32.OpenFileDialog
             {

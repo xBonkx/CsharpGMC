@@ -16,7 +16,7 @@ public partial class MainWindow
     {
         if (_sqlConnectionString is null || _serverConn is null || !SqlWritesEnabled)
         {
-            MessageBox.Show(this, "Изменение доступно только в GmcSmetaPilot_*.",
+            MessageBox.Show(this, "Изменение доступно только в базе, разрешённой для штатной записи.",
                 "Excel safe-update", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

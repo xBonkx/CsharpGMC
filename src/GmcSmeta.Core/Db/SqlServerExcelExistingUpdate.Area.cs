@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerExcelExistingUpdate
 {
-    private static string ReadSpecificationAreaMode(SqlDataReader reader, int ordinal)
+    private static string ReadSpecificationAreaMode(System.Data.Common.DbDataReader reader, int ordinal)
     {
         var mode = reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
         if (mode is not ("" or "sys" or "all"))

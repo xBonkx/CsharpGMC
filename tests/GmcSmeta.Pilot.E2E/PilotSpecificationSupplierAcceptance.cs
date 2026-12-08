@@ -235,6 +235,38 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(newDetail.SectionPath == (whole ? "П2" : "П1") && newDetail.ParentId == parent,
                 "New detail retains original system even in whole-contract collapse");
 
+            // The real user workflow starts by duplicating a priced КП.
+            var copy = SqlServerWorkspace.CopyContract(cs, contract,
+                new SqlServerWorkspace.NewContractData("kp", "", "", "QA copy collapsed specification", null, null),
+                p.Revision());
+            var copySnapshot = SqlServerExcelExistingUpdate.Read(cs, copy);
+            var originalDetail = snapshotAfter.Rows.Single(r => r.Id == id);
+            var copiedDetail = copySnapshot.Rows.Single(r => r.Name == originalDetail.Name && r.SectionPath == "П1");
+            PilotRunner.Check(copiedDetail.Id != id && copiedDetail.ParentId != parent &&
+                copiedDetail.AreaMember && copiedDetail.Quantity == originalDetail.Quantity,
+                "Copied collapsed detail must have independent IDs and original section mapping");
+            var copyIncoming = new ExcelExistingSourceRow(1, null, "П1", "", "", copiedDetail.Name,
+                copiedDetail.Unit, 12, 0, null, null, "", 15, null);
+            File.WriteAllText(file, "Fourth area specification copy " + whole);
+            var copyPlan = ExcelExistingUpdatePlan.Build(copy, copySnapshot.Revision,
+                SqlServerExcelExistingUpdate.FileFingerprint(file), copySnapshot.Rows,
+                new[] { copyIncoming }, copySnapshot.UniqueSystems, copySnapshot.Protected, "collapsed-copy",
+                additionBlocker: copySnapshot.AdditionBlocker);
+            var copyEdit = copyPlan.Differences.Single(d => d.Existing?.Id == copiedDetail.Id);
+            PilotRunner.Check(copyEdit.SafeToApply, "Copied detail can be reconciled");
+            copyEdit.Apply = true;
+            PilotRunner.Check(SqlServerExcelExistingUpdate.Apply(cs, file, copyPlan).Saved,
+                "Reconciliation on copied KP");
+            using (var c = p.Conn())
+            {
+                PilotRunner.Check(PilotRunner.Long(c,
+                    "SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@id AND qty=10",
+                    ("@id", id)) == 1, "Original KP stays untouched");
+                PilotRunner.Check(PilotRunner.Long(c,
+                    "SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@id AND qty=12",
+                    ("@id", copiedDetail.Id)) == 1, "Only copied KP changed");
+            }
+
             void Verify(double qty, double area)
             {
                 using var c = p.Conn();
