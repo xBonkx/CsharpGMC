@@ -297,6 +297,20 @@ internal static class Program
                 finally { procurementBadgeApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--procurement-history-check")
+            {
+                var procurementHistoryApp = CreateApplication();
+                try { ProcurementHistoryCompactChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { procurementHistoryApp.Shutdown(); }
+                return 0;
+            }
+            if (args.Length is 1 or 2 && args[0] == "--procurement-shop-check")
+            {
+                var procurementShopApp = CreateApplication();
+                try { ProcurementShopSelectionChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { procurementShopApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
             {
                 var gapApp = CreateApplication();
@@ -634,6 +648,8 @@ internal static class Program
         ShadowLayoutChecks.Run(null, writeEvidence: false);
         ProcurementGridDesignChecks.Run(null, writeEvidence: false);
         ProcurementBadgeChecks.Run(null, writeEvidence: false);
+        ProcurementHistoryCompactChecks.Run(null, writeEvidence: false);
+        ProcurementShopSelectionChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
