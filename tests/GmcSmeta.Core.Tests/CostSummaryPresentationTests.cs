@@ -37,7 +37,9 @@ public sealed class CostSummaryPresentationTests
         Assert.Equal(data.TotalCost, total.TotalCost);
         Assert.Equal(data.TotalSell, total.TotalSell);
         Assert.Equal(data.TotalSell - data.TotalCost, total.TotalMargin);
-        Assert.Equal(285m, total.MatCost); // 260 + 10 + transport 15. 
+        Assert.Equal(270m, total.MatCost); // 260 + 10; transport is separate.
+        Assert.Equal(15m, total.AdditionalCost);
+        Assert.Equal(25m, total.AdditionalSell); 
     }
 
     [Fact]
