@@ -120,12 +120,14 @@ internal static class PilotSpecificationSupplierAcceptance
                     siblingRow.SectionPath == (whole ? "П2" : "П1"), "Original system match retains physical parent");
                 var incoming = new ExcelExistingSourceRow(1, null, "П1", "", "", row.Name, row.Unit, qty,
                     999, 888, 777, "", 15, null);
-                var missing = incoming with { Ordinal = 2, Name = "Воздуховод 500x100", SourceRow = 17 };
+                var missing = incoming with { Ordinal = 2, Name = "Воздуховод 200x200",
+                    SectionPath = whole ? "П2" : "П1", Quantity = 2, SourceRow = 17 };
+                var differentGroup = incoming with { Ordinal = 3, Name = "Воздуховод 600x300",
+                    Quantity = 2, SourceRow = 18, Price = 900, PurchasePrice = 540 };
                 var plan = ExcelExistingUpdatePlan.Build(contract, snapshot.Revision,
-                    SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows, new[] { incoming, missing },
-                    snapshot.UniqueSystems, snapshot.Protected, "collapsed");
-                PilotRunner.Check(!plan.Differences.Single(d => d.Source?.Ordinal == 2).SafeToApply,
-                    "Unmatched duct must not duplicate collapsed material");
+                    SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows,
+                    new[] { incoming, missing, differentGroup },
+                    snapshot.UniqueSystems, snapshot.Protected, "collapsed", additionBlocker: snapshot.AdditionBlocker);
                 return plan;
             }
             var plan = Plan(10);
@@ -144,14 +146,53 @@ internal static class PilotSpecificationSupplierAcceptance
             stale.Differences.Single(d => d.Existing?.Id == id).Apply = true;
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.procurement SET order_ref=N'ORDER-2' WHERE position_id=@id", ("@id", parent));
-            PilotRunner.Check(!Plan(12).Differences.Single(d => d.Existing?.Id == id).SafeToApply,
-                "Summary procurement blocks all affected area changes");
+            var blocked = Plan(12);
+            PilotRunner.Check(!blocked.Differences.Single(d => d.Existing?.Id == id).SafeToApply &&
+                !blocked.Differences.Single(d => d.Source?.Ordinal == 2).SafeToApply,
+                "Summary procurement blocks existing and added details of affected group");
             bool rejected = false;
             try { SqlServerExcelExistingUpdate.Apply(cs, file, stale); }
             catch (Exception ex) when (ex is InvalidOperationException or DBConcurrencyException)
             { rejected = true; }
             PilotRunner.Check(rejected, "Stale plan after summary procurement must be rejected");
             Verify(5, 5.8);
+
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.procurement SET order_ref=N'' WHERE position_id=@id", ("@id", parent));
+            File.WriteAllText(file, "Third area specification " + whole);
+            var adding = Plan(10);
+            foreach (var d in adding.Differences.Where(d => d.Source is not null))
+            {
+                PilotRunner.Check(d.SafeToApply, "All three source changes should be selectable: " + d.Explanation);
+                d.Apply = true;
+            }
+            var applied = SqlServerExcelExistingUpdate.Apply(cs, file, adding);
+            PilotRunner.Check(applied.Saved, "Add details in collapsed KP");
+            using (var c = p.Conn())
+            {
+                PilotRunner.Check(PilotRunner.Long(c,
+                    "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.positions par ON par.id=p.parent_id " +
+                    "JOIN dbo.procurement q ON q.position_id=par.id " +
+                    "WHERE p.name=N'Воздуховод 200x200' AND p.parent_id=@parent AND p.qty=2 " +
+                    "AND par.qty=10.4 AND par.price=950 AND par.purchase_price=600 AND par.work_price=125 AND q.supplier_id=@supplier",
+                    ("@parent", parent), ("@supplier", supplier)) == 1, "New duct in existing group preserves all rates and supplier");
+                PilotRunner.Check(PilotRunner.Long(c,
+                    "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.positions par ON par.id=p.parent_id " +
+                    "JOIN dbo.systems sy ON sy.id=par.system_id " +
+                    "WHERE sy.contract_id=@contract AND p.name=N'Воздуховод 600x300' AND p.qty=2 " +
+                    "AND par.id<>@parent AND par.qty=3.6 AND par.price=500 AND par.purchase_price=300",
+                    ("@contract", contract), ("@parent", parent)) == 1, "New group has only its own rates");
+                PilotRunner.Check(PilotRunner.Long(c,
+                    "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id",
+                    ("@id", contract)) == 6, "Only two details and one summary added");
+            }
+            var repeat = Plan(10);
+            PilotRunner.Check(repeat.Differences.Where(d => d.Source is not null).All(d => d.Existing is not null && !d.SafeToApply),
+                "Repeated source does not create duplicates");
+            var snapshotAfter = SqlServerExcelExistingUpdate.Read(cs, contract);
+            var newDetail = snapshotAfter.Rows.Single(r => r.Name == "Воздуховод 200x200");
+            PilotRunner.Check(newDetail.SectionPath == (whole ? "П2" : "П1") && newDetail.ParentId == parent,
+                "New detail retains original system even in whole-contract collapse");
 
             void Verify(double qty, double area)
             {

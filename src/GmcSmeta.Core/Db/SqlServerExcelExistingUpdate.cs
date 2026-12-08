@@ -10,7 +10,10 @@ namespace GmcSmeta.Core.Db;
 
 public sealed record ExcelExistingSnapshot(
     long ContractId, long ObjectId, string Revision, bool Protected,
-    IReadOnlyList<ExcelExistingDbRow> Rows, IReadOnlyList<string> UniqueSystems);
+    IReadOnlyList<ExcelExistingDbRow> Rows, IReadOnlyList<string> UniqueSystems)
+{
+    public Func<ExcelExistingSourceRow, string?>? AdditionBlocker { get; init; }
+}
 
 public sealed class ExcelExistingCommitUncertainException : Exception
 {
@@ -118,7 +121,7 @@ public static partial class SqlServerExcelExistingUpdate
         tx.Commit();
         token.ThrowIfCancellationRequested();
         return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
-            projection.Rows, projection.InsertionSystems);
+            projection.Rows, projection.InsertionSystems) { AdditionBlocker = projection.AdditionIssue };
     }
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,
@@ -130,7 +133,8 @@ public static partial class SqlServerExcelExistingUpdate
             FileFingerprint(filePath, token), snapshot.Rows,
             ExcelExistingUpdatePlan.Flatten(blocks, token), snapshot.UniqueSystems,
             snapshot.Protected, string.Join(";", blocks.Select(x =>
-                x.Sheet + ":" + x.FirstRow + "-" + x.LastRow)), token: token);
+                x.Sheet + ":" + x.FirstRow + "-" + x.LastRow)), token: token,
+            additionBlocker: snapshot.AdditionBlocker);
     }
 
     public static bool WasCommitted(string connectionString, long contractId, string operationId)
@@ -239,8 +243,7 @@ public static partial class SqlServerExcelExistingUpdate
 
         var edits = chosen.Where(x => x.Action == ExcelExistingAction.ApplyQuantity).ToArray();
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
-        if (areaMode != "" && adds.Length > 0)
-            throw new InvalidOperationException("Добавление новых позиций в свёрнутом КП требует отдельной проверки состава м².");
+        var createdAreaIds = new List<long>();
         var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken);
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_changes(
@@ -338,6 +341,17 @@ public static partial class SqlServerExcelExistingUpdate
 
         if (adds.Length > 0)
         {
+            ExcelExistingAreaProjection? additionProjection = null;
+            if (areaMode != "")
+            {
+                additionProjection = ReadSpecificationRows(conn, tx, plan.ContractId, areaMode, cancellationToken);
+                var freshAdds = ExcelExistingUpdatePlan.Build(plan.ContractId, plan.Revision, plan.FileSha256,
+                    additionProjection.Rows, adds.Select(d => d.Source!).ToArray(),
+                    additionProjection.InsertionSystems, additionBlocker: additionProjection.AdditionIssue,
+                    token: cancellationToken);
+                if (freshAdds.Differences.Count(d => d.Kind == ExcelExistingChangeKind.Added && d.SafeToApply) != adds.Length)
+                    throw new DBConcurrencyException("Новые детали или группы м² изменились. Повтори сравнение.");
+            }
             // One unique existing section per incoming system; never create or rename systems.
             var sectionMap = new Dictionary<string, long>(StringComparer.Ordinal);
             using (var section = new SqlCommand(
@@ -378,7 +392,9 @@ public static partial class SqlServerExcelExistingUpdate
                     ? new Dictionary<string, string>()
                     : JsonSerializer.Deserialize<Dictionary<string, string>>(source.ExtraJson)
                         ?? throw new InvalidOperationException("Некорректные данные источника Excel.");
-                extra.TryAdd("src", source.Name);
+                if (extra.ContainsKey("m2") || extra.ContainsKey("m2_sys") || extra.ContainsKey("m2_order"))
+                    throw new InvalidOperationException("Служебные поля свёртки м² в Excel не допускаются.");
+                extra["src"] = source.Name;
                 extra["excel_source_sha256"] = plan.FileSha256;
                 extra["excel_imported_qty"] = source.Quantity.ToString(CultureInfo.InvariantCulture);
                 var extraText = JsonSerializer.Serialize(extra);
@@ -432,6 +448,9 @@ public static partial class SqlServerExcelExistingUpdate
                 if (insert.ExecuteNonQuery() != adds.Length)
                     throw new DBConcurrencyException("Не все новые позиции записаны.");
             }
+            if (additionProjection is not null)
+                quantitySnapshot = AttachNewAreaRows(conn, tx, plan, areaMode, additionProjection,
+                    adds, quantitySnapshot, createdAreaIds, cancellationToken);
             // Record each inserted position ID for reconciliation and audit.
             using (var rowLog = new SqlCommand(
                 @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
@@ -476,6 +495,7 @@ public static partial class SqlServerExcelExistingUpdate
             while (reader.Read()) addedIds.Add(SqlInteger.ReadInt64(reader, 0));
         if (addedIds.Count != adds.Length)
             throw new DBConcurrencyException("Не все ID новых Excel-позиций подтверждены.");
+        addedIds.AddRange(createdAreaIds);
         string appliedRevision;
         using (var rev = new SqlCommand(
             "SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev'", conn, tx))
