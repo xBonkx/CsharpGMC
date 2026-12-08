@@ -51,8 +51,10 @@ public sealed record CostSummaryData(
     internal CostSummaryOrigin? Origin { get; init; }
     // Already read from systems.parent_id; metadata only, no additional SQL or writes.
     public IReadOnlyDictionary<long, long> SystemParents { get; init; } = new Dictionary<long, long>();
-    public decimal TotalCost => Rows.Sum(r => r.TotalCost) + Extra.Sum(e => e.Cost);
-    public decimal TotalSell => Rows.Sum(r => r.TotalSell) + Extra.Sum(e => e.Sell);
+    public ContractTotals? DocumentTotals { get; init; }
+    public CostSummaryAmounts Amounts => CostSummaryAmounts.Calculate(this);
+    public decimal TotalCost => Amounts.TotalCost;
+    public decimal TotalSell => Amounts.DocumentSell;
 }
 
 /// <summary>Результат переноса СМР; Changed=false означает штатный отказ без записи и без новой ревизии.</summary>
@@ -87,14 +89,14 @@ public static partial class SqlServerCostSummary
     {
         return source.Select(row =>
         {
-            var mSell = row.Work ? 0m : row.Qty * row.UPrice;
+            var mSell = row.Qty * row.UPrice;
             return row with
             {
                 MCost = decimal.Round(row.MCost + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
                 MSell = decimal.Round(mSell, 2),
                 WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
                 WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,
-                NoCost = !row.Work && row.UCost is null && row.Qty * row.UPrice != 0m,
+                NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,
                 NoPrice = row.UPrice == 0m,
                 NowCost = row.UWcost is null,
                 NowSell = row.UWsell is null,

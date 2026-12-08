@@ -26,8 +26,8 @@ public static partial class SqlServerCostSummary
         if (column is "m_mcost" or "m_msell" or "t_cost" or "t_sell")
         {
             var extra = data.Extra.ToList();
-            var index = extra.FindIndex(e => e.Kind == "transport");
-            var old = index >= 0 ? extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "transport");
+            var index = extra.FindIndex(e => e.Kind == "trans");
+            var old = index >= 0 ? extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "trans");
             var next = column is "m_mcost" or "t_cost"
                 ? (old.Name, number ?? 0m, old.Sell, old.Kind)
                 : (old.Name, old.Cost, number ?? 0m, old.Kind);

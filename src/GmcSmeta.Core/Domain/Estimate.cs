@@ -85,7 +85,7 @@ public sealed record EstimateDocument(
     public EstimateSourceCheck.Result SourceCheck => EstimateSourceCheck.Compare(DeclaredMaterial,DeclaredTotal,Totals);
 }
 
-/// <summary>Contract.stats в Python: монтаж строками показан в СМР, общий итог не меняется.</summary>
+/// <summary>Financial statistics follow material/SMR columns, independently of position names.</summary>
 public sealed record EstimateStatistics(decimal Materials, decimal Smr, decimal WorkRows)
 {
     public static bool IsWorkName(string name)

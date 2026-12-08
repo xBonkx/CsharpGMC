@@ -98,11 +98,6 @@ public static class SummaryRoundTripPlan
                 reasonRow = Status.Linked;
             else if (dep.HasChildren && edit.Field == "qty")
                 reasonRow = Status.HasChildren;
-            else if (edit.Field == "price" && (row.Work ||
-                names.TryGetValue(id, out var proposed) && EstimateStatistics.IsWorkName(proposed ?? row.Name)))
-                reasonRow = Status.WorkType;
-            else if (edit.Field == "name" && row.Work != EstimateStatistics.IsWorkName((string)edit.New!))
-                reasonRow = Status.WorkType;
             changes.Add(new(edit, systems[row.SystemId] + " · " + row.Name, value,
                 Resolve(edit, value, reasonRow)));
         }

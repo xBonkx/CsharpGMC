@@ -10,7 +10,7 @@ public sealed class CostSummaryPreviewTests
             false, false, false, false, fact ? 30m : cost, 20, 2, 4, fact, cost, child != 0, false,
             FactPrice: fact ? 30m : null) { ComponentCost = child };
         return new CostSummaryData(new[] { (1L, "Система", false) }, SqlServerCostSummary.FinalizeRows(new[] { raw }),
-            new[] { ("Транспорт", 5m, 10m, "transport") }, Array.Empty<string>(), 0);
+            new[] { ("Транспорт", 5m, 10m, "trans") }, Array.Empty<string>(), 0);
     }
     [Fact] public void PurchasePreviewUpdatesAmountsAndPreservesComponents()
     {

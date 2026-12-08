@@ -1,3 +1,5 @@
+09.12.2026 — FIN-COLUMNS-01 PARTIAL: материалы/СМР считаются по столбцам без переклассификации по названию; общие суммы Сводной включают отдельные расходы. Сборка 0 ошибок, 112 профильных xUnit PASS, SQL-суммы ДЕМО-КП-1 совпали. WPF/Excel-приёмка не завершена; без релиза. [Отчёт](FINANCIAL_COLUMNS_FIX_20261209.md).
+
 08.12.2026 — RELEASE-v1.35.3 завершён: public/latest и 4 assets подтверждены, публикация подтверждена (release ID 473135612, tag v1.35.3 → 780bb452). [Отчёт](RELEASE_V1_35_3_20261208.md).
 
 07.12.2026 — SPACE-08/09 → DONE (+2). Ячейка сметы: `EstimateCell` 4/4, `Money` right/stretch, editor 0/0, ширина внутри cell padding, текст edit/display совпадает; длинное примечание `CharacterEllipsis`; header 6/8. `PythonTabbedPane` Padding=0, тело `0,-1,0,0` с padding 0, header 14/7 без второго margin, все TabControl используют общий стиль. Release 0 ошибок, `CellAndTabInsetSourceTests` 3/3, `--cell-and-tab-inset-check` PASS (96/120/144 DPI). [Приёмка](SPACE_08_09_CELL_TAB_INSET_ACCEPTANCE_20261207.md)

@@ -42,7 +42,7 @@ public static partial class SqlServerCostSummary
         "SELECT ISNULL(SUM(amount),0) FROM dbo.smr_costs WHERE contract_id=@id";
 
     private const string SummaryTransportSql =
-        "SELECT transport_amount, transport_cost FROM dbo.contracts WHERE id=@id";
+        "SELECT transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost FROM dbo.contracts WHERE id=@id";
 
     private const string CostSummaryReadBatchSql =
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
@@ -182,6 +182,16 @@ public static partial class SqlServerCostSummary
                 transportSell = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
                 transportCostMissing = r.IsDBNull(1);
                 transportCost = transportCostMissing ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                decimal Article(int i) => r.IsDBNull(i) ? 0m :
+                    Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+                var pnrCost = Article(2);
+                var pnrSell = Article(3);
+                if (pnrCost != 0m || pnrSell != 0m) extra.Add(("ПНР", pnrCost, pnrSell, "pnr"));
+                foreach (var article in new[] {
+                    ("Расходные материалы", Article(4), "consumables"),
+                    ("Прочие расходы", Article(5), "other"),
+                    ("Непредвиденные", Article(6), "reserve") })
+                    if (article.Item2 != 0m) extra.Add((article.Item1, article.Item2, 0m, article.Item3));
             }
         }
         extra.Add(("Транспорт", transportCost, transportSell, "trans"));
@@ -202,6 +212,6 @@ public static partial class SqlServerCostSummary
             : null;
         token.ThrowIfCancellationRequested();
         return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
-            { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId) };
+            { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals };
     }
 }

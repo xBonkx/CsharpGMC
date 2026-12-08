@@ -133,7 +133,7 @@ public static partial class SqlServerCostOperations
             // Same locked-document policy as the existing SetProc fact editor.
             if (field == "cost_price" && locked)
                 throw new InvalidOperationException("Подписанный документ: факт по счёту недоступен для изменения.");
-            if (field == "price" && (sub || work))
+            if (field == "price" && sub)
             {
                 skipped++;
                 continue;

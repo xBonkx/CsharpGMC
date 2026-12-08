@@ -44,7 +44,6 @@ public static class SummaryCommandPolicy
         if (kind == "system" && column is not ("supplier" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell" or "markup"))
             return false;
         if (column == "qty" && (kind != "pos" || memberCount > 1)) return false;
-        if (column == "m_uprice" && work) return false;
         var field = column switch
         {
             "name" => "name", "unit" => "unit", "qty" => "qty", "supplier" => "supplier",

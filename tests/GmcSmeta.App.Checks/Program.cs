@@ -19,6 +19,16 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--financial-columns-check" ||
+                args.Length == 2 && args[0] == "--demo" &&
+                Environment.GetEnvironmentVariable("GMC_FINANCIAL_COLUMNS_CHECK") == "1")
+            {
+                if (args[0] == "--demo") GmcSmeta.Core.Demo.DemoMode.ConfigureProcess(args);
+                var financialApp = CreateApplication();
+                FinancialColumnsChecks.Run();
+                financialApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--error-journal-check")
             {
                 var journalApp = CreateApplication();

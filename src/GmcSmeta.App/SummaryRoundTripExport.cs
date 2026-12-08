@@ -138,9 +138,25 @@ internal static class SummaryRoundTripExport
                     Number(ws.Cell(row, 9), extra.Cost);
                     Number(ws.Cell(row, 10), extra.Sell);
                 }
-                Derived(ws, row++);
+                Derived(ws, row);
+                if (extra.Kind is not ("mat" or "works"))
+                {
+                    ws.Cell(row, 9).Clear(XLClearOptions.Contents);
+                    ws.Cell(row, 10).Clear(XLClearOptions.Contents);
+                    if (extra.Kind == "trans")
+                    {
+                        Formula(ws.Cell(row, 18), $"IF(N(F{row})=N(X{row}),AB{row},F{row})");
+                        Formula(ws.Cell(row, 19), $"IF(H{row}=Y{row},Z{row},H{row})");
+                    }
+                    else
+                    {
+                        Number(ws.Cell(row, 18), extra.Cost);
+                        Number(ws.Cell(row, 19), extra.Sell);
+                    }
+                }
+                row++;
             }
-            Text(ws.Cell(row, 2), "ИТОГО");
+            Text(ws.Cell(row, 2), "ИТОГО по сводной");
             Text(ws.Cell(row, 21), "total");
             foreach (var (column, letter) in SumColumns)
             {
@@ -150,6 +166,13 @@ internal static class SummaryRoundTripExport
                     .Select(kind => $"SUMIF({range},\"{kind}\",{amounts})")));
             }
             Derived(ws, row);
+            foreach (var (column, letter) in new[] { (18, "R"), (19, "S") })
+            {
+                var range = $"$U$4:$U${row - 1}";
+                var values = $"{letter}4:{letter}{row - 1}";
+                Formula(ws.Cell(row, column), string.Join("+", new[] { "system", "extra", "transport" }
+                    .Select(kind => $"SUMIF({range},\"{kind}\",{values})")));
+            }
             TotalStyle(ws, row++);
             Text(ws.Cell(row, 2), "СМР по смете при выгрузке");
             Text(ws.Cell(row, 21), "contract_smr");
@@ -195,13 +218,13 @@ internal static class SummaryRoundTripExport
         Text(ws.Cell(row, 5), supplier, true);
         Number(ws.Cell(row, 6), item.Plan, true);
         Number(ws.Cell(row, 7), item.FactPrice);
-        Number(ws.Cell(row, 8), item.Work ? null : item.UPrice, !item.Work);
+        Number(ws.Cell(row, 8), item.UPrice, true);
         Number(ws.Cell(row, 12), item.UWcost, true);
         Number(ws.Cell(row, 13), item.UWsell, true);
         ws.Cell(row, 21).Value = (double)item.Id;
         // U-Z are Python v1; AA-AF hold exact untouched C# financial inputs and totals.
         Number(ws.Cell(row, 22), item.MCost - item.Qty * (item.UCost ?? 0m));
-        Number(ws.Cell(row, 23), item.Work ? 1m : 0m);
+        Number(ws.Cell(row, 23), 0m);
         Number(ws.Cell(row, 24), item.Qty);
         Number(ws.Cell(row, 25), item.UPrice);
         Number(ws.Cell(row, 26), item.MSell);
@@ -213,7 +236,7 @@ internal static class SummaryRoundTripExport
         Number(ws.Cell(row, 32), item.WSell);
         Formula(ws.Cell(row, 9),
             $"IF(AND(D{row}=X{row},N(IF(ISNUMBER(G{row}),G{row},F{row}))=N(AA{row})),AB{row},ROUND(D{row}*IF(ISNUMBER(G{row}),G{row},F{row})+V{row},2))");
-        Formula(ws.Cell(row, 10), SummaryRoundTrip.ClientTotalFormula("price", row), !item.Work);
+        Formula(ws.Cell(row, 10), SummaryRoundTrip.ClientTotalFormula("price", row), true);
         Formula(ws.Cell(row, 14),
             $"IF(AND(D{row}=X{row},N(L{row})=N(AC{row})),AD{row},ROUND(D{row}*L{row},2))");
         Formula(ws.Cell(row, 15), SummaryRoundTrip.PreservedWorkSellFormula(row), true);
