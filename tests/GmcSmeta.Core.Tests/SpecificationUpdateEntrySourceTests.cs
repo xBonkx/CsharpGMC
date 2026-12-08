@@ -29,15 +29,21 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
-    public void CollapsedAreaDocumentsAreRejectedBeforePreviewAndWrite()
+    public void CollapsedAreaDocumentsMatchOriginalRowsAndKeepSummaryPricing()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
-        Assert.Equal(2, sql.Split("RequireUncollapsedSpecification(r, 4);", StringSplitOptions.None).Length - 1);
-        Assert.Equal(2, sql.Split("END,c.m2_mode", StringSplitOptions.None).Length - 1);
-        Assert.Contains("reader.IsDBNull(ordinal) || reader.GetString(ordinal) != \"\"", sql);
+        var area = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Area.cs"));
+        var projection = Source("GmcSmeta.Core", Path.Combine("Db", "ExcelExistingAreaProjection.cs"));
+        Assert.Contains("areaMode = ReadSpecificationAreaMode(r, 4);", sql);
+        Assert.Contains("PrepareAreaEdits(conn, tx", sql);
+        Assert.Contains("area_role", sql);
+        Assert.Contains("AreaCollapsePlan.OriginalLocation(child.ExtraJson)", projection);
+        Assert.Contains("AreaCellPresentation.SummaryQuantity(values)", projection);
+        Assert.Contains("deltas.Add(Edit(group.Summary, quantity))", projection);
+        Assert.Contains("mode == \"\" ? unique : Array.Empty<string>()", projection);
+        Assert.Contains("current != d.Existing", area);
         var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
-        Assert.Contains("END,c.m2_mode", undo);
-        Assert.Contains("RequireUncollapsedSpecification(reader, 4);", undo);
+        Assert.Contains("ValidateAreaUndo(conn, tx", undo);
     }
 
     [Fact]
@@ -50,7 +56,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("OR p.qty<>e.old_qty OR p.price<>e.old_price", sql);
         Assert.Contains("EXCEPT SELECT e.old_purchase_price,e.old_work_price", sql);
         Assert.Contains("WHERE q.position_id=e.id AND ", sql);
-        Assert.Contains("WHERE q.position_id=p.id AND ", sql);
+        Assert.Contains("WHERE q.position_id=p.id AND ", Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Area.cs")));
         Assert.Contains("q.source=N'buy'", sql);
         Assert.Contains("q.stage=N'plan'", sql);
         Assert.Contains("q.order_ref=N'' AND q.invoice_ref=N''", sql);

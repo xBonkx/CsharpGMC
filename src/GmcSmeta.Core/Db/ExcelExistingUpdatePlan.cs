@@ -15,7 +15,11 @@ public sealed record ExcelExistingDbRow(
     string Number, string Name, string Unit, decimal Quantity, decimal Price,
     decimal? PurchasePrice, decimal? WorkPrice, string Note, string Formulas,
     int? SourceRow, string ExtraJson, bool HasDependencies, bool HasSignedAct,
-    bool IsImported);
+    bool IsImported)
+{
+    public bool HasChildren { get; init; }
+    public bool AreaMember { get; init; }
+}
 
 public sealed record ExcelExistingSourceRow(
     int Ordinal, int? ParentOrdinal, string SectionPath, string ParentName,
@@ -348,6 +352,7 @@ public sealed class ExcelExistingUpdatePlan
                 : hasBaseline
                     ? "Исходный объём соответствует зафиксированному значению Excel."
                     : "Исходный объём не подтверждён: возможно ручное изменение. Только индивидуальное подтверждение; массовый выбор запрещён.";
+            if (row.AreaMember) warning += " Исходная деталь свёртки м²: пересчитается площадь сводной строки без изменения её расценок и поставщика.";
             if (priceChanged) warning += " Цены Excel отличаются; сохранены ручные цены сметы.";
             if (noteChanged) warning += " Примечание отличается; исходное примечание сохранено.";
             diffs.Add(new ExcelExistingDifference
