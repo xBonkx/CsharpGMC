@@ -37,10 +37,15 @@ internal static class SummaryColumnFitChecks
         Require(wide["m_ucost"] == 140 && manual.Single(c => c.Key == "m_ucost").Preferred == 140,
             "User width preference was not preserved.");
 
-        var manualNarrow = EstimateColumnLayout.Fit(manual, 500, manual: true);
-        var manualWide = EstimateColumnLayout.Fit(manual, 2400, manual: true);
-        Require(manual.All(c => manualNarrow[c.Key] == c.Preferred && manualWide[c.Key] == c.Preferred),
-            "Manual summary widths must survive viewport changes without moving neighbours.");
+        var oversized = inputs.Select(c => c with { Preferred = 180 }).ToArray();
+        foreach (var dpi in new[] { 1d, 1.25, 1.5 })
+        {
+            var fitted = SummaryColumnFit.Calculate(oversized, 1300, dpi);
+            Require(Math.Abs(fitted.Values.Sum() - (Math.Floor(1300 * dpi) - 1) / dpi) < .001,
+                "Saved summary widths must not disable viewport fitting.");
+            Require(oversized.All(c => fitted[c.Key] >= c.Minimum),
+                "Saved preferences must not clip readable values.");
+        }
 
         var grid = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
         var money = new DataGridTextColumn { SortMemberPath = "t_cost", Header = new TextBlock { Text = "Закупка ∑" } };
