@@ -22,12 +22,11 @@ public sealed class CostSummaryPreviewRow
     public string CostNote { get; init; } = "";
     public string UCost { get; set; } = "";
     public string UPrice { get; set; } = "";
-    public string OriginalWorkUnitPrice { get; init; } = "";
-    // Keep the shared Materials row unchanged; Summary displays the original KP price.
+    // Materials retail price is shared by the editable grid and the Summary grid.
     public string SummaryUnitPrice
     {
-        get => IsWork ? OriginalWorkUnitPrice : UPrice;
-        set { if (!IsWork) UPrice = value; }
+        get => UPrice;
+        set => UPrice = value;
     }
     public string UWcost { get; set; } = "";
     public string UWsell { get; set; } = "";
@@ -98,7 +97,7 @@ public partial class CostSummaryPane : UserControl
             !SummaryGrid.Items.OfType<CostSummaryPreviewRow>().Any(candidate => ReferenceEquals(candidate, row)))
             return false;
         if (row.IsTransport) return field == "purchase_price";
-        return row.Id > 0 && !(field == "price" && row.IsWork);
+        return row.Id > 0;
     }
 
     private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -540,7 +539,6 @@ public partial class CostSummaryPane : UserControl
                 Supplier = row.Supplier,
                 UCost = Num(row.UCost),
                 UPrice = Num(row.UPrice),
-                OriginalWorkUnitPrice = "",
                 UWcost = Num(row.UWcost),
                 UWsell = Num(row.UWsell),
                 MCost = M(row.MCost),

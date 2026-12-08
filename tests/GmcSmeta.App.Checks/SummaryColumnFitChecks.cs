@@ -128,8 +128,8 @@ internal static class SummaryColumnFitChecks
         var wideLegacy = LegacyCostColumnFit.ReadWidths(legacy, legacyColumns);
         Require(wideLegacy[0] > shortLegacy[0] && wideLegacy[1] == shortLegacy[1] &&
             shortLegacy[0] >= 88 && shortLegacy[1] >= 66, "Large formatted cost must expand only its default column.");
-        Require(LegacyCostColumnFit.Value(new CostSummaryPreviewRow { IsWork = true, OriginalWorkUnitPrice = "123,45", UPrice = "999" },
-            "SummaryUnitPrice") == "123,45", "Legacy measurement must use the visible work-unit value.");
+        Require(LegacyCostColumnFit.Value(new CostSummaryPreviewRow { IsWork = true, UPrice = "999" },
+            "SummaryUnitPrice") == "999", "Summary measurement must use the shared material retail value.");
         Require(LegacyCostColumnFit.Value(new CostSummaryPane.CostTotalsPreviewRow { Margin = "−1 000,00" },
             "Margin") == "−1 000,00", "Totals measurement must preserve formatted minus and separators.");
         Require(LegacyCostColumnFit.Value(new CostSummaryPane.SmrExpensePreviewRow { Amount = "19 000,00" },
