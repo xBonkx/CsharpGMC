@@ -26,13 +26,13 @@ public static partial class SqlServerCostSummary
         if (column is "m_mcost" or "m_msell" or "t_cost" or "t_sell")
         {
             var extra = data.Extra.ToList();
-            var index = extra.FindIndex(e => e.Kind == "trans");
+            var index = extra.FindIndex(e => e.Kind is "trans" or "transport");
             var old = index >= 0 ? extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "trans");
             var next = column is "m_mcost" or "t_cost"
                 ? (old.Name, number ?? 0m, old.Sell, old.Kind)
                 : (old.Name, old.Cost, number ?? 0m, old.Kind);
             if (index >= 0) extra[index] = next; else extra.Add(next);
-            return data with { Extra = extra };
+            return data with { Extra = extra, ContractPayable = null };
         }
         var chosen = ids.ToHashSet();
         var rows = data.Rows.Select(previous =>
@@ -53,6 +53,14 @@ public static partial class SqlServerCostSummary
             };
             return FinalizeRows(new[] { raw }).Single();
         }).ToArray();
-        return data with { Rows = rows };
+        var result = data with { Rows = rows };
+        if (data.MaterialContract.HasValue && column is ("qty" or "m_uprice"))
+        {
+            var material = Money.Round2(rows.Sum(row => data.RoundMaterialRows
+                ? Money.Amount(row.Qty, row.UPrice) : row.Qty * row.UPrice));
+            result = result with { MaterialContract = material, ContractPayable = null,
+                SmrContract = data.SmrMode == "percent" ? Money.Round2(material * data.SmrPercent / 100m) : data.SmrContract };
+        }
+        return result;
     }
 }
