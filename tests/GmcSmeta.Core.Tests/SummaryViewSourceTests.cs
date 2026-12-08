@@ -70,6 +70,30 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SummaryStructuralRefreshClearsOldIndicesAndRestoresActualRowsAfterLayout()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        var start = source.IndexOf("private void SummaryReplaceRows(", StringComparison.Ordinal);
+        var end = source.IndexOf("private static void MergeInto(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var replace = source[start..end];
+        var clear = replace.IndexOf("ClearBeforeStructure();", StringComparison.Ordinal);
+        var patch = replace.IndexOf("SummaryRowSequence.Patch(source, built);", StringComparison.Ordinal);
+        var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
+        var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
+        var current = replace.IndexOf("grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);", StringComparison.Ordinal);
+        Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore);
+        Assert.Contains("grid.UnselectAllCells();", replace);
+        Assert.Contains("grid.CurrentCell = default;", replace);
+        Assert.Contains("allowStructure: false", replace);
+        Assert.Contains("if (editing && structural)", replace);
+        Assert.Contains("grid.Items.Contains(restoredCurrent)", replace);
+        Assert.Contains("generation == _summaryViewRestoreGeneration", replace);
+        Assert.Contains("_contractId == contractId", replace);
+        Assert.DoesNotContain("RestoreCandidates(built,", replace);
+    }
+
+    [Fact]
     public void ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned()
     {
         var source = SummarySource("GridSortInteraction.cs");
