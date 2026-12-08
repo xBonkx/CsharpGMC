@@ -53,3 +53,5 @@
 - `BackgroundAgreementChecks.cs`, `BackgroundEstimateChecks.cs`: фоновые Windows-проверки без мыши пользователя.
 
 Остальная архитектура описана в существующих профильных документах; это карта нового блока, не полный каталог программы.
+
+08.12.2026 — SummaryReleaseChecks: WPF direct markup→SQL→confirmed systems transfer→visible Totals, вызывается только GMC_F61_RELEASE_SUMMARY=1 на nonce-базе. ConcurrentCellChecks/Program допускают приватный LocalDB; расширенный override ограничен GmcRelease+master. ErrorJournalWindow использует общие LayoutMetrics. [v1.35.2](RELEASE_V1_35_2_20261208.md).

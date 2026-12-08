@@ -12,6 +12,19 @@ internal static class ConcurrentCellChecks
         var database = "GmcSmetaPilot_E2E_" + nonce[..12];
         var admin = new SqlConnectionStringBuilder { DataSource = @".\SQLEXPRESS", InitialCatalog = "master",
             IntegratedSecurity = true, Encrypt = false, ConnectTimeout = 15, ApplicationName = "BUG-F61 synthetic check" };
+        // Release checks must be able to use a private LocalDB instead of the
+        // office's shared SQLEXPRESS. The override cannot target a remote server
+        // or an existing business database, even if an inherited env var is wrong.
+        if (Environment.GetEnvironmentVariable("GMC_F61_ADMIN") is { Length: > 0 } isolated)
+        {
+            var candidate = new SqlConnectionStringBuilder(isolated);
+            if (!System.Text.RegularExpressions.Regex.IsMatch(candidate.DataSource,
+                @"\A\(localdb\)\\GmcRelease\d+_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+                !string.Equals(candidate.InitialCatalog, "master", StringComparison.OrdinalIgnoreCase) ||
+                !candidate.IntegratedSecurity)
+                throw new InvalidOperationException("Concurrent release checks require an owned GmcRelease LocalDB master.");
+            admin = candidate;
+        }
         var cs = new SqlConnectionStringBuilder(admin.ConnectionString) { InitialCatalog = database }.ConnectionString;
         using var master = new SqlConnection(admin.ConnectionString);
         var created = false;
