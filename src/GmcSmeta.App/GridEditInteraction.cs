@@ -121,9 +121,14 @@ internal static class GridEditInteraction
 
     internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
 
-    private static FrameworkElement? ActiveEditorContent(DataGrid grid)
+    private static FrameworkElement? ActiveEditorContent(DataGrid grid) =>
+        grid.IsKeyboardFocusWithin ? EditingCellContent(grid) : null;
+
+    // Unlike keyboard input routing, cache reconciliation must also detect
+    // an editor that has lost focus or is on a disabled cached page.
+    internal static FrameworkElement? EditingCellContent(DataGrid grid)
     {
-        if (!grid.IsKeyboardFocusWithin || grid.CurrentCell is not { IsValid: true, Column: { } column } current ||
+        if (grid.CurrentCell is not { IsValid: true, Column: { } column } current ||
             column.GetCellContent(current.Item) is not { } element ||
             Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
             cell.Column != column || Ancestor<DataGrid>(cell) != grid ||
