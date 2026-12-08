@@ -24,7 +24,7 @@ public sealed class CostSummaryPreviewTests
     { var next=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"qty","3"); Assert.Equal(33,next.Rows[0].MCost); Assert.Equal(60,next.Rows[0].MSell); Assert.Equal(6,next.Rows[0].WCost); Assert.Equal(12,next.Rows[0].WSell); }
     [Fact] public void HalfCentComponentBaseIsNotGuessedFromRoundedTotal()
     { var data=Data(qty:1,cost:0.005m,child:0.01m); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},"m_uprice","25"); Assert.Equal(0.02m,next.Rows[0].MCost); }
-    [Theory] [InlineData("name","Новое")] [InlineData("unit","м2")] [InlineData("supplier","Поставщик")]
+    [Theory] [InlineData("name","Новое")] [InlineData("name","Монтаж клапана")] [InlineData("unit","м2")] [InlineData("supplier","Поставщик")]
     public void TextEditsKeepMoney(string field,string value)
     { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},field,value); Assert.Equal(data.TotalSell,next.TotalSell); Assert.Equal(data.TotalCost,next.TotalCost); }
     [Fact] public void TransportChangesDoNotOverwriteOtherExtras()
