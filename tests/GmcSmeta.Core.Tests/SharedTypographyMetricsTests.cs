@@ -115,6 +115,17 @@ public sealed class SharedTypographyMetricsTests
         Assert.Equal("{StaticResource UiPageHeading}", (string?)title.Attribute("Style"));
         Assert.Equal("None", (string?)title.Attribute("TextTrimming"));
         Assert.DoesNotContain("FontSize=\"11.733333333333333\"", source);
+
+        // FONT-09: wrapped headings keep natural line boxes — no fixed LineHeight or Height
+        // that would clip a second line, and MaxHeight stacking so every line measures alike.
+        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var metrics = XDocument.Parse(Source("Theme/TypographyMetrics.xaml"));
+        var wrapped = metrics.Descendants(p + "Style").Single(e => (string?)e.Attribute(x + "Key") == "UiWrappedHeading");
+        var setters = wrapped.Elements(p + "Setter").ToDictionary(e => (string)e.Attribute("Property")!, e => (string?)e.Attribute("Value"));
+        Assert.Equal("Wrap", setters["TextWrapping"]);
+        Assert.Equal("MaxHeight", setters["LineStackingStrategy"]);
+        Assert.False(setters.ContainsKey("LineHeight") || setters.ContainsKey("Height"));
+        Assert.Contains("Text=\"{Binding DisplayTitle}\" Style=\"{StaticResource UiWrappedHeading}\"", source);
     }
 
     [Theory]
