@@ -513,6 +513,33 @@ internal static class VisualAuditChecks
         Require(heading.DesiredSize.Height > heading.FontSize * 2 &&
             heading.LineStackingStrategy == LineStackingStrategy.MaxHeight &&
             heading.TextWrapping == TextWrapping.Wrap, "Wrapped heading must grow");
+        // FONT-09: the multi-line H1 header keeps one uniform line box per line, centres
+        // vertically and never clamps the wrapped height (Qt word-wrapped QLabel uses the
+        // same natural line spacing; a fixed line box would clip the second line).
+        var singleLine = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("UiPageHeading"),
+            FontSize = Size("UiH1Size"),
+            Text = "Объект"
+        };
+        singleLine.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var twoLine = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("UiPageHeading"),
+            FontSize = Size("UiH1Size"),
+            Text = "Договор на выполнение комплекса строительно-монтажных работ по объекту"
+        };
+        twoLine.Measure(new Size(420, double.PositiveInfinity));
+        var lineCount = twoLine.DesiredSize.Height / singleLine.DesiredSize.Height;
+        var wholeLines = Math.Round(lineCount);
+        Require(wholeLines >= 2 && Math.Abs(lineCount - wholeLines) < .1,
+            $"Every wrapped H1 line must measure like the single line: {lineCount:F2} lines of {singleLine.DesiredSize.Height:F2} DIP");
+        Require(double.IsNaN(twoLine.Height) && double.IsPositiveInfinity(twoLine.MaxHeight) &&
+            twoLine.TextTrimming == TextTrimming.None,
+            "Wrapped heading must not clamp or trim its lines");
+        Require(singleLine.VerticalAlignment == VerticalAlignment.Center &&
+            twoLine.VerticalAlignment == VerticalAlignment.Center,
+            "Wrapped heading block must stay vertically centred");
         var money = new TextBox
         {
             Style = (Style)Application.Current.FindResource("UiMoneyTileEditor"),
@@ -587,6 +614,43 @@ internal static class VisualAuditChecks
             Require(((SolidColorBrush)control.Foreground).Color == enabledForeground,
                 key + ": re-enable must restore original foreground");
         }
+        // FONT-10: WCAG 2.1 AA (4.5:1) for secondary and disabled captions on every
+        // surface those roles actually sit on, including the pale selected row.
+        static double Channel(byte value)
+        {
+            var scaled = value / 255d;
+            return scaled <= .03928 ? scaled / 12.92 : Math.Pow((scaled + .055) / 1.055, 2.4);
+        }
+        static double Luminance(Color color) =>
+            .2126 * Channel(color.R) + .7152 * Channel(color.G) + .0722 * Channel(color.B);
+        static double Ratio(Color foreground, Color background)
+        {
+            var a = Luminance(foreground);
+            var b = Luminance(background);
+            return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
+        }
+        var muted = ((SolidColorBrush)Application.Current.FindResource("UiMutedTextBrush")).Color;
+        foreach (var (name, surface) in new (string, Color)[]
+        {
+            ("white", Colors.White),
+            ("page", Color.FromRgb(244, 246, 250)),
+            ("sidebar", Color.FromRgb(251, 252, 254)),
+            ("hover", Color.FromRgb(241, 244, 249)),
+            ("selected row", Color.FromRgb(201, 219, 251)),
+            ("pale blue", Color.FromRgb(232, 240, 254))
+        })
+            Require(Ratio(muted, surface) >= 4.5,
+                $"Muted #{muted.R:X2}{muted.G:X2}{muted.B:X2} on {name} stays AA: {Ratio(muted, surface):F2}:1");
+        foreach (var (name, surface) in new (string, Color)[]
+        {
+            ("white", Colors.White),
+            ("neutral disabled", Color.FromRgb(247, 249, 252)),
+            ("pale blue", Color.FromRgb(232, 240, 254))
+        })
+            Require(Ratio(disabled, surface) >= 4.5,
+                $"Disabled #{disabled.R:X2}{disabled.G:X2}{disabled.B:X2} on {name} stays AA: {Ratio(disabled, surface):F2}:1");
+        Require(Ratio(Color.FromRgb(26, 54, 93), Color.FromRgb(201, 219, 251)) >= 4.5,
+            "Selected grid row keeps dark text on the pale selection");
         Console.WriteLine("Shared disabled and selected control contrast states checked (no SQL).");
     }
 
