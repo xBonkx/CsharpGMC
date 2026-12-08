@@ -54,6 +54,12 @@ internal static class SummaryColumnFitChecks
         var cache = new SummaryColumnFit(grid, column => 80);
         var first = cache.GetMinimums(1, 1);
         var small = first[money];
+        ((TextBlock)money.Header).Text = "Цена клиенту\nза ед.";
+        var headerMeasure = new GridDisplayWidthMeasure(grid, 1);
+        Require(cache.GetMinimums(1, 1)[money] >= Math.Ceiling(headerMeasure.Text("Цена клиенту") + 10),
+            "Summary must reserve the full explicit header line, not just its longest word.");
+        ((TextBlock)money.Header).Text = "Закупка ∑";
+        first = cache.GetMinimums(1, 1);
         Require(ReferenceEquals(first, cache.GetMinimums(1, 1)), "Unchanged source must reuse measurements.");
         grid.ItemsSource = new[] { new EstimateView.SummaryRow { Kind = "total", TotalCostText = "-19 144 180 999,98" } };
         var second = cache.GetMinimums(1, 1);
