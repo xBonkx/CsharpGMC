@@ -125,7 +125,7 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(300m, financial.MaterialSell);
         Assert.Equal((decimal)contractWork, financial.WorkSell);
         Assert.Equal(100m, financial.PositionWorkSell);
-        Assert.Equal(contractWork - 100m, financial.SmrDifference);
+        Assert.Equal((decimal)contractWork - 100m, financial.SmrDifference);
         Assert.Equal(333m, financial.TotalCost);
         Assert.Equal(334m + contractWork, financial.TotalSell);
         Assert.Equal(1m + contractWork, financial.Margin);
