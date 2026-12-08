@@ -699,6 +699,7 @@ public partial class EstimateView : UserControl
         Add("Из справочника…", AddFromCatalog_Click, shortcut: "Ctrl+K", glyph: "Book");
         Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload");
+        AddSpecificationUpdateCommand(menu);
         menu.IsOpen = true;
     }
 
