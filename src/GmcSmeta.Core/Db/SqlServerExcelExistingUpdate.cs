@@ -37,16 +37,6 @@ public static partial class SqlServerExcelExistingUpdate
         AND q.direct_to_site=0 AND q.replacement=N''
         THEN 0 ELSE 1 END=1";
 
-    // Raw Revit rows are not equivalent to collapsed area summaries. Until
-    // reverse mapping is available, fail closed before preview and mutation.
-    private static void RequireUncollapsedSpecification(SqlDataReader reader, int ordinal)
-    {
-        if (reader.IsDBNull(ordinal) || reader.GetString(ordinal) != "")
-            throw new InvalidOperationException(
-                "КП со свёрткой м² нельзя актуализировать обычной спецификацией: " +
-                "необходимо отдельное сопоставление исходных воздуховодов и изоляции.");
-    }
-
     public static string FileFingerprint(string filePath) => FileFingerprint(filePath, default);
 
     private static string FileFingerprint(string filePath, CancellationToken token)
@@ -102,6 +92,7 @@ public static partial class SqlServerExcelExistingUpdate
 
         long objectId;
         bool protection;
+        string areaMode;
         using (var cmd = new SqlCommand(
             @"SELECT c.object_id,c.locked,o.archived,
                CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
@@ -116,100 +107,18 @@ public static partial class SqlServerExcelExistingUpdate
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
             if (!r.Read()) throw new ArgumentException("Договор не найден.");
             objectId = SqlInteger.ReadInt64(r, 0);
-            RequireUncollapsedSpecification(r, 4);
+            areaMode = ReadSpecificationAreaMode(r, 4);
             protection = SqlFlag.Read(r, 1) ||
                 SqlFlag.Read(r, 2) ||
                 SqlFlag.Read(r, 3);
         }
 
-        var systems = new List<string>();
-        using (var cmd = new SqlCommand(
-            @"SELECT s.name,ISNULL(parent.name,N'') FROM dbo.systems s
-              LEFT JOIN dbo.systems parent ON parent.id=s.parent_id
-              WHERE s.contract_id=@contract", conn, tx))
-        {
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var registration = SqlReadCancellation.Register(cmd, token);
-            using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-            while (r.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var name = r.GetString(0);
-                var parent = r.GetString(1);
-                systems.Add(parent.Length == 0 ? name : parent + " / " + name);
-            }
-        }
-        // A duplicate section name is not a safe insertion target.
-        var unique = systems.GroupBy(x => ExcelExistingUpdatePlan.Normalize(x))
-            .Where(g => g.Count() == 1).Select(g => g.First()).ToArray();
-
-        var rows = new List<ExcelExistingDbRow>();
-        using (var cmd = new SqlCommand(
-            @"SELECT p.id,p.system_id,p.parent_id,ISNULL(parent_system.name,N''),
-                s.name,ISNULL(parent_position.name,N''),ISNULL(p.num,N''),
-                p.name,p.unit,p.qty,p.price,p.purchase_price,p.work_price,
-                ISNULL(p.note,N''),ISNULL(p.formulas,N''),p.source_row,ISNULL(p.extra_json,N''),
-                CASE WHEN p.parent_id IS NOT NULL OR p.out_of_kp=1 OR p.area_manual IS NOT NULL
-                    OR EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.act_lines l WHERE l.position_id=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id AND " + ProtectedProcurement + @")
-                    OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.positions stage WHERE stage.stage_src=p.id)
-                    OR p.stage_src IS NOT NULL THEN 1 ELSE 0 END,
-                CASE WHEN EXISTS(
-                    SELECT 1 FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
-                    WHERE l.position_id=p.id AND a.signed=1) THEN 1 ELSE 0 END
-              FROM dbo.positions p
-              JOIN dbo.systems s ON s.id=p.system_id
-              LEFT JOIN dbo.systems parent_system ON parent_system.id=s.parent_id
-              LEFT JOIN dbo.positions parent_position ON parent_position.id=p.parent_id
-              WHERE s.contract_id=@contract
-              ORDER BY s.[order],p.[order],p.id", conn, tx))
-        {
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            cmd.CommandTimeout = 180;
-            using var registration = SqlReadCancellation.Register(cmd, token);
-            using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-            while (r.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var src = r.IsDBNull(15) ? (int?)null : SqlInteger.ReadInt32(r, 15);
-                var extra = r.GetString(16);
-                var imported = src > 0;
-                if (!imported && extra.Length > 0)
-                {
-                    try
-                    {
-                        using var json = JsonDocument.Parse(extra);
-                        imported = json.RootElement.ValueKind == JsonValueKind.Object &&
-                            json.RootElement.TryGetProperty("src", out var value) &&
-                            value.ValueKind == JsonValueKind.String &&
-                            !string.IsNullOrWhiteSpace(value.GetString());
-                    }
-                    catch (JsonException) { /* Malformed provenance is never trusted. */ }
-                }
-                var systemName = r.GetString(4);
-                var parentName = r.GetString(3);
-                var path = parentName.Length == 0 ? systemName : parentName + " / " + systemName;
-                rows.Add(new ExcelExistingDbRow(
-                    SqlInteger.ReadInt64(r, 0),
-                    SqlInteger.ReadInt64(r, 1),
-                    r.IsDBNull(2) ? null : SqlInteger.ReadInt64(r, 2),
-                    path, r.GetString(5), r.GetString(6), r.GetString(7), r.GetString(8),
-                    Convert.ToDecimal(r.GetValue(9), CultureInfo.InvariantCulture),
-                    Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
-                    r.IsDBNull(11) ? null : Convert.ToDecimal(r.GetValue(11), CultureInfo.InvariantCulture),
-                    r.IsDBNull(12) ? null : Convert.ToDecimal(r.GetValue(12), CultureInfo.InvariantCulture),
-                    r.GetString(13), r.GetString(14), src, extra,
-                    SqlFlag.Read(r, 17),
-                    SqlFlag.Read(r, 18), imported));
-            }
-        }
+        var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
         token.ThrowIfCancellationRequested();
         tx.Commit();
         token.ThrowIfCancellationRequested();
-        return new ExcelExistingSnapshot(contractId, objectId, revision, protection, rows, unique);
+        return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
+            projection.Rows, projection.InsertionSystems);
     }
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,
@@ -306,6 +215,7 @@ public static partial class SqlServerExcelExistingUpdate
             throw new DBConcurrencyException("Смета изменилась после предпросмотра. Построй план заново.");
 
         long objectId;
+        string areaMode;
         using (var check = new SqlCommand(
             @"SELECT c.object_id,c.locked,o.archived,
                 CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
@@ -320,7 +230,7 @@ public static partial class SqlServerExcelExistingUpdate
             using var r = check.ExecuteReader();
             if (!r.Read()) throw new DBConcurrencyException("Договор удалён.");
             objectId = SqlInteger.ReadInt64(r, 0);
-            RequireUncollapsedSpecification(r, 4);
+            areaMode = ReadSpecificationAreaMode(r, 4);
             if (SqlFlag.Read(r, 1) ||
                 SqlFlag.Read(r, 2) ||
                 SqlFlag.Read(r, 3))
@@ -329,10 +239,13 @@ public static partial class SqlServerExcelExistingUpdate
 
         var edits = chosen.Where(x => x.Action == ExcelExistingAction.ApplyQuantity).ToArray();
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
+        if (areaMode != "" && adds.Length > 0)
+            throw new InvalidOperationException("Добавление новых позиций в свёрнутом КП требует отдельной проверки состава м².");
+        var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken);
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_changes(
                 id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
-                old_qty FLOAT NOT NULL, new_qty FLOAT NOT NULL,
+                area_role INT NOT NULL, old_qty FLOAT NOT NULL, new_qty FLOAT NOT NULL,
                 old_name NVARCHAR(2000) NOT NULL, old_unit NVARCHAR(32) NOT NULL,
                 old_price FLOAT NOT NULL,
                 old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
@@ -349,23 +262,22 @@ public static partial class SqlServerExcelExistingUpdate
               CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL);", conn, tx))
             create.ExecuteNonQuery();
 
-        if (edits.Length > 0)
+        if (quantitySnapshot.Length > 0)
         {
             var table = new DataTable();
             foreach (var (name, type) in new (string, Type)[] {
                 ("id",typeof(long)), ("sy",typeof(long)), ("parent",typeof(long)),
-                ("old_qty",typeof(double)), ("new_qty",typeof(double)),
+                ("area_role",typeof(int)), ("old_qty",typeof(double)), ("new_qty",typeof(double)),
                 ("old_name",typeof(string)), ("old_unit",typeof(string)),
                 ("old_price",typeof(double)),
                 ("old_purchase_price",typeof(double)), ("old_work_price",typeof(double)),
                 ("old_note",typeof(string)),
                 ("old_formula",typeof(string)), ("old_extra",typeof(string)),
                 ("old_source_row",typeof(int)) }) table.Columns.Add(name, type);
-            foreach (var d in edits)
+            foreach (var old in quantitySnapshot)
             {
-                var old = d.Existing!;
                 table.Rows.Add(old.Id, old.SystemId, old.ParentId is long parent ? parent : DBNull.Value,
-                    (double)old.Quantity, (double)d.Source!.Quantity,
+                    AreaRole(areaMode, old), (double)old.BeforeQuantity, (double)old.AppliedQuantity,
                     old.Name, old.Unit, (double)old.Price,
                     old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
                     old.WorkPrice is decimal work ? (double)work : DBNull.Value,
@@ -387,16 +299,16 @@ public static partial class SqlServerExcelExistingUpdate
                     OR ISNULL(p.formulas,N'')<>e.old_formula
                     OR ISNULL(p.extra_json,N'')<>e.old_extra
                     OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
-                    OR (ISNULL(p.source_row,0)<=0 AND
+                    OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
                         ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
                     OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
-                    OR EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id)
+                    OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
                     OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
                     OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
-                    OR p.stage_src IS NOT NULL OR p.parent_id IS NOT NULL
+                    OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
                     OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
             {
                 validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = plan.ContractId;
@@ -409,7 +321,7 @@ public static partial class SqlServerExcelExistingUpdate
                   FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
             {
                 update.CommandTimeout = 180;
-                if (update.ExecuteNonQuery() != edits.Length)
+                if (update.ExecuteNonQuery() != quantitySnapshot.Length)
                     throw new DBConcurrencyException("Не все объёмы изменены.");
             }
             using (var log = new SqlCommand(
@@ -558,14 +470,6 @@ public static partial class SqlServerExcelExistingUpdate
         // Capture the reversible quantity delta and every newly generated position ID
         // in the SAME transaction. An add-containing batch is deliberately not
         // undoable automatically: deletion needs separate dependency validation.
-        var quantitySnapshot = edits.Select(d =>
-        {
-            var old = d.Existing!;
-            return new ExcelExistingQuantityUndoRow(old.Id, old.SystemId, old.ParentId,
-                old.Name, old.Unit, old.Quantity, d.Source!.Quantity, old.Price,
-                old.PurchasePrice, old.WorkPrice, old.Note, old.Formulas,
-                old.SourceRow, old.ExtraJson);
-        }).ToArray();
         var addedIds = new List<long>();
         using (var ids = new SqlCommand("SELECT id FROM #excel_new_ids ORDER BY idx", conn, tx))
         using (var reader = ids.ExecuteReader())

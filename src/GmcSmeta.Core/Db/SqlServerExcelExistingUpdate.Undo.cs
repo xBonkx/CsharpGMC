@@ -72,6 +72,7 @@ public static partial class SqlServerExcelExistingUpdate
                 "Автоматическое удаление запрещено; нужен отдельный подтверждённый откат.");
 
         long objectId;
+        string areaMode;
         using (var contract = new SqlCommand(
             @"SELECT c.object_id,c.locked,o.archived,
                   CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
@@ -87,17 +88,18 @@ public static partial class SqlServerExcelExistingUpdate
             using var reader = contract.ExecuteReader();
             if (!reader.Read()) throw new DBConcurrencyException("Договор для Undo отсутствует.");
             objectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
-            RequireUncollapsedSpecification(reader, 4);
+            areaMode = ReadSpecificationAreaMode(reader, 4);
             if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture) ||
                 Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture) ||
                 Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("Связанный или заблокированный договор нельзя откатить.");
         }
 
+        ValidateAreaUndo(conn, tx, contractId, areaMode, snapshot, cancellationToken);
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_undo_qty (
                 id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
-                old_qty FLOAT NOT NULL, applied_qty FLOAT NOT NULL,
+                area_role INT NOT NULL, old_qty FLOAT NOT NULL, applied_qty FLOAT NOT NULL,
                 old_name NVARCHAR(2000) NOT NULL, old_unit NVARCHAR(32) NOT NULL,
                 old_price FLOAT NOT NULL, old_purchase_price FLOAT NULL,
                 old_work_price FLOAT NULL, old_note NVARCHAR(MAX) NOT NULL,
@@ -107,7 +109,7 @@ public static partial class SqlServerExcelExistingUpdate
         var table = new DataTable();
         foreach (var (name, type) in new (string, Type)[] {
             ("id",typeof(long)), ("sy",typeof(long)), ("parent",typeof(long)),
-            ("old_qty",typeof(double)), ("applied_qty",typeof(double)),
+            ("area_role",typeof(int)), ("old_qty",typeof(double)), ("applied_qty",typeof(double)),
             ("old_name",typeof(string)), ("old_unit",typeof(string)),
             ("old_price",typeof(double)), ("old_purchase_price",typeof(double)),
             ("old_work_price",typeof(double)), ("old_note",typeof(string)),
@@ -117,7 +119,7 @@ public static partial class SqlServerExcelExistingUpdate
         foreach (var old in snapshot.QuantityEdits)
             table.Rows.Add(old.Id, old.SystemId,
                 old.ParentId is long parent ? parent : DBNull.Value,
-                (double)old.BeforeQuantity, (double)old.AppliedQuantity,
+                AreaRole(areaMode, old), (double)old.BeforeQuantity, (double)old.AppliedQuantity,
                 old.Name, old.Unit, (double)old.Price,
                 old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
                 old.WorkPrice is decimal work ? (double)work : DBNull.Value,
@@ -142,16 +144,16 @@ public static partial class SqlServerExcelExistingUpdate
                 OR ISNULL(p.formulas,N'')<>e.old_formula
                 OR ISNULL(p.extra_json,N'')<>e.old_extra
                 OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
-                OR (ISNULL(p.source_row,0)<=0 AND
+                OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
                     ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
                 OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
-                OR EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id)
+                OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
                 OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
                 OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
-                OR p.stage_src IS NOT NULL OR p.parent_id IS NOT NULL
+                OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
                 OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
         {
             validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
