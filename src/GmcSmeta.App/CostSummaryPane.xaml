@@ -277,7 +277,7 @@
                     </Border>
                     <Border Style="{StaticResource PythonTile}">
                         <StackPanel>
-                            <TextBlock Text="Маржа" Style="{StaticResource PythonTileLabel}"/>
+                            <TextBlock Text="Маржа / рентабельность затрат" Style="{StaticResource PythonTileLabel}"/>
                             <TextBlock x:Name="TotMarginValue" Style="{StaticResource PythonTileValue}"/>
                         </StackPanel>
                     </Border>
@@ -297,7 +297,7 @@
                             <DataGridTextColumn Header="Себестоимость (нам)" Binding="{Binding Cost, Mode=TwoWay}" Width="190" CellStyle="{StaticResource TotalsCostCell}" ElementStyle="{StaticResource TotalsArticleMoney}" EditingElementStyle="{StaticResource TotalsArticleEditor}"/>
                             <DataGridTextColumn Header="Розница (клиенту)" Binding="{Binding Sell, Mode=TwoWay}" Width="190" CellStyle="{StaticResource TotalsSellCell}" ElementStyle="{StaticResource TotalsArticleMoney}" EditingElementStyle="{StaticResource TotalsArticleEditor}"/>
                             <DataGridTextColumn Header="Маржа" Binding="{Binding Margin}" Width="160" IsReadOnly="True" ElementStyle="{StaticResource TotalsArticleMargin}"/>
-                            <DataGridTextColumn Header="Маржа, %" Binding="{Binding MarginPct}" Width="100" IsReadOnly="True" ElementStyle="{StaticResource TotalsArticleMargin}"/>
+                            <DataGridTextColumn Header="Рентабельность затрат, %" Binding="{Binding MarginPct}" Width="100" IsReadOnly="True" ElementStyle="{StaticResource TotalsArticleMargin}"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </local:SummaryTableFrame>
