@@ -719,3 +719,5 @@ QA-09: недостающие активные экраны; QA-19: покрыт
 - Пакет 15.02: [BUG-F44](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L792), [BUG-F42](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L790).
 
 Дополнительный BUG-F62 вне исторического среза: .01 C — CODE READY (ручная наценка, единый writer с ПКМ); .02 A — PARTIAL (87 unit/WPF без SQL, живая SQL-приёмка отложена). [Отчёт](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md). Новый открытый глобальный ID, DONE не добавлен.
+
+Дополнительный ERR-JOURNAL-01: .01 C — CODE READY (безопасная автоматическая запись и нативное окно); .02 T — DONE (55 unit, WPF реальное исключение, PS5 collector; без SQL). BUG-F63 / IN PROGRESS — отдельное расследование аварии, ждёт клиентского отчёта, причина не установлена. [Доказательства](ERROR_JOURNAL_AND_CRASH_20261208.md). Родительские DONE не добавлены.
