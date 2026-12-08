@@ -57,7 +57,7 @@ public partial class EstimateView
 
     private PendingEstimateInsert? TryShowPendingInsert(EditableEstimateRow anchor, bool component)
     {
-        if (!CanShowPendingInsert || anchor.IsAreaSummary ||
+        if (!CanShowPendingInsert || (anchor.IsAreaSummary && (component || !IsAreaStructuralAnchor(anchor))) ||
             EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible)
             return null;
 
