@@ -65,6 +65,24 @@ public sealed class DirectorAndCardVisualSourceTests
         Assert.Equal(2, card.Descendants(W + "StackPanel").Count(e => (string?)e.Attribute("Margin") == "{StaticResource LayoutCardLegendGap}"));
     }
 
+    [Fact]
+    public void ProposalCardTotalsDockNextToMetadataWithoutChangingContractCards()
+    {
+        var doc = XDocument.Parse(Source("MainWindow.xaml"));
+        var card = Assert.Single(doc.Descendants(W + "DataTemplate")
+            .Where(e => (string?)e.Attribute(X + "Key") == "DocumentCardTemplate"));
+        var amount = Assert.Single(card.Descendants(W + "TextBlock")
+            .Where(e => ((string?)e.Attribute("Text"))?.StartsWith("{Binding Total, StringFormat=") == true));
+        var panel = amount.Parent!;
+        Assert.Null(panel.Attribute("DockPanel.Dock"));
+        var style = panel.Element(W + "StackPanel.Style")!.Element(W + "Style")!;
+        Assert.Equal("Bottom", Value(style, "DockPanel.Dock"));
+        var proposal = Assert.Single(style.Descendants(W + "DataTrigger"));
+        Assert.Equal("{Binding IsProposal}", (string?)proposal.Attribute("Binding"));
+        Assert.Equal("True", (string?)proposal.Attribute("Value"));
+        Assert.Equal("Top", Value(proposal, "DockPanel.Dock"));
+    }
+
     private static XElement Named(XDocument doc, string name) =>
         Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
 
