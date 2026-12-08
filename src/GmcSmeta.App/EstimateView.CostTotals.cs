@@ -234,7 +234,9 @@ public partial class EstimateView
         }
 
         // ИТОГО (+ строки НДС сверху для «ДНС» и им подобных)
-        var (totalMargin, totalPct, totalNeg) = TotalsMargin(costSum, sellSum);
+        var totalMargin = Money.Format(sellSum - costSum);
+        var totalPct = TotalsPct(costSum, sellSum);
+        var totalNeg = sellSum < costSum;
         rows.Add(new TotalsRow
         {
             Kind = "total", Key = "total",
@@ -264,13 +266,16 @@ public partial class EstimateView
 
         // плитки (cost_totals_view._show)
         view.TotalsTileCostValue.Text = Money.Format(costSum);
-        view.TotalsTileSellCaption.Text = d.VatTop ? "Розница — всего с НДС" : "Розница — всего";
-        view.TotalsTileSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
+        view.TotalsTileSellCaption.Text = d.VatTop ? "Розница — без НДС сверху" : "Розница — всего";
+        view.TotalsTileSellValue.Text = Money.Format(sellSum);
         var marg = sellSum - costSum;
         var pct = TotalsPct(costSum, sellSum);
         view.TotalsTileMarginValue.Text = pct.Length > 0
             ? $"{Money.Format(marg)}  ·  {pct}"
-            : sellSum != 0m ? Money.Format(marg) : "—";
+            : Money.Format(marg);
+        var revenueMargin = sellSum == 0m ? "—" : (marg / sellSum * 100m).ToString("0.0", CultureInfo.GetCultureInfo("ru-RU")) + "%";
+        view.TotalsReconciliationNote.Text = d.ReconciliationText + $" Маржа от выручки: {revenueMargin}; рентабельность затрат: {(pct.Length == 0 ? "—" : pct)}." +
+            (d.Total != sellSum ? $" К оплате по смете с учётом НДС/скидки: {Money.Format(d.Total)}." : "");
         view.TotalsTileMarginValue.Foreground = marg < 0m
             ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
     }
