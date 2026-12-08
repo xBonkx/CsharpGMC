@@ -28,6 +28,7 @@ internal static class VisualAuditChecks
         RunEstimateHeaderToolbarParityChecks();
         RunDynamicFormLayoutChecks();
         RunSharedSpacingChecks();
+        RunPageInsetOwnershipChecks();
         RunEstimateScrollLayoutChecks();
         RunWorkspaceHeightChecks();
         var panel = new ResponsiveToolbarPanel();
@@ -1068,6 +1069,98 @@ internal static class VisualAuditChecks
         }
         return panel;
     }
+
+    // SPACE-03/04: one level owns the outer page inset. The shell's PageHost adds
+    // no padding, ObjectPage owns the single 24/18/24/14 page margin, no inner
+    // container repeats a horizontal page inset, and the cost pane owns its own
+    // margin while its tab bodies keep the horizontal inset at zero.
+    private static void RunPageInsetOwnershipChecks()
+    {
+        var window = new MainWindow();
+        try
+        {
+            var root = (FrameworkElement)window.FindName("RootLayout");
+            var host = (FrameworkElement)window.FindName("PageHost");
+            var page = (FrameworkElement)window.FindName("ObjectPage");
+            Layout(root, 1366, 728);
+            // Navigation attaches a workspace page; the idle shell shows a placeholder text.
+            ((ContentControl)host).Content = page;
+            Layout(root, 1366, 728);
+            Require(((ContentControl)host).Padding == new Thickness(0),
+                "PageHost must not add its own padding; the page owns the outer edge.");
+            var hostBounds = Bounds(host, root);
+            var pageBounds = Bounds(page, root);
+            var insets = (Left: pageBounds.Left - hostBounds.Left, Top: pageBounds.Top - hostBounds.Top,
+                Right: hostBounds.Right - pageBounds.Right, Bottom: hostBounds.Bottom - pageBounds.Bottom);
+            Require(Math.Abs(insets.Left - 24) <= 0.5 && Math.Abs(insets.Top - 18) <= 0.5 &&
+                    Math.Abs(insets.Right - 24) <= 0.5 && Math.Abs(insets.Bottom - 14) <= 0.5,
+                FormattableString.Invariant(
+                    $"ObjectPage page inset is {insets.Left:0.#}/{insets.Top:0.#}/{insets.Right:0.#}/{insets.Bottom:0.#} DIP instead of one 24/18/24/14 owner."));
+            var repeated = Descendants(page).OfType<FrameworkElement>()
+                .Where(element => element is Grid or Border or DockPanel or StackPanel or ScrollViewer or WrapPanel)
+                .Where(element => element.Margin.Left >= 20 || element.Margin.Right >= 20)
+                .ToArray();
+            Require(repeated.Length == 0,
+                $"ObjectPage repeats the page inset in {repeated.Length} inner container(s): " +
+                string.Join(", ", repeated.Take(3).Select(element => element.GetType().Name)));
+            Console.WriteLine(FormattableString.Invariant(
+                $"SPACE-03 shell: PageHost padding 0, ObjectPage single page inset {insets.Left:0.#}/{insets.Top:0.#}/{insets.Right:0.#}/{insets.Bottom:0.#} DIP, no inner container repeats it."));
+        }
+        finally { window.Close(); }
+
+        CheckCostPaneOwnsItsInset();
+    }
+
+    private static void CheckCostPaneOwnsItsInset()
+    {
+        var connection = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder
+        {
+            DataSource = ".",
+            InitialCatalog = "GmcSmetaPilot_E2E_Space03",
+            IntegratedSecurity = true,
+            TrustServerCertificate = true,
+        }.ConnectionString;
+        var pane = new CostSummaryPane(connection, 1, "SPACE-03");
+        var host = new Border { Background = Brushes.White, Child = pane };
+        try
+        {
+            Layout(host, 1000, 700);
+            var caption = (FrameworkElement)pane.FindName("CaptionText");
+            var paneBounds = Bounds(pane, host);
+            var captionBounds = Bounds(caption, host);
+            Require(Math.Abs(captionBounds.Left - paneBounds.Left - 24) <= 0.5,
+                FormattableString.Invariant(
+                    $"Cost pane left inset is {captionBounds.Left - paneBounds.Left:0.#} DIP instead of one 24-DIP LayoutCostPaneMargin."));
+            var tabs = (TabControl)pane.FindName("CostTabs");
+            for (var index = 0; index < tabs.Items.Count; index++)
+            {
+                tabs.SelectedIndex = index;
+                Layout(host, 1000, 700);
+                var body = (FrameworkElement)((TabItem)tabs.Items[index]).Content;
+                Require(Math.Abs(body.Margin.Left) <= 0.5 && Math.Abs(body.Margin.Right) <= 0.5,
+                    $"Cost tab body {index} carries a horizontal inset ({body.Margin}); the pane already owns it.");
+                // The pane border hosts the selected tab; it must sit exactly on the
+                // single pane inset, and nothing between it and the body may add a
+                // horizontal inset (a narrower centred body is not a page inset).
+                var presenter = (FrameworkElement)VisualTreeHelper.GetParent(body);
+                var chrome = (Border)VisualTreeHelper.GetParent(presenter);
+                var left = Bounds(chrome, host).Left - paneBounds.Left;
+                Require(Math.Abs(left - 24) <= 1.0,
+                    FormattableString.Invariant(
+                        $"Cost tab host {index} starts {left:0.#} DIP from the pane edge; the page inset must come from one owner."));
+                Require(chrome.Padding.Left == 0 && chrome.Padding.Right == 0 &&
+                        presenter.Margin.Left == 0 && presenter.Margin.Right == 0,
+                    $"Cost tab host {index} adds a second horizontal inset between the pane margin and the body.");
+                Console.WriteLine(FormattableString.Invariant(
+                    $"SPACE-04 cost tab {index}: pane margin 24, tab host {left:0.#} DIP from the pane edge, body horizontal margin 0."));
+            }
+            Console.WriteLine("SPACE-03/04 cost pane: one 24-DIP pane margin, every tab body starts 24 DIP from the pane edge with horizontal body margin 0.");
+        }
+        finally { host.Child = null; }
+    }
+
+    private static Rect Bounds(FrameworkElement element, FrameworkElement ancestor) =>
+        element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
 
     // FONT-13: every icon+label surface keeps the glyph and the caption on one
     // vertical centre, and no negative Margin nudges text off that baseline. The
