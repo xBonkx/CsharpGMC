@@ -296,7 +296,8 @@ public partial class EstimateView
             return;
         }
         selected ??= EstimateGrid.Items.OfType<EditableEstimateRow>().FirstOrDefault(r => r.IsSystem && IsRealCommandRow(r));
-        if (selected is not null && !selected.IsPendingInsert && !IsRealCommandRow(selected))
+        if (selected is not null && !selected.IsPendingInsert && !IsRealCommandRow(selected) &&
+            (component || !IsAreaStructuralAnchor(selected)))
         {
             SetStatus("В режиме группировки сначала раскрой группу и выбери конкретную позицию.", true);
             return;
@@ -633,7 +634,7 @@ public partial class EstimateView
             return;
         }
         if (EstimateGrid.SelectedItem is not EditableEstimateRow row ||
-            !IsRealCommandRow(row) || EstimateGrid.SelectedItems.Count != 1)
+            (!IsRealCommandRow(row) && !IsAreaStructuralAnchor(row)) || EstimateGrid.SelectedItems.Count != 1)
         {
             SetStatus("Выбери позицию или раздел.", true);
             return;
