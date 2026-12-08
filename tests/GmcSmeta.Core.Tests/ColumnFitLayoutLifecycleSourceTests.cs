@@ -61,7 +61,8 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         var summary = Source("SummaryColumnFit.cs");
         var measure = Source("GridDisplayWidthMeasure.cs");
         Assert.Contains("new GridDisplayWidthMeasure(grid, dpi)", summary);
-        Assert.Contains("measure.Header(HeaderText(column), 10)", summary);
+        Assert.Contains("HeaderText(column).Split('\\n')", summary);
+        Assert.Contains("Math.Ceiling(measure.Text(line.TrimEnd('\\r')) + 10)", summary);
         Assert.Contains("Math.Ceiling(measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
         Assert.Contains("var minimums = GetMinimums(dpi", summary);
