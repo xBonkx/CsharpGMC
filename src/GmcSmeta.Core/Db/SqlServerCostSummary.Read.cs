@@ -42,7 +42,7 @@ public static partial class SqlServerCostSummary
         "SELECT ISNULL(SUM(amount),0) FROM dbo.smr_costs WHERE contract_id=@id";
 
     private const string SummaryTransportSql =
-        "SELECT transport_amount, transport_cost FROM dbo.contracts WHERE id=@id";
+        "SELECT transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost, smr_mode, smr_percent FROM dbo.contracts WHERE id=@id";
 
     private const string CostSummaryReadBatchSql =
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
@@ -174,6 +174,8 @@ public static partial class SqlServerCostSummary
         using var transportTiming = StartupTrace.Measure("cost_transport_projection");
         decimal transportSell = 0m, transportCost = 0m;
         bool transportCostMissing = true;
+        string smrMode = "";
+        decimal smrPercent = 0m;
         var notes = new List<string>();
         Next();
         {
@@ -182,6 +184,18 @@ public static partial class SqlServerCostSummary
                 transportSell = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
                 transportCostMissing = r.IsDBNull(1);
                 transportCost = transportCostMissing ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                decimal ReadAmount(int index) => r.IsDBNull(index) ? 0m :
+                    Money.FromDouble(Convert.ToDouble(r.GetValue(index), CultureInfo.InvariantCulture));
+                void AddExpense(string name, string kind, decimal cost, decimal sell)
+                {
+                    if (cost != 0m || sell != 0m) extra.Add((name, cost, sell, kind));
+                }
+                AddExpense("ПНР (пусконаладка)", "pnr", ReadAmount(2), ReadAmount(3));
+                AddExpense("Расходные материалы", "consumables", ReadAmount(4), 0m);
+                AddExpense("Прочие расходы", "other", ReadAmount(5), 0m);
+                AddExpense("Непредвиденные", "reserve", ReadAmount(6), 0m);
+                smrMode = r.IsDBNull(7) ? "sum" : r.GetString(7);
+                smrPercent = ReadAmount(8);
             }
         }
         extra.Add(("Транспорт", transportCost, transportSell, "trans"));
@@ -202,6 +216,11 @@ public static partial class SqlServerCostSummary
             : null;
         token.ThrowIfCancellationRequested();
         return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
-            { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId) };
+            {
+                SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId),
+                MaterialContract = documentTotals?.Materials, SmrMode = smrMode, SmrPercent = smrPercent,
+                RoundMaterialRows = documentTotals is not null && rules.Has(documentTotals.Form, "round_rows"),
+                ContractPayable = documentTotals?.Total
+            };
     }
 }
