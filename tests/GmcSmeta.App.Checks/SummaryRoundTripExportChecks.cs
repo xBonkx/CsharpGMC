@@ -22,6 +22,25 @@ internal static class SummaryRoundTripExportChecks
         var ws = reopened.Worksheet(SummaryRoundTrip.Sheet);
         var meta = reopened.Worksheet(SummaryRoundTrip.Meta);
         Require(meta.Visibility == XLWorksheetVisibility.VeryHidden, "Metadata not hidden.");
+        Require(meta.Cell("A1").GetString() == SummaryRoundTrip.CompactFormat, "Compact format marker.");
+        Require(ws.Range("F2:K2").IsMerged() && ws.Range("L2:Q2").IsMerged() &&
+            ws.Range("R2:T2").IsMerged(), "Material, work and total header bands.");
+        Require(ws.Cell("F3").GetString() == "Мат. план\n₽/ед." &&
+            ws.Cell("T3").GetString() == "Общая маржа\n₽", "Compact captions.");
+        Require(ws.Cell("F3").Style.Fill.BackgroundColor == ws.Cell("L3").Style.Fill.BackgroundColor &&
+            ws.Cell("L3").Style.Fill.BackgroundColor == ws.Cell("T3").Style.Fill.BackgroundColor,
+            "Header uses one neutral palette.");
+        Require(ws.Cell("F5").Style.Fill.BackgroundColor == XLColor.FromHtml("#F2F4F6") &&
+            ws.Cell("G5").Style.Fill.BackgroundColor == XLColor.White,
+            "Editable input and calculated values are subtly distinguished.");
+        using (var legacy = SummaryRoundTripExport.Create(snapshot))
+        {
+            legacy.Worksheet(SummaryRoundTrip.Meta).Cell("A1").Value = SummaryRoundTrip.Format;
+            var oldSheet = legacy.Worksheet(SummaryRoundTrip.Sheet);
+            for (int c = 1; c <= SummaryRoundTrip.Headers.Count; c++)
+                oldSheet.Cell(SummaryRoundTrip.HeaderRow, c).Value = SummaryRoundTrip.Headers[c - 1];
+            Require(SummaryRoundTripWorkbook.Read(legacy).Edits.Count == 0, "Legacy headers remain importable.");
+        }
         Require(ws.Cell("B5").GetString() == "=Материал" && !ws.Cell("B5").HasFormula, "Name not literal.");
         Require(ws.Cell("E5").GetString() == "=Поставщик" && !ws.Cell("E5").HasFormula, "Supplier not literal.");
         Require(ws.Cell("F5").GetDouble() == 4 && ws.Cell("G5").GetDouble() == 5, "Plan and fact mixed.");
