@@ -46,7 +46,7 @@ public partial class EstimateView
             CostUnitTip = costTip,
             PriceUnitText = price.Text,
             PriceUnitRaw = price.Raw,
-            PriceUnitTip = r.Work ? "Строка работ: цена клиенту — это цена работы, её правят во вкладке «Смета»" : "",
+            PriceUnitTip = "",
             WorkCostText = workCost.Text,
             WorkCostRaw = workCost.Raw,
             WorkSellText = workSell.Text,
