@@ -108,7 +108,7 @@ internal sealed class PilotRunner
         var host = b.DataSource.Trim().ToLowerInvariant();
         var local = host is "." or "(local)" or "localhost" or "127.0.0.1" or "::1" ||
             host.StartsWith("localhost,") || host.StartsWith("127.0.0.1,") ||
-            host.StartsWith(".\\") || host.StartsWith("(local)\\");
+            host.StartsWith(".\\") || host.StartsWith("(local)\\") || host.StartsWith("(localdb)\\");
         if (!local)
             Check(Environment.GetEnvironmentVariable("GMC_PILOT_E2E_ALLOW_EXTERNAL") == "1" &&
                 !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_PILOT_E2E_EXPECTED_SERVER")),

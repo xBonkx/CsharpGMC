@@ -17,21 +17,27 @@ internal sealed class ErrorJournalWindow : Window
         if (owner is not null) Owner = owner;
         WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
+        DynamicFormLayout.Apply(this);
         SetResourceReference(FontFamilyProperty, "UiFontFamily");
         SetResourceReference(FontSizeProperty, "UiBodySize");
-        var panel = new DockPanel { Margin = new Thickness(16) };
+        var panel = new DockPanel();
+        panel.SetResourceReference(MarginProperty, "LayoutFormDialogMargin");
         var note = new TextBlock { Text = "Ошибки сохраняются на этом ПК. Для проверки другого компьютера нужен его отчёт.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+            TextWrapping = TextWrapping.Wrap };
+        note.SetResourceReference(MarginProperty, "LayoutFormGroupSeparatorGap");
         DockPanel.SetDock(note, Dock.Top); panel.Children.Add(note);
         var actions = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right };
+        actions.SetResourceReference(MarginProperty, "LayoutReviewFooterGap");
         DockPanel.SetDock(actions, Dock.Bottom); panel.Children.Add(actions);
         var box = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = readReport() };
         panel.Children.Add(box);
         Button Action(string caption)
         {
-            var button = new Button { Content = caption, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(8, 0, 0, 0) };
+            var button = new Button { Content = caption };
+            WorkspaceWindowUi.StyleButton(button);
+            button.SetResourceReference(MarginProperty, "LayoutDialogActionGap");
             actions.Children.Add(button); return button;
         }
         var refresh = Action("Обновить"); refresh.Click += (_, _) => box.Text = readReport();

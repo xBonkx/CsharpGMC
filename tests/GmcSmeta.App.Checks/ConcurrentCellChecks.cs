@@ -145,6 +145,8 @@ internal static class ConcurrentCellChecks
                 Require(((EstimateDocument)Field("_estimate")!).Rows.Any(row => !row.IsSystem && row.Id != position && row.Qty == 41),
                     "Buffered input saved to new SQL row");
                 Console.WriteLine("PASS a: actual WPF insert and buffered input use committed insertion revision");
+                if (Environment.GetEnvironmentVariable("GMC_F61_RELEASE_SUMMARY") == "1")
+                    SummaryReleaseChecks.Run(page, c, doc, position);
                 Mark("insert-done");
             }
             else Wait("a", "insert-done");
