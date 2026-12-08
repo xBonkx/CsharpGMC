@@ -43,6 +43,20 @@ internal static class SummaryRowSequenceChecks
         Require(targets.Count == 2 && !targets.ContainsKey("pos:1"), "Ambiguous target must not restore.");
         Require(SummaryRowSequence.RestoreCandidates(ThrowOnEnumeration(), new HashSet<string>()).Count == 0,
             "No restore keys must skip enumeration.");
+        // Regression: a structural patch keeps the original row objects, even
+        // though the rebuilt projection has different instances with the same keys.
+        var live = new System.Collections.ObjectModel.ObservableCollection<Row>(original.Take(3));
+        var replacement = new[] { original[1] with { Name = "Обновлено" }, original[0] with { Name = "Позиция" } };
+        Require(SummaryRowSequence.Patch(live, replacement, allowStructure: false),
+            "Structural probe must detect reorder/removal.");
+        Require(live.Count == 3 && ReferenceEquals(live[0], original[0]),
+            "Structural probe must not change live row order or membership.");
+        Require(SummaryRowSequence.Patch(live, replacement), "Structural patch must update row order.");
+        var liveTargets = SummaryRowSequence.RestoreCandidates(live, wanted, "pos:3");
+        Require(liveTargets.Count == 2 && ReferenceEquals(liveTargets["pos:2"], live[0]) &&
+            ReferenceEquals(liveTargets["pos:1"], live[1]) &&
+            !ReferenceEquals(liveTargets["pos:2"], replacement[0]),
+            "Selection targets must be the live row instances, not the rebuilt projection.");
         Console.WriteLine("Summary row equivalence and exact restore candidates OK.");
     }
 
