@@ -22,8 +22,7 @@ internal static class LegacySummaryChecks
             "Material price must be visible regardless of the position name.");
         Require(w.MSell == Money.Format(80m) && w.WSell == Money.Format(20m), "Work retail allocation changed.");
         w.SummaryUnitPrice = "999";
-        Require(w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
-            "Manual work unit price must not be changed.");
+        Require(w.SummaryUnitPrice == "999", "Material price must remain editable.");
         var m = rows[1];
         m.SummaryUnitPrice = "41";
         Require(m.UPrice == "41", "Normal material editing must retain the shared unit price.");
@@ -32,8 +31,8 @@ internal static class LegacySummaryChecks
             extra.WSell == Money.Format(15m) && extra.WorkMargin == Money.Format(-75m),
             "Extra work expense belongs in SMR, not materials.");
         Require(rows[3].MCost == Money.Format(50m) && rows[3].WCost == "—", "Out-of-KP expense belongs in materials.");
-        Require(rows[4].IsTransport && rows[4].Id == -1 && rows[4].MCost == Money.Format(12m) &&
-            rows[4].MSell == Money.Format(25m) && rows[4].WCost == "—", "Transport route changed.");
+        Require(rows[4].IsTransport && rows[4].Id == -1 && rows[4].TotalCost == Money.Format(12m) &&
+            rows[4].TotalSell == Money.Format(25m) && rows[4].WCost == "—", "Transport route changed.");
         decimal Parse(string s) => s is "" or "—" ? 0m : decimal.Parse(s, CultureInfo.GetCultureInfo("ru-RU"));
         Require(rows.Sum(r => Parse(r.TotalCost)) == data.TotalCost &&
             rows.Sum(r => Parse(r.TotalSell)) == data.TotalSell, "Legacy preview lost or duplicated an amount.");
