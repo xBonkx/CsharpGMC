@@ -8,7 +8,7 @@ internal static class LegacySummaryChecks
     internal static void Run()
     {
         var work = new CostSummaryRow(1, 1, "Монтаж П1", "шт", 2m, "",
-            6m, 0m, 10m, 20m, false, false, false, false,
+            6m, 80m, 10m, 20m, false, false, false, false,
             3m, 40m, 5m, 10m, false, 3m, false, true);
         var material = work with { Id = 2, Name = "Воздуховод", Work = false, MSell = 80m };
         var data = new CostSummaryData([(1L, "П1", false)], [work, material],
@@ -18,9 +18,9 @@ internal static class LegacySummaryChecks
         var rows = CostSummaryPane.BuildSummaryPreview(data);
         Require(rows.Count == 5, "Unexpected legacy row count.");
         var w = rows[0];
-        Require(w.UPrice == "" && w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
-            "Work unit price must be visible only in Summary.");
-        Require(w.MSell == "—" && w.WSell == Money.Format(20m), "Work retail allocation changed.");
+        Require(w.UPrice == w.SummaryUnitPrice && w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
+            "Material price must be visible regardless of the position name.");
+        Require(w.MSell == Money.Format(80m) && w.WSell == Money.Format(20m), "Work retail allocation changed.");
         w.SummaryUnitPrice = "999";
         Require(w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
             "Manual work unit price must not be changed.");
