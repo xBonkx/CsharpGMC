@@ -44,6 +44,22 @@ public sealed class SummaryRoundTripTests
     }
 
     [Fact]
+    public void CompactHeadersAreStrictAndLegacyFilesRemainReadable()
+    {
+        var compact = CompactHeaders.Select(h => new Cell(Text: h)).ToArray();
+        Assert.Equal(Headers.Count, compact.Length);
+        Assert.Equal(compact.Length, CompactHeaders.Distinct().Count());
+        Assert.All(CompactHeaders, h => Assert.InRange(h.Split('\n').Length, 1, 2));
+        Assert.Empty(Read(CompactFormat, IdentityJson, compact, MetaRows(), [new(4, Position())]).Edits);
+        Assert.Empty(Parse(Position()).Edits);
+        Assert.Throws<InvalidDataException>(() =>
+            Read(Format, IdentityJson, compact, MetaRows(), [new(4, Position())]));
+        (compact[5], compact[6]) = (compact[6], compact[5]);
+        Assert.Throws<InvalidDataException>(() =>
+            Read(CompactFormat, IdentityJson, compact, MetaRows(), [new(4, Position())]));
+    }
+
+    [Fact]
     public void SupplierAndPlannedCostPreserveIdentityAndTypedValues()
     {
         var cells = Position();
