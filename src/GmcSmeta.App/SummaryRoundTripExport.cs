@@ -17,9 +17,9 @@ internal static class SummaryRoundTripExport
         CostSummaryData Summary, decimal? TransportCost, decimal TransportAmount);
 
     private const string MoneyFormat = "#,##0.00;[Red]-#,##0.00;0.00";
-    private static readonly XLColor Input = XLColor.FromHtml("#FFF3D5");
-    private static readonly XLColor Calc = XLColor.FromHtml("#F1F5FA");
-    private static readonly XLColor Band = XLColor.FromHtml("#E8EDF6");
+    private static readonly XLColor Input = XLColor.FromHtml("#F2F4F6");
+    private static readonly XLColor Calc = XLColor.White;
+    private static readonly XLColor Band = XLColor.FromHtml("#E5E7EB");
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
@@ -48,7 +48,7 @@ internal static class SummaryRoundTripExport
         {
             var ws = book.Worksheets.Add(SummaryRoundTrip.Sheet);
             var meta = book.Worksheets.Add(SummaryRoundTrip.Meta);
-            Text(meta.Cell(1, 1), SummaryRoundTrip.Format);
+            Text(meta.Cell(1, 1), SummaryRoundTrip.CompactFormat);
             Text(meta.Cell(1, 2), JsonSerializer.Serialize(new object[]
                 { snapshot.Identity.ContractId, snapshot.Identity.ObjectId, snapshot.Identity.CreatedAt }, JsonOptions));
             Text(meta.Cell(2, 1), "transport");
@@ -62,21 +62,34 @@ internal static class SummaryRoundTripExport
             Text(ws.Cell(1, 1), snapshot.Title);
             ws.Cell(1, 1).Style.Font.Bold = true;
             ws.Cell(1, 1).Style.Font.FontSize = 14;
-            ws.Range(2, 1, 2, 20).Merge();
-            Text(ws.Cell(2, 1), "Жёлтые ячейки редактируются. Загрузка только в исходную смету.");
-            var widths = new[] { 21, 57, 9, 12, 22, 17, 17, 18, 16, 16, 16, 15, 17, 16, 16, 16, 13, 17, 17, 17 };
+            ws.Range(2, 1, 2, 5).Merge();
+            Text(ws.Cell(2, 1), "Серые ячейки — ввод. Импорт в исходную смету.");
+            foreach (var (first, last, caption) in new[] { (6, 11, "Материалы"), (12, 17, "СМР"), (18, 20, "Итого") })
+            {
+                var band = ws.Range(2, first, 2, last);
+                band.Merge();
+                Text(ws.Cell(2, first), caption);
+                band.Style.Font.Bold = true;
+                band.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                band.Style.Fill.BackgroundColor = Band;
+            }
+            var widths = new[] { 21, 57, 9, 12, 22, 16, 16, 17, 16, 16, 17, 16, 17, 16, 17, 16, 14, 17, 17, 17 };
             for (var c = 1; c <= SummaryRoundTrip.Headers.Count; c++)
             {
                 var cell = ws.Cell(SummaryRoundTrip.HeaderRow, c);
-                Text(cell, SummaryRoundTrip.Headers[c - 1]);
+                Text(cell, SummaryRoundTrip.CompactHeaders[c - 1]);
                 cell.Style.Font.Bold = true;
-                cell.Style.Font.FontColor = XLColor.White;
-                cell.Style.Fill.BackgroundColor = XLColor.FromHtml(c <= 5 ? "#314C74" :
-                    c <= 11 ? "#2C6594" : c <= 17 ? "#8B581F" : "#2F7254");
+                cell.Style.Font.FontColor = XLColor.FromHtml("#253041");
+                cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F0F1F3");
+                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+                cell.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
+                cell.Style.Border.BottomBorderColor = XLColor.FromHtml("#BFC5CD");
                 cell.Style.Alignment.WrapText = true;
                 ws.Column(c).Width = widths[c - 1];
             }
-            ws.Row(3).Height = 34;
+            ws.Row(2).Height = 21;
+            ws.Row(3).Height = 32;
             for (var c = 21; c <= 32; c++) ws.Column(c).Hide();
             ws.SheetView.FreezeRows(3);
             var row = 4;
@@ -223,6 +236,8 @@ internal static class SummaryRoundTripExport
         var range = ws.Range(row, 1, row, 20);
         range.Style.Font.Bold = true;
         range.Style.Fill.BackgroundColor = Band;
+        range.Style.Border.TopBorder = XLBorderStyleValues.Thin;
+        range.Style.Border.TopBorderColor = XLColor.FromHtml("#BFC5CD");
     }
 
     private static void Text(IXLCell cell, string text, bool editable = false)
