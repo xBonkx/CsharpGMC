@@ -19,6 +19,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--summary-markup-cell-check")
+            {
+                var markupApp = CreateApplication();
+                SummaryMarkupCellChecks.Run();
+                markupApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--concurrent-cell-check")
             {
                 var concurrentApp = CreateApplication();

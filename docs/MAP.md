@@ -1,3 +1,5 @@
+08.12.2026 — EstimateView.CostSummary.Markup.cs объединяет модальный и прямой процент; SummaryMarkupInput — общий парсер −100…10000; SummaryMarkupCellChecks / --summary-markup-cell-check — настоящий OneWay-редактор и signed guard без SQL. [BUG-F62](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md).
+
 08.12.2026 — CellWriteBaseline / SqlServerDatabase.CellConcurrency: исходные поля и зависимости из revision-fenced чтения, compare-and-set в транзакции SaveCell, продвижение только своего поля. EstimateView.QueueSave хранит receipt revision и передаёт Undo на Dispatcher; загрузчик публикует baseline вместе со сметой. Новые профильные --concurrent-cell-check в Pilot.E2E и App.Checks: nonce-база/два WPF-процесса/вставка, без рабочей БД. [Отчёт](BUG_F61_CONCURRENT_CELLS_20261208.md).
 04.12.2026 — DocumentHeaderGlyphChecks.cs / --document-header-glyph-check: исходные вкладки с реальными ресурсами без SQL-owner, выбор через UI Automation, состояния/цвета/gap/шрифт/прокрутка/подсказки; маршрут включает существующую проверку изоляции кешированных вкладок. [приёмка HDR-10/11/12](DOCUMENT_HEADER_GLYPHS_ACCEPTANCE_20261204.md).
 

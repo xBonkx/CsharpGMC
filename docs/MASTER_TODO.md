@@ -1077,3 +1077,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 29.11: AGR-03.01 CODE READY — [explicit legal navigation identity](AGREEMENT_ANNEX_TODO_20261127.md#agr-0301-explicit-navigation-0135); existing totals preserved, actual acceptance pending.
 
 29.11: PERF-053.04 PARTIAL — [write report integrity](PERFORMANCE_TODO_20261124.md#perf-05304-write-report-integrity-0152); 4/4 isolated helper tests PASS; remaining mutation producers and per-cycle retained bytes pending.
+
+| [BUG-F62](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md) | P1 | Прямой ввод процента наценки СМР в Сводной | CODE READY | 08.12.2026: 87/87 unit, WPF без SQL PASS, Release 0 ошибок | Живая SQL-приёмка после диагностики вылета, выпуск не разрешён |

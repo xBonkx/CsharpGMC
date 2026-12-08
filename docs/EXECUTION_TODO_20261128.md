@@ -717,3 +717,5 @@ QA-09: недостающие активные экраны; QA-19: покрыт
 
 - Пакет 15.01: [BUG-F41](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L789), [BUG-F43](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L791).
 - Пакет 15.02: [BUG-F44](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L792), [BUG-F42](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L790).
+
+Дополнительный BUG-F62 вне исторического среза: .01 C — CODE READY (ручная наценка, единый writer с ПКМ); .02 A — PARTIAL (87 unit/WPF без SQL, живая SQL-приёмка отложена). [Отчёт](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md). Новый открытый глобальный ID, DONE не добавлен.

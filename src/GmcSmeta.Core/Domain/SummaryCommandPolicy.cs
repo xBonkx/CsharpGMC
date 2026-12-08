@@ -7,7 +7,7 @@ public static class SummaryCommandPolicy
     public static bool CanWriteField(string field, bool locked) => field switch
     {
         "purchase_price" or "work_cost" or "transport_cost" or "supplier" => true,
-        "name" or "unit" or "qty" or "price" or "work_sell" or "transport_amount" => !locked,
+        "name" or "unit" or "qty" or "price" or "work_sell" or "transport_amount" or "markup" => !locked,
         _ => false
     };
 
@@ -41,7 +41,7 @@ public static class SummaryCommandPolicy
                 _ => false
             });
         if (kind is not ("pos" or "system") || (memberCount <= 0 && positionId <= 0)) return false;
-        if (kind == "system" && column is not ("supplier" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell"))
+        if (kind == "system" && column is not ("supplier" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell" or "markup"))
             return false;
         if (column == "qty" && (kind != "pos" || memberCount > 1)) return false;
         if (column == "m_uprice" && work) return false;
@@ -50,6 +50,7 @@ public static class SummaryCommandPolicy
             "name" => "name", "unit" => "unit", "qty" => "qty", "supplier" => "supplier",
             "m_ucost" => "purchase_price", "m_uprice" => "price",
             "w_ucost" => "work_cost", "w_usell" => "work_sell",
+            "markup" => "markup",
             _ => ""
         };
         return CanWriteField(field, locked);

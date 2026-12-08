@@ -996,6 +996,7 @@ public partial class EstimateView
             "m_ucost" => row.CostUnitRaw, "m_uprice" => row.PriceUnitRaw,
             "m_mcost" => row.MCostText, "m_msell" => row.MSellText,
             "w_ucost" => row.WorkCostRaw, "w_usell" => row.WorkSellRaw,
+            "markup" => row.MarkupText,
             "t_cost" => row.TotalCostText, "t_sell" => row.TotalSellText,
             _ => null
         })) return;
@@ -1003,6 +1004,14 @@ public partial class EstimateView
         // Валидация до записи (cost_summary_view._save / save_cell)
         switch (column)
         {
+            case "markup":
+                if (SummaryMarkupInput.Parse(text) is null)
+                {
+                    SetStatus("Наценка должна быть числом от −100 до 10000 %.", true);
+                    e.Cancel = true;
+                    return;
+                }
+                break;
             case "name":
                 if (text.Trim().Length == 0)
                 {
@@ -1141,7 +1150,10 @@ public partial class EstimateView
     }
 
     private Task SummaryCommitAsync(string column, List<long> ids, string text, string revision) =>
-        QueueSummaryCellAsync(column, ids, text, revision);
+        column == "markup"
+            ? QueueSummaryMarkupAsync(ids, SummaryMarkupInput.Parse(text)
+                ?? throw new InvalidOperationException("Недопустимая наценка."), text, revision)
+            : QueueSummaryCellAsync(column, ids, text, revision);
 
     private async Task<(string Revision, string Message)> WriteSummaryCellSqlAsync(
         string column, List<long> ids, string text, string expected)
@@ -1322,14 +1334,7 @@ public partial class EstimateView
             SetStatus("Выбор или данные изменились. Откройте диалог снова.", true);
             return;
         }
-        var percent = dialog.Percent;
-        var selected = ids.ToHashSet();
-        await QueueSummaryEditAsync(revision, data => SqlServerCostSummary.PreviewSmrMarkup(data, selected, percent), async expected =>
-        {
-            var result = await Task.Run(() => SqlServerCostSummary.ApplySmrMarkupWithRevision(
-                _sqlConnectionString, _contractId, ids, percent, expected));
-            return new CostTabReceipt(result.Revision, $"Наценка СМР: изменено {result.Changed}, пропущено {result.Skipped}.");
-        }, _cellRecovery.Begin(ids, "work_sell", NumberText.QtyText(percent) + " %", "Наценка СМР"));
+        await QueueSummaryMarkupAsync(ids, dialog.Percent, NumberText.QtyText(dialog.Percent) + " %", revision);
     }
 
     private string? _summaryTransferredSystemsRevision;
@@ -1433,8 +1438,8 @@ public sealed class SummaryMarkupDialog : Window
 
     private void Apply()
     {
-        var value = NumberText.Parse(_percent.Text);
-        if (value is not decimal v || v < -100m || v > 10000m)
+        var value = SummaryMarkupInput.Parse(_percent.Text);
+        if (value is not decimal v)
         {
             MessageBox.Show(this, "Наценка должна быть числом от −100 до 10000 %.", "Наценка на СМР",
                 MessageBoxButton.OK, MessageBoxImage.Warning);

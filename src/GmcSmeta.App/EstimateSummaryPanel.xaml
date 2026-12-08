@@ -698,19 +698,24 @@
                     </Style>
                 </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTextColumn Width="72" MinWidth="54" SortMemberPath="markup" local:TableColumnMenu.MenuTitle="СМР · наценка, %" IsReadOnly="True"
+            <DataGridTemplateColumn ClipboardContentBinding="{Binding MarkupText}" Width="72" MinWidth="54" SortMemberPath="markup" local:TableColumnMenu.MenuTitle="СМР · наценка, %"
                                 CellStyle="{StaticResource SumCellWork}"
-                                HeaderStyle="{StaticResource SumHdrWork}"
-                                Binding="{Binding MarkupText}">
-                <DataGridTextColumn.Header>
+                                HeaderStyle="{StaticResource SumHdrWork}">
+                <DataGridTemplateColumn.Header>
                     <TextBlock Text="Наценка,&#10;%" TextAlignment="Center" TextWrapping="Wrap" HorizontalAlignment="Center"/>
-                </DataGridTextColumn.Header>
-                <DataGridTextColumn.ElementStyle>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
-                        <Setter Property="Margin" Value="0"/>
-                    </Style>
-                </DataGridTextColumn.ElementStyle>
-            </DataGridTextColumn>
+                </DataGridTemplateColumn.Header>
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding MarkupText}" Style="{StaticResource SummaryMoney}" Margin="0"/>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate>
+                    <DataTemplate>
+                        <TextBox Text="{Binding MarkupText, Mode=OneWay}" TextAlignment="Right"
+                                 VerticalContentAlignment="Center" ToolTip="Наценка от −100 до 10000 %. Например: 35,5"/>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
             <!-- ИТОГО ПО ПОЗИЦИИ: закуп ∑ · клиенту ∑ -->
             <DataGridTemplateColumn ClipboardContentBinding="{Binding TotalCostText}" Width="80" MinWidth="64" SortMemberPath="t_cost" local:TableColumnMenu.MenuTitle="Итого · закупка ∑"
                                     CellStyle="{StaticResource SumCellTot}"
