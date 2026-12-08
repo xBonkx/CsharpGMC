@@ -147,7 +147,7 @@ public static partial class SqlServerExcelExistingUpdate
                 OR EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
-                OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id)
+                OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
                 OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
                 OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
                 OR p.stage_src IS NOT NULL OR p.parent_id IS NOT NULL

@@ -28,6 +28,15 @@ public sealed class ExcelExistingCommitUncertainException : Exception
 /// </summary>
 public static partial class SqlServerExcelExistingUpdate
 {
+    // A supplier assignment alone is not an order. Only an uncommitted buy
+    // plan is eligible; missing/unknown states and any purchase evidence block.
+    // The identical predicate is used in preview, transaction and Undo.
+    private const string ProtectedProcurement = @"CASE WHEN q.source=N'buy'
+        AND q.stage=N'plan' AND q.order_ref=N'' AND q.invoice_ref=N''
+        AND q.paid_date IS NULL AND q.due_date IS NULL AND q.cost_price IS NULL
+        AND q.direct_to_site=0 AND q.replacement=N''
+        THEN 0 ELSE 1 END=1";
+
     public static string FileFingerprint(string filePath) => FileFingerprint(filePath, default);
 
     private static string FileFingerprint(string filePath, CancellationToken token)
@@ -133,7 +142,7 @@ public static partial class SqlServerExcelExistingUpdate
                     OR EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.act_lines l WHERE l.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines l WHERE l.position_id=p.id)
-                    OR EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
+                    OR EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id AND " + ProtectedProcurement + @")
                     OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
                     OR EXISTS(SELECT 1 FROM dbo.positions stage WHERE stage.stage_src=p.id)
                     OR p.stage_src IS NOT NULL THEN 1 ELSE 0 END,
@@ -372,7 +381,7 @@ public static partial class SqlServerExcelExistingUpdate
                     OR EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
-                    OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id)
+                    OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
                     OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
                     OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
                     OR p.stage_src IS NOT NULL OR p.parent_id IS NOT NULL

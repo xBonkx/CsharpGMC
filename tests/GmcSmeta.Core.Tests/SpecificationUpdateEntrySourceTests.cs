@@ -37,7 +37,17 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Equal("UPDATE p SET qty=e.new_qty", update.Value);
         Assert.Contains("OR p.qty<>e.old_qty OR p.price<>e.old_price", sql);
         Assert.Contains("EXCEPT SELECT e.old_purchase_price,e.old_work_price", sql);
-        Assert.Contains("EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id)", sql);
+        Assert.Contains("WHERE q.position_id=e.id AND ", sql);
+        Assert.Contains("WHERE q.position_id=p.id AND ", sql);
+        Assert.Contains("q.source=N'buy'", sql);
+        Assert.Contains("q.stage=N'plan'", sql);
+        Assert.Contains("q.order_ref=N'' AND q.invoice_ref=N''", sql);
+        Assert.Contains("q.paid_date IS NULL AND q.due_date IS NULL AND q.cost_price IS NULL", sql);
+        Assert.Contains("q.direct_to_site=0 AND q.replacement=N''", sql);
+        Assert.Contains("THEN 0 ELSE 1 END=1", sql);
+        var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
+        Assert.Contains("WHERE q.position_id=e.id AND ", undo);
+        Assert.Contains("ProtectedProcurement", undo);
         Assert.Contains("WHEN NOT MATCHED THEN INSERT", sql);
         Assert.DoesNotContain("DELETE FROM dbo.positions", sql);
         Assert.DoesNotContain("INSERT dbo.procurement", sql);
