@@ -159,11 +159,12 @@ public partial class EstimateView
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()),
-            canWrite && (ordinaryAnchor || (emptyDocument && CanAutoCreateFirstSection())),
+            canWrite && (ordinaryAnchor || (singleReal && IsAreaStructuralAnchor(selected!)) || (emptyDocument && CanAutoCreateFirstSection())),
             "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus");
         if (realSelected)
         {
-            var block = selection.Length > 1 && positionsOnly && IsDragPilot();
+            var block = selection.Length > 1 && IsRealCommandSelection(selection, allowAreaSummary: true) &&
+                selection.All(row => !row.IsSystem) && IsDragPilot();
             Add("Переместить вверх", () => MoveUp_Click(this, new RoutedEventArgs()),
                 canWrite && CanReorderEstimateRows && (selection.Length == 1 || block), "Alt+↑",
                 needsAnchor: !block);
