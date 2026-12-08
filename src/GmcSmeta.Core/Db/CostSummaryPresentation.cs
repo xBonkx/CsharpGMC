@@ -27,6 +27,8 @@ public sealed record CostSummaryGridRow
     public decimal MatSell { get; init; }
     public decimal WorkCost { get; init; }
     public decimal WorkSell { get; init; }
+    public decimal AdditionalCost { get; init; }
+    public decimal AdditionalSell { get; init; }
     public bool NoCost { get; init; }
     public bool NoPrice { get; init; }
     public bool NoWorkCost { get; init; }
@@ -41,8 +43,8 @@ public sealed record CostSummaryGridRow
     public string QtyLabel => IsSystem ? $"{PositionCount} поз." :
         Quantity?.ToString("0.###", CultureInfo.GetCultureInfo("ru-RU")) ?? "";
     public decimal MatMargin => MatSell - MatCost;
-    public decimal TotalCost => MatCost + WorkCost;
-    public decimal TotalSell => MatSell + WorkSell;
+    public decimal TotalCost => MatCost + WorkCost + AdditionalCost;
+    public decimal TotalSell => MatSell + WorkSell + AdditionalSell;
     public decimal TotalMargin => TotalSell - TotalCost;
     public decimal? WorkMarkup => WorkCost == 0m ? null :
         decimal.Round(WorkMargin / WorkCost * 100m, 1);
@@ -93,16 +95,17 @@ public static class CostSummaryPresentation
         foreach (var group in bySystem)
             AppendSection(group.Key, $"Раздел {group.Key}");
 
-        decimal extraMatCost = 0m, extraMatSell = 0m, extraWorkCost = 0m, extraWorkSell = 0m;
-        foreach (var extra in data.Extra)
+        var finance = data.Financial;
+        foreach (var extra in finance.Extras)
         {
             bool work = string.Equals(extra.Kind, "works", StringComparison.OrdinalIgnoreCase);
-            if (work) { extraWorkCost += extra.Cost; extraWorkSell += extra.Sell; }
-            else { extraMatCost += extra.Cost; extraMatSell += extra.Sell; }
+            bool material = extra.Kind == "mat";
             result.Add(new CostSummaryGridRow
             {
                 Kind = CostSummaryLineKind.Extra, Name = extra.Name,
-                MatCost = work ? 0m : extra.Cost, MatSell = work ? 0m : extra.Sell,
+                MatCost = material ? extra.Cost : 0m, MatSell = material ? extra.Sell : 0m,
+                AdditionalCost = !work && !material ? extra.Cost : 0m,
+                AdditionalSell = !work && !material ? extra.Sell : 0m,
                 WorkCost = work ? extra.Cost : 0m, WorkSell = work ? extra.Sell : 0m
             });
         }
@@ -111,10 +114,9 @@ public static class CostSummaryPresentation
         {
             Kind = CostSummaryLineKind.Total, Name = "ИТОГО",
             PositionCount = data.Rows.Count,
-            MatCost = data.Rows.Sum(r => r.MCost) + extraMatCost,
-            MatSell = data.Rows.Sum(r => r.MSell) + extraMatSell,
-            WorkCost = data.Rows.Sum(r => r.WCost) + extraWorkCost,
-            WorkSell = data.Rows.Sum(r => r.WSell) + extraWorkSell
+            MatCost = finance.MaterialCost, MatSell = finance.MaterialSell,
+            WorkCost = finance.WorkCost, WorkSell = finance.WorkSell,
+            AdditionalCost = finance.AdditionalCost, AdditionalSell = finance.AdditionalSell
         });
         return result;
     }
