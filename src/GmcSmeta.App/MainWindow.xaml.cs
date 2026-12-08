@@ -930,9 +930,41 @@ public partial class MainWindow : Window
 
     private void ToggleSidebar_Click(object sender, RoutedEventArgs e) => ToggleSidebar();
 
+    private EstimateSummaryPanel? _summarySidebarOwner;
+    private bool _summarySidebarRestore;
+
+    // Match the Python summary: widen the document for its duration and
+    // restore the user's previous choice when leaving the actual visible page.
+    internal void SetSummarySidebarActive(EstimateSummaryPanel panel, bool active)
+    {
+        if (active)
+        {
+            if (ReferenceEquals(_summarySidebarOwner, panel)) return;
+            if (_summarySidebarOwner is null)
+            {
+                _summarySidebarRestore = Sidebar.Visibility == Visibility.Visible;
+                SetSidebarVisible(false);
+            }
+            _summarySidebarOwner = panel;
+        }
+        else if (ReferenceEquals(_summarySidebarOwner, panel))
+        {
+            _summarySidebarOwner = null;
+            SetSidebarVisible(_summarySidebarRestore);
+        }
+    }
+
     private void ToggleSidebar()
     {
-        var hide = Sidebar.Visibility == Visibility.Visible;
+        var visible = Sidebar.Visibility != Visibility.Visible;
+        if (_summarySidebarOwner is not null) _summarySidebarRestore = visible;
+        SetSidebarVisible(visible);
+    }
+
+    private void SetSidebarVisible(bool visible)
+    {
+        if ((Sidebar.Visibility == Visibility.Visible) == visible) return;
+        var hide = !visible;
         var restoreFocus = hide
             ? Sidebar.IsKeyboardFocusWithin || SidebarSplitter.IsKeyboardFocusWithin
             : ShowSidebarButton.IsKeyboardFocusWithin;
