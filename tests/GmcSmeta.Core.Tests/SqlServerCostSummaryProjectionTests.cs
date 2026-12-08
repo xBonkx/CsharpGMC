@@ -101,6 +101,59 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(140m, actual.TotalMargin);
     }
 
+    [Theory]
+    [InlineData("pos", 100)]
+    [InlineData("sum", 120)]
+    [InlineData("percent", 30)]
+    [InlineData("systems", 140)]
+    public void ContractReconciliationCountsEveryExpenseAndOnlyOneSmrSale(string mode, int contractWork)
+    {
+        var row = new CostSummaryRow(1, 1, "Монтаж воздуховода", "шт", 2m, "",
+            200m, 300m, 60m, 100m, false, false, false, false, 100m, 150m, 30m, 50m,
+            false, 100m, false, true);
+        var data = new CostSummaryData(new[] { (1L, "П1", false) }, new[] { row },
+            new[] { ("Вне КП",16m,0m,"mat"), ("Затраты на монтаж",23m,0m,"works"),
+                ("ПНР",7m,9m,"pnr"), ("Транспорт",12m,25m,"trans"),
+                ("Расходные",4m,0m,"consumables"), ("Прочие",5m,0m,"other"),
+                ("Непредвиденные",6m,0m,"reserve") }, Array.Empty<string>(), contractWork)
+            { MaterialContract = 300m, SmrMode = mode };
+        var financial = data.Financial;
+        Assert.Equal(216m, financial.MaterialCost);
+        Assert.Equal(83m, financial.WorkCost);
+        Assert.Equal(34m, financial.AdditionalCost);
+        Assert.Equal(34m, financial.AdditionalSell);
+        Assert.Equal(300m, financial.MaterialSell);
+        Assert.Equal((decimal)contractWork, financial.WorkSell);
+        Assert.Equal(100m, financial.PositionWorkSell);
+        Assert.Equal(contractWork - 100m, financial.SmrDifference);
+        Assert.Equal(333m, financial.TotalCost);
+        Assert.Equal(334m + contractWork, financial.TotalSell);
+        Assert.Equal(1m + contractWork, financial.Margin);
+        Assert.Equal(financial.TotalCost, row.TotalCost + financial.Extras.Sum(e => e.Cost));
+        Assert.Equal(financial.TotalSell, row.TotalSell + financial.Extras.Sum(e => e.Sell));
+        var grid = CostSummaryPresentation.Build(data);
+        var total = Assert.Single(grid.Where(r => r.IsTotal));
+        Assert.Equal(financial.TotalCost, total.TotalCost);
+        Assert.Equal(financial.TotalSell, total.TotalSell);
+        Assert.Equal(financial.Margin, total.TotalMargin);
+        Assert.DoesNotContain(CostSummaryPresentation.Filter(grid, 1, null, false),
+            r => r.IsExtra || r.IsTotal);
+    }
+
+    [Fact]
+    public void MaterialRoundingDifferenceIsExplicitAndNotDoubleCounted()
+    {
+        var row = new CostSummaryRow(1, 1, "Материал", "шт", 1m, "",
+            0m, 10m, 0m, 0m, false, false, false, false, 0m, 10.005m, null, null,
+            false, 0m, false, false);
+        var data = new CostSummaryData(Array.Empty<(long, string, bool)>(), new[] { row },
+            Array.Empty<(string, decimal, decimal, string)>(), Array.Empty<string>(), 0m)
+            { MaterialContract = 10.01m };
+        Assert.Equal(0.01m, data.Financial.MaterialDifference);
+        Assert.Equal(10.01m, data.TotalSell);
+        Assert.Equal(0.01m, Assert.Single(data.Financial.Extras).Sell);
+    }
+
     [Fact]
     public void UnitCost_UsesActualThenPlanWithoutConfusingZeroAndMissing()
     {
