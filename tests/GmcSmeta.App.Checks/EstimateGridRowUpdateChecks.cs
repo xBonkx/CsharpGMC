@@ -344,6 +344,11 @@ internal static class EstimateGridRowUpdateChecks
             EstimateView.PendingInsertIndex(visible, 1, 20) != -1)
             throw new Exception("Pending estimate insertion misplaced a row across component/section boundaries.");
 
+        var areaRoot = new EditableEstimateRow(root.Source with { IsAreaSummary = true });
+        if (EstimateView.PendingInsertIndex(new[] { heading, areaRoot, component, next }, 1, 10) != 3 ||
+            EstimateView.PendingInsertIndex(new[] { heading, areaRoot, next }, 1, 10) != 2)
+            throw new Exception("Area-summary insertion must follow the whole block, expanded or collapsed.");
+
         var pending = new EditableEstimateRow(root.Source with { Id = int.MinValue })
             { IsPendingInsert = true };
         if (!pending.IsVirtual || pending.Id >= 0)
