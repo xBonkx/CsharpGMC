@@ -26,6 +26,7 @@ public partial class EstimateView
             // A previously accepted cell could already have reached SQL. Keep
             // the exact input for comparison, never automatically resubmit it.
             _cellRecovery.RecordFailure(attempt, true, "Редактор остался открыт при повторном входе. Сравните ввод с серверными данными.");
+            AttachSaveCloseGuard();
         }
         return GridEditInteraction.FinishIdleRowEdit(grid);
     }
