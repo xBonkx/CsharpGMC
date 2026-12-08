@@ -106,8 +106,6 @@ public static class SummaryRoundTrip
                 var cell = row.Cells[column - 1];
                 if (field == "price" && work && cell.Blank) continue;
                 var value = ReadInput(cell, field, row.Number);
-                if (field == "price" && work && !Equal(value, baseline.Values[field]))
-                    throw new InvalidDataException($"Строка {row.Number}: цену монтажа правят в смете.");
                 values.Add(field, value);
             }
             if (baseline.PositionId is not null)
@@ -115,9 +113,10 @@ public static class SummaryRoundTrip
                 foreach (var (field, column) in new[] { ("price", 10), ("work_sell", 15) })
                 {
                     var cell = row.Cells[column - 1];
-                    if (field == "price" && work || cell.Blank ||
+                    if (!values.ContainsKey(field) || cell.Blank ||
                         cell.Formula is not null && (SameFormula(cell.Formula, ClientTotalFormula(field, row.Number)) ||
-                            field == "work_sell" && SameFormula(cell.Formula, PreservedWorkSellFormula(row.Number))))
+                            field == "work_sell" && SameFormula(cell.Formula, PreservedWorkSellFormula(row.Number)) ||
+                            field == "price" && SameFormula(cell.Formula, LegacyMaterialTotalFormula(row.Number))))
                         continue;
                     if (ReadInput(cell, field, row.Number) is not decimal total) continue;
                     var qty = (decimal)values["qty"]!;
@@ -256,10 +255,14 @@ public static class SummaryRoundTrip
     public static string PreservedWorkSellFormula(int row) =>
         $"IF(AND(D{row}=X{row},N(M{row})=N(AE{row})),AF{row},ROUND(D{row}*M{row},2))";
 
+    // Earlier workbooks remain importable; new exports never use a name-derived flag.
+    private static string LegacyMaterialTotalFormula(int row) =>
+        $"IF(W{row}=1,0,IF(AND(D{row}=X{row},H{row}=Y{row}),Z{row},ROUND(D{row}*H{row},2)))";
+
     public static string ClientTotalFormula(string field, int row) => field switch
     {
         "work_sell" => $"D{row}*M{row}",
-        "price" => $"IF(W{row}=1,0,IF(AND(D{row}=X{row},H{row}=Y{row}),Z{row},ROUND(D{row}*H{row},2)))",
+        "price" => $"IF(AND(D{row}=X{row},H{row}=Y{row}),Z{row},ROUND(D{row}*H{row},2))",
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 }
