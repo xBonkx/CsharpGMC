@@ -1345,14 +1345,27 @@ public partial class MainWindow : Window
 
                 // Never discard an editor which still owns local writes/readback.
                 // A failed reconciliation can be retried without replaying writes.
-                if (cached.HasUnsettledCacheWrites && !cached.CacheReadOrWriteInProgress)
-                    cached.RequestRefresh();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
                 var waiting = System.Diagnostics.Stopwatch.StartNew();
+                var recoveryRequested = false;
                 while (true)
                 {
-                    while (cached.CacheReadOrWriteInProgress || cached.HasUnsettledCacheWrites || cached.NestedCacheAsyncInProgress)
+                    while (true)
                     {
                         if (!IsCurrentEstimateOpen(request, contractId, cached)) return;
+                        if (!cached.CacheReadOrWriteInProgress && !cached.NestedCacheAsyncInProgress)
+                        {
+                            // A retained WPF row editor can prevent readback forever.
+                            // Preserve any live input before releasing it; never replay SQL.
+                            if (!cached.TryFinishSummaryEditorForCache())
+                                throw new InvalidOperationException("Не удалось завершить редактор сводной. Введённые данные не сброшены.");
+                            if (cached.HasUnsettledCacheWrites && !recoveryRequested)
+                            {
+                                recoveryRequested = true;
+                                cached.RequestRefresh();
+                            }
+                            if (!cached.HasUnsettledCacheWrites) break;
+                        }
                         if (waiting.Elapsed > TimeSpan.FromSeconds(15))
                             throw new InvalidOperationException("Сохранение или сверка предыдущих правок ещё не завершены.");
                         await Task.Delay(50, token);
