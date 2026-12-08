@@ -8,7 +8,7 @@ using GmcSmeta.Core.Domain;
 namespace GmcSmeta.App;
 
 /// <summary>Fits only the embedded summary to its real scroll viewport. The
-/// default layout fits the viewport; explicit user widths take precedence.</summary>
+/// visible columns share the viewport; saved widths are preferences, not an opt-out.</summary>
 internal sealed class SummaryColumnFit
 {
     private readonly DataGrid _grid;
@@ -64,7 +64,7 @@ internal sealed class SummaryColumnFit
         var metrics = (_grid.FontFamily, _grid.FontSize, _grid.FontStyle, _grid.FontStretch,
             dpi.DpiScaleX, dpi.PixelsPerDip);
         if (_observedMetrics is { } previous && previous.Equals(metrics) &&
-            (_manual() || _minimums is not null && IsMeasuredSource(_grid.ItemsSource) && HeadersUnchanged())) return;
+            _minimums is not null && IsMeasuredSource(_grid.ItemsSource) && HeadersUnchanged()) return;
         _observedMetrics = metrics;
         Request();
     }
@@ -107,7 +107,7 @@ internal sealed class SummaryColumnFit
 
     internal static double DefaultPreferred(string key) => key switch
     {
-        "name" => 300, "unit" => 44, "qty" => 60, "supplier" => 120, "markup" => 72,
+        "name" => 250, "unit" => 44, "qty" => 60, "supplier" => 120, "markup" => 72,
         "mat_margin" or "work_margin" or "m_legacy_margin" or "w_legacy_margin" or "t_legacy_margin" => 90,
         _ => 80
     };
@@ -211,14 +211,19 @@ internal sealed class SummaryColumnFit
         if (!double.IsFinite(viewport) || viewport <= 0) return;
         var dpi = VisualTreeHelper.GetDpi(_grid).DpiScaleX;
         var manual = _manual();
-        var minimums = manual ? null : GetMinimums(dpi, VisualTreeHelper.GetDpi(_grid).PixelsPerDip);
+        var minimums = GetMinimums(dpi, VisualTreeHelper.GetDpi(_grid).PixelsPerDip);
         var visible = _grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
-        var inputs = visible.Select(c => new EstimateColumnLayout.Column(c.SortMemberPath,
-            _preferred(c), minimums is null ? BaseMinimum(c.SortMemberPath) : minimums[c],
-            c.SortMemberPath == "name"
-                ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed)).ToArray();
-        var fitted = manual ? EstimateColumnLayout.Fit(inputs, viewport, manual: true) :
-            Calculate(inputs, viewport, dpi);
+        var inputs = visible.Select(c =>
+        {
+            var key = c.SortMemberPath;
+            // Qt ResizeToContents for values, Stretch for the name. Keep the
+            // user's saved widths as preferences, but never disable fitting.
+            var preferred = manual || key is "name" or "unit" or "qty"
+                ? _preferred(c) : minimums[c];
+            return new EstimateColumnLayout.Column(key, preferred, minimums[c],
+                key == "name" ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed);
+        }).ToArray();
+        var fitted = Calculate(inputs, viewport, dpi);
         foreach (var column in visible)
         {
             // Content measurements guide automatic sizing, not the mouse gripper.
