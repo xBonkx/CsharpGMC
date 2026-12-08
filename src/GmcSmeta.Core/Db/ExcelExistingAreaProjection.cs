@@ -15,10 +15,10 @@ internal sealed class ExcelExistingAreaProjection
     private readonly Dictionary<string, long> _originalSystems;
     private readonly Dictionary<(long System, string Key), Group[]> _groupTargets;
     public IReadOnlyList<ExcelExistingDbRow> Rows { get; }
-    public IReadOnlyCollection<string> InsertionSystems { get; }
+    public IReadOnlyList<string> InsertionSystems { get; }
 
     internal ExcelExistingAreaProjection(string mode, IReadOnlyList<ExcelExistingDbRow> raw,
-        IReadOnlyDictionary<long, string> systems, IReadOnlyCollection<string> unique)
+        IReadOnlyDictionary<long, string> systems, IReadOnlyList<string> unique)
     {
         _mode = mode;
         _originalSystems = systems.Where(s => s.Value != Area.AllSystems)

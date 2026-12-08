@@ -40,6 +40,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("AreaCollapsePlan.OriginalLocation(child.ExtraJson)", projection);
         Assert.Contains("AreaCellPresentation.SummaryQuantity(values)", projection);
         Assert.Contains("deltas.Add(Edit(group.Summary, quantity))", projection);
+        Assert.Contains("public IReadOnlyList<string> InsertionSystems { get; }", projection);
         Assert.Contains("InsertionSystems = mode == \"\" ? unique : unique.Where", projection);
         Assert.Contains("ResolveAddition(ExcelExistingSourceRow source)", projection);
         Assert.Contains("groups[0].Protected", projection);

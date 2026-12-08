@@ -186,6 +186,15 @@ internal static class PilotSpecificationSupplierAcceptance
                     "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id",
                     ("@id", contract)) == 6, "Only two details and one summary added");
             }
+            var evidence = SqlServerExcelExistingUpdate.ReadUndoSnapshot(cs, contract, adding.OperationId());
+            PilotRunner.Check(evidence.AddedPositionIds.Count == 3 && !evidence.CanUndoQuantities,
+                "Mixed import records both new details and new summary, prevents unsafe deletion");
+            var summaryEdit = evidence.QuantityEdits.Single(r => r.Id == parent);
+            PilotRunner.Check(summaryEdit.BeforeQuantity == 5.8m && summaryEdit.AppliedQuantity == 10.4m,
+                "Mixed import snapshot preserves original and final area");
+            var replay = SqlServerExcelExistingUpdate.Apply(cs, file, adding);
+            PilotRunner.Check(replay.Saved && replay.Revision == applied.Revision,
+                "Exact retry does not execute additions twice");
             var repeat = Plan(10);
             PilotRunner.Check(repeat.Differences.Where(d => d.Source is not null).All(d => d.Existing is not null && !d.SafeToApply),
                 "Repeated source does not create duplicates");
