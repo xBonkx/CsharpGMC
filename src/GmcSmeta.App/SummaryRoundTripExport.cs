@@ -29,13 +29,14 @@ internal static class SummaryRoundTripExport
     {
         token.ThrowIfCancellationRequested();
         var summary = snapshot.Summary;
+        var financial = summary.Financial;
         var groups = summary.Rows.ToLookup(r => r.SystemId);
         var systems = summary.Systems.Select(s => s.Id).ToHashSet();
         if (systems.Count != summary.Systems.Count ||
             summary.Rows.Select(r => r.Id).Distinct().Count() != summary.Rows.Count ||
             summary.Rows.Any(r => !systems.Contains(r.SystemId)))
             throw new InvalidDataException("Снимок сводной содержит повторные или неизвестные строки.");
-        if ((long)summary.Rows.Count + summary.Systems.Count + summary.Extra.Count + 8 >
+        if ((long)summary.Rows.Count + summary.Systems.Count + financial.Extras.Count + 8 >
             SummaryRoundTrip.MaxRows)
             throw new InvalidDataException("Слишком много строк сводной.");
         var transport = summary.Extra.Where(x => x.Kind == "trans").ToArray();
@@ -112,7 +113,7 @@ internal static class SummaryRoundTripExport
                 }
             }
 
-            foreach (var extra in summary.Extra)
+            foreach (var extra in financial.Extras)
             {
                 token.ThrowIfCancellationRequested();
                 Text(ws.Cell(row, 2), extra.Name);
@@ -125,20 +126,25 @@ internal static class SummaryRoundTripExport
                     Number(ws.Cell(row, 25), snapshot.TransportAmount);
                     Number(ws.Cell(row, 28), extra.Cost);
                     Number(ws.Cell(row, 26), extra.Sell);
-                    Formula(ws.Cell(row, 9), $"IF(N(F{row})=N(X{row}),AB{row},F{row})");
-                    Formula(ws.Cell(row, 10), $"IF(H{row}=Y{row},Z{row},H{row})");
+                    Formula(ws.Cell(row, 18), $"IF(N(F{row})=N(X{row}),AB{row},ROUND(F{row},2))");
+                    Formula(ws.Cell(row, 19), $"IF(H{row}=Y{row},Z{row},ROUND(H{row},2))");
                 }
                 else if (extra.Kind == "works")
                 {
                     Number(ws.Cell(row, 14), extra.Cost);
                     Number(ws.Cell(row, 15), extra.Sell);
                 }
-                else
+                else if (extra.Kind == "mat")
                 {
                     Number(ws.Cell(row, 9), extra.Cost);
                     Number(ws.Cell(row, 10), extra.Sell);
                 }
-                Derived(ws, row++);
+                else
+                {
+                    Number(ws.Cell(row, 18), extra.Cost);
+                    Number(ws.Cell(row, 19), extra.Sell);
+                }
+                Derived(ws, row++, preserveTotals: extra.Kind is not ("mat" or "works"));
             }
             Text(ws.Cell(row, 2), "ИТОГО");
             Text(ws.Cell(row, 21), "total");
@@ -149,9 +155,9 @@ internal static class SummaryRoundTripExport
                 Formula(ws.Cell(row, column), string.Join("+", new[] { "system", "extra", "transport" }
                     .Select(kind => $"SUMIF({range},\"{kind}\",{amounts})")));
             }
-            Derived(ws, row);
+            Derived(ws, row, preserveTotals: true);
             TotalStyle(ws, row++);
-            Text(ws.Cell(row, 2), "СМР по смете при выгрузке");
+            Text(ws.Cell(row, 2), "СМР по смете при выгрузке (справочно)");
             Text(ws.Cell(row, 21), "contract_smr");
             Number(ws.Cell(row, 15), summary.SmrContract);
             token.ThrowIfCancellationRequested();
@@ -169,7 +175,7 @@ internal static class SummaryRoundTripExport
     }
 
     private static readonly (int Column, string Letter)[] SumColumns =
-        [(9, "I"), (10, "J"), (14, "N"), (15, "O")];
+        [(9, "I"), (10, "J"), (14, "N"), (15, "O"), (18, "R"), (19, "S")];
 
     private static void Position(IXLWorksheet ws, IXLWorksheet meta, int row, int metaRow,
         string system, CostSummaryRow item)
@@ -195,7 +201,7 @@ internal static class SummaryRoundTripExport
         Text(ws.Cell(row, 5), supplier, true);
         Number(ws.Cell(row, 6), item.Plan, true);
         Number(ws.Cell(row, 7), item.FactPrice);
-        Number(ws.Cell(row, 8), item.Work ? null : item.UPrice, !item.Work);
+        Number(ws.Cell(row, 8), item.UPrice, true);
         Number(ws.Cell(row, 12), item.UWcost, true);
         Number(ws.Cell(row, 13), item.UWsell, true);
         ws.Cell(row, 21).Value = (double)item.Id;
@@ -213,7 +219,7 @@ internal static class SummaryRoundTripExport
         Number(ws.Cell(row, 32), item.WSell);
         Formula(ws.Cell(row, 9),
             $"IF(AND(D{row}=X{row},N(IF(ISNUMBER(G{row}),G{row},F{row}))=N(AA{row})),AB{row},ROUND(D{row}*IF(ISNUMBER(G{row}),G{row},F{row})+V{row},2))");
-        Formula(ws.Cell(row, 10), SummaryRoundTrip.ClientTotalFormula("price", row), !item.Work);
+        Formula(ws.Cell(row, 10), SummaryRoundTrip.ClientTotalFormula("price", row), true);
         Formula(ws.Cell(row, 14),
             $"IF(AND(D{row}=X{row},N(L{row})=N(AC{row})),AD{row},ROUND(D{row}*L{row},2))");
         Formula(ws.Cell(row, 15), SummaryRoundTrip.PreservedWorkSellFormula(row), true);
@@ -222,12 +228,15 @@ internal static class SummaryRoundTripExport
         Derived(ws, row);
     }
 
-    private static void Derived(IXLWorksheet ws, int row)
+    private static void Derived(IXLWorksheet ws, int row, bool preserveTotals = false)
     {
         Formula(ws.Cell(row, 11), $"IF(AND(I{row}=0,J{row}<>0),\"\",J{row}-I{row})");
         Formula(ws.Cell(row, 16), $"IF(AND(N{row}=0,O{row}<>0),\"\",O{row}-N{row})");
-        Formula(ws.Cell(row, 18), $"I{row}+N{row}");
-        Formula(ws.Cell(row, 19), $"J{row}+O{row}");
+        if (!preserveTotals)
+        {
+            Formula(ws.Cell(row, 18), $"I{row}+N{row}");
+            Formula(ws.Cell(row, 19), $"J{row}+O{row}");
+        }
         Formula(ws.Cell(row, 20), $"S{row}-R{row}");
     }
 
