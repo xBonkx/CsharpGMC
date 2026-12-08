@@ -20,6 +20,25 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SummaryCacheReopenSettlesEditorBeforeReadbackWithoutReplayingWrites()
+    {
+        var summary = SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid)", summary);
+        Assert.Contains("if (!e.Cancel && sender is DataGrid grid", summary);
+        var recovery = SummarySource("EstimateView.CostSummary.CacheRecovery.cs");
+        Assert.Contains("CacheReadOrWriteInProgress || NestedCacheAsyncInProgress || IsEnabled", recovery);
+        Assert.Contains("GridEditInteraction.EditingCellContent(grid)", recovery);
+        Assert.Contains("editor.Text", recovery);
+        Assert.Contains("_cellRecovery.RecordFailure(attempt, true", recovery);
+        Assert.DoesNotContain("QueueSummary", recovery);
+        Assert.DoesNotContain("SqlServer", recovery);
+        var main = SummarySource("MainWindow.xaml.cs");
+        Assert.True(main.IndexOf("cached.TryFinishSummaryEditorForCache()", StringComparison.Ordinal) <
+            main.IndexOf("WorkspaceNavigationPolicy.CanReplaceCachedEstimate", StringComparison.Ordinal));
+        Assert.Contains("cached.ScheduleCellRecoveryReport();", main);
+    }
+
+    [Fact]
     public void SummaryHeadersHaveAtMostTwoExplicitLinesAndNumericDisplayHasNoTooltip()
     {
         var panel = Panel();
