@@ -11,9 +11,18 @@ public partial class EstimateView
         !row.IsVirtual && !row.IsAreaSummary && row.Source.SystemId > 0 &&
         (row.IsSystem || row.Id > 0) && _rows.Contains(row);
 
-    private bool IsRealCommandSelection(IReadOnlyList<EditableEstimateRow> rows)
+    // Area-summary roots are actual persisted positions. Only insertion anchors and
+    // reorder commands may opt in; editing/deletion/clipboard guards stay strict.
+    private static bool IsAreaStructuralRoot(EditableEstimateRow row) =>
+        row.IsAreaSummary && !row.IsSystem && !row.IsVirtual && !row.IsSub &&
+        row.Source.ParentPositionId is null && row.Id > 0 && row.Source.SystemId > 0;
+
+    private bool IsAreaStructuralAnchor(EditableEstimateRow row) =>
+        IsAreaStructuralRoot(row) && _rows.Contains(row);
+
+    private bool IsRealCommandSelection(IReadOnlyList<EditableEstimateRow> rows, bool allowAreaSummary = false)
     {
-        if (rows.Count == 0 || rows.Any(row => row.IsVirtual || row.IsAreaSummary ||
+        if (rows.Count == 0 || rows.Any(row => row.IsVirtual || (row.IsAreaSummary && (!allowAreaSummary || !IsAreaStructuralRoot(row))) ||
             row.Source.SystemId <= 0 || (!row.IsSystem && row.Id <= 0))) return false;
         // A 2500-row selection should not perform 2500 full-list scans.
         if (rows.Count <= 32) return rows.All(_rows.Contains);
@@ -21,8 +30,8 @@ public partial class EstimateView
         return rows.All(current.Contains);
     }
 
-    private bool CommandSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
-        IsRealCommandSelection(rows) && EstimateGrid.SelectedItems.Count == rows.Count &&
+    private bool CommandSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows, bool allowAreaSummary = false) =>
+        IsRealCommandSelection(rows, allowAreaSummary) && EstimateGrid.SelectedItems.Count == rows.Count &&
         EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
             .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
 
