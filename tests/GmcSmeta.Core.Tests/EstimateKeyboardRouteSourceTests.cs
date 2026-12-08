@@ -199,7 +199,7 @@ public sealed class EstimateKeyboardRouteSourceTests
         var end = source.IndexOf("private static bool IsOneShotEstimateShortcut", start, StringComparison.Ordinal);
         var policy = source[start..end];
         Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)", policy);
-        Assert.Contains("!CommandSelectionCurrent(selection)", policy);
+        Assert.Contains("!CommandSelectionCurrent(selection, allowAreaSummary: reorder)", policy);
         Assert.Contains("!CanAppendImport(_serverRevision)", policy);
         Assert.Contains("Key.Delete => single || positionsOnly", policy);
         Assert.Contains("Key.Up or Key.Down when modifiers == ModifierKeys.Alt", policy);
