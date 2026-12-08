@@ -68,7 +68,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("WHERE q.position_id=e.id AND ", sql);
         Assert.Contains("WHERE q.position_id=p.id AND ", Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Area.cs")));
         Assert.Contains("q.source=N'buy'", sql);
-        Assert.Contains("q.stage=N'plan'", sql);
+        Assert.Contains("q.stage IN (N'',N'none',N'plan')", sql);
         Assert.Contains("q.order_ref=N'' AND q.invoice_ref=N''", sql);
         Assert.Contains("q.paid_date IS NULL AND q.due_date IS NULL AND q.cost_price IS NULL", sql);
         Assert.Contains("q.direct_to_site=0 AND q.replacement=N''", sql);

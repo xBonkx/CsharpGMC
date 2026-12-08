@@ -57,6 +57,38 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(undone.Saved, "Quantity undo with supplier: " + undone.Error);
             Verify(2, "plan");
 
+            // The supplier can be assigned through different screens:
+            // SetProc creates an empty stage, status picker uses "none",
+            // and bulk cost assignment creates "plan".
+            foreach (var stage in new[] { "", "none" })
+            {
+                using (var c = p.Conn())
+                    PilotRunner.Execute(c, "UPDATE dbo.procurement SET stage=@stage WHERE position_id=@id",
+                        ("@id", id), ("@stage", stage));
+                File.WriteAllText(file, "Unordered supplier specification " + stage);
+                var next = Plan(4);
+                var edit = next.Differences.Single(d => d.Existing?.Id == id);
+                PilotRunner.Check(edit.SafeToApply, "Unordered supplier status: " + stage);
+                edit.Apply = true;
+                var result = SqlServerExcelExistingUpdate.Apply(cs, file, next);
+                PilotRunner.Check(result.Saved, "Unordered supplier update: " + result.Error);
+                Verify(4, stage);
+                var undo = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, next.OperationId(), result.Revision);
+                PilotRunner.Check(undo.Saved, "Unordered supplier undo: " + undo.Error);
+                Verify(2, stage);
+            }
+            foreach (var stage in new[] { "ordered", "invoice", "paid", "skip", "zero", "fact", "shop_queued", "shop_work", "stock", "issued", "unknown" })
+            {
+                using (var c = p.Conn())
+                    PilotRunner.Execute(c, "UPDATE dbo.procurement SET stage=@stage WHERE position_id=@id",
+                        ("@id", id), ("@stage", stage));
+                PilotRunner.Check(!Plan(4).Differences.Single(d => d.Existing?.Id == id).SafeToApply,
+                    "Protected stage cannot be changed: " + stage);
+                Verify(2, stage);
+            }
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.procurement SET stage=N'plan' WHERE position_id=@id", ("@id", id));
+
             File.WriteAllText(file, "Second synthetic specification");
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.procurement SET order_ref=N'ORDER-1' WHERE position_id=@id", ("@id", id));
