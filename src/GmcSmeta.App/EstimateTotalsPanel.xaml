@@ -39,11 +39,12 @@
             </Border>
             <Border Grid.Column="4" Style="{StaticResource PythonTile}" MinWidth="0">
                 <StackPanel>
-                    <TextBlock Text="Маржа, ₽ / рентабельность затрат, %" Style="{StaticResource PythonTileLabel}"/>
+                    <TextBlock Text="Маржа / рентабельность затрат" Style="{StaticResource PythonTileLabel}"/>
                     <TextBlock x:Name="TotalsTileMarginValue" Style="{StaticResource PythonTileValue}"/>
                 </StackPanel>
             </Border>
         </Grid>
+        <TextBlock x:Name="TotalsReconciliationNote" TextWrapping="Wrap" Margin="0,0,0,8"/>
         <!-- таблица статей (cost_totals_view._show) -->
         <local:SummaryTableFrame x:Name="TotalsFrame" Background="White" CornerRadius="12" BorderThickness="1"
                                  Padding="{StaticResource LayoutTotalsTablePadding}" BorderBrush="#E4E8EF">
@@ -115,7 +116,7 @@
                 
                     <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource TotalsArticleMargin}"/></DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="PctText" Width="100" SortMemberPath="pct" IsReadOnly="True"
+                <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="PctText" Width="145" SortMemberPath="pct" IsReadOnly="True"
                                     CellStyle="{StaticResource TotalsArticleCell}"
                                     HeaderStyle="{StaticResource TotalsArticleHeader}"
                                     Binding="{Binding PctText}"
