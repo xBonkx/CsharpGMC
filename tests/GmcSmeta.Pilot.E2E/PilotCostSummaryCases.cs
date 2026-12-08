@@ -51,7 +51,7 @@ internal static class PilotCostSummaryCases
         PilotRunner.Check(first.MCost == 121m && first.MSell == 200m && first.Kids &&
             data.Rows[1].UCost == 0m && data.Rows[1].Fact && !data.Rows[1].NoCost &&
             data.Rows[2].UCost is null && data.Rows[2].NoCost &&
-            data.Rows[3].Work && data.Rows[3].MSell == 0m &&
+            data.Rows[3].Work && data.Rows[3].MSell == 60m && data.Rows[3].NoCost &&
             data.Rows[3].WCost == 15m && data.Rows[3].WSell == 30m,
             "Component allocation, actual zero, missing price or work projection changed");
         // Compare independent scalar SQL and existing totals reader after the
@@ -67,7 +67,7 @@ internal static class PilotCostSummaryCases
             ("Транспорт", 0m, (decimal)transport, "trans")
         }) && data.Notes.SequenceEqual(new[] { "наш расход на транспорт не вписан" }) &&
             data.SmrContract == (Totals.ReadOne(conn, checked((int)contract))?.Smr ?? 0m) &&
-            data.TotalCost == 175m && data.TotalSell == 305m,
+            data.TotalCost == 175m && data.TotalSell == 335m + data.SmrContract,
             "Extra order, null transport, SMR or monetary totals changed");
         var contractId = checked((int)contract);
         using var readCancellation = new CancellationTokenSource();
@@ -104,6 +104,11 @@ internal static class PilotCostSummaryCases
         PilotRunner.Check(SqlServerDatabase.Revision(conn) == before, "Cancelled materials read changed revision");
         var standaloneTotals = SqlServerCostTotals.Totals(conn, contractId, data);
         var combined = SqlServerCostTotals.SummaryAndTotals(conn, contractId);
+        PilotRunner.Check(combined.Totals.Lines.Sum(l => l.Cost ?? 0m) == data.TotalCost &&
+            combined.Totals.Lines.Sum(l => l.Sell ?? 0m) == data.TotalSell &&
+            combined.Totals.Lines.Single(l => l.Key == "mat").Cost == data.Financial.MaterialCost &&
+            combined.Totals.Lines.Single(l => l.Key == "smr").Sell == data.Financial.WorkSell,
+            "Cost summary and totals must reconcile to the cent");
         using var combinedCancellation = new CancellationTokenSource();
         var cancellableCombined = SqlServerCostTotals.SummaryAndTotals(conn, contractId, combinedCancellation.Token);
         PilotRunner.Check(cancellableCombined.Summary.Rows.SequenceEqual(combined.Summary.Rows) &&
