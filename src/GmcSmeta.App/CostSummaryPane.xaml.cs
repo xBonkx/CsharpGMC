@@ -26,8 +26,8 @@ public sealed class CostSummaryPreviewRow
     // Keep the shared Materials row unchanged; Summary displays the original KP price.
     public string SummaryUnitPrice
     {
-        get => IsWork ? OriginalWorkUnitPrice : UPrice;
-        set { if (!IsWork) UPrice = value; }
+        get => IsWork && UPrice.Length == 0 ? OriginalWorkUnitPrice : UPrice;
+        set => UPrice = value;
     }
     public string UWcost { get; set; } = "";
     public string UWsell { get; set; } = "";
@@ -98,7 +98,7 @@ public partial class CostSummaryPane : UserControl
             !SummaryGrid.Items.OfType<CostSummaryPreviewRow>().Any(candidate => ReferenceEquals(candidate, row)))
             return false;
         if (row.IsTransport) return field == "purchase_price";
-        return row.Id > 0 && !(field == "price" && row.IsWork);
+        return row.Id > 0;
     }
 
     private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
@@ -539,7 +539,7 @@ public partial class CostSummaryPane : UserControl
                 Qty = Q(row.Qty),
                 Supplier = row.Supplier,
                 UCost = Num(row.UCost),
-                UPrice = row.Work ? "" : Num(row.UPrice),
+                UPrice = Num(row.UPrice),
                 OriginalWorkUnitPrice = row.Work ? Num(row.UPrice) : "",
                 UWcost = Num(row.UWcost),
                 UWsell = Num(row.UWsell),
@@ -555,10 +555,11 @@ public partial class CostSummaryPane : UserControl
                 MarkupPct = Pct(row.MarkupPct),
             });
         }
-        foreach (var (name, cost, sell, kind) in data.Extra)
+        foreach (var (name, cost, sell, kind) in data.Financial.Extras)
         {
             token.ThrowIfCancellationRequested();
             bool works = string.Equals(kind, "works", StringComparison.OrdinalIgnoreCase);
+            bool material = kind == "mat";
             bool transport = string.Equals(kind, "trans", StringComparison.OrdinalIgnoreCase);
             items.Add(new CostSummaryPreviewRow
             {
@@ -566,9 +567,9 @@ public partial class CostSummaryPane : UserControl
                 IsTransport = transport,
                 Name = name,
                 UCost = transport ? Num(cost) : "",
-                MCost = works ? "—" : M(cost),
-                MSell = works ? "—" : M(sell),
-                MatMargin = works ? "—" : M(sell - cost),
+                MCost = material ? M(cost) : "—",
+                MSell = material ? M(sell) : "—",
+                MatMargin = material ? M(sell - cost) : "—",
                 WCost = works ? M(cost) : "—",
                 WSell = works ? M(sell) : "—",
                 WorkMargin = works ? M(sell - cost) : "—",
