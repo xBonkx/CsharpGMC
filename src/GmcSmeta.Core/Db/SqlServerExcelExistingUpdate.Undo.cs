@@ -78,7 +78,7 @@ public static partial class SqlServerExcelExistingUpdate
                     OR c.stage_rest=1 OR EXISTS(
                         SELECT 1 FROM dbo.contracts d WITH (HOLDLOCK)
                         WHERE d.base_contract_id=c.id OR d.stage_of=c.id)
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END,c.m2_mode
                FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
                WHERE c.id=@contract", conn, tx))
@@ -87,6 +87,7 @@ public static partial class SqlServerExcelExistingUpdate
             using var reader = contract.ExecuteReader();
             if (!reader.Read()) throw new DBConcurrencyException("Договор для Undo отсутствует.");
             objectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+            RequireUncollapsedSpecification(reader, 4);
             if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture) ||
                 Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture) ||
                 Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture))

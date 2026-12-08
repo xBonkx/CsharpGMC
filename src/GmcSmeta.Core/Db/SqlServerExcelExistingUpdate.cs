@@ -37,6 +37,16 @@ public static partial class SqlServerExcelExistingUpdate
         AND q.direct_to_site=0 AND q.replacement=N''
         THEN 0 ELSE 1 END=1";
 
+    // Raw Revit rows are not equivalent to collapsed area summaries. Until
+    // reverse mapping is available, fail closed before preview and mutation.
+    private static void RequireUncollapsedSpecification(SqlDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal) || reader.GetString(ordinal) != "")
+            throw new InvalidOperationException(
+                "КП со свёрткой м² нельзя актуализировать обычной спецификацией: " +
+                "необходимо отдельное сопоставление исходных воздуховодов и изоляции.");
+    }
+
     public static string FileFingerprint(string filePath) => FileFingerprint(filePath, default);
 
     private static string FileFingerprint(string filePath, CancellationToken token)
@@ -97,7 +107,7 @@ public static partial class SqlServerExcelExistingUpdate
                CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
                    OR c.stage_rest=1 OR EXISTS(SELECT 1 FROM dbo.contracts d
                    WHERE d.base_contract_id=c.id OR d.stage_of=c.id)
-                   THEN 1 ELSE 0 END
+                   THEN 1 ELSE 0 END,c.m2_mode
               FROM dbo.contracts c WITH (HOLDLOCK)
               JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
         {
@@ -106,6 +116,7 @@ public static partial class SqlServerExcelExistingUpdate
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
             if (!r.Read()) throw new ArgumentException("Договор не найден.");
             objectId = SqlInteger.ReadInt64(r, 0);
+            RequireUncollapsedSpecification(r, 4);
             protection = SqlFlag.Read(r, 1) ||
                 SqlFlag.Read(r, 2) ||
                 SqlFlag.Read(r, 3);
@@ -300,7 +311,7 @@ public static partial class SqlServerExcelExistingUpdate
                 CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
                     OR c.stage_rest=1 OR EXISTS(SELECT 1 FROM dbo.contracts d WITH (HOLDLOCK)
                     WHERE d.base_contract_id=c.id OR d.stage_of=c.id)
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END,c.m2_mode
               FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
               JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
               WHERE c.id=@id", conn, tx))
@@ -309,6 +320,7 @@ public static partial class SqlServerExcelExistingUpdate
             using var r = check.ExecuteReader();
             if (!r.Read()) throw new DBConcurrencyException("Договор удалён.");
             objectId = SqlInteger.ReadInt64(r, 0);
+            RequireUncollapsedSpecification(r, 4);
             if (SqlFlag.Read(r, 1) ||
                 SqlFlag.Read(r, 2) ||
                 SqlFlag.Read(r, 3))

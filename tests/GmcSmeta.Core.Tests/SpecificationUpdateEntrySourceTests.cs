@@ -29,6 +29,18 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void CollapsedAreaDocumentsAreRejectedBeforePreviewAndWrite()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        Assert.Equal(2, sql.Split("RequireUncollapsedSpecification(r, 4);", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, sql.Split("END,c.m2_mode", StringSplitOptions.None).Length - 1);
+        Assert.Contains("reader.IsDBNull(ordinal) || reader.GetString(ordinal) != \"\"", sql);
+        var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
+        Assert.Contains("END,c.m2_mode", undo);
+        Assert.Contains("RequireUncollapsedSpecification(reader, 4);", undo);
+    }
+
+    [Fact]
     public void ExistingPositionsUpdateOnlyQuantityAndProcurementRemainsProtected()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
