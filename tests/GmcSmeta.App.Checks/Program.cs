@@ -276,6 +276,13 @@ internal static class Program
                 finally { frameApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--shadow-layout-check")
+            {
+                var shadowApp = CreateApplication();
+                try { ShadowLayoutChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { shadowApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
             {
                 var gapApp = CreateApplication();
@@ -610,6 +617,7 @@ internal static class Program
         LazyEstimateTotalsChecks.Run();
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
+        ShadowLayoutChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
