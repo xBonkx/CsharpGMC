@@ -1080,7 +1080,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 29.11: PERF-053.04 PARTIAL — [write report integrity](PERFORMANCE_TODO_20261124.md#perf-05304-write-report-integrity-0152); 4/4 isolated helper tests PASS; remaining mutation producers and per-cycle retained bytes pending.
 
-| [BUG-F62](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md) | P1 | Прямой ввод процента наценки СМР в Сводной | CODE READY | 08.12.2026: 87/87 unit, WPF без SQL PASS, Release 0 ошибок | Живая SQL-приёмка после диагностики вылета, выпуск не разрешён |
+| [BUG-F62](BUG_F62_DIRECT_SUMMARY_MARKUP_20261208.md) | P0 | Прямой ввод процента наценки СМР и повторное открытие сметы | PARTIAL | 08.12.2026: исправлен lifecycle редактора/кэша, новые тесты написаны, не запускались | Windows/SQL Pilot: выход и повторный вход при сохранении, readback, recovery и отсутствие двойной записи; точный клиентский исход неизвестен |
 
 | [ERR-JOURNAL-01](ERROR_JOURNAL_AND_CRASH_20261208.md) | P1 | Автоматическая запись необработанных ошибок и окно журнала | CODE READY | 55 unit / WPF dispatcher / PS5 collector PASS без SQL | Выпуск/проверка установленного клиента отдельно, старый вылет не восстановлен |
 | [BUG-F63](ERROR_JOURNAL_AND_CRASH_20261208.md) | P0 | Вылет второго пользователя без сообщения | IN PROGRESS | 08.12.2026: локальный свежий лог не найден, удалённый доступ запрещён | Нужен собранный на аварийном ПК отчёт Windows/WER |
