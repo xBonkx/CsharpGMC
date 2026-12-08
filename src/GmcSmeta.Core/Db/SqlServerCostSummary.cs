@@ -51,8 +51,66 @@ public sealed record CostSummaryData(
     internal CostSummaryOrigin? Origin { get; init; }
     // Already read from systems.parent_id; metadata only, no additional SQL or writes.
     public IReadOnlyDictionary<long, long> SystemParents { get; init; } = new Dictionary<long, long>();
-    public decimal TotalCost => Rows.Sum(r => r.TotalCost) + Extra.Sum(e => e.Cost);
-    public decimal TotalSell => Rows.Sum(r => r.TotalSell) + Extra.Sum(e => e.Sell);
+    // Contract sales are a separate basis. Null means a synthetic/position-only projection.
+    public decimal? MaterialContract { get; init; }
+    public string SmrMode { get; init; } = "";
+    public bool RoundMaterialRows { get; init; }
+    public decimal SmrPercent { get; init; }
+    public decimal? ContractPayable { get; init; }
+    public CostSummaryFinancial Financial => CostSummaryFinancial.Calculate(this);
+    public decimal TotalCost => Financial.TotalCost;
+    public decimal TotalSell => Financial.TotalSell;
+}
+
+/// <summary>One financial projection for summary, totals and export.
+/// Contract adjustments are differences, never a second sale on top of positions.</summary>
+public sealed record CostSummaryFinancial(
+    decimal MaterialCost, decimal MaterialSell, decimal WorkCost, decimal WorkSell,
+    decimal AdditionalCost, decimal AdditionalSell, decimal PositionMaterialSell, decimal PositionWorkSell,
+    decimal MaterialDifference, decimal SmrDifference,
+    IReadOnlyList<(string Name, decimal Cost, decimal Sell, string Kind)> Extras)
+{
+    public decimal TotalCost => MaterialCost + WorkCost + AdditionalCost;
+    public decimal TotalSell => MaterialSell + WorkSell + AdditionalSell;
+    public decimal Margin => TotalSell - TotalCost;
+    public static string ModeLabel(string mode) => mode switch
+    {
+        "pos" => "по позициям (цена СМР сметы)",
+        "sum" => "суммой",
+        "percent" => "процентом",
+        "systems" => "по системам",
+        _ => "по смете"
+    };
+
+    public static CostSummaryFinancial Calculate(CostSummaryData data)
+    {
+        decimal mc = 0m, ms = 0m, wc = 0m, ws = 0m;
+        foreach (var row in data.Rows)
+        {
+            mc += row.MCost; ms += row.MSell; wc += row.WCost; ws += row.WSell;
+        }
+        var positionMs = ms;
+        var positionWs = ws;
+        decimal otherCost = 0m, otherSell = 0m;
+        var extras = new List<(string Name, decimal Cost, decimal Sell, string Kind)>();
+        foreach (var (name, rawCost, rawSell, kind) in data.Extra)
+        {
+            var cost = Money.Round2(rawCost);
+            var sell = Money.Round2(rawSell);
+            extras.Add((name, cost, sell, kind));
+            if (kind == "mat") { mc += cost; ms += sell; }
+            else if (kind == "works") { wc += cost; ws += sell; }
+            else { otherCost += cost; otherSell += sell; }
+        }
+        var matDifference = data.MaterialContract is decimal contractMat ? Money.Round2(contractMat) - ms : 0m;
+        var smrDifference = data.MaterialContract.HasValue ? Money.Round2(data.SmrContract) - ws : 0m;
+        if (matDifference != 0m)
+            extras.Add(("Разница округления материалов до сметы", 0m, matDifference, "mat"));
+        if (smrDifference != 0m)
+            extras.Add(("Разница СМР: смета минус позиции (" + ModeLabel(data.SmrMode) + ")", 0m, smrDifference, "works"));
+        return new(mc, ms + matDifference, wc, ws + smrDifference, otherCost, otherSell,
+            positionMs, positionWs, matDifference, smrDifference, extras.AsReadOnly());
+    }
 }
 
 /// <summary>Результат переноса СМР; Changed=false означает штатный отказ без записи и без новой ревизии.</summary>
