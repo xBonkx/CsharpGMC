@@ -8,6 +8,7 @@ namespace GmcSmeta.Core.Domain;
 public static class SummaryRoundTrip
 {
     public const string Format = "GMC-Smeta Summary v1";
+    public const string CompactFormat = "GMC-Smeta Summary v2";
     public const string Sheet = "Сводная";
     public const string Meta = "_GMC";
     public const int HeaderRow = 3;
@@ -24,6 +25,17 @@ public static class SummaryRoundTrip
         "Материалы · закуп Σ", "Материалы · клиенту Σ", "Маржа материалов",
         "СМР · закуп за ед.", "СМР · клиенту за ед.", "СМР · закуп Σ", "СМР · клиенту Σ",
         "Маржа работ", "Наценка СМР, %", "Итого · закуп Σ", "Итого · клиенту Σ", "Итого · маржа"
+    });
+
+    // The compact layout preserves all column indices and formulas. A distinct
+    // format marker avoids silently feeding new captions to older v1 readers.
+    public static IReadOnlyList<string> CompactHeaders { get; } = Array.AsReadOnly(new[]
+    {
+        "Система", "Наименование", "Ед.", "Кол-во", "Поставщик",
+        "Мат. план\n₽/ед.", "Мат. факт\n₽/ед.", "Мат. клиенту\n₽/ед.",
+        "Мат. закупка\n₽", "Мат. клиенту\n₽", "Маржа\nматериалов, ₽",
+        "СМР закупка\n₽/ед.", "СМР клиенту\n₽/ед.", "СМР закупка\n₽", "СМР клиенту\n₽",
+        "Маржа\nработ, ₽", "Наценка\nСМР, %", "Итого закупка\n₽", "Итого клиенту\n₽", "Общая маржа\n₽"
     });
 
     private static readonly (string Field, int Column)[] Inputs =
@@ -48,9 +60,14 @@ public static class SummaryRoundTrip
     public static ReadResult Read(string version, string identityJson, IReadOnlyList<Cell> headers,
         IReadOnlyList<Metadata> metadata, IReadOnlyList<Row> rows)
     {
-        if (version != Format) throw new InvalidDataException("Формат сводной не поддерживается.");
-        if (headers.Count != Headers.Count || headers.Where((cell, index) =>
-            cell.Invalid || cell.Formula is not null || cell.Number is not null || cell.Text != Headers[index]).Any())
+        var expectedHeaders = version switch
+        {
+            Format => Headers,
+            CompactFormat => CompactHeaders,
+            _ => throw new InvalidDataException("Формат сводной не поддерживается.")
+        };
+        if (headers.Count != expectedHeaders.Count || headers.Where((cell, index) =>
+            cell.Invalid || cell.Formula is not null || cell.Number is not null || cell.Text != expectedHeaders[index]).Any())
             throw new InvalidDataException("Изменены заголовки или порядок столбцов сводной.");
         if (metadata.Count > MaxRows || rows.Count > MaxRows)
             throw new InvalidDataException("Слишком много строк сводной.");
