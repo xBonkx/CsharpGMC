@@ -25,7 +25,7 @@ public static partial class SqlServerExcelExistingUpdate
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         ValidateUndoArgs(contractId, operationId);
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedPilotTarget(conn, connectionString);
+        VerifyConnectedWritableTarget(conn, connectionString);
         return LoadUndoSnapshot(conn, null, contractId, operationId);
     }
 
@@ -35,7 +35,7 @@ public static partial class SqlServerExcelExistingUpdate
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         ValidateUndoArgs(contractId, operationId);
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedPilotTarget(conn, connectionString);
+        VerifyConnectedWritableTarget(conn, connectionString);
         return UndoJournalExists(conn, null, contractId, operationId);
     }
 
@@ -56,7 +56,7 @@ public static partial class SqlServerExcelExistingUpdate
         cancellationToken.ThrowIfCancellationRequested();
 
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedPilotTarget(conn, connectionString);
+        VerifyConnectedWritableTarget(conn, connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         // Lock global rev first, then read the journal and validate contract/positions.
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);

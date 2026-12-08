@@ -26,7 +26,7 @@ public sealed class ExcelExistingCommitUncertainException : Exception
 }
 
 /// <summary>
-/// Pilot-only, non-destructive Excel reconciliation. No existing price, note, formula,
+/// Non-destructive Excel reconciliation on the ordinary approved writable SQL target. No existing price, note, formula,
 /// act, supplementary agreement, stage or shipment is ever written by this service.
 /// </summary>
 public static partial class SqlServerExcelExistingUpdate
@@ -56,20 +56,22 @@ public static partial class SqlServerExcelExistingUpdate
     // Verify the SQL Server-selected database, not merely the caller-supplied
     // connection string. SQL Server aliases may differ from @@SERVERNAME, so
     // enforce the actual database and report the server for audit.
-    private static void VerifyConnectedPilotTarget(SqlConnection conn, string connectionString,
+    private static void VerifyConnectedWritableTarget(SqlConnection conn, string connectionString,
         CancellationToken token = default)
     {
-        var expected = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        var expected = builder.InitialCatalog;
         using var cmd = new SqlCommand(
-            "SELECT DB_NAME(), CONVERT(nvarchar(256),SERVERPROPERTY('ServerName'))", conn);
+            "SELECT DB_NAME(), CONVERT(nvarchar(256),SERVERPROPERTY('ServerName')), CONVERT(nvarchar(32),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))", conn);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read() || reader.IsDBNull(0))
             throw new InvalidOperationException("SQL Server не подтвердил выбранную базу данных.");
         var actual = reader.GetString(0);
         var server = reader.IsDBNull(1) ? "неизвестный сервер" : reader.GetString(1);
-        if (!actual.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+        if (!SqlSchemaCompatibility.IsWritablePilot(actual, builder.DataSource) ||
+            !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase) ||
+            reader.IsDBNull(2) || !string.Equals(reader.GetString(2), "READ_WRITE", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(
                 "Небезопасная SQL-цель: сервер=" + server + "; база=" + actual +
                 "; ожидалась " + expected + ". Запись запрещена.");
@@ -82,7 +84,7 @@ public static partial class SqlServerExcelExistingUpdate
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        VerifyConnectedPilotTarget(conn, connectionString, token);
+        VerifyConnectedWritableTarget(conn, connectionString, token);
         token.ThrowIfCancellationRequested();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         string revision;
@@ -143,7 +145,7 @@ public static partial class SqlServerExcelExistingUpdate
         if (contractId <= 0 || operationId.Length != 64 || !operationId.All(Uri.IsHexDigit))
             throw new ArgumentException("Некорректный идентификатор операции.");
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedPilotTarget(conn, connectionString);
+        VerifyConnectedWritableTarget(conn, connectionString);
         using var command = new SqlCommand(
             @"SELECT details FROM dbo.change_log
               WHERE contract_id=@contract AND entity=N'contract'
@@ -171,7 +173,7 @@ public static partial class SqlServerExcelExistingUpdate
         var prefix = "ExcelSafe|" + plan.FileSha256 + "|" + plan.ScopeKey + "|";
         var detail = prefix + operationId + "|" + plan.PlanId;
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedPilotTarget(conn, connectionString);
+        VerifyConnectedWritableTarget(conn, connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         // Resolve replay, undo and the current revision under ONE lock. A
         // read-only check on separate connections races a concurrent Undo.
