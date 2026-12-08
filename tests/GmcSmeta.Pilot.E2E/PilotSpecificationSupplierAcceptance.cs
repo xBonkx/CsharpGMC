@@ -62,6 +62,28 @@ internal static class PilotSpecificationSupplierAcceptance
             var blocked = Plan(4).Differences.Single(d => d.Existing?.Id == id);
             PilotRunner.Check(!blocked.SafeToApply, "Order reference must block quantity");
             Verify(2, "plan");
+
+            // A collapsed document must refuse both a new preview and a
+            // previously approved plan, even if the global revision has not changed.
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.procurement SET order_ref=N'' WHERE position_id=@id", ("@id", id));
+            var beforeCollapse = Plan(4);
+            beforeCollapse.Differences.Single(d => d.Existing?.Id == id).Apply = true;
+            foreach (var mode in new[] { "sys", "all" })
+            {
+                using (var c = p.Conn())
+                    PilotRunner.Execute(c, "UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id",
+                        ("@mode", mode), ("@id", contract));
+                bool previewRejected = false, applyRejected = false;
+                try { Plan(4); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("свёрткой м²"))
+                { previewRejected = true; }
+                try { SqlServerExcelExistingUpdate.Apply(cs, file, beforeCollapse); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("свёрткой м²"))
+                { applyRejected = true; }
+                PilotRunner.Check(previewRejected && applyRejected, "Collapsed area must fail closed");
+                Verify(2, "plan");
+            }
         }
         finally { File.Delete(file); }
     }
