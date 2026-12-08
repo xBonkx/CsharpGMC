@@ -80,12 +80,13 @@ public partial class EstimateView
         // Legacy columns display the raw differences, as Python VAL_COLS.
         public decimal MatLegacyMargin { get; set; }
         public decimal WorkLegacyMargin { get; set; }
+        public decimal OtherLegacyMargin { get; set; }
         public string MatLegacyMarginText => SumText(MatLegacyMargin);
         public string WorkLegacyMarginText => SumText(WorkLegacyMargin);
-        public string TotalLegacyMarginText => SumText(MatLegacyMargin + WorkLegacyMargin);
+        public string TotalLegacyMarginText => SumText(MatLegacyMargin + WorkLegacyMargin + OtherLegacyMargin);
         public bool MatLegacyMarginNeg => MatLegacyMargin < -0.005m;
         public bool WorkLegacyMarginNeg => WorkLegacyMargin < -0.005m;
-        public bool TotalLegacyMarginNeg => MatLegacyMargin + WorkLegacyMargin < -0.005m;
+        public bool TotalLegacyMarginNeg => MatLegacyMargin + WorkLegacyMargin + OtherLegacyMargin < -0.005m;
         public bool MatMarginNeg { get; set; }
         public bool WorkMarginNeg { get; set; }
         // красные «—» на пропусках (CostMark — всегда; остальные — при включённом фильтре)
@@ -371,10 +372,13 @@ public partial class EstimateView
         var rows = (_summarySearchIndex ??= new CostSummarySearchIndex(recs, _summaryLabels))
             .Filter(SummarySearch?.Text, systemIds, _summaryMissingOn, missingMask)
             .ToList();
-        bool filtered = rows.Count != recs.Count;
+        bool filtered = rows.Count != recs.Count || _summaryMissingOn ||
+            !string.IsNullOrWhiteSpace(SummarySearch?.Text) ||
+            (systemIds is not null && _summarySystemOptions.Any(system => !systemIds.Contains(system.Id)));
 
         var built = new List<SummaryRow>();
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
+        decimal otherCost = 0m, otherSell = 0m;
         int stripe = 0;
 
         if (_summaryMode == "same")
@@ -447,11 +451,11 @@ public partial class EstimateView
         if (!filtered)
         {
             var zeroMargin = SummaryMoneyDisplay.Margin(0m, 0m).Text;
-            foreach (var (name, cost, sell, kind) in data.Extra)
+            var finance = data.Financial;
+            foreach (var (name, cost, sell, kind) in finance.Extras)
             {
                 var work = kind == "works";
-                if (work) { totWCost += cost; totWSell += sell; }
-                else { totMCost += cost; totMSell += sell; }
+                var material = kind == "mat";
 
                 var costText = SumText(cost);
                 var sellText = SumText(sell);
@@ -460,17 +464,22 @@ public partial class EstimateView
                 {
                     Kind = "extra", Name = name, IsTransport = kind == "trans",
                     IsOdd = stripe++ % 2 == 1,
-                    MCostText = work ? "" : costText, MSellText = work ? "" : sellText,
+                    MCostText = material ? costText : "", MSellText = material ? sellText : "",
                     WCostText = work ? costText : "", WSellText = work ? sellText : "",
                     TotalCostText = costText, TotalSellText = sellText,
-                    MatLegacyMargin = work ? 0m : sell - cost,
+                    MatLegacyMargin = material ? sell - cost : 0m,
+                    OtherLegacyMargin = !material && !work ? sell - cost : 0m,
                     WorkLegacyMargin = work ? sell - cost : 0m,
-                    MatMarginText = work ? zeroMargin : margin.Text,
+                    MatMarginText = material ? margin.Text : zeroMargin,
                     WorkMarginText = work ? margin.Text : zeroMargin,
-                    MatMarginNeg = !work && margin.Negative,
+                    MatMarginNeg = material && margin.Negative,
                     WorkMarginNeg = work && margin.Negative,
                 });
             }
+            // Unfiltered view uses the exact same financial projection as Totals.
+            totMCost = finance.MaterialCost; totMSell = finance.MaterialSell;
+            totWCost = finance.WorkCost; totWSell = finance.WorkSell;
+            otherCost = finance.AdditionalCost; otherSell = finance.AdditionalSell;
         }
 
         // ИТОГО
@@ -482,8 +491,9 @@ public partial class EstimateView
             Name = "ИТОГО" + (filtered ? " (по фильтру)" : ""),
             MCostText = SumText(totMCost), MSellText = SumText(totMSell),
             WCostText = SumText(totWCost), WSellText = SumText(totWSell),
-            TotalCostText = SumText(totMCost + totWCost), TotalSellText = SumText(totMSell + totWSell),
+            TotalCostText = SumText(totMCost + totWCost + otherCost), TotalSellText = SumText(totMSell + totWSell + otherSell),
             MatLegacyMargin = totMSell - totMCost, WorkLegacyMargin = totWSell - totWCost,
+            OtherLegacyMargin = otherSell - otherCost,
             MatMarginText = matMargin.Text,
             WorkMarginText = workMargin.Text,
             MatMarginNeg = matMargin.Negative,
@@ -492,7 +502,7 @@ public partial class EstimateView
 
         SummaryReplaceRows(built, forceRebind);
         SummarySyncViewButtons();
-        SummaryFillTiles(totMCost, totMSell, totWCost, totWSell, data, filtered,
+        SummaryFillTiles(totMCost, totMSell, totWCost, totWSell, otherCost, otherSell, data, filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost), shownRows: rows.Count, totalRows: recs.Count);
         SummaryUpdateTransferButton();
     }
@@ -729,18 +739,19 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ tiles
     private void SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
-        CostSummaryData data, bool filtered, int nNocost, int shownRows, int totalRows)
+        decimal otherCost, decimal otherSell, CostSummaryData data, bool filtered, int nNocost, int shownRows, int totalRows)
     {
         var smrContract = data.SmrContract;
         SummaryTileMatValue.Text = Money.Format(mSell);
         SummaryTileMatDetail.Text = "Закупка: " + Money.Format(mCost);
         SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(mSell - mCost)}";
         SummaryTileWorkValue.Text = Money.Format(wSell);
-        SummaryTileWorkDetail.Text = $"Закупка: {Money.Format(wCost)}\nСМР по смете: {Money.Format(smrContract)}";
+        SummaryTileWorkDetail.Text = filtered ? $"Закупка: {Money.Format(wCost)}" :
+            $"Закупка: {Money.Format(wCost)}\nПо позициям: {Money.Format(data.Financial.PositionWorkSell)}";
         SummaryTileWork.ToolTip = $"Маржа на работах: {Money.Format(wSell - wCost)}\n" +
             $"СМР по договору (платит заказчик): {Money.Format(smrContract)}";
-        SummaryTileCostValue.Text = Money.Format(mCost + wCost);
-        SummaryTileSellValue.Text = Money.Format(mSell + wSell);
+        SummaryTileCostValue.Text = Money.Format(mCost + wCost + otherCost);
+        SummaryTileSellValue.Text = Money.Format(mSell + wSell + otherSell);
         SummaryTileMatMarginValue.Text = Money.Format(mSell - mCost);
         SummaryTileWorkMarginValue.Text = Money.Format(wSell - wCost);
 
@@ -751,14 +762,26 @@ public partial class EstimateView
             if (nNocost > 0)
                 notes.Insert(0, $"закуп материалов не указан у {nNocost} поз.");
             notes.AddRange(data.Notes);
-            if (smrContract != 0m && Math.Abs(wSell - smrContract) >= 1m)
-                notes.Add($"розница работ по позициям {Money.Format(wSell)}, а СМР по договору " +
-                          $"{Money.Format(smrContract)}");
+
         }
         var what = filtered
             ? $"Показано по фильтру: {shownRows} поз. из {totalRows}; транспорт и прочие затраты не входят. "
             : "";
-        var text = (what + (notes.Count > 0 ? "⚠ Неполно: " + string.Join("; ", notes) : "")).Trim();
+        var reconciliation = "";
+        if (!filtered)
+        {
+            var finance = data.Financial;
+            reconciliation = $"СМР: по позициям {Money.Format(finance.PositionWorkSell)}; по смете ({CostSummaryFinancial.ModeLabel(data.SmrMode)}) " +
+                $"{Money.Format(smrContract)}; разница {Money.Format(finance.SmrDifference)}. ";
+            if (finance.MaterialDifference != 0m)
+                reconciliation += $"Округление материалов до сметы: {Money.Format(finance.MaterialDifference)}. ";
+            if (otherCost != 0m || otherSell != 0m)
+                reconciliation += $"Доп. статьи: закуп {Money.Format(otherCost)}, продажа {Money.Format(otherSell)}. ";
+            if (data.ContractPayable is decimal payable && payable != finance.TotalSell)
+                reconciliation += $"К оплате по смете (с учётом НДС/скидки): {Money.Format(payable)}. ";
+            reconciliation += $"Общая маржа: {Money.Format(finance.Margin)}. ";
+        }
+        var text = (what + reconciliation + (notes.Count > 0 ? "⚠ Неполно: " + string.Join("; ", notes) : "")).Trim();
         SummaryNote.Text = text;
         SummaryNote.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
