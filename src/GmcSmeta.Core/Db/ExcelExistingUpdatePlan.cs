@@ -76,6 +76,7 @@ public sealed class ExcelExistingUpdatePlan
     private IReadOnlyDictionary<int, long> _manualMappings = new Dictionary<int, long>();
     private bool _contractLocked;
     private string _originalScope = "";
+    private Func<ExcelExistingSourceRow, string?>? _additionBlocker;
 
     private ExcelExistingUpdatePlan(long contractId, string revision, string fileSha256,
         string scopeKey, string planId, List<ExcelExistingDifference> differences)
@@ -172,7 +173,7 @@ public sealed class ExcelExistingUpdatePlan
             throw new InvalidOperationException("ID не является безопасным кандидатом этого договора.");
         var mappings = new Dictionary<int, long>(_manualMappings) { [sourceOrdinal] = existingId };
         return Build(ContractId, Revision, FileSha256, _originalRows,
-            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token);
+            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token, _additionBlocker);
     }
 
     public static IReadOnlyList<ExcelExistingSourceRow> Flatten(IReadOnlyList<ExcelImportBlock> blocks,
@@ -225,7 +226,7 @@ public sealed class ExcelExistingUpdatePlan
         IReadOnlyList<ExcelExistingSourceRow> incoming,
         IReadOnlyCollection<string> availableSystems, bool contractLocked = false,
         string scopeKey = "", IReadOnlyDictionary<int, long>? explicitMappings = null,
-        CancellationToken token = default)
+        CancellationToken token = default, Func<ExcelExistingSourceRow, string?>? additionBlocker = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0 || string.IsNullOrWhiteSpace(revision) ||
@@ -328,13 +329,15 @@ public sealed class ExcelExistingUpdatePlan
                     source.Number.Length > 0 && nearNumbers.Contains(nearNumber);
                 var canAdd = !near && !contractLocked && source.ParentOrdinal is null &&
                     available.Contains(Normalize(source.SectionPath)) && incomingGroups[key] == 1;
+                var additionIssue = canAdd ? additionBlocker?.Invoke(source) : null;
+                canAdd &= additionIssue is null;
                 diffs.Add(new ExcelExistingDifference
                 {
                     Kind = canAdd ? ExcelExistingChangeKind.Added : ExcelExistingChangeKind.Conflict,
                     Source = source, Existing = null, SafeToApply = canAdd,
                     SafeForBulk = canAdd,
-                    Explanation = canAdd ? "Новая позиция в существующем разделе. Цены только для новой позиции." :
-                    "Похожая существующая строка, новый/неоднозначный раздел, новый компонент либо заблокированный договор. Добавление требует проверки."
+                    Explanation = canAdd ? "Новая позиция в существующем разделе. При свёртке попадёт в группу м²; действующие расценки сохраняются." :
+                    additionIssue ?? "Похожая существующая строка, новый/неоднозначный раздел, новый компонент либо заблокированный договор. Добавление требует проверки."
                 });
                 continue;
             }
@@ -407,6 +410,7 @@ public sealed class ExcelExistingUpdatePlan
             _availableSystems = availableSystems.ToArray(),
             _contractLocked = contractLocked,
             _originalScope = scopeKey,
+            _additionBlocker = additionBlocker,
             _manualMappings = mappings
         };
         token.ThrowIfCancellationRequested();

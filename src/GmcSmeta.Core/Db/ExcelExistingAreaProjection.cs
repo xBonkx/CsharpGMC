@@ -11,12 +11,22 @@ internal sealed class ExcelExistingAreaProjection
 {
     private sealed record Group(ExcelExistingDbRow Summary, ExcelExistingDbRow[] Children, bool Protected);
     private readonly Dictionary<long, Group> _groups = new();
+    private readonly string _mode;
+    private readonly Dictionary<string, long> _originalSystems;
+    private readonly Dictionary<(long System, string Key), Group[]> _groupTargets;
     public IReadOnlyList<ExcelExistingDbRow> Rows { get; }
     public IReadOnlyCollection<string> InsertionSystems { get; }
 
     internal ExcelExistingAreaProjection(string mode, IReadOnlyList<ExcelExistingDbRow> raw,
         IReadOnlyDictionary<long, string> systems, IReadOnlyCollection<string> unique)
     {
+        _mode = mode;
+        _originalSystems = systems.Where(s => s.Value != Area.AllSystems)
+            .GroupBy(s => ExcelExistingUpdatePlan.Normalize(s.Value))
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Key);
+        if (mode == "all" && systems.Values.Count(s =>
+                ExcelExistingUpdatePlan.Normalize(s) == ExcelExistingUpdatePlan.Normalize(Area.AllSystems)) > 1)
+            throw new InvalidOperationException("Найдено несколько общих разделов м².");
         var summaries = raw.Where(r => AreaCollapsePlan.ExistingKey(r.ExtraJson).Length > 0).ToArray();
         if (mode == "" && summaries.Length != 0)
             throw new InvalidOperationException("Режим м² не соответствует свёрнутым строкам КП.");
@@ -28,7 +38,8 @@ internal sealed class ExcelExistingAreaProjection
         foreach (var summary in summaries)
         {
             if (summary.ParentId is not null ||
-                ExcelExistingUpdatePlan.Normalize(summary.Unit, true) != "м2")
+                ExcelExistingUpdatePlan.Normalize(summary.Unit, true) != "м2" ||
+                (mode == "all" && systems.GetValueOrDefault(summary.SystemId) != Area.AllSystems))
                 throw new InvalidOperationException("Некорректная сводная строка м².");
             var children = childrenByParent[summary.Id].OrderBy(r => r.Id).ToArray();
             if (children.Length == 0)
@@ -64,9 +75,50 @@ internal sealed class ExcelExistingAreaProjection
         Rows = raw.Where(r => !summaryIds.Contains(r.Id)).Select(r =>
             mapped.TryGetValue(r.Id, out var child) ? child : r with
             { HasDependencies = r.HasDependencies || r.HasChildren || r.ParentId is not null }).ToArray();
-        // Existing groups are maintained in place. Do not silently add an
-        // unmatched raw detail as a second top-level position in a collapsed KP.
-        InsertionSystems = mode == "" ? unique : Array.Empty<string>();
+        _groupTargets = _groups.Values.GroupBy(g =>
+            (mode == "all" ? 0L : g.Summary.SystemId, AreaCollapsePlan.ExistingKey(g.Summary.ExtraJson)))
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        InsertionSystems = mode == "" ? unique : unique.Where(s =>
+            _originalSystems.ContainsKey(ExcelExistingUpdatePlan.Normalize(s))).ToArray();
+    }
+
+    internal sealed record AdditionTarget(long Home, string Key, string Title,
+        ExcelExistingDbRow? Summary, decimal Area);
+
+    internal string? AdditionIssue(ExcelExistingSourceRow source)
+    {
+        if (_mode == "") return null;
+        try { ResolveAddition(source); return null; }
+        catch (InvalidOperationException ex) { return ex.Message; }
+        catch (OverflowException) { return "Площадь новой детали вне допустимого диапазона."; }
+    }
+
+    internal AdditionTarget? ResolveAddition(ExcelExistingSourceRow source)
+    {
+        if (_mode == "") return null;
+        if (!_originalSystems.TryGetValue(ExcelExistingUpdatePlan.Normalize(source.SectionPath), out var home))
+            throw new InvalidOperationException("Исходный раздел отсутствует или неоднозначен.");
+        var material = Area.Material(source.Name, source.Unit);
+        if (material is null)
+        {
+            if (Area.IsDuctFamily(source.Name))
+                throw new InvalidOperationException("Не определяется группа или площадь нового воздуховода.");
+            return null;
+        }
+        var per = Area.RowArea(source.Name, source.Unit, 1, null);
+        if (per is not double p || !double.IsFinite(p) || p <= 0 ||
+            source.Quantity < 0 || source.Quantity > NumberText.MaxNumber)
+            throw new InvalidOperationException("Не определяется площадь новой детали м².");
+        var area = Convert.ToDecimal(p * (double)source.Quantity);
+        if (area < 0 || area > NumberText.MaxNumber)
+            throw new InvalidOperationException("Площадь новой детали вне допустимого диапазона.");
+        var groups = _groupTargets.GetValueOrDefault((_mode == "all" ? 0L : home, material.Value.Key));
+        if (groups is { Length: > 1 } || groups is { Length: 1 } && groups[0].Protected)
+            throw new InvalidOperationException("Группа м² неоднозначна или защищена закупками, формулами либо документами.");
+        if (groups is null && area == 0)
+            throw new InvalidOperationException("Для новой группы м² требуется положительная площадь.");
+        return new AdditionTarget(home, material.Value.Key, material.Value.Title,
+            groups?.Single().Summary, area);
     }
 
     private static bool Protected(ExcelExistingDbRow row) =>

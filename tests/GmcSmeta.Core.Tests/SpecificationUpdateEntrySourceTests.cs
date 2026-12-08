@@ -40,7 +40,16 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("AreaCollapsePlan.OriginalLocation(child.ExtraJson)", projection);
         Assert.Contains("AreaCellPresentation.SummaryQuantity(values)", projection);
         Assert.Contains("deltas.Add(Edit(group.Summary, quantity))", projection);
-        Assert.Contains("mode == \"\" ? unique : Array.Empty<string>()", projection);
+        Assert.Contains("InsertionSystems = mode == \"\" ? unique : unique.Where", projection);
+        Assert.Contains("ResolveAddition(ExcelExistingSourceRow source)", projection);
+        Assert.Contains("groups[0].Protected", projection);
+        Assert.Contains("AttachNewAreaRows(conn, tx", sql);
+        var adds = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+        Assert.Contains("JOIN #excel_new_ids n ON n.id=p.id", adds);
+        Assert.Contains("AreaCollapsePlan.CollapsedMetadata(row.Extra, row.Home, order)", adds);
+        Assert.Contains("UPDATE p SET qty=@qty", adds);
+        Assert.DoesNotContain("SET price=", adds);
+        Assert.DoesNotContain("UPDATE dbo.procurement", adds);
         Assert.Contains("current != d.Existing", area);
         var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
         Assert.Contains("ValidateAreaUndo(conn, tx", undo);

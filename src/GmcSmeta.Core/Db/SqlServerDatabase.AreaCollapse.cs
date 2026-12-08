@@ -384,7 +384,7 @@ public static partial class SqlServerDatabase
         return rows;
     }
 
-    private static long FindOrCreateAreaSystem(SqlConnection conn, SqlTransaction tx,
+    internal static long FindOrCreateAreaSystem(SqlConnection conn, SqlTransaction tx,
         long contractId)
     {
         using (var find = new SqlCommand(
@@ -434,6 +434,11 @@ public static partial class SqlServerDatabase
         }
         return result;
     }
+
+    // Caller owns the existing Excel transaction; no independent revision or commit.
+    internal static long InsertSpecificationAreaSummary(SqlConnection conn, SqlTransaction tx,
+        long systemId, string title, string key, decimal price, decimal? purchase) =>
+        InsertAreaSummary(conn, tx, systemId, title, key, price, purchase).Id;
 
     private static AreaSummaryRow InsertAreaSummary(SqlConnection conn, SqlTransaction tx,
         long systemId, string title, string key, decimal price, decimal? purchase)
