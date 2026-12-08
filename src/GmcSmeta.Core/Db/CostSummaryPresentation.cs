@@ -79,10 +79,10 @@ public static class CostSummaryPresentation
                     Kind = CostSummaryLineKind.Position, SystemId = id,
                     PositionId = row.Id, Name = row.Name, Unit = row.Unit,
                     Supplier = row.Supplier, Quantity = row.Qty,
-                    MatUnitCost = row.UCost, MatUnitSell = row.Work ? null : row.UPrice,
+                    MatUnitCost = row.UCost, MatUnitSell = row.UPrice,
                     WorkUnitCost = row.UWcost, WorkUnitSell = row.UWsell,
                     MatCost = row.MCost, MatSell = row.MSell, WorkCost = row.WCost, WorkSell = row.WSell,
-                    NoCost = row.NoCost, NoPrice = !row.Work && row.NoPrice,
+                    NoCost = row.NoCost, NoPrice = row.NoPrice,
                     NoWorkCost = row.NowCost, NoWorkSell = row.NowSell
                 });
         }
