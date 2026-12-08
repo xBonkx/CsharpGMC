@@ -32,18 +32,17 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(100m, result[0].MSell);
         Assert.Equal(10m, result[0].MatMargin);
         Assert.True(result[0].Kids);
-        Assert.Equal(0m, result[1].MSell); // Work rows are excluded from material sale.
+        Assert.Equal(60m, result[1].MSell); // Financial columns are independent of the name.
         Assert.Equal(15m, result[1].WCost);
         Assert.Equal(30m, result[1].WSell);
         Assert.Equal(100m, result[1].MarkupPct);
     }
 
-    // Python cost_summary_view.row_rec deliberately retains the KP unit price
-    // of a manual installation row, but excludes it from material retail.
+    // A name that describes work must not change any financial field.
     [Theory]
-    [InlineData(true, null, null, 0, 0)]
-    [InlineData(true, 5, 10, 0, 30)]
-    [InlineData(true, 0, 0, 0, 0)]
+    [InlineData(true, null, null, 60, 0)]
+    [InlineData(true, 5, 10, 60, 30)]
+    [InlineData(true, 0, 0, 60, 0)]
     [InlineData(false, 5, 10, 60, 30)]
     public void ManualWorkAndMaterialRowsKeepIndependentRetailFields(bool work,
         int? workCost, int? workSell, int expectedMaterialSell, int expectedWorkSell)
@@ -67,7 +66,7 @@ public sealed class SqlServerCostSummaryProjectionTests
     }
 
     [Fact]
-    public void MissingPurchaseFlagExcludesManualWorkButRetainsExplicitZero()
+    public void MissingPurchaseFlagIgnoresNameAndRetainsExplicitZero()
     {
         var source = new CostSummaryRow(
             Id: 1, SystemId: 1, Name: "Позиция", Unit: "шт", Qty: 2m, Supplier: "",
@@ -80,9 +79,26 @@ public sealed class SqlServerCostSummaryProjectionTests
             source with { Id = 3, UCost = 0m },
             source with { Id = 4, Qty = 0m } });
         Assert.True(rows[0].NoCost);
-        Assert.False(rows[1].NoCost);
+        Assert.True(rows[1].NoCost);
         Assert.False(rows[2].NoCost);
         Assert.False(rows[3].NoCost);
+    }
+
+    [Theory]
+    [InlineData("Воздуховод", false)]
+    [InlineData("Монтаж воздуховода", true)]
+    public void FinancialAcceptanceRowDoesNotDependOnName(string name, bool work)
+    {
+        var row = new CostSummaryRow(1, 1, name, "шт", 2m, "", 0m, 0m, 0m, 0m,
+            false, false, false, false, 100m, 150m, 30m, 50m, false, 100m, false, work);
+        var actual = Assert.Single(SqlServerCostSummary.FinalizeRows(new[] { row }));
+        Assert.Equal(200m, actual.MCost);
+        Assert.Equal(300m, actual.MSell);
+        Assert.Equal(60m, actual.WCost);
+        Assert.Equal(100m, actual.WSell);
+        Assert.Equal(100m, actual.MatMargin);
+        Assert.Equal(40m, actual.WorkMargin);
+        Assert.Equal(140m, actual.TotalMargin);
     }
 
     [Fact]
