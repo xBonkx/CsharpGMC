@@ -878,21 +878,21 @@
             <StackPanel>
                 <TextBlock Text="Себестоимость · всего" Style="{StaticResource SummaryTileCaption}" Foreground="#415B7E"/>
                 <TextBlock x:Name="SummaryTileCostValue" Style="{StaticResource SummaryTileNumber}" Foreground="#415B7E"/>
-                <TextBlock Text="Материалы + работы + транспорт" Style="{StaticResource SummaryTileDetail}"/>
+                <TextBlock x:Name="SummaryTileCostDetail" Text="Все статьи, как во вкладке «Итоги»" Style="{StaticResource SummaryTileDetail}"/>
             </StackPanel>
         </Border>
         <Border x:Name="SummaryTileSell" Grid.Column="6" Style="{StaticResource SummaryTileFrame}" Background="#EDF8F0">
             <StackPanel>
                 <TextBlock Text="Цена клиенту · всего" Style="{StaticResource SummaryTileCaption}" Foreground="#287445"/>
                 <TextBlock x:Name="SummaryTileSellValue" Style="{StaticResource SummaryTileNumber}" Foreground="#287445"/>
-                <TextBlock Text="По текущей сводной" Style="{StaticResource SummaryTileDetail}"/>
+                <TextBlock x:Name="SummaryTileSellDetail" Text="По документу, как во вкладке «Итоги»" Style="{StaticResource SummaryTileDetail}"/>
             </StackPanel>
         </Border>
         <Border x:Name="SummaryTileMargin" Grid.Column="8" Style="{StaticResource SummaryTileFrame}" Background="#F3EDFB">
             <StackPanel>
                 <TextBlock Text="Маржа материалов" Style="{StaticResource SummaryTileCaption}" Foreground="#7954A8"/>
                 <TextBlock x:Name="SummaryTileMatMarginValue" Style="{StaticResource SummaryTileNumber}" Foreground="#7954A8"/>
-                <TextBlock Text="Маржа работ" Style="{StaticResource SummaryTileCaption}" Foreground="#7954A8" Margin="0,2,0,0"/>
+                <TextBlock Text="Маржа СМР по смете (по фильтру — позиции)" Style="{StaticResource SummaryTileCaption}" Foreground="#7954A8" Margin="0,2,0,0"/>
                 <TextBlock x:Name="SummaryTileWorkMarginValue" Style="{StaticResource SummaryTileNumber}" Foreground="#7954A8"/>
             </StackPanel>
         </Border>

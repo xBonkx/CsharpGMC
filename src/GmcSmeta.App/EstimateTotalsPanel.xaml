@@ -119,7 +119,7 @@
                                     CellStyle="{StaticResource TotalsArticleCell}"
                                     HeaderStyle="{StaticResource TotalsArticleHeader}"
                                     Binding="{Binding PctText}"
-                                    ElementStyle="{StaticResource TotalsArticleMargin}" Header="Маржа, %">
+                                    ElementStyle="{StaticResource TotalsArticleMargin}" Header="Рентаб., %">
                 
             </DataGridTextColumn>
             </DataGrid.Columns>

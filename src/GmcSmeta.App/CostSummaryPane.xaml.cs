@@ -539,8 +539,8 @@ public partial class CostSummaryPane : UserControl
                 Qty = Q(row.Qty),
                 Supplier = row.Supplier,
                 UCost = Num(row.UCost),
-                UPrice = row.Work ? "" : Num(row.UPrice),
-                OriginalWorkUnitPrice = row.Work ? Num(row.UPrice) : "",
+                UPrice = Num(row.UPrice),
+                OriginalWorkUnitPrice = "",
                 UWcost = Num(row.UWcost),
                 UWsell = Num(row.UWsell),
                 MCost = M(row.MCost),
@@ -559,6 +559,7 @@ public partial class CostSummaryPane : UserControl
         {
             token.ThrowIfCancellationRequested();
             bool works = string.Equals(kind, "works", StringComparison.OrdinalIgnoreCase);
+            bool material = kind == "mat";
             bool transport = string.Equals(kind, "trans", StringComparison.OrdinalIgnoreCase);
             items.Add(new CostSummaryPreviewRow
             {
@@ -566,9 +567,9 @@ public partial class CostSummaryPane : UserControl
                 IsTransport = transport,
                 Name = name,
                 UCost = transport ? Num(cost) : "",
-                MCost = works ? "—" : M(cost),
-                MSell = works ? "—" : M(sell),
-                MatMargin = works ? "—" : M(sell - cost),
+                MCost = material ? M(cost) : "—",
+                MSell = material ? M(sell) : "—",
+                MatMargin = material ? M(sell - cost) : "—",
                 WCost = works ? M(cost) : "—",
                 WSell = works ? M(sell) : "—",
                 WorkMargin = works ? M(sell - cost) : "—",

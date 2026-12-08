@@ -450,8 +450,9 @@ public partial class EstimateView
             foreach (var (name, cost, sell, kind) in data.Extra)
             {
                 var work = kind == "works";
+                var material = kind == "mat";
                 if (work) { totWCost += cost; totWSell += sell; }
-                else { totMCost += cost; totMSell += sell; }
+                else if (material) { totMCost += cost; totMSell += sell; }
 
                 var costText = SumText(cost);
                 var sellText = SumText(sell);
@@ -460,14 +461,14 @@ public partial class EstimateView
                 {
                     Kind = "extra", Name = name, IsTransport = kind == "trans",
                     IsOdd = stripe++ % 2 == 1,
-                    MCostText = work ? "" : costText, MSellText = work ? "" : sellText,
+                    MCostText = material ? costText : "", MSellText = material ? sellText : "",
                     WCostText = work ? costText : "", WSellText = work ? sellText : "",
                     TotalCostText = costText, TotalSellText = sellText,
-                    MatLegacyMargin = work ? 0m : sell - cost,
+                    MatLegacyMargin = material ? sell - cost : 0m,
                     WorkLegacyMargin = work ? sell - cost : 0m,
-                    MatMarginText = work ? zeroMargin : margin.Text,
+                    MatMarginText = material ? margin.Text : zeroMargin,
                     WorkMarginText = work ? margin.Text : zeroMargin,
-                    MatMarginNeg = !work && margin.Negative,
+                    MatMarginNeg = material && margin.Negative,
                     WorkMarginNeg = work && margin.Negative,
                 });
             }
@@ -482,7 +483,8 @@ public partial class EstimateView
             Name = "ИТОГО" + (filtered ? " (по фильтру)" : ""),
             MCostText = SumText(totMCost), MSellText = SumText(totMSell),
             WCostText = SumText(totWCost), WSellText = SumText(totWSell),
-            TotalCostText = SumText(totMCost + totWCost), TotalSellText = SumText(totMSell + totWSell),
+            TotalCostText = SumText(totMCost + totWCost + (filtered ? 0m : data.Amounts.OtherCost)),
+            TotalSellText = SumText(totMSell + totWSell + (filtered ? 0m : data.Amounts.OtherSell)),
             MatLegacyMargin = totMSell - totMCost, WorkLegacyMargin = totWSell - totWCost,
             MatMarginText = matMargin.Text,
             WorkMarginText = workMargin.Text,
@@ -732,17 +734,25 @@ public partial class EstimateView
         CostSummaryData data, bool filtered, int nNocost, int shownRows, int totalRows)
     {
         var smrContract = data.SmrContract;
-        SummaryTileMatValue.Text = Money.Format(mSell);
+        var amounts = data.Amounts;
+        SummaryTileMatValue.Text = Money.Format(filtered ? mSell : amounts.DocumentMaterialSell);
         SummaryTileMatDetail.Text = "Закупка: " + Money.Format(mCost);
         SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(mSell - mCost)}";
         SummaryTileWorkValue.Text = Money.Format(wSell);
-        SummaryTileWorkDetail.Text = $"Закупка: {Money.Format(wCost)}\nСМР по смете: {Money.Format(smrContract)}";
+        SummaryTileWorkDetail.Text = $"Закупка: {Money.Format(wCost)}\nСМР по смете: {Money.Format(smrContract)}\nРазница: {Money.Format(smrContract - wSell)}";
         SummaryTileWork.ToolTip = $"Маржа на работах: {Money.Format(wSell - wCost)}\n" +
             $"СМР по договору (платит заказчик): {Money.Format(smrContract)}";
-        SummaryTileCostValue.Text = Money.Format(mCost + wCost);
-        SummaryTileSellValue.Text = Money.Format(mSell + wSell);
-        SummaryTileMatMarginValue.Text = Money.Format(mSell - mCost);
-        SummaryTileWorkMarginValue.Text = Money.Format(wSell - wCost);
+        SummaryTileCostValue.Text = Money.Format(filtered ? mCost + wCost : amounts.TotalCost);
+        SummaryTileSellValue.Text = Money.Format(filtered ? mSell + wSell : amounts.DocumentSell);
+        SummaryView!.SummaryTileCost.ToolTip = filtered ? "Себестоимость позиций по фильтру" :
+            $"Материалы + СМР + отдельные статьи: {Money.Format(amounts.OtherCost)}";
+        SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
+            $"Материалы по смете + СМР по смете + отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
+            $"Общая маржа: {Money.Format(amounts.Margin)}";
+        SummaryView!.SummaryTileCostDetail.Text = filtered ? "По фильтру, без общих расходов" : "Все статьи, как во вкладке «Итоги»";
+        SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "По документу, как во вкладке «Итоги»";
+        SummaryTileMatMarginValue.Text = Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin);
+        SummaryTileWorkMarginValue.Text = Money.Format(filtered ? wSell - wCost : amounts.WorkMargin);
 
         // примечание (cost_summary_view.show_data): что считать неполным
         var notes = new List<string>();

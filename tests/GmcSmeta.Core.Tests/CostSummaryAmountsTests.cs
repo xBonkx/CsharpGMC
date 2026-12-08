@@ -1,0 +1,93 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class CostSummaryAmountsTests
+{
+    private static CostSummaryRow Raw(string name, decimal qty = 2m) =>
+        new(1, 1, name, "шт", qty, "", 0m, 0m, 0m, 0m,
+            false, false, false, false, 100m, 150m, 30m, 50m,
+            false, 100m, false, EstimateStatistics.IsWorkName(name));
+
+    [Theory]
+    [InlineData("Воздуховод")]
+    [InlineData("Монтаж воздуховода")]
+    [InlineData("Демонтаж воздуховода")]
+    [InlineData("Наладка")]
+    [InlineData("Пусконаладочные работы")]
+    [InlineData("Работы по установке")]
+    public void NamesNeverChangeMoney(string name)
+    {
+        var row = Assert.Single(SqlServerCostSummary.FinalizeRows([Raw(name)]));
+        var data = new CostSummaryData([(1L, "П1", false)], [row], [], [], 100m);
+        var amounts = data.Amounts;
+        Assert.Equal(200m, amounts.MaterialCost);
+        Assert.Equal(300m, amounts.MaterialSell);
+        Assert.Equal(60m, amounts.WorkCost);
+        Assert.Equal(100m, amounts.WorkSell);
+        Assert.Equal(100m, amounts.MaterialMargin);
+        Assert.Equal(40m, amounts.WorkMargin);
+        Assert.Equal(140m, amounts.Margin);
+        var renamed = SqlServerCostSummary.PreviewCell(data, [1L], "name", "Демонтаж");
+        Assert.Equal(amounts, renamed.Amounts);
+    }
+
+    [Fact]
+    public void ExtraArticlesDoNotPolluteMaterialOrWorkMargins()
+    {
+        var rows = SqlServerCostSummary.FinalizeRows([Raw("Монтаж")]);
+        var data = new CostSummaryData([(1L, "П1", false)], rows,
+            [("Транспорт", 20m, 30m, "trans"), ("ПНР", 10m, 15m, "pnr"),
+             ("Прочие", 5m, 0m, "other")], [], 100m);
+        Assert.Equal(295m, data.TotalCost);
+        Assert.Equal(445m, data.TotalSell);
+        Assert.Equal(150m, data.Amounts.Margin);
+        Assert.Equal(100m, data.Amounts.MaterialMargin);
+        Assert.Equal(40m, data.Amounts.WorkMargin);
+        var grid = CostSummaryPresentation.Build(data);
+        var total = Assert.Single(grid.Where(r => r.IsTotal));
+        Assert.Equal(data.TotalCost, total.TotalCost);
+        Assert.Equal(data.TotalSell, total.TotalSell);
+        Assert.Equal(200m, total.MatCost);
+        var preview = SqlServerCostSummary.PreviewCell(data, [], "t_cost", "25");
+        Assert.Single(preview.Extra.Where(e => e.Kind == "trans"));
+        Assert.Equal(300m, preview.TotalCost);
+    }
+
+    [Theory]
+    [InlineData("sum", 250)]
+    [InlineData("percent", 75)]
+    [InlineData("systems", 180)]
+    [InlineData("pos", 100)]
+    public void DocumentSmrIsUsedOnceAndPositionSmrRemainsVisible(string mode, int smr)
+    {
+        var rows = SqlServerCostSummary.FinalizeRows([Raw("Монтаж")]);
+        var totals = Totals.CalculateOne(new TagRules(),
+            new TotalsContract(1, "kp", "", 0m, mode, 250m, 25m, 0m, 0m),
+            [new TotalsSystem(1, 180m)],
+            [new TotalsPosition(1, 2m, 150m, 50m, false, false)], 1);
+        Assert.Equal(smr, totals.Smr);
+        var data = new CostSummaryData([(1L, "П1", false)], rows, [], [], smr)
+            { DocumentTotals = totals };
+        Assert.Equal(100m, data.Amounts.WorkSell);
+        Assert.Equal(smr, data.Amounts.DocumentWorkSell);
+        Assert.Equal(300m + smr, data.TotalSell);
+        Assert.Equal(40m + smr, data.Amounts.Margin);
+        Assert.Equal(400m, data.Amounts.PositionSell);
+    }
+
+    [Fact]
+    public void ReportedInstallationRowKeepsBothColumns()
+    {
+        var raw = Raw("Монтаж вентиляционной системы", 3.75m) with
+            { UCost = 123123m, UPrice = 123m, UWcost = 312m, UWsell = 4155.84m };
+        var row = Assert.Single(SqlServerCostSummary.FinalizeRows([raw]));
+        Assert.Equal(461711.25m, row.MCost);
+        Assert.Equal(461.25m, row.MSell);
+        Assert.Equal(1170m, row.WCost);
+        Assert.Equal(15584.40m, row.WSell);
+        Assert.Equal(16045.65m, row.TotalSell);
+        Assert.Equal(-446835.60m, row.TotalMargin);
+    }
+}

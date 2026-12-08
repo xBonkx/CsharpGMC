@@ -151,13 +151,7 @@ public static partial class EstimateReader
                         childSums.GetValueOrDefault(rows[i].SystemId)
                 };
 
-        // Статистика как Statistics(): монтаж строками — корневые позиции без «вне КП».
-        var work = decimal.Round(rows.Where(r => r.Kind == RowKind.Position && !r.IsSub && !r.OutOfKp &&
-                EstimateStatistics.IsWorkName(r.Name)).Sum(r => r.Qty * r.Price),
-            2, MidpointRounding.ToEven);
-        var statistics = new EstimateStatistics(
-            decimal.Round(totals.Materials - work, 2, MidpointRounding.ToEven),
-            decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
+        var statistics = new EstimateStatistics(totals.Materials, totals.Smr, 0m);
 
         token.ThrowIfCancellationRequested();
         var inOrder = rows.Where(r => r.Kind == RowKind.Position).ToList();

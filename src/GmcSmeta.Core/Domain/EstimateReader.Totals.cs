@@ -16,10 +16,6 @@ public static partial class EstimateReader
 
     private static EstimateStatistics Statistics(ContractTotals totals, IReadOnlyList<PositionRow> positions)
     {
-        // Python work_rows_sum rounds the sum once, independently of round_rows.
-        var work = decimal.Round(positions.Where(p => p.ParentId is null && !p.OutOfKp && EstimateStatistics.IsWorkName(p.Name))
-            .Sum(p => p.Qty * p.Price), 2, MidpointRounding.ToEven);
-        return new EstimateStatistics(decimal.Round(totals.Materials - work, 2, MidpointRounding.ToEven),
-            decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
+        return new EstimateStatistics(totals.Materials, totals.Smr, 0m);
     }
 }

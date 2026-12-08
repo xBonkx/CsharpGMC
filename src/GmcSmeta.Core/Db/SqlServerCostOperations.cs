@@ -169,7 +169,6 @@ public static partial class SqlServerCostOperations
         {
             if (row.Locked && priceFromCost)
                 throw new InvalidOperationException("Подписанная смета: цену клиенту нельзя менять.");
-            if (row.IsWork && priceFromCost) { skipped++; continue; }
             var cost = row.Fact ?? row.Planned;
             if (priceFromCost)
             {
