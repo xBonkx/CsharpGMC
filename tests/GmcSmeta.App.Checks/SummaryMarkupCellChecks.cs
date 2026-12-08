@@ -51,9 +51,28 @@ internal static class SummaryMarkupCellChecks
             Require(BindingOperations.GetBinding(editor, TextBox.TextProperty)?.Mode == BindingMode.OneWay,
                 "Typing cannot silently update the confirmed model before a receipt");
             editor.Text = "35,5 %";
+            Require(GridEditInteraction.EditingCellContent(grid) is not null &&
+                !GridEditInteraction.FinishIdleRowEdit(grid),
+                "A live percentage editor must never be treated as an idle row");
             Require(grid.CommitEdit(DataGridEditingUnit.Cell, true), "Commit percentage input");
-            grid.CommitEdit(DataGridEditingUnit.Row, true);
+            Require(GridEditInteraction.FinishIdleRowEdit(grid),
+                "Committed percentage must release its row transaction");
+            Require(grid.Items is System.ComponentModel.IEditableCollectionView { IsEditingItem: false },
+                "Committed percentage cannot leave a row blocking document readback");
             Require(exact == "35,5 %" && row.MarkupText == "50,00", "Exact input captured; confirmed model unchanged");
+
+            Require(grid.BeginEdit(), "Begin second percentage edit");
+            grid.UpdateLayout();
+            editor = Editor(column.GetCellContent(row)) ?? throw new Exception("Percentage TextBox not created");
+            editor.Text = "not a percentage";
+            Require(!grid.CommitEdit(DataGridEditingUnit.Cell, true), "Invalid input must remain editable");
+            Require(!GridEditInteraction.FinishIdleRowEdit(grid) && editor.Text == "not a percentage",
+                "Idle row completion must not discard invalid input");
+            Require(grid.CancelEdit(DataGridEditingUnit.Cell), "Cancel invalid cell explicitly");
+            grid.IsEnabled = false;
+            Require(GridEditInteraction.FinishIdleRowEdit(grid),
+                "A disabled cached grid must release an idle row without replaying a write");
+            grid.IsEnabled = true;
             locked = true;
             Require(!grid.BeginEdit(), "Signed estimate cannot open customer markup editor");
             Console.WriteLine("PASS direct Summary markup: compiled editable cell, exact comma/% input, OneWay receipt boundary, signed guard; no SQL.");
