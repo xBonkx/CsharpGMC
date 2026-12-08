@@ -36,6 +36,22 @@ public sealed class EstimateContextSelectionSourceTests
     }
 
     [Fact]
+    public void AreaSummaryIsAnAnchorOnlyForNormalInsertAndMove()
+    {
+        var guard = Source("EstimateView.CommandSelection.cs");
+        Assert.Contains("bool allowAreaSummary = false", guard);
+        Assert.Contains("row.Source.ParentPositionId is null && row.Id > 0", guard);
+        Assert.Contains("(component || !IsAreaStructuralAnchor(selected))", Source("EstimateView.Sections.cs"));
+        Assert.Contains("(component || !IsAreaStructuralAnchor(anchor))", Source("EstimateView.PendingInsert.cs"));
+        var menu = Source("EstimateView.TemporaryView.cs");
+        Assert.Contains("singleReal && IsAreaStructuralAnchor(selected!)", menu);
+        Assert.Contains("canWrite && ordinaryAnchor && selected is { IsSystem: false }", menu);
+        Assert.Contains("positionInsert && allowEmptyRoot && IsAreaStructuralAnchor(anchor)", Source("EstimateView.Undo.cs"));
+        Assert.Contains("CommandSelectionCurrent(picked, allowAreaSummary: true)", Source("EstimateView.DragDrop.cs"));
+        Assert.Contains("CommandSelectionCurrent(selected, allowAreaSummary: true)", Source("EstimateView.BatchMove.cs"));
+    }
+
+    [Fact]
     public void SectionDialogsRetainRevisionAndSelectionUntilWrite()
     {
         var code = Source("EstimateView.Sections.cs");
