@@ -189,6 +189,7 @@ public partial class EstimateView
         // mandatory estimate readback have a separate lifetime.
         _summarySearchDebounce?.Stop();
         _summaryLoadVersion++;
+        ++_summaryViewRestoreGeneration;
         var cancellation = _summaryLoadCancellation;
         _summaryLoadCancellation = null;
         _summaryLoading = false;
@@ -208,7 +209,7 @@ public partial class EstimateView
         {
             // Reload after a write clears the source before the asynchronous read.
             // Capture once, before that clear, not from an already empty grid.
-            if (grid.ItemsSource is not null) _summaryPendingView = CaptureSummaryView(grid);
+            if (grid.ItemsSource is not null) _summaryPendingView ??= CaptureSummaryView(grid);
             // Keep the last presentation while an authoritative read is pending.
             // Revision guards disable editing; the next result patches these rows.
             if (_detached || _estimate is null) grid.ItemsSource = null;
@@ -503,6 +504,7 @@ public partial class EstimateView
         DataGridColumn? Column, double Vertical, double Horizontal,
         SummaryViewportAnchor.Row? CurrentAnchor, SummaryViewportAnchor.Row? TopAnchor);
     private SummaryViewState? _summaryPendingView;
+    private long _summaryViewRestoreGeneration;
 
     private static ScrollViewer? SummaryScroll(DataGrid grid) =>
         grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer;
@@ -569,73 +571,105 @@ public partial class EstimateView
             SummaryRowSequence.Same(current, built))
             return;
 
-        var state = grid.ItemsSource is not null ? CaptureSummaryView(grid) : _summaryPendingView;
-        _summaryPendingView = null;
+        var state = _summaryPendingView ?? (grid.ItemsSource is not null ? CaptureSummaryView(grid) : null);
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
+        var editing = HasGridEdit(grid);
+        void ClearBeforeStructure()
+        {
+            // WPF's virtualized selection stores row indices. Drop those indices
+            // while the old Items collection is still intact, not after a Move/Remove.
+            grid.UnselectAllCells();
+            grid.CurrentCell = default;
+        }
+
         if (source is not null && !forceRebind)
         {
-            var structural = SummaryRowSequence.Patch(source, built, allowStructure: !HasGridEdit(grid));
-            if (HasGridEdit(grid) && structural) { _summaryDeferredRows = built; return; }
-            if (!structural) return;
+            // Probe without moving/inserting/removing live rows. Unchanged structure
+            // still gets the inexpensive in-place presentation update.
+            var structural = SummaryRowSequence.Patch(source, built, allowStructure: false);
+            if (editing && structural) { _summaryDeferredRows = built; return; }
+            if (!structural && _summaryPendingView is null) return;
+            if (structural)
+            {
+                ClearBeforeStructure();
+                SummaryRowSequence.Patch(source, built);
+            }
         }
         else
         {
+            if (editing) { _summaryDeferredRows = built; return; }
             // Explicit sorting changes the order of many live DataGrid items.
-            // Replace the projection once and restore selection/viewport below;
-            // avoid a burst of ObservableCollection.Move notifications mid-view.
             var firstBind = source is null;
+            ClearBeforeStructure();
             source = new ObservableCollection<SummaryRow>(built);
             grid.ItemsSource = source;
             if (firstBind) TableColumnMenu.RequestSummaryFit(grid);
         }
+
+        var generation = ++_summaryViewRestoreGeneration;
+        _summaryPendingView = state;
         if (state is null) return;
+        var contractId = _contractId;
 
-        // Use exact stable keys; duplicate/ambiguous keys must not carry selection.
-        var byKey = SummaryRowSequence.RestoreCandidates(built,
-            state.Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal), state.CurrentKey,
-            state.CurrentAnchor?.Key, state.TopAnchor?.Key);
-        foreach (var (key, selectedColumn) in state.Cells)
-            if (byKey.TryGetValue(key, out var item))
-                GridSelectionScope.RestoreCell(grid, item, selectedColumn);
-        if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent) &&
-            state.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
-            grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);
+        bool IsCurrent() => !_detached && grid.IsVisible && _visibleEstimateMode == "summary" &&
+            _contractId == contractId && generation == _summaryViewRestoreGeneration &&
+            ReferenceEquals(grid.ItemsSource, source);
 
-        var anchor = SummaryViewportAnchor.Choose(state.CurrentAnchor, state.TopAnchor,
-            byKey.Keys.ToHashSet(StringComparer.Ordinal));
-
-        bool IsCurrent() => !_detached && grid.IsVisible && ReferenceEquals(grid.ItemsSource, source);
-        void Restore(bool realize)
-        {
-            if (!IsCurrent() || SummaryScroll(grid) is not { } scroll) return;
-            scroll.ScrollToHorizontalOffset(state.Horizontal);
-            if (anchor is not { } target ||
-                scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
-                SummaryViewport(scroll) is not { } viewport)
-            {
-                scroll.ScrollToVerticalOffset(state.Vertical);
-                return;
-            }
-            var item = byKey[target.Key];
-            if (grid.ItemContainerGenerator.ContainerFromItem(item) is DataGridRow container &&
-                ReferenceEquals(container.Item, item) && SummaryRowY(container, viewport) is double y)
-            {
-                scroll.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(scroll.VerticalOffset, y,
-                    target.Y, scroll.ScrollableHeight));
-                // A second bounded pass compensates for virtualization/remeasurement.
-                if (realize) grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
-                    new Action(() => Restore(false)));
-            }
-            else if (realize)
-            {
-                grid.ScrollIntoView(item);
-                grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(false)));
-            }
-            else scroll.ScrollToVerticalOffset(state.Vertical);
-        }
-
+        // Restore after the DataGrid has processed collection changes and layout.
+        // Patch reuses old row instances, so built is NOT a valid selection source.
         if (grid.IsVisible)
-            grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(true)));
+            grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!IsCurrent()) return;
+                _summaryPendingView = null;
+                if (HasGridEdit(grid)) return;
+                var byKey = SummaryRowSequence.RestoreCandidates(grid.Items.OfType<SummaryRow>(),
+                    state.Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal), state.CurrentKey,
+                    state.CurrentAnchor?.Key, state.TopAnchor?.Key);
+
+                if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent) &&
+                    state.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column) &&
+                    grid.Items.Contains(restoredCurrent))
+                    grid.CurrentCell = new DataGridCellInfo(restoredCurrent, column);
+
+                if (!IsCurrent() || HasGridEdit(grid)) return;
+                foreach (var (key, selectedColumn) in state.Cells)
+                    if (byKey.TryGetValue(key, out var item))
+                        GridSelectionScope.RestoreCell(grid, item, selectedColumn);
+
+                var anchor = SummaryViewportAnchor.Choose(state.CurrentAnchor, state.TopAnchor,
+                    byKey.Keys.ToHashSet(StringComparer.Ordinal));
+
+                void Restore(bool realize)
+                {
+                    if (!IsCurrent() || HasGridEdit(grid) || SummaryScroll(grid) is not { } scroll) return;
+                    scroll.ScrollToHorizontalOffset(state.Horizontal);
+                    if (anchor is not { } target ||
+                        scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
+                        SummaryViewport(scroll) is not { } viewport)
+                    {
+                        scroll.ScrollToVerticalOffset(state.Vertical);
+                        return;
+                    }
+                    var item = byKey[target.Key];
+                    if (grid.ItemContainerGenerator.ContainerFromItem(item) is DataGridRow container &&
+                        ReferenceEquals(container.Item, item) && SummaryRowY(container, viewport) is double y)
+                    {
+                        scroll.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(scroll.VerticalOffset, y,
+                            target.Y, scroll.ScrollableHeight));
+                        // A second bounded pass compensates for virtualization/remeasurement.
+                        if (realize) grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+                            new Action(() => Restore(false)));
+                    }
+                    else if (realize)
+                    {
+                        grid.ScrollIntoView(item);
+                        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(false)));
+                    }
+                    else scroll.ScrollToVerticalOffset(state.Vertical);
+                }
+                Restore(true);
+            }));
     }
 
     private static void MergeInto(SummaryRec m, CostSummaryRow r)
