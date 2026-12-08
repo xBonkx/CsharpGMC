@@ -136,6 +136,17 @@ internal static class GridEditInteraction
         return element;
     }
 
+    // The summary persists on CellEditEnding, not RowEditEnding. WPF may
+    // retain a row transaction even after its cell editor has closed.
+    internal static bool FinishIdleRowEdit(DataGrid grid)
+    {
+        if (grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true })
+            return true;
+        if (EditingCellContent(grid) is not null) return false;
+        return grid.CommitEdit(DataGridEditingUnit.Row, true) &&
+            grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true };
+    }
+
     // Focus can be on an inner toggle, presenter or text element of an editor.
     internal static bool IsEditorInput(DependencyObject? source)
     {
