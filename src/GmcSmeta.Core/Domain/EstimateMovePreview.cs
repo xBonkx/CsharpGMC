@@ -154,7 +154,7 @@ public static class EstimateMovePreview
         if (direction is not (-1 or 1) || selected.Count == 0 ||
             selected.Count > EstimateDragPlan.MaxPositions ||
             selected.Select(r => r.SortKey).Distinct().Count() != selected.Count ||
-            selected.Any(r => r.IsAreaSummary || r.SystemId <= 0 ||
+            selected.Any(r => (r.IsAreaSummary && (r.IsSystem || r.IsSub || r.ParentPositionId is not null)) || r.SystemId <= 0 ||
                 r.SortKey < 0 || r.SortKey >= source.Rows.Count ||
                 source.Rows[r.SortKey] != r || (!r.IsSystem && r.Id <= 0))) return null;
 
@@ -197,7 +197,7 @@ public static class EstimateMovePreview
             roots.Distinct().Count() != roots.Count || roots.Contains(after ?? 0)) return null;
         var ids = roots.ToHashSet();
         var rows = source.PositionsInOrder.Where(r => ids.Contains(r.Id)).ToArray();
-        if (rows.Length != roots.Count || rows.Any(r => r.IsSub || r.IsAreaSummary ||
+        if (rows.Length != roots.Count || rows.Any(r => r.IsSub ||
             r.ParentPositionId is not null || r.Id <= 0)) return null;
         var next = TryCreate(source, roots, targetSystem, after, allowCrossSystem, out var moneyPending);
         return next is not null && !source.Rows.SequenceEqual(next.Rows)
