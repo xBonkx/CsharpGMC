@@ -23,6 +23,11 @@ internal static class SummaryExcelChecks
         stream.Position = 0;
         using var reopened = new XLWorkbook(stream);
         var saved = reopened.Worksheet(1);
+        Require(saved.Cell("D1").GetString() == "Мат. закупка\n₽/ед." &&
+            saved.Cell("P1").GetString() == "Наценка\nСМР, %", "Displayed report captions.");
+        Require(saved.Cell("A1").Style.Fill.BackgroundColor == saved.Cell("P1").Style.Fill.BackgroundColor &&
+            saved.Cell("A2").Style.Fill.BackgroundColor == XLColor.FromHtml("#E5E7EB"),
+            "Displayed report uses neutral header and subtotal bands.");
         Require(saved.Cell("A3").DataType == XLDataType.Text && !saved.Cell("A3").HasFormula &&
             saved.Cell("A3").GetString() == "=1+2", "Names must remain literal.");
         Require(saved.Cell("C2").GetString() == "2 поз.", "Group label lost.");
