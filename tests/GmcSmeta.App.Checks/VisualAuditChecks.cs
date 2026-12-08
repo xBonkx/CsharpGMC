@@ -522,6 +522,21 @@ internal static class VisualAuditChecks
         Require(money.FontSize == Size("UiMoneyInputSize") && money.FontWeight == FontWeights.SemiBold &&
             money.TextAlignment == TextAlignment.Right && money.VerticalContentAlignment == VerticalAlignment.Center,
             "Money input typography");
+        // FONT-07: Qt kp_editor._money_edit (12 pt = 16 DIP) is larger than the body font and lives in
+        // one shared role, so the estimate СМР/transport/ПНР fields and the КС tiles read alike.
+        Require(money.FontSize > Size("UiBodySize") && money.FontSize == 12 * 96d / 72 &&
+            money.FontFamily.Source == family.Source, "Money fields keep Qt 12 pt above body and the shared family");
+        // FONT-08: final qss weights — H1 700, H2 600, segmented buttons body weight until checked (600).
+        var pageHeading = new TextBlock { Style = (Style)Application.Current.FindResource("UiPageHeading"), Text = "Объект" };
+        var subHeading = new TextBlock { Style = (Style)Application.Current.FindResource("UiHeadingText"), Text = "Договор" };
+        Require(pageHeading.FontWeight == FontWeights.Bold && subHeading.FontWeight == FontWeights.SemiBold,
+            "H1 keeps Qt 700 and H2 keeps Qt 600");
+        var segment = new RadioButton { Content = "Договоры", Style = (Style)Application.Current.FindResource("Segment") };
+        Layout(segment, 220, 40);
+        Require(segment.FontWeight == FontWeights.Normal, "Unchecked segmented button keeps body weight");
+        segment.IsChecked = true;
+        Layout(segment, 220, 40);
+        Require(segment.FontWeight == FontWeights.SemiBold, "Checked segmented button keeps Qt 600");
         var tile = new TextBlock { Style = (Style)Application.Current.FindResource("PythonTileValue"), Text = "123 456 789,01 ₽" };
         tile.Measure(new Size(100, double.PositiveInfinity));
         Require(tile.FontSize == Size("UiValueSize") && tile.FontWeight == FontWeights.Bold &&

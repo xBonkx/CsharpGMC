@@ -118,12 +118,12 @@
         <!-- Python ui/common.py menu_header: grey caption inside a menu. -->
         <!-- Actions uses buttons because existing handlers update their visibility/content.
              Match the shared QMenu row metrics without replacing those handlers. -->
-        <!-- Python theme.py QLineEdit: rounded money input inside totals tiles. -->
+        <!-- Python kp_editor._money_edit: 12 pt/600, right aligned, padding 2px 6px (=2/6 DIP). -->
         <Style x:Key="PythonMoneyEdit" TargetType="TextBox" BasedOn="{StaticResource UiMoneyTileEditor}">
             <Setter Property="MinHeight" Value="29"/>
             <Setter Property="FontSize" Value="{StaticResource UiMoneyInputSize}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="6,1"/>
+            <Setter Property="Padding" Value="6,2"/>
             <Setter Property="TextAlignment" Value="Right"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>

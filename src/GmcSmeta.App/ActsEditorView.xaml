@@ -14,7 +14,8 @@
             <Setter Property="TextAlignment" Value="Right"/>
             <Setter Property="FontSize" Value="{StaticResource UiMoneyInputSize}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="4,2"/>
+            <!-- Python ks_view money fields reuse _money_edit: padding 2px 6px (=2/6 DIP). -->
+            <Setter Property="Padding" Value="6,2"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Background" Value="#FFFFFF"/>
             <Setter Property="BorderBrush" Value="#D0D7E2"/>
