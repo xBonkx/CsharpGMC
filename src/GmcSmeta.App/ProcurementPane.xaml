@@ -218,7 +218,7 @@
                     <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1"
                             CornerRadius="8" Padding="12" Width="320">
                         <Border.Effect>
-                            <DropShadowEffect BlurRadius="12" ShadowDepth="3" Opacity="0.18"/>
+                            <DropShadowEffect Color="#0F172A" BlurRadius="12" ShadowDepth="3" Direction="270" Opacity="0.18"/>
                         </Border.Effect>
                         <StackPanel>
                             <DockPanel Margin="0,0,0,8">
