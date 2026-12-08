@@ -59,15 +59,15 @@ public partial class EstimateView
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
 
     private bool IsLiveDragRow(EditableEstimateRow row) =>
-        !row.IsVirtual && !row.IsAreaSummary && row.Source.SystemId > 0 &&
+        !row.IsVirtual && (!row.IsAreaSummary || IsAreaStructuralRoot(row)) && row.Source.SystemId > 0 &&
         (row.IsSystem || row.Id > 0) &&
         (_movePreviewIndex is { } index
             ? ReferenceEquals(row.IsSystem ? index.FindSection(row.Source.SystemId)
                 : index.ByPositionId.GetValueOrDefault(row.Id), row)
-            : IsRealCommandRow(row));
+            : IsRealCommandRow(row) || IsAreaStructuralAnchor(row));
 
     private bool DragSelectionReal(IReadOnlyList<EditableEstimateRow> rows) =>
-        _movePreviewIndex is null ? IsRealCommandSelection(rows) :
+        _movePreviewIndex is null ? IsRealCommandSelection(rows, allowAreaSummary: true) :
             rows.Count > 0 && rows.All(IsLiveDragRow);
 
     private bool DragSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
@@ -433,7 +433,7 @@ public partial class EstimateView
         if (source.Kind == DragKind.Rows)
         {
             var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            if (!CommandSelectionCurrent(picked) || picked.Any(row => row.IsSystem) ||
+            if (!CommandSelectionCurrent(picked, allowAreaSummary: true) || picked.Any(row => row.IsSystem) ||
                 !picked.Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).ToHashSet().SetEquals(source.Ids))
                 return;
             await MovePositionBlockAsync(snapshot, source.Revision, source.Ids,
