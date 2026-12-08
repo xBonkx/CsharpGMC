@@ -23,8 +23,13 @@ try {
         -p:PublishSingleFile=false -p:Version=$Version -p:LauncherSourceHash=$hash -p:DebugType=None -p:DebugSymbols=false -o $launcher --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed.' }
     # Both use the same SDK/runtime. Never silently overwrite differing shared files.
+    $launcherPrefix = $launcher.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
     foreach ($file in Get-ChildItem -LiteralPath $launcher -File -Recurse) {
-        $relative = [IO.Path]::GetRelativePath($launcher,$file.FullName)
+        if (-not $file.FullName.StartsWith($launcherPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Launcher file escaped its publish directory: $($file.FullName)"
+        }
+        # Path.GetRelativePath is unavailable in Windows PowerShell 5.1.
+        $relative = $file.FullName.Substring($launcherPrefix.Length)
         $target = Join-Path $app $relative
         if (Test-Path -LiteralPath $target) {
             if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
