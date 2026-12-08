@@ -1014,7 +1014,14 @@ public partial class EstimateView
 
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(FlushDeferredSummaryRows));
+        // Run after WPF has actually committed/cancelled the cell. Close only
+        // the idle row transaction, never a new active editor or invalid input.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, SummaryGrid))
+                GridEditInteraction.FinishIdleRowEdit(grid);
+            FlushDeferredSummaryRows();
+        }));
         if (e.EditAction != DataGridEditAction.Commit) return;
         if (!SummarySnapshotReady) { e.Cancel = true; return; }
         if (e.Row.Item is not SummaryRow row) return;
