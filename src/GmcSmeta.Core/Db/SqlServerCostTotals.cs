@@ -85,8 +85,8 @@ public static class SqlServerCostTotals
         {
             token.ThrowIfCancellationRequested();
             if (row.NoCost) noCost++;
-            if (row.Work) smrCost += row.MCost + row.WCost;
-            else { matCost += row.MCost; smrCost += row.WCost; }
+            matCost += row.MCost;
+            smrCost += row.WCost;
         }
         foreach (var (_, cost, _, kind) in summary.Extra)
         {
@@ -158,8 +158,7 @@ public static class SqlServerCostTotals
 
     /// <summary>
     /// Записать статью «Итогов» (cost_totals_view._changed → services.update_contract):
-    /// подписанная смета блокирует суммы клиенту; smr_amount вводится как ИТОГ СМР —
-    /// от введённого значения отнимаются строки монтажа (work_rows_sum).
+    /// подписанная смета блокирует суммы клиенту; smr_amount — самостоятельный итог СМР.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveTotalsField(string connectionString, int contractId,
         string field, decimal? value, string expectedRevision)
@@ -185,7 +184,7 @@ public static class SqlServerCostTotals
         bool locked, fromStages = false;
         string smrMode = "sum", form = "";
         int? stageOf;
-        decimal old = 0m, workRows = 0m;
+        decimal old = 0m;
         using (var read = new SqlCommand(
             "SELECT locked, stage_of, smr_mode, form, pnr_cost, transport_cost, consumables_cost, " +
             "other_cost, reserve_cost, pnr_amount, transport_amount, smr_amount, smr_percent " +
@@ -229,26 +228,6 @@ public static class SqlServerCostTotals
             if (!smrEditable)
                 return SqlServerDatabase.SaveResult.Fail("Этот итог СМР рассчитывается или заблокирован", rev);
         }
-        if (field == "smr_amount")
-        {
-            // «Монтаж …» строки: их розница уже в СМР — введённое значение уходит в смр_amount.
-            using (var rows = new SqlCommand(
-                "SELECT COALESCE(SUM(ROUND(p.qty*ISNULL(p.price,0),2)),0) FROM dbo.positions p " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-                "AND p.name LIKE N'Монтаж%'", conn, tx))
-            {
-                rows.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                workRows = Money.FromDouble(Convert.ToDouble(rows.ExecuteScalar() ?? 0d, CultureInfo.InvariantCulture));
-            }
-            var entered = value ?? 0m;
-            var target = Math.Round((decimal)entered - workRows, 2, MidpointRounding.AwayFromZero);
-            if (target < 0)
-                return SqlServerDatabase.SaveResult.Fail(
-                    $"Итог СМР не может быть меньше суммы строк монтажа ({Money.Format((decimal)workRows)} ₽)", rev);
-            value = (decimal)target;
-        }
-
         var details = $"{field}: «{(old == 0m ? "" : old.ToString(CultureInfo.InvariantCulture))}» → " +
                       $"«{(value is null or 0m ? "" : value.Value.ToString(CultureInfo.InvariantCulture))}»";
         using (var update = new SqlCommand(
