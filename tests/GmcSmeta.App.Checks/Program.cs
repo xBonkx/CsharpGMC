@@ -287,6 +287,13 @@ internal static class Program
                 finally { scrollApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--pane-mode-margin-check")
+            {
+                var paneApp = CreateApplication();
+                try { PaneModeMarginChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { paneApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--cell-and-tab-inset-check")
             {
                 var cellTabApp = CreateApplication();
@@ -596,6 +603,7 @@ internal static class Program
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
+        PaneModeMarginChecks.Run(null, writeEvidence: false);
         LazyEstimateMaterialsChecks.Run();
         LazyEstimateSummaryChecks.Run();
         CheckKsReferenceHighlights();

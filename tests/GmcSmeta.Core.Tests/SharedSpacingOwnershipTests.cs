@@ -43,6 +43,60 @@ public sealed class SharedSpacingOwnershipTests
     }
 
     [Fact]
+    public void PaneMarginIsDynamicAndHostScopedForEmbeddedAndStandalone()
+    {
+        var values = Load("Theme/LayoutMetrics.xaml").Descendants()
+            .Where(e => e.Attribute(X + "Key") is not null)
+            .ToDictionary(e => (string)e.Attribute(X + "Key")!, e => e.Value);
+
+        foreach (var key in new[]
+                 {
+                     "LayoutEmbeddedPageMargin", "LayoutCostPaneMargin",
+                     "LayoutProcurementPaneMargin", "LayoutShipmentsPaneMargin",
+                 })
+            Assert.Equal("24,6,24,14", values[key]);
+        Assert.Equal("22,18,22,16", values["LayoutDialogMargin"]);
+
+        var cases = new[]
+        {
+            ("CostSummaryPane.xaml", "LayoutCostPaneMargin", "CostSummaryWindow.xaml"),
+            ("ProcurementPane.xaml", "LayoutProcurementPaneMargin", "ProcurementWindow.xaml"),
+            ("ShipmentsPane.xaml", "LayoutShipmentsPaneMargin", "ShipmentsWindow.xaml"),
+        };
+
+        foreach (var (paneFile, key, windowFile) in cases)
+        {
+            // The pane root must consume the mode-scoped margin dynamically; a
+            // StaticResource would freeze the embedded value and ignore the host.
+            var root = Assert.Single(Load(paneFile).Root!.Elements(W + "Grid"));
+            Assert.Equal($"{{DynamicResource {key}}}", (string?)root.Attribute("Margin"));
+
+            // The standalone window overrides the same key to the dialog margin.
+            var resources = Load(windowFile).Root!.Element(W + "Window.Resources");
+            Assert.NotNull(resources);
+            var overrideValue = resources!.Elements()
+                .Where(e => (string?)e.Attribute(X + "Key") == key)
+                .Select(e => e.Value)
+                .SingleOrDefault();
+            Assert.Equal("22,18,22,16", overrideValue);
+        }
+
+        // Acts: the embedded workspace owns the page margin once, while the
+        // shared editor root adds none, so reuse in ActsWindow cannot double it.
+        var editor = Load("ActsEditorView.xaml");
+        var editorRoot = editor.Root!.Elements().First(e => e.Name.LocalName == "Grid");
+        Assert.Null(editorRoot.Attribute("Margin"));
+        Assert.DoesNotContain(editor.Descendants(W + "Grid"),
+            e => ((string?)e.Attribute("Margin"))?.Contains("LayoutEmbeddedPageMargin") == true);
+
+        var workspace = Load("ContractActsWorkspace.xaml");
+        Assert.Single(workspace.Descendants(W + "Grid")
+            .Where(e => (string?)e.Attribute("Margin") == "{StaticResource LayoutEmbeddedPageMargin}"));
+        Assert.Null(Assert.Single(workspace.Descendants()
+            .Where(e => e.Name.LocalName == "ActsEditorView")).Attribute("Margin"));
+    }
+
+    [Fact]
     public void CostTabsSharePageEdgesAndHeaderTemplate()
     {
         var doc = Load("CostSummaryPane.xaml");

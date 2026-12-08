@@ -846,7 +846,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Для каждой страницы зафиксировать путь host→root; один уровень отвечает за общий край, внутренние padding используются только для смысловых блоков.
 - [x] **SPACE-04 · P1** — Устранить дублирование родительского и вложенного отступа. **DONE 08.12.2026**, [приёмка](SPACE_03_04_PAGE_INSET_OWNERSHIP_ACCEPTANCE_20261208.md).
   - **Реализация и критерий приёмки:** Сопоставить root.setContentsMargins и child.setContentsMargins Python с фактическими XAML ancestor; не удалять отступы, которые предусмотрены эталоном.
-- [ ] **SPACE-05 · P1** — Различать embedded UserControl и standalone Window.
+- [x] **SPACE-05 · P1** — Различать embedded UserControl и standalone Window. **DONE 08.12.2026**, [приёмка](SPACE_05_PANE_MODE_MARGIN_ACCEPTANCE_20261208.md).
   - **Реализация и критерий приёмки:** Procurement/Shipments/Cost/Acts используются встроенно и в отдельных окнах; host задаёт внешнее оформление по режиму, не удваивать margin при переиспользовании.
 - [x] **SPACE-06 · P1** — Margin/Padding всех ControlTemplate. **DONE 07.12.2026**, [приёмка](PADDING_AND_GAP_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** App.xaml: кнопки, вкладки, TextBox, ComboBox, DataGridCell, меню, checkbox/radio. Проверить TemplateBinding Padding и локально заданный Border.Padding.
