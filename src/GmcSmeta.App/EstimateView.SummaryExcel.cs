@@ -68,16 +68,28 @@ internal static class SummaryDisplayedExcel
     internal static void Fill(IXLWorksheet sheet, IReadOnlyList<EstimateView.SummaryRow> rows,
         CancellationToken token = default)
     {
-        XlsxExport.Header(sheet, 1, new[]
+        var captions = new[]
         {
             "Наименование", "Ед.", "Кол-во",
-            "Материалы: закуп за ед.", "Материалы: розн. за ед.",
-            "Материалы: закуп", "Материалы: розница",
-            "Работы: закуп за ед.", "Работы: розн. за ед.",
-            "Работы: закуп", "Работы: розница",
-            "Итого: закуп", "Итого: розница",
-            "Маржа материалов, ₽", "Маржа работ, ₽", "СМР: наценка, %",
-        });
+            "Мат. закупка\n₽/ед.", "Мат. клиенту\n₽/ед.",
+            "Мат. закупка\n₽", "Мат. клиенту\n₽",
+            "СМР закупка\n₽/ед.", "СМР клиенту\n₽/ед.",
+            "СМР закупка\n₽", "СМР клиенту\n₽",
+            "Итого закупка\n₽", "Итого клиенту\n₽",
+            "Маржа\nматериалов, ₽", "Маржа\nработ, ₽", "Наценка\nСМР, %",
+        };
+        for (var c = 1; c <= captions.Length; c++)
+            sheet.Cell(1, c).Value = captions[c - 1];
+        var header = sheet.Range(1, 1, 1, captions.Length);
+        header.Style.Font.Bold = true;
+        header.Style.Font.FontColor = XLColor.FromHtml("#253041");
+        header.Style.Fill.BackgroundColor = XLColor.FromHtml("#F0F1F3");
+        header.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        header.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        header.Style.Alignment.WrapText = true;
+        header.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
+        header.Style.Border.BottomBorderColor = XLColor.FromHtml("#BFC5CD");
+        sheet.Row(1).Height = 32;
         var index = 2;
         foreach (var r in rows)
         {
@@ -93,7 +105,13 @@ internal static class SummaryDisplayedExcel
             for (int i = 0; i < values.Length; i++)
                 WriteDisplayedNumber(sheet.Cell(index, i + 3), values[i], i == 0);
             if (r.Kind is "system" or "total")
-                sheet.Row(index).Style.Font.Bold = true;
+            {
+                var band = sheet.Range(index, 1, index, captions.Length);
+                band.Style.Font.Bold = true;
+                band.Style.Fill.BackgroundColor = XLColor.FromHtml("#E5E7EB");
+                band.Style.Border.TopBorder = XLBorderStyleValues.Thin;
+                band.Style.Border.TopBorderColor = XLColor.FromHtml("#BFC5CD");
+            }
             index++;
         }
         sheet.SheetView.FreezeRows(1);
