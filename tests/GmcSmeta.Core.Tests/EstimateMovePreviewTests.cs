@@ -51,6 +51,27 @@ public sealed class EstimateMovePreviewTests
     }
 
     [Fact]
+    public void AreaSummaryMovesAsWholeBlockWithStableChildrenAndTotals()
+    {
+        var original = Document(false, extraComponents: true);
+        var rows = original.Rows.Select(r => !r.IsSystem && r.Id == 2
+            ? r with { IsAreaSummary = true } : r).ToArray();
+        var doc = original with { Rows = rows, PositionsInOrder = rows.Where(r => !r.IsSystem).ToArray() };
+        var root = doc.PositionsInOrder.Single(r => r.Id == 2);
+        var up = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanArrowStep(doc, new[] { root }, -1));
+        Assert.Equal(new[] { 2, 20, 21, 22, 1, 3, 4 }, up.Preview.PositionsInOrder.Select(r => r.Id));
+        var down = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanPositionPlacement(up.Preview, new long[] { 2 }, 7, 3));
+        Assert.Equal(new[] { 1, 3, 2, 20, 21, 22, 4 }, down.Preview.PositionsInOrder.Select(r => r.Id));
+        Assert.True(down.Preview.PositionsInOrder.Single(r => r.Id == 2).IsAreaSummary);
+        Assert.All(down.Preview.PositionsInOrder.Where(r => r.Id is 20 or 21 or 22),
+            r => Assert.Equal(2, r.ParentPositionId));
+        Assert.Same(doc.Totals, down.Preview.Totals);
+        Assert.Equal(new[] { 1, 2, 20, 21, 22, 3, 4 }, doc.PositionsInOrder.Select(r => r.Id));
+    }
+
+    [Fact]
     public void ConsecutiveStepsPlanAgainstLatestPreviewNotOriginalSnapshot()
     {
         var original = Document(false);
