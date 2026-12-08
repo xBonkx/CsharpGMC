@@ -67,6 +67,16 @@ internal static class SummaryRoundTripExportChecks
                 rawSheet.Cell("Z6").GetDouble() == 30d, "Raw transport or original amount lost.");
             Require(SummaryRoundTripWorkbook.Read(rawBook).Edits.Count == 0, "Precise untouched workbook contains edits.");
         }
+        var renamed = summary with { Rows = [material with { Name = "Монтаж воздуховода", Work = true }],
+            MaterialContract = 20m, SmrContract = 10m, SmrMode = "sum" };
+        using (var namedBook = SummaryRoundTripExport.Create(snapshot with { Summary = renamed }))
+        {
+            var namedSheet = namedBook.Worksheet(SummaryRoundTrip.Sheet);
+            Require(namedSheet.Cell("H5").GetDouble() == 10d, "Name changed material sale price.");
+            Require(namedSheet.Cell("J5").FormulaA1 == SummaryRoundTrip.ClientTotalFormula("price", 5),
+                "Name changed material sale formula.");
+            Require(SummaryRoundTripWorkbook.Read(namedBook).Edits.Count == 0, "Renamed export must round trip unchanged.");
+        }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try
