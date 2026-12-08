@@ -1395,6 +1395,7 @@ public partial class MainWindow : Window
                         cached.IsEnabled = true;
                         TraceEstimateCache("estimate_cache_hit");
                         CompleteEstimateOpen(doc, cached);
+                        cached.ScheduleCellRecoveryReport();
                         if (showStages) cached.RequestInlineStages();
                         return;
                     }
