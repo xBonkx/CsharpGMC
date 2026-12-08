@@ -358,6 +358,7 @@ public partial class EstimateView
             return false;
         }
         if (IsRealCommandRow(anchor)) return true;
+        if (positionInsert && allowEmptyRoot && IsAreaStructuralAnchor(anchor)) return true;
         // Only the existing optimistic position insert path may target a local draft.
         return positionInsert && CanUsePendingInsertAnchor(anchor);
     }
@@ -391,7 +392,8 @@ public partial class EstimateView
 
         if (key == Key.Delete && selection.Any(row => row.IsPendingInsert))
             return selection.Any(row => ReferenceEquals(row, anchor)) && CanDeletePendingDrafts(selection);
-        if (!CommandSelectionCurrent(selection) || !selection.Any(row => ReferenceEquals(row, anchor)))
+        var reorder = modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down;
+        if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
         if (key == Key.C)
             return _estimate?.Locked == false;
