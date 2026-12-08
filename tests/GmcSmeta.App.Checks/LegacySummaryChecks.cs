@@ -18,12 +18,13 @@ internal static class LegacySummaryChecks
         var rows = CostSummaryPane.BuildSummaryPreview(data);
         Require(rows.Count == 5, "Unexpected legacy row count.");
         var w = rows[0];
-        Require(w.UPrice == "" && w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
-            "Work unit price must be visible only in Summary.");
+        Require(w.UPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture) &&
+            w.SummaryUnitPrice == w.UPrice,
+            "Material retail price must be shared by both grids for work rows.");
         Require(w.MSell == "—" && w.WSell == Money.Format(20m), "Work retail allocation changed.");
         w.SummaryUnitPrice = "999";
-        Require(w.SummaryUnitPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture),
-            "Manual work unit price must not be changed.");
+        Require(w.UPrice == "999" && w.SummaryUnitPrice == "999",
+            "Summary edit must update the shared material retail price.");
         var m = rows[1];
         m.SummaryUnitPrice = "41";
         Require(m.UPrice == "41", "Normal material editing must retain the shared unit price.");
@@ -32,11 +33,17 @@ internal static class LegacySummaryChecks
             extra.WSell == Money.Format(15m) && extra.WorkMargin == Money.Format(-75m),
             "Extra work expense belongs in SMR, not materials.");
         Require(rows[3].MCost == Money.Format(50m) && rows[3].WCost == "—", "Out-of-KP expense belongs in materials.");
-        Require(rows[4].IsTransport && rows[4].Id == -1 && rows[4].MCost == Money.Format(12m) &&
-            rows[4].MSell == Money.Format(25m) && rows[4].WCost == "—", "Transport route changed.");
+        Require(rows[4].IsTransport && rows[4].Id == -1 && rows[4].MCost == "—" &&
+            rows[4].MSell == "—" && rows[4].WCost == "—" &&
+            rows[4].TotalCost == Money.Format(12m) && rows[4].TotalSell == Money.Format(25m),
+            "Transport must stay a separate non-position article, not materials.");
         decimal Parse(string s) => s is "" or "—" ? 0m : decimal.Parse(s, CultureInfo.GetCultureInfo("ru-RU"));
-        Require(rows.Sum(r => Parse(r.TotalCost)) == data.TotalCost &&
-            rows.Sum(r => Parse(r.TotalSell)) == data.TotalSell, "Legacy preview lost or duplicated an amount.");
+        Require(rows.Sum(r => Parse(r.TotalCost)) == data.TotalCost,
+            "Legacy preview lost or duplicated a cost.");
+        Require(rows.Sum(r => Parse(r.TotalSell)) == data.Amounts.PositionSell,
+            "Legacy preview lost or duplicated a position sell.");
+        Require(data.TotalSell == data.Amounts.DocumentSell,
+            "Legacy preview totals must stay separate from document totals.");
         Console.WriteLine("Legacy summary projection checks passed (no SQL).");
     }
 
