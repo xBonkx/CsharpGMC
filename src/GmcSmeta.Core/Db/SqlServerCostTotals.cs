@@ -15,6 +15,20 @@ public sealed record CostTotalsData(
     decimal Vat, decimal Total, bool Locked, bool SmrEditable)
 {
     public decimal DiscountPercent { get; init; }
+    public decimal? PositionMaterialSell { get; init; }
+    public decimal? PositionWorkSell { get; init; }
+    public string SmrMode { get; init; } = "";
+    public string ReconciliationText
+    {
+        get
+        {
+            if (PositionMaterialSell is null || PositionWorkSell is null) return "";
+            var mat = Lines.First(l => l.Key == "mat").Sell ?? 0m;
+            var smr = Lines.First(l => l.Key == "smr").Sell ?? 0m;
+            return $"Материалы по позициям: {Money.Format(PositionMaterialSell.Value)}; разница до сметы: {Money.Format(mat - PositionMaterialSell.Value)}. " +
+                $"СМР по позициям: {Money.Format(PositionWorkSell.Value)}; по смете ({CostSummaryFinancial.ModeLabel(SmrMode)}): {Money.Format(smr)}; разница: {Money.Format(smr - PositionWorkSell.Value)}.";
+        }
+    }
 
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
@@ -79,27 +93,11 @@ public static class SqlServerCostTotals
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
-        decimal matCost = 0m, smrCost = 0m;
-        var noCost = 0;
-        foreach (var row in summary.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (row.NoCost) noCost++;
-            matCost += row.MCost;
-            smrCost += row.WCost;
-        }
-        foreach (var (_, cost, _, kind) in summary.Extra)
-        {
-            token.ThrowIfCancellationRequested();
-            if (kind == "works") smrCost += cost;
-            else if (kind == "mat") matCost += cost;
-        }
-
+        var finance = summary.Financial;
+        var noCost = summary.Rows.Count(row => row.NoCost);
         bool locked;
         string smrMode = "sum", form = "";
         int? stageOf;
-        decimal pnrCost = 0m, pnrAmount = 0m, transportCost = 0m, transportAmount = 0m,
-            consumables = 0m, other = 0m, reserve = 0m;
         {
             bool fromStages;
             using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
@@ -114,13 +112,6 @@ public static class SqlServerCostTotals
                 stageOf = r.IsDBNull(1) ? null : SqlInteger.ReadInt32(r, 1);
                 smrMode = r.IsDBNull(2) ? "sum" : r.GetString(2);
                 form = r.IsDBNull(3) ? "" : r.GetString(3);
-                pnrCost = r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture));
-                pnrAmount = r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture));
-                transportCost = r.IsDBNull(6) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture));
-                transportAmount = r.IsDBNull(7) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture));
-                consumables = r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture));
-                other = r.IsDBNull(9) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(9), CultureInfo.InvariantCulture));
-                reserve = r.IsDBNull(10) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(10), CultureInfo.InvariantCulture));
                 fromStages = SqlFlag.Read(r, 11);
                 token.ThrowIfCancellationRequested();
             }
@@ -131,21 +122,29 @@ public static class SqlServerCostTotals
             var vat = vatTop ? Math.Round(totals?.Vat ?? 0m, 2) : 0m;
             var total = totals?.Total ?? 0m;
 
-            decimal Round2(decimal v) => decimal.Round(v, 2);
+            CostTotalsLine Expense(string key, string name, bool hasSell)
+            {
+                var entries = finance.Extras.Where(e => e.Kind == key).ToArray();
+                var cost = entries.Sum(e => e.Cost);
+                var sell = entries.Sum(e => e.Sell);
+                return new(key, name, cost == 0m ? null : cost, hasSell ? sell : null, true, hasSell && !locked);
+            }
             var lines = new List<CostTotalsLine>
             {
-                new("mat", "Материалы", Round2(matCost), totals?.Materials ?? 0m, false, false),
-                new("smr", "СМР (монтаж)", Round2(smrCost), totals?.Smr ?? 0m, false, smrEditable),
-                new("pnr", "ПНР (пусконаладка)", pnrCost == 0m ? null : pnrCost, pnrAmount, true, !locked),
-                new("trans", "Транспортные", transportCost == 0m ? null : transportCost, transportAmount, true, !locked),
-                new("consumables", "Расходные материалы", consumables == 0m ? null : consumables, null, true, false),
-                new("other", "Прочие расходы", other == 0m ? null : other, null, true, false),
-                new("reserve", "Непредвиденные", reserve == 0m ? null : reserve, null, true, false),
+                new("mat", "Материалы", finance.MaterialCost, finance.MaterialSell, false, false),
+                new("smr", "СМР (монтаж)", finance.WorkCost, finance.WorkSell, false, smrEditable),
+                Expense("pnr", "ПНР (пусконаладка)", true),
+                Expense("trans", "Транспортные", true),
+                Expense("consumables", "Расходные материалы", false),
+                Expense("other", "Прочие расходы", false),
+                Expense("reserve", "Непредвиденные", false),
             };
             token.ThrowIfCancellationRequested();
             return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable)
             {
                 DiscountPercent = totals?.DiscountPercent ?? 0m,
+                PositionMaterialSell = finance.PositionMaterialSell, PositionWorkSell = finance.PositionWorkSell,
+                SmrMode = smrMode,
             };
         }
     }
