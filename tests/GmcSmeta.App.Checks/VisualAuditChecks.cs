@@ -22,6 +22,7 @@ internal static class VisualAuditChecks
         RunEqualGapAndRenderingChecks();
         RunDirectorTextLayoutChecks();
         RunSharedTypographyChecks();
+        RunTextAndGlyphBaselineChecks();
         RunEqualZoomTableTypographyChecks();
         RunDisabledTextContrastChecks();
         RunEstimateHeaderToolbarParityChecks();
@@ -1066,6 +1067,167 @@ internal static class VisualAuditChecks
             panel.Children.Add(row);
         }
         return panel;
+    }
+
+    // FONT-13: every icon+label surface keeps the glyph and the caption on one
+    // vertical centre, and no negative Margin nudges text off that baseline. The
+    // fixtures are the compiled theme templates actually used by the app: the
+    // shared toolbar IconLabel* data templates, the MainWindow navigation templates,
+    // the MenuItem template and the header chip metrics.
+    private static void RunTextAndGlyphBaselineChecks()
+    {
+        var window = new MainWindow();
+        try
+        {
+            var yearTemplate = (DataTemplate)window.FindResource("YearNavigationTemplate");
+            var objectTemplate = (DataTemplate)window.FindResource("ObjectNavigationTemplate");
+            var host = new StackPanel { Background = Brushes.White, Margin = new Thickness(12) };
+
+            // Fixed 32-DIP chrome mirrors the real toolbar row and tree row heights, so a
+            // caption that stops centring shows up as a real offset instead of rounding.
+            var toolbar = new Button
+            {
+                Content = "Добавить",
+                ContentTemplate = (DataTemplate)Application.Current.FindResource("IconLabelPlus"),
+                Style = (Style)Application.Current.FindResource("PythonToolbarButton"),
+                HorizontalAlignment = HorizontalAlignment.Left, Height = 32,
+            };
+            host.Children.Add(toolbar);
+
+            var year = new ContentControl
+            {
+                Content = "2025", ContentTemplate = yearTemplate,
+                HorizontalAlignment = HorizontalAlignment.Left, Height = 30,
+                Margin = new Thickness(0, 8, 0, 8),
+            };
+            host.Children.Add(year);
+
+            var section = new ContentControl
+            {
+                Content = "Раздел", ContentTemplate = objectTemplate, Width = 260, Height = 30,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            host.Children.Add(section);
+
+            var menu = new Menu { HorizontalAlignment = HorizontalAlignment.Left };
+            menu.Items.Add(new MenuItem
+            {
+                Header = "Задать параметры",
+                Icon = CreateGlyph("GlyphSettings", 18),
+                InputGestureText = "Ctrl+P",
+            });
+            host.Children.Add(menu);
+
+            var chip = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xF0, 0xFE)),
+                CornerRadius = (CornerRadius)Application.Current.FindResource("LayoutHeaderChipRadius"),
+                Padding = (Thickness)Application.Current.FindResource("LayoutHeaderChipPadding"),
+                MinHeight = (double)Application.Current.FindResource("LayoutHeaderChipMinHeight"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 4, 0, 0),
+                Child = new TextBlock
+                {
+                    Text = "КП",
+                    FontSize = (double)Application.Current.FindResource("UiCaptionSize"),
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x1E, 0x40, 0xAF)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            host.Children.Add(chip);
+
+            Layout(host, 420, 320);
+
+            var toolbarDelta = CheckGlyphAndCaptionCentre("toolbar button", host, toolbar);
+            var yearDelta = CheckGlyphAndCaptionCentre("navigation year", host, year);
+            var sectionDelta = CheckGlyphAndCaptionCentre("navigation section", host, section);
+            var menuDelta = CheckGlyphAndCaptionCentre("menu item", host, menu);
+            var chipDelta = CheckCaptionCentredInChrome("header chip", host, chip);
+            CheckNoNegativeOffsets("toolbar/navigation/menu/chip", host);
+
+            Console.WriteLine(FormattableString.Invariant(
+                $"FONT-13 baselines: toolbar {toolbarDelta:0.##} DIP, navigation year {yearDelta:0.##}, navigation section {sectionDelta:0.##}, menu item {menuDelta:0.##}, header chip {chipDelta:0.##} glyph/caption centre offsets; no negative Margin or Padding on these surfaces."));
+        }
+        finally { window.Close(); }
+    }
+
+    private static Viewbox CreateGlyph(string key, double size)
+    {
+        var canvas = new Canvas { Width = 24, Height = 24 };
+        canvas.Children.Add(new System.Windows.Shapes.Path
+        {
+            Style = (Style)Application.Current.FindResource("SvgGlyphPath"),
+            Data = (Geometry)Application.Current.FindResource(key),
+            Stroke = Brushes.SlateGray,
+        });
+        return new Viewbox
+        {
+            Width = size, Height = size, Stretch = Stretch.Uniform, Child = canvas,
+            VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+        };
+    }
+
+    private static double CheckGlyphAndCaptionCentre(string surface, FrameworkElement host, FrameworkElement root)
+    {
+        var glyph = Descendants(root).OfType<Viewbox>().FirstOrDefault(v => v.Visibility == Visibility.Visible);
+        var caption = Descendants(root).OfType<TextBlock>()
+            .FirstOrDefault(t => t.Visibility == Visibility.Visible && !string.IsNullOrEmpty(t.Text));
+        Require(glyph is not null, $"{surface}: the fixture rendered no icon, so the baseline pair cannot be measured.");
+        Require(caption is not null, $"{surface}: the fixture rendered no caption, so the baseline pair cannot be measured.");
+        var glyphCentre = Centre(host, glyph!).Y;
+        var captionCentre = Centre(host, caption!).Y;
+        var delta = Math.Abs(glyphCentre - captionCentre);
+        Require(delta <= 0.8, string.Format(CultureInfo.InvariantCulture,
+            "{0}: the icon centre is {1:0.##} DIP away from the caption centre; glyph and text must share one vertical centre.",
+            surface, delta));
+        return delta;
+    }
+
+    private static double CheckCaptionCentredInChrome(string surface, FrameworkElement host, FrameworkElement chrome)
+    {
+        var caption = Descendants(chrome).OfType<TextBlock>().FirstOrDefault(t => !string.IsNullOrEmpty(t.Text));
+        Require(caption is not null, $"{surface}: the fixture rendered no caption.");
+        var delta = Math.Abs(Centre(host, chrome).Y - Centre(host, caption!).Y);
+        Require(delta <= 0.8,
+            FormattableString.Invariant($"{surface}: the caption sits {delta:0.##} DIP off the chrome centre."));
+        return delta;
+    }
+
+    private static Point Centre(FrameworkElement host, FrameworkElement element)
+    {
+        var bounds = element.TransformToAncestor(host).TransformBounds(new Rect(element.RenderSize));
+        return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+    }
+
+    private static void CheckNoNegativeOffsets(string surface, FrameworkElement root)
+    {
+        foreach (var element in Descendants(root).OfType<FrameworkElement>())
+        {
+            var margin = element.Margin;
+            Require(margin.Left >= 0 && margin.Top >= 0 && margin.Right >= 0 && margin.Bottom >= 0,
+                $"{surface}: {element.GetType().Name} carries a negative Margin ({margin}); text must not be shifted that way.");
+            var padding = element switch
+            {
+                Control control => control.Padding,
+                Border border => border.Padding,
+                TextBlock text => text.Padding,
+                _ => new Thickness(0),
+            };
+            Require(padding.Left >= 0 && padding.Top >= 0 && padding.Right >= 0 && padding.Bottom >= 0,
+                $"{surface}: {element.GetType().Name} carries a negative Padding ({padding}).");
+        }
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
     }
 
     private static IEnumerable<object> ResourceKeys(ResourceDictionary dictionary)

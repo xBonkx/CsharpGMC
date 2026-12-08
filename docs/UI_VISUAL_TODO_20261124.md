@@ -1,3 +1,5 @@
+08.12.2026 - FONT-13/SPACE-02 → DONE (+2). FONT-13: иконка и подпись совпадают по вертикальному центру в тулбаре (`IconLabel*` + `PythonToolbarButton`, 32 DIP), дереве (`YearNavigationTemplate`/`ObjectNavigationTemplate`, 30 DIP), меню (шаблон `MenuItem`, 32 DIP) и chip шапки (20 DIP) — измеренное смещение 0.00 DIP на живом WPF-дереве, отрицательных `Margin`/`Padding` нет; контрольная мутация даёт 7.02 DIP и валит аудит. SPACE-02: страница `24,18,24,14`, встроенная страница `24,6,24,14`, диалог `22,18,22,16`, форма диалога `22,18,22,18`, карточка `18,14,18,14`, тулбар `10,4,10,4`, ячейка `4,3,4,3`, поле формы `0,0,0,9` и inset `12` — отдельные ресурсы, каждый потребляется только своей поверхностью, ни одно окно не берёт страничную/ячеечную роль. Новый `TextAndIconBaselineSourceTests`; сборка 0 ошибок, 56/56 профильных xUnit, `--visual-audit` exit 0. [Приёмка](FONT_BASELINE_AND_LAYOUT_METRICS_ACCEPTANCE_20261208.md)
+
 08.12.2026 - FONT-07/08 → DONE (+2). Эталон из `PYZ-00.pyz`: `KpEditor._money_edit` и `ks_view` задают денежное поле одним контрактом — QLineEdit 12 pt (=16 DIP), вес 600, вправо, `padding: 2px 6px`; в C# это общая роль `UiMoneyTileEditor` (`UiMoneyInputSize` 16, SemiBold, Right, Center) в карточках сметы (`PythonMoneyEdit`) и плитках КС (`KsTileInput`). Внутренние отступы полей были разными и не совпадали с Qt (`6,1` и `4,2`) — оба приведены к `6,2`. Веса сверены по последнему правилу `qss()`: H1 700, H2 600, AppTitle 700, SectionTitle 8 pt/700, шапки 9 pt/600, TileLabel 8.5 pt/600, TileValue/Big 15 pt/700, итог 18 pt/700, денежное поле 600, обычная кнопка 400, primary/tab 600, сегмент 400 → 600 при выборе, навигация 400 с DemiBold у годов/объектов, строки таблицы Bold/системы и DemiBold/группы — расхождений не найдено. 69/69 профильных xUnit, `--visual-audit` exit 0 ([Приёмка](FONT_MONEY_FIELDS_AND_WEIGHTS_ACCEPTANCE_20261208.md))
 
 07.12.2026 - SPACE-08/09 → DONE (+2). Ячейка сметы: `EstimateCell` 4/4, `Money` right/stretch, editor 0/0, содержимое ровно внутри cell padding, текст edit/display совпадает; длинное примечание `CharacterEllipsis`, header 6/8. `PythonTabbedPane` Padding=0, тело `0,-1,0,0` с padding 0, header 14/7 без второго margin, все TabControl используют общий стиль. Release 0 ошибок, `CellAndTabInsetSourceTests` 3/3, `--cell-and-tab-inset-check` PASS (96/120/144 DPI). [Приёмка](SPACE_08_09_CELL_TAB_INSET_ACCEPTANCE_20261207.md)
@@ -836,7 +838,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
 
 - [x] **SPACE-01 · P1** — Общий словарь LayoutMetrics либо аналог. **DONE 06.12.2026**, [приёмка](KP_TOTALS_TILES_AND_ICON_ROLES_ACCEPTANCE_20261206.md).
   - **Реализация и критерий приёмки:** Ввести именованные ресурсы Thickness/Double для метрик, доступные XAML и динамическому C#; не переписывать всё одновременно без регрессии.
-- [ ] **SPACE-02 · P1** — Отдельные метрики страницы/диалога/карточки/тулбара/формы/таблицы.
+- [x] **SPACE-02 · P1** — Отдельные метрики страницы/диалога/карточки/тулбара/формы/таблицы. **DONE 08.12.2026**, [приёмка](FONT_BASELINE_AND_LAYOUT_METRICS_ACCEPTANCE_20261208.md).
   - **Реализация и критерий приёмки:** Разделить PagePadding, EmbeddedContentPadding, DialogPadding, CardPadding, ToolbarGap, CellPadding и другие семантические метрики; одинаковые числа не всегда одна роль.
 - [ ] **SPACE-03 · P1** — Один владелец внешнего отступа каждой страницы.
   - **Реализация и критерий приёмки:** Для каждой страницы зафиксировать путь host→root; один уровень отвечает за общий край, внутренние padding используются только для смысловых блоков.
@@ -917,7 +919,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Согласовать rounding/formatting/rendering на Window и UserControl; измерить при 100/125/150, избегать размытия и дробного смещения сетки.
 - [x] **FONT-12 · P1** — Локальные случайные FontSize в динамических окнах. **DONE 07.12.2026**, [приёмка](FONT_LOCAL_SIZES_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Пройти code-behind и окна: Attachment 18, ProcurementRequest 21, WorkspaceQuery 22, PeopleImport 20 и др.; привести к смысловым UiH* или обосновать исключение.
-- [ ] **FONT-13 · P2** — Вертикальное выравнивание текста/иконки.
+- [x] **FONT-13 · P2** — Вертикальное выравнивание текста/иконки. **DONE 08.12.2026**, [приёмка](FONT_BASELINE_AND_LAYOUT_METRICS_ACCEPTANCE_20261208.md).
   - **Реализация и критерий приёмки:** Сверить baseline TextBlock/ContentPresenter и иконки в тулбаре, chip, дереве, меню; не сдвигать текст отрицательным Margin.
 
 ## Строка состояния — STATUS
