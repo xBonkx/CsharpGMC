@@ -18,7 +18,7 @@ public sealed record CostSummaryRow(
     /// <summary>Exact component subtotal before adding the parent unit cost.</summary>
     public decimal ComponentCost { get; init; }
 
-    /// <summary>Маржа материалов: розница − закуп (включая «Монтаж …» в закупе).</summary>
+    /// <summary>Маржа материалов: розница − закуп независимо от названия позиции.</summary>
     public decimal MatMargin => decimal.Round(MSell - MCost, 2);
 
     /// <summary>Маржа работ: розница работ − закуп работ.</summary>
@@ -87,14 +87,14 @@ public static partial class SqlServerCostSummary
     {
         return source.Select(row =>
         {
-            var mSell = row.Work ? 0m : row.Qty * row.UPrice;
+            var mSell = row.Qty * row.UPrice;
             return row with
             {
                 MCost = decimal.Round(row.MCost + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
                 MSell = decimal.Round(mSell, 2),
                 WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
                 WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,
-                NoCost = !row.Work && row.UCost is null && row.Qty * row.UPrice != 0m,
+                NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,
                 NoPrice = row.UPrice == 0m,
                 NowCost = row.UWcost is null,
                 NowSell = row.UWsell is null,
