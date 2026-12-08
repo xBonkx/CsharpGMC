@@ -80,7 +80,7 @@ public partial class CostSummaryPane
             Name = "ИТОГО" + (d.VatTop ? " (без НДС)" : ""),
             Cost = Money.Format(costSum),
             Sell = Money.Format(sellSum),
-            Margin = Margin(costSum, sellSum),
+            Margin = Money.Format(sellSum - costSum),
             MarginPct = Pct(costSum, sellSum),
             IsTotalsRow = true,
             MarginNeg = Negative(costSum, sellSum),
@@ -103,8 +103,8 @@ public partial class CostSummaryPane
         }
         ReplaceCostRows(TotalsGrid, items);
         TotCostValue.Text = Money.Format(costSum);
-        TotSellCaption.Text = d.VatTop ? "Розница — всего с НДС" : "Розница — всего";
-        TotSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
+        TotSellCaption.Text = d.VatTop ? "Розница — без НДС сверху" : "Розница — всего";
+        TotSellValue.Text = Money.Format(sellSum);
         var margin = sellSum - costSum;
         var pct = costSum == 0m ? "" :
             (margin / costSum * 100m).ToString("0.0", TotalsDisplayCulture) + "%";
