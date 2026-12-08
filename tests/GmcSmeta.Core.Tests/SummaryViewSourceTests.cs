@@ -20,6 +20,29 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SummaryHeadersHaveAtMostTwoExplicitLinesAndNumericDisplayHasNoTooltip()
+    {
+        var panel = Panel();
+        var grid = panel.Descendants(Wpf + "DataGrid").Single(e => (string?)e.Attribute(Xaml + "Name") == "SummaryGrid");
+        var headers = grid.Descendants().Where(e => e.Name.LocalName.EndsWith("Column.Header"))
+            .Select(e => Assert.Single(e.Elements(Wpf + "TextBlock"))).ToArray();
+        Assert.Equal(20, headers.Length);
+        Assert.All(headers, header =>
+        {
+            Assert.Equal("NoWrap", (string?)header.Attribute("TextWrapping"));
+            Assert.InRange(((string)header.Attribute("Text")!).Split('\n').Length, 1, 2);
+        });
+        foreach (var key in new[] { "SummaryMoney", "SummaryQuantity" })
+        {
+            var style = grid.Descendants(Wpf + "Style").Single(e => (string?)e.Attribute(Xaml + "Key") == key);
+            Assert.Contains(style.Elements(Wpf + "Setter"), e =>
+                (string?)e.Attribute("Property") == "ToolTipService.IsEnabled" && (string?)e.Attribute("Value") == "False");
+        }
+        Assert.DoesNotContain(grid.Descendants(Wpf + "TextBlock"), e =>
+            ((string?)e.Attribute("ToolTip"))?.EndsWith("Tip}", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
     public void EmbeddedSummaryHasOnlyTheActiveRouteAndPixelSafeAnchor()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
