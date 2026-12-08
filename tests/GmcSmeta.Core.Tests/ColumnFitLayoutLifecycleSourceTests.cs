@@ -64,6 +64,9 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("measure.Header(HeaderText(column), 10)", summary);
         Assert.Contains("Math.Ceiling(measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
+        Assert.Contains("var minimums = GetMinimums(dpi", summary);
+        Assert.Contains("var fitted = Calculate(inputs, viewport, dpi);", summary);
+        Assert.DoesNotContain("manual: true", summary);
         Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
         Assert.Contains("_headerWords.Count < 256", measure);
         Assert.Contains("_texts.Count < 4096", measure);
