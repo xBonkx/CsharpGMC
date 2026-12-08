@@ -283,6 +283,13 @@ internal static class Program
                 finally { shadowApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--procurement-grid-check")
+            {
+                var procurementGridApp = CreateApplication();
+                try { ProcurementGridDesignChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { procurementGridApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
             {
                 var gapApp = CreateApplication();
@@ -618,6 +625,7 @@ internal static class Program
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ShadowLayoutChecks.Run(null, writeEvidence: false);
+        ProcurementGridDesignChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
