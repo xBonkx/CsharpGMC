@@ -143,7 +143,12 @@ internal sealed class SummaryColumnFit
         var columns = grid.Columns.ToArray();
         var result = columns.ToDictionary(c => c, c => BaseMinimum(c.SortMemberPath));
         foreach (var column in columns)
-            result[column] = Math.Max(result[column], measure.Header(HeaderText(column), 10));
+        {
+            // Summary labels use explicit line breaks and NoWrap. Reserve
+            // the entire longest line, including spaces and currency signs.
+            foreach (var line in HeaderText(column).Split('\n'))
+                result[column] = Math.Max(result[column], Math.Ceiling(measure.Text(line.TrimEnd('\r')) + 10));
+        }
         if (grid.ItemsSource is IEnumerable<EstimateView.SummaryRow> rows)
         {
             var measuredColumns = columns.Where(c => c.SortMemberPath != "name")
