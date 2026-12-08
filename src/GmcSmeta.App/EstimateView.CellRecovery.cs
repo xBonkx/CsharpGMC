@@ -13,7 +13,7 @@ public partial class EstimateView
     private long _lastPresentedCellRecovery;
     private bool _cellRecoveryDialogOpen;
 
-    private void ScheduleCellRecoveryReport()
+    internal void ScheduleCellRecoveryReport()
     {
         if (!HasCellRecovery || _cellRecovery.LatestSequence <= _lastPresentedCellRecovery) return;
         Dispatcher.BeginInvoke(new Action(() =>
