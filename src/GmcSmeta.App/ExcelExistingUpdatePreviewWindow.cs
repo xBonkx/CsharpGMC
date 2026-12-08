@@ -98,7 +98,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         header.Children.Add(WorkspaceWindowUi.Hint("Файл: " + Path.GetFileName(filePath)));
         header.Children.Add(new TextBlock
         {
-            Text = "Excel → существующее КП. Ручные цены, формулы, примечания, КС и ДС не перезаписываются.",
+            Text = "Excel → существующее КП. Ручные цены, поставщики, формулы, примечания, КС и ДС не перезаписываются.",
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
         });
 
@@ -500,7 +500,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             if (selected.Any(x => !x.SafeToApply)) throw new InvalidOperationException("Есть неразрешённый конфликт.");
             var confirmed = MessageBox.Show(this,
                 "Применить " + selected.Count + " изменений в существующее КП?\n" +
-                "Цены и примечания существующих строк не изменятся. " +
+                "Цены, поставщики и примечания существующих строк не изменятся. " +
                 "Удаление отсутствующих в Excel позиций не выполняется.",
                 "Подтверждение Excel", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (confirmed == MessageBoxResult.Yes) DialogResult = true;

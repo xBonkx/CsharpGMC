@@ -39,6 +39,11 @@ internal static class PilotCases
             p.RunCase(caseName + "-2500-plus-rows-live-wpf", () => PilotMaterialUndoAcceptance.Run(p));
             return;
         }
+        if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "specification-supplier")
+        {
+            p.RunCase("specification-quantity-supplier-and-prices", () => PilotSpecificationSupplierAcceptance.Run(p));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_PILOT_E2E_CASE") == "supplier-transfer")
         {
             p.RunCase("supplier-price-transfer-undo-stale-and-equal", () => PilotSupplierTransferAcceptance.Run(p));
