@@ -19,6 +19,13 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--error-journal-check")
+            {
+                var journalApp = CreateApplication();
+                ErrorJournalChecks.Run();
+                journalApp.Shutdown();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--summary-markup-cell-check")
             {
                 var markupApp = CreateApplication();

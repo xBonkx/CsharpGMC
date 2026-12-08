@@ -484,15 +484,6 @@ public partial class MainWindow
 
     private void OpenWorkspaceErrorLog()
     {
-        var path = Path.Combine(Path.GetTempPath(), "gmcsmeta-next.log");
-        if (!File.Exists(path))
-        {
-            StatusText.Text = "Журнал ошибок пуст";
-            return;
-        }
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = path, UseShellExecute = true
-        });
+        new ErrorJournalWindow(this).ShowDialog();
     }
 }
