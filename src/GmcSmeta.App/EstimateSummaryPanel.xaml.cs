@@ -8,7 +8,31 @@ public partial class EstimateSummaryPanel : Grid
 {
     internal EstimateView? Owner { get; set; }
 
-    public EstimateSummaryPanel() => InitializeComponent();
+    private MainWindow? _sidebarHost;
+
+    public EstimateSummaryPanel()
+    {
+        InitializeComponent();
+        Loaded += (_, _) => SyncSidebar();
+        IsVisibleChanged += (_, _) => SyncSidebar();
+        Unloaded += (_, _) =>
+        {
+            _sidebarHost?.SetSummarySidebarActive(this, false);
+            _sidebarHost = null;
+        };
+    }
+
+    private void SyncSidebar()
+    {
+        if (!IsLoaded || Owner is null) return;
+        var host = Window.GetWindow(this) as MainWindow;
+        if (!ReferenceEquals(_sidebarHost, host))
+        {
+            _sidebarHost?.SetSummarySidebarActive(this, false);
+            _sidebarHost = host;
+        }
+        _sidebarHost?.SetSummarySidebarActive(this, IsVisible);
+    }
 
     private void SummaryTransferSmr_Click(object sender, RoutedEventArgs e) => Owner?.SummaryTransferSmr_Click(sender, e);
     private void SummaryExcelMenu_Click(object sender, RoutedEventArgs e) => Owner?.SummaryExcelMenu_Click(sender, e);
