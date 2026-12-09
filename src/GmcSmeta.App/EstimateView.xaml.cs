@@ -74,7 +74,7 @@ public partial class EstimateView : UserControl
     private DocRow _doc;
     internal bool MatchesDocumentIdentity(DocRow row) =>
         row.Id == _contractId && row.ObjectId == _objectId && row.Kind == _doc.Kind &&
-        row.StageOf == _doc.StageOf && row.StageRest == _doc.StageRest;
+        row.StageOf == _doc.StageOf && row.StageRest == _doc.StageRest && row.IsKpArchived == _doc.IsKpArchived;
     internal bool MatchesDocumentMetadata(DocRow row) =>
         MatchesDocumentIdentity(row) && Equals(
             _doc with { Materials = 0m, Smr = 0m, Total = 0m, Positions = 0 },
