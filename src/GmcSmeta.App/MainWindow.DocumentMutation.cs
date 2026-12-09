@@ -68,7 +68,7 @@ public partial class MainWindow
     internal bool CanEditEstimateHeader(int documentId, int objectId) =>
         SqlWritesEnabled && !_startupClosed && _openDocumentId == documentId &&
         _objects.Any(o => o.Id == objectId && !o.Archived) &&
-        _docs.Any(d => d.Id == documentId && d.ObjectId == objectId && !d.StageRest);
+        _docs.Any(d => d.Id == documentId && d.ObjectId == objectId && !d.StageRest && !d.IsKpArchived);
 
     internal void OpenEstimateObjectTool(EstimateView page, DocRow doc, string revision, bool orders)
     {
@@ -96,7 +96,7 @@ public partial class MainWindow
     }
 
     internal bool CanReceiveSystemCopy(DocRow target, int sourceId, int objectId) =>
-        CanEditEstimateHeader(sourceId, objectId) && SystemCopySource.CanReceive(target, objectId) &&
+        !target.IsKpArchived && CanEditEstimateHeader(sourceId, objectId) && SystemCopySource.CanReceive(target, objectId) &&
         DocumentLocallyCurrent(target) && CanStartDocumentMutation(target);
 
     internal void RefreshSystemCopyTarget(int targetId)
