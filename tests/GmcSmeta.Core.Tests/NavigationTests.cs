@@ -52,6 +52,27 @@ public class NavigationTests
     }
 
     [Fact]
+    public void IndividualKpArchiveDoesNotHideContractsOrOtherProposals()
+    {
+        var obj = Objects[0];
+        var archived = Doc(7, obj.Id, "kp") with { KpArchivedOn = "2026-12-09", Order = 100 };
+        var active = Doc(8, obj.Id, "kp") with { Order = 1 };
+        var docs = new[] { archived, active, Docs[1], Docs[2] };
+        Assert.Equal(new[] { 8 }, Assert.Single(Navigation.Select(new[] { obj }, docs, NavigationMode.Kp)).Documents.Select(d => d.Id));
+        Assert.Equal(new[] { 2, 3 }, Assert.Single(Navigation.Select(new[] { obj }, docs, NavigationMode.Contracts)).Documents.Select(d => d.Id));
+        var archive = Assert.Single(Navigation.Years(new[] { obj }, docs, NavigationMode.Archive, 2026));
+        Assert.Equal("2026", archive.Year);
+        Assert.Equal(obj, Assert.Single(archive.Objects).Object);
+        Assert.Equal(7, Assert.Single(archive.Objects[0].Documents).Id);
+        Assert.Equal(new[] { 8 }, Workspace.CountedDocumentIds(docs, NavigationMode.Kp));
+        Assert.Equal(new[] { 7 }, Navigation.VisibleDocuments(obj, docs, NavigationMode.Archive).Select(d => d.Id));
+        var restored = docs.Select(d => d.Id == archived.Id ? d with { KpArchivedOn = "" } : d).ToArray();
+        Assert.Empty(Navigation.Select(new[] { obj }, restored, NavigationMode.Archive));
+        Assert.Equal(new[] { 7, 8 }, Assert.Single(Navigation.Select(new[] { obj }, restored, NavigationMode.Kp)).Documents.Select(d => d.Id));
+        Assert.Equal(docs.Length, Assert.Single(Navigation.Select(new[] { obj with { Archived = true } }, docs, NavigationMode.Archive)).Documents.Count);
+    }
+
+    [Fact]
     public void Search_IsCaseInsensitiveAndPreservesMode()
     {
         var group = Assert.Single(Navigation.Select(Objects, Docs, NavigationMode.Kp, " ВЕНТ "));
