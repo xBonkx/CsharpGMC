@@ -134,8 +134,10 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("A3").GetString().StartsWith("Материалы:") &&
             sheet.Cell("A4").GetString() == "№" && sheet.Cell("B5").GetString() == "П1",
             "Exactly four header rows, without a blank row before the table.");
-        Require(sheet.Row(1).Height == 18 && sheet.Row(2).Height == 15 && sheet.Row(3).Height == 15 &&
-            sheet.Cell("A1").Style.Font.FontSize == 12 && sheet.Cell("A3").Style.Font.FontSize == 10 &&
+        Require(sheet.Row(1).Height == 16 && sheet.Row(2).Height == 13 && sheet.Row(3).Height == 13 &&
+            sheet.Cell("A1").Style.Font.FontSize == 11 && sheet.Cell("A2").Style.Font.FontSize == 9 &&
+            sheet.Cell("A3").Style.Font.FontSize == 9 && sheet.Cell("A4").Style.Font.FontSize == 9 &&
+            sheet.Cell("A3").Style.Alignment.Horizontal == XLAlignmentHorizontalValues.Left &&
             sheet.SheetView.SplitRow == 4 && sheet.SheetView.SplitColumn == 2,
             "Compact title, date, progress caption and frozen table header.");
         Require(sheet.Cell("G6").GetDouble() == 5 && sheet.Cell("H6").IsEmpty(), "Sparse act columns.");
@@ -167,7 +169,7 @@ internal static class SummaryExcelChecks
             "Report headings span the table.");
         Require(sheet.Cell("G4").GetString() == "КС № 1" && sheet.Cell("H4").GetString() == "КС № 2",
             "Act headings explicitly identify KS numbers.");
-        Require(sheet.Cell("B6").Style.Alignment.WrapText && sheet.Row(4).Height == 28 &&
+        Require(sheet.Cell("B6").Style.Alignment.WrapText && sheet.Row(4).Height == 26 &&
             sheet.Row(6).Height >= 15 && sheet.Row(6).Height < 20,
             "Compact rows preserve wrapping and two-line headers.");
         foreach (var address in new[] { "A4", "B5", "B6", "H6", "B7", "B9", "M11" })
