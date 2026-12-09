@@ -70,6 +70,8 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("KsWorkspaceProjection.ExportSummaryGroups(summary)", workbook);
         Assert.Contains("foreach (var (actId, quantity) in row.PerAct)", workbook);
         Assert.Contains("sheet.Cell(index, 6).FormulaA1 = $\"D{index}*E{index}\";", workbook);
+        Assert.Contains("sheet.Cell(index, offset).FormulaA1 = acts.Count > 0", workbook);
+        Assert.Contains("sheet.Cell(index, offset + 2).FormulaA1 = $\"D{index}-{doneLetter}{index}\";", workbook);
         Assert.Contains("sheet.Cell(index, offset + 1).Value = (double)row.DoneSumRaw;", workbook);
         Assert.Contains("sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;", workbook);
         Assert.Contains("new[] { 6, 8 + acts.Count, 10 + acts.Count }", workbook);
