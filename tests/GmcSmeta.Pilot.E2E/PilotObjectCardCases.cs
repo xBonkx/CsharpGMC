@@ -39,8 +39,9 @@ internal static class PilotObjectCardCases
         foreach (var mode in Enum.GetValues<NavigationMode>())
         {
             var selected = documents.Where(d => d.ObjectId == obj.Id &&
-                (mode == NavigationMode.Archive || (mode == NavigationMode.Kp
-                    ? d.Kind == "kp" : d.Kind is "main" or "dop"))).ToList();
+                (mode == NavigationMode.Archive ? obj.Archived || d.IsKpArchived :
+                    !obj.Archived && !d.IsKpArchived &&
+                    (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop"))).ToList();
             var page = Workspace.ReadObjectDocuments(conn, obj, documents, mode);
             PilotRunner.Check(page.Cards.Select(c => c.Id).SequenceEqual(
                 Workspace.OrderDocumentCards(selected).Select(d => d.Id)),
@@ -54,8 +55,7 @@ internal static class PilotObjectCardCases
                 PilotRunner.Check(card.TagName == expectedTags.GetValueOrDefault(card.Estimate.Form, card.Estimate.Form),
                     "Shared tag snapshot changed customer label");
             }
-            var counted = Workspace.CountedDocumentIds(
-                documents.Where(d => d.ObjectId == obj.Id).ToList(), mode);
+            var counted = Workspace.CountedDocumentIds(selected, mode);
             var expected = selected.Where(d => counted.Contains(d.Id)).Select(d => batch[d.Id]).ToList();
             PilotRunner.Check(page.Finance == ContractFinance.Sum(
                 selected.Where(d => counted.Contains(d.Id)).Select(d => expectedFinance[d.Id])),
