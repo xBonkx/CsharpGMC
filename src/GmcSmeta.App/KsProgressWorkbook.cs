@@ -70,7 +70,7 @@ internal static class KsProgressWorkbook
                 sheet.Cell(index, offset + 2).FormulaA1 = $"D{index}-{doneLetter}{index}";
                 sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;
                 sheet.Cell(index, offset + 4).Value = (double)row.IssuedRaw;
-                sheet.Range(index, 4, index, offset + 4).Style.NumberFormat.Format = "#,##0.###";
+                sheet.Range(index, 4, index, offset + 4).Style.NumberFormat.Format = "#,##0.######";
                 // Excel keeps the decimal separator in 0.### for whole values.
                 // Decide from the displayed precision, including values rounding to zero.
                 foreach (var column in Enumerable.Range(7, acts.Count).Prepend(4)
@@ -80,7 +80,7 @@ internal static class KsProgressWorkbook
                     if (cell.IsEmpty()) continue;
                     var raw = column == offset ? (double)row.DoneRaw
                         : column == offset + 2 ? (double)row.LeftRaw : cell.GetDouble();
-                    var displayed = Math.Round(raw, 3, MidpointRounding.AwayFromZero);
+                    var displayed = Math.Round(raw, 6, MidpointRounding.AwayFromZero);
                     if (displayed == Math.Truncate(displayed))
                         cell.Style.NumberFormat.Format = "#,##0";
                 }
@@ -221,6 +221,8 @@ internal static class KsProgressWorkbook
             yield return new SummaryExportRow(true, "", sectionHeader
                 ? system.Name : (system.IsSub ? "      ↳  " : "") + system.Name, "", 0m, 0m, 0m, 0m, 0m, 0m, 0m,
                 false, new Dictionary<long, decimal>());
+            // A parent heading is only a heading, even when its system has its own positions.
+            if (sectionHeader) continue;
             foreach (var p in positions)
                 yield return new SummaryExportRow(false, p.NumText, p.Name, p.Unit,
                     p.QtyByKp, p.Price, p.Done, p.DoneSum, p.Left, p.LeftSum, p.Issued,
