@@ -1,8 +1,5 @@
-using System.Data;
 using System.IO;
-using System.Text;
 using System.Text.Json;
-using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -33,102 +30,7 @@ public partial class EstimateView
         _specRevisionBaselineLoaded = true;
     }
 
-    private async void UpdateSpec_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_isKp || _doc.IsStage || _estimate is not { Locked: false } snapshot)
-        {
-            SetStatus("Обновление спецификации доступно только в неподписанном КП.", true);
-            return;
-        }
-        var revision = _serverRevision;
-        if (!CanChangeHeader(snapshot, revision, false))
-        {
-            SetStatus("Прежде чем обновлять спецификацию, дождись записи и обнови КП.", true);
-            return;
-        }
-        var pick = new OpenFileDialog
-        {
-            Title = "Новая спецификация (изм.)",
-            Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
-            Multiselect = false
-        };
-        if (pick.ShowDialog(Window.GetWindow(this)) != true ||
-            !CanChangeHeader(snapshot, revision, false)) return;
-
-        try
-        {
-            SetStatus("Сравнение спецификации с SQL Server…", false);
-            var workbook = await Task.Run(() =>
-                ExcelWorkbookReader.Read(pick.FileName, CancellationToken.None));
-            var block = workbook.Blocks.FirstOrDefault(b => b.VolumesOnly)
-                ?? workbook.Blocks.FirstOrDefault();
-            if (block is null)
-            {
-                SetStatus("В Excel не обнаружены строки спецификации.", true);
-                return;
-            }
-            var incoming = SqlServerSpecUpdate.Incoming(block);
-            var preview = await Task.Run(() =>
-                SqlServerSpecUpdate.Preview(_sqlConnectionString, _contractId, incoming));
-            if (preview.Blocker is not null)
-            {
-                MessageBox.Show(Window.GetWindow(this), preview.Blocker,
-                    "Обновление спецификации", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            if (!CanChangeHeader(snapshot, revision, false) ||
-                !string.Equals(preview.Revision, revision, StringComparison.Ordinal))
-            {
-                _serverConflict = true;
-                SetStatus("КП изменился во время чтения Excel. Обнови смету и повтори сравнение.", true);
-                return;
-            }
-            var dialog = new SpecUpdatePreviewWindow(Window.GetWindow(this)!, pick.FileName, preview);
-            if (dialog.ShowDialog() != true || !CanChangeHeader(snapshot, revision, false)) return;
-            var keys = dialog.SelectedKeys;
-            var keepOrder = dialog.KeepOrder;
-            if (keys.Count == 0) return;
-
-            _reloadTimer.Stop();
-            AttachSaveCloseGuard();
-            Interlocked.Increment(ref _pendingWrites);
-            InvalidateSparseReadback(); // структурная правка: только полный reload
-            await _writeLock.WaitAsync();
-            try
-            {
-                if (!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage)
-                    throw new DBConcurrencyException("Другой пользователь изменил КП.");
-                var result = await Task.Run(() => SqlServerSpecUpdate.Apply(
-                    _sqlConnectionString, _contractId, pick.FileName,
-                    incoming, keys, keepOrder, revision));
-                _serverRevision = result.Revision;
-                _saveAwaitingReadback = true;
-                SetStatus($"Спецификация обновлена: {result.Title}. Итого " +
-                    $"{result.TotalBefore:N2} → {result.TotalAfter:N2} ₽. " +
-                    "Отчёт — «Изменения спецификации», вернуть — Ctrl+Z.", false);
-            }
-            catch (Exception ex)
-            {
-                // Do not replay a transaction after an uncertain SQL COMMIT.
-                _serverConflict = true;
-                _saveError = ex.Message;
-                SetStatus("Обновление не подтверждено SQL Server: " + ex.Message +
-                    ". Проверь журнал изменений; повтор без обновления запрещён.", true);
-            }
-            finally
-            {
-                _writeLock.Release();
-                Interlocked.Decrement(ref _pendingWrites);
-                _reloadTimer.Stop();
-                _reloadTimer.Start();
-            }
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Ошибка чтения спецификации: " + ex.Message, true);
-        }
-    }
-
+    // Updates use SpecificationUpdate_Click exclusively; retain legacy report reading.
     private async void SpecHistory_Click(object sender, RoutedEventArgs e)
     {
         try
