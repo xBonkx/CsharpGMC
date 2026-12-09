@@ -85,8 +85,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ExecuteAreaTransformAsync(whole, null, false, revision)", area);
         Assert.Contains("revision != _serverRevision", area);
         var cells = Source("EstimateView.Cells.cs");
-        Assert.Contains("_sqlConnectionString, _contractId, ids, value, revision", cells);
-        Assert.Contains("revision != displayedRevision", cells);
+        Assert.Contains("baselineRevision != _serverRevision", cells);
+        Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
         Assert.Contains("CanChangeHeader(estimate, baselineRevision, false)", cells);
         var spec = Source("EstimateView.SpecificationUpdate.cs");
         Assert.Contains("plan.Revision != revision", spec);
