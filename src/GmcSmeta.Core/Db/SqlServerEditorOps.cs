@@ -163,59 +163,6 @@ public static class SqlServerEditorOps
             }
     }
 
-    /// <summary>
-    /// Сортировка позиций раздела (builder.sort_positions): «name» — А→Я,
-    /// «sum» — дорогие вперёд; комплектующие остаются под своей строкой.
-    /// </summary>
-    public static SqlServerDatabase.SaveResult SortPositions(string connectionString, long contractId,
-        long systemId, string how, string expectedRevision)
-    {
-        if (how is not ("name" or "sum"))
-            return SqlServerDatabase.SaveResult.Fail("Режим сортировки: «name» или «sum».", expectedRevision);
-        RequirePilot(connectionString);
-        using var conn = SqlServerDatabase.Open(connectionString);
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        var rev = SqlServerDatabase.LockRevision(conn, tx);
-        if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови смету.", rev);
-        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
-
-        if (!EstimateMutationScope.SystemBelongs(conn, tx, contractId, systemId))
-            return SqlServerDatabase.SaveResult.Fail("Раздел не принадлежит договору.", rev);
-
-        var orderExpr = how == "name"
-            ? "p.name COLLATE Cyrillic_General_CI_AS"
-            : "p.qty*ISNULL(p.price,0) DESC";
-        using (var renumber = new SqlCommand(
-            "WITH tops AS (" +
-            "SELECT p.id, ROW_NUMBER() OVER (ORDER BY " + orderExpr + ") - 1 AS n " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.id=@sid AND p.parent_id IS NULL), " +
-            "kids AS (SELECT p.id, t.n + ROW_NUMBER() OVER (PARTITION BY p.parent_id ORDER BY p.[order],p.id)/1000.0 AS n " +
-            "FROM dbo.positions p JOIN tops t ON t.id=p.parent_id) " +
-            "UPDATE p SET p.[order]=CAST(x.n AS INT) FROM dbo.positions p " +
-            "JOIN (SELECT id,n FROM tops UNION ALL SELECT id,n FROM kids) x ON x.id=p.id", conn, tx))
-        {
-            renumber.Parameters.AddWithValue("@sid", systemId);
-            renumber.ExecuteNonQuery();
-        }
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'system',@id,N'update',@details,@contract)", conn, tx))
-        {
-            log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id", systemId);
-            log.Parameters.AddWithValue("@details", how == "name" ? "сортировка: по названию" : "сортировка: по сумме");
-            log.Parameters.AddWithValue("@contract", contractId);
-            log.ExecuteNonQuery();
-        }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
-    }
-
     /// <summary>Преобразование выделенных строк в разделы (builder.positions_to_sections):
     /// каждая выбранная верхняя строка становится новым разделом с её комплектующими.</summary>
     public static SqlServerDatabase.SaveResult PositionsToSections(string connectionString,
