@@ -10,9 +10,10 @@ namespace GmcSmeta.App;
 /// or querying SQL. The caller owns the returned workbook.</summary>
 internal static class KsProgressWorkbook
 {
-    // Explicit currency symbol, independent of the workstation currency locale.
+    // Title, date, progress, then table headings. No spacer row.
     internal const int HeaderRow = 4;
     internal const int FirstDataRow = HeaderRow + 1;
+    // Explicit currency symbol, independent of the workstation currency locale.
     private const string MoneyFormat = "#,##0.00 \"₽\"";
 
     internal static XLWorkbook Create(SqlServerActs.SummaryData summary, ContractTotals totals,
@@ -28,7 +29,6 @@ internal static class KsProgressWorkbook
             headers.AddRange(new[] { "Сдано всего", "Сдано, руб.", "Остаток", "Остаток, руб.", "Выдано на объект" });
             sheet.Cell(1, 1).Value = title + " — сводная по выполнению";
             sheet.Cell(1, 1).Style.Font.Bold = true;
-            sheet.Cell(1, 1).Style.Font.FontSize = 12;
             sheet.Cell(2, 1).Value = $"на {date:dd.MM.yyyy}";
             sheet.Cell(3, 1).Value = ProgressCaption(totals, acts);
             XlsxExport.Header(sheet, HeaderRow, headers);
@@ -185,11 +185,12 @@ internal static class KsProgressWorkbook
             cell.Style.Alignment.WrapText = false;
             cell.Style.Alignment.ShrinkToFit = true;
             cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            cell.Style.Font.FontSize = row == 1 ? 12 : 10;
+            cell.Style.Font.FontSize = row == 1 ? 11 : 9;
+            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
         }
-        sheet.Row(1).Height = 18;
-        sheet.Row(2).Height = 15;
-        sheet.Row(3).Height = 15;
+        sheet.Row(1).Height = 16;
+        sheet.Row(2).Height = 13;
+        sheet.Row(3).Height = 13;
         sheet.Column(1).Width = 6;
         sheet.Column(2).Width = 50;
         sheet.Column(3).Width = 7;
@@ -210,8 +211,8 @@ internal static class KsProgressWorkbook
         table.Style.Border.InsideBorderColor = XLColor.FromHtml("#CBD5E1");
         table.Style.Border.OutsideBorderColor = XLColor.FromHtml("#CBD5E1");
         sheet.Range(FirstDataRow, 2, lastRow, 2).Style.Alignment.WrapText = true;
-        sheet.Range(HeaderRow, 1, HeaderRow, lastColumn).Style.Font.FontSize = 10;
-        sheet.Row(HeaderRow).Height = 28;
+        sheet.Range(HeaderRow, 1, HeaderRow, lastColumn).Style.Font.FontSize = 9;
+        sheet.Row(HeaderRow).Height = 26;
         // ClosedXML auto-height does not measure soft wraps. Measure the same font
         // explicitly, keeping the cell value intact and allowing for word boundaries.
         var engine = ClosedXML.Graphics.DefaultGraphicEngine.Instance.Value;
