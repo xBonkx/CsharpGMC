@@ -162,6 +162,14 @@ internal static class MenuBehaviorChecks
                 Require(!ContextMenuTarget.KeyboardCell(grid).IsValid &&
                     ContextMenuTarget.KeyboardRow<Row>(grid) is null,
                     "Outside focus must reject a retained grid selection.");
+
+                // A disabled grid must not expose a menu target even if a
+                // previous current cell and selection are still retained.
+                grid.IsEnabled = false;
+                Pump();
+                Require(!ContextMenuTarget.KeyboardCell(grid).IsValid &&
+                    ContextMenuTarget.KeyboardRow<Row>(grid) is null,
+                    "Disabled grid must reject retained keyboard targets.");
             }
             finally { host.Close(); }
         }

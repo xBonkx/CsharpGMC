@@ -10,10 +10,14 @@ namespace GmcSmeta.App;
 /// Full-row grids preserve a multi-selection only when the clicked row belongs to it.</summary>
 internal static class ContextMenuTarget
 {
+    internal static bool IsKeyboardInvocation(ContextMenuEventArgs e) =>
+        e.CursorLeft < 0 && e.CursorTop < 0;
+
     /// <summary>The exact cell targeted by the invocation; no fallback for mouse clicks.</summary>
     internal static DataGridCellInfo TargetCell(DataGrid grid, ContextMenuEventArgs e)
     {
-        if (e.CursorLeft < 0 && e.CursorTop < 0)
+        if (!grid.IsEnabled) return default;
+        if (IsKeyboardInvocation(e))
             return KeyboardCell(grid);
         for (DependencyObject? node = grid.InputHitTest(Mouse.GetPosition(grid)) as DependencyObject;
              node is not null && node != grid;)
@@ -93,7 +97,7 @@ internal static class ContextMenuTarget
     internal static T? SelectCellRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
     {
         if (!grid.IsEnabled || grid.SelectionUnit != DataGridSelectionUnit.Cell) return null;
-        if (e.CursorLeft < 0 && e.CursorTop < 0)
+        if (IsKeyboardInvocation(e))
         {
             var current = TargetCell(grid, e);
             return current.IsValid ? current.Item as T : null;
@@ -107,7 +111,8 @@ internal static class ContextMenuTarget
 
     internal static T? SelectRow<T>(DataGrid grid, ContextMenuEventArgs e) where T : class
     {
-        if (e.CursorLeft < 0 && e.CursorTop < 0)
+        if (!grid.IsEnabled) return null;
+        if (IsKeyboardInvocation(e))
             return KeyboardRow<T>(grid);
 
         var point = Mouse.GetPosition(grid);

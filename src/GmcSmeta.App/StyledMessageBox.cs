@@ -31,6 +31,17 @@ internal static class StyledMessageBox
         MessageBoxButton buttons, MessageBoxImage icon, MessageBoxResult defaultResult,
         MessageBoxOptions options, bool destructive)
     {
+        // Unspecified defaults on questions/warnings must be safe even in
+        // the native fallback (startup errors and worker threads).
+        // Explicit defaults and informational prompts retain their contract.
+        if (defaultResult == MessageBoxResult.None &&
+            icon is MessageBoxImage.Question or MessageBoxImage.Warning)
+            defaultResult = buttons switch
+            {
+                MessageBoxButton.YesNo => MessageBoxResult.No,
+                MessageBoxButton.OKCancel or MessageBoxButton.YesNoCancel => MessageBoxResult.Cancel,
+                _ => defaultResult
+            };
         var app = Application.Current;
         // An early launch failure must remain reportable before WPF resources exist.
         // Never synchronously dispatch from a worker which the UI could be waiting for.

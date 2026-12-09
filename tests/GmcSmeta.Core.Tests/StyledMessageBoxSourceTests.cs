@@ -23,6 +23,12 @@ public sealed class StyledMessageBoxSourceTests
         Assert.Contains("MessageBoxButton.OKCancel", source);
         Assert.Contains("MessageBoxButton.YesNoCancel", source);
         Assert.Contains("choices.Contains(defaultResult)", source);
+        var safeDefault = source.IndexOf("if (defaultResult == MessageBoxResult.None", StringComparison.Ordinal);
+        var fallback = source.IndexOf("return System.Windows.MessageBox.Show", StringComparison.Ordinal);
+        Assert.True(safeDefault >= 0 && fallback > safeDefault);
+        var defaults = source[safeDefault..fallback];
+        Assert.Contains("MessageBoxButton.YesNo => MessageBoxResult.No", defaults);
+        Assert.Contains("MessageBoxButton.OKCancel or MessageBoxButton.YesNoCancel => MessageBoxResult.Cancel", defaults);
         Assert.Contains("MessageBoxButton.YesNo => MessageBoxResult.No", source);
         Assert.Contains("e.Key == Key.Escape", source);
         Assert.Contains("result = cancelChoice", source);
