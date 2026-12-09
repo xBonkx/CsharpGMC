@@ -209,8 +209,15 @@ internal static class SummaryExcelChecks
         foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7" })
             Require(sheet.Cell(address).Style.NumberFormat.Format == "#,##0",
                 "Whole quantities must not have a trailing decimal separator: " + address);
-        Require(sheet.Cell("E7").Style.NumberFormat.Format == "#,##0.00" &&
-            sheet.Cell("J7").Style.NumberFormat.Format == "#,##0.00", "Money keeps two decimal places.");
+        const string rubles = "#,##0.00 \"₽\"";
+        foreach (var address in new[] { "E7", "F7", "J7", "L7", "F10", "J10", "L10",
+                     "F11", "G11", "H11", "J11", "L11", "G12", "H12" })
+            Require(sheet.Cell(address).Style.NumberFormat.Format == rubles &&
+                sheet.Cell(address).DataType == XLDataType.Number,
+                "Money is numeric, with ruble sign and two decimals: " + address);
+        foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7", "H8" })
+            Require(!sheet.Cell(address).Style.NumberFormat.Format.Contains("₽"),
+                "Quantity must not be formatted as money: " + address);
         var fractional = new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(3, 1, "3", "Дробные", "м2",
             43.804m, 10m, 37.357m, 383.57m, 6.447m, 64.47m, 0.0001m,
             new Dictionary<long, decimal> { [101] = 38.357m, [102] = -1m });
