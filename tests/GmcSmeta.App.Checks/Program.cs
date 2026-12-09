@@ -283,6 +283,13 @@ internal static class Program
                 finally { shadowApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--window-fit-check")
+            {
+                var fitApp = CreateApplication();
+                try { WindowFitChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { fitApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--procurement-grid-check")
             {
                 var procurementGridApp = CreateApplication();
@@ -681,6 +688,7 @@ internal static class Program
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ShadowLayoutChecks.Run(null, writeEvidence: false);
+        WindowFitChecks.Run(null, writeEvidence: false);
         ProcurementGridDesignChecks.Run(null, writeEvidence: false);
         ProcurementBadgeChecks.Run(null, writeEvidence: false);
         ProcurementHistoryCompactChecks.Run(null, writeEvidence: false);

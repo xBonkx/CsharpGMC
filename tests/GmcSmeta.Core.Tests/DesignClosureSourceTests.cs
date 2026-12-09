@@ -39,6 +39,24 @@ public sealed class DesignClosureSourceTests
     }
 
     [Fact]
+    public void SizeToContentWindowsDoNotKeepAnIgnoredFixedDimension()
+    {
+        var app = App();
+        var violations = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly))
+        {
+            var root = XDocument.Load(path).Root!;
+            if (root.Name != W + "Window") continue;
+            var mode = (string?)root.Attribute("SizeToContent") ?? "";
+            if (mode.Contains("Height", StringComparison.Ordinal) && root.Attribute("Height") is not null)
+                violations.Add(Path.GetFileName(path) + ": Height is ignored by SizeToContent=Height");
+            if (mode.Contains("Width", StringComparison.Ordinal) && root.Attribute("Width") is not null)
+                violations.Add(Path.GetFileName(path) + ": Width is ignored by SizeToContent=Width");
+        }
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    [Fact]
     public void ModuleStyleKeysDoNotShadowSharedStyles()
     {
         var app = App();
