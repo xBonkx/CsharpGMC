@@ -64,7 +64,8 @@ public partial class EstimateView
         Add("Свойства: номер, дата, организация, НДС…", EditTitle_Click, "Edit", () => ordinary && Write(false), ordinary);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
-            LockToggle_Click, "Check", () => Write(true));
+            LockToggle_Click, "Check", () => Write(true) && (!_isKp || snapshot.Locked),
+            !_doc.StageRest && (!_isKp || snapshot.Locked));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
