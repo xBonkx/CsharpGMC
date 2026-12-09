@@ -500,7 +500,7 @@ public partial class ContractActsWorkspace : UserControl
                 },
                 Width = new DataGridLength(110),
                 IsReadOnly = true,
-                ElementStyle = (Style)FindResource("CompactCostCenter"),
+                ElementStyle = (Style)FindResource("KsSummaryCenter"),
                 HeaderStyle = (Style)FindResource("KsQuantityHeader"),
             };
             TableColumnMenu.SetStableId(column, "act-" + act.Id.ToString(CultureInfo.InvariantCulture));
@@ -523,7 +523,7 @@ public partial class ContractActsWorkspace : UserControl
             Binding = new Binding(property),
             Width = new DataGridLength(width),
             IsReadOnly = true,
-            ElementStyle = (Style)FindResource(right ? "CompactCostMoney" : "CompactCostCenter"),
+            ElementStyle = (Style)FindResource(right ? "KsSummaryMoney" : "KsSummaryCenter"),
             HeaderStyle = (Style)FindResource(right ? "KsMoneyHeader" : "KsQuantityHeader"),
         };
         TableColumnMenu.SetFitDisplayPath(column, property);
