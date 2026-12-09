@@ -148,6 +148,10 @@ public static class KsCustomerForms
                 var summary = ks3.CopyTo(UniqueName("кс-3 №" + package.Report.Key, names));
                 if (form == Form.Dns) FillDnsSummary(summary, package, refs);
                 else FillR4Summary(summary, package, refs);
+                // A KS-3 is a single portrait A4 certificate, unlike a multi-page KS-2.
+                summary.PageSetup.PageOrientation = XLPageOrientation.Portrait;
+                summary.PageSetup.PaperSize = XLPaperSize.A4Paper;
+                summary.PageSetup.FitToPages(1, 1);
             }
             ks2.Delete();
             ks3.Delete();
