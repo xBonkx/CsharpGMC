@@ -220,4 +220,12 @@
     <Thickness x:Key="LayoutSummaryRoundTripCaptionGap">0,0,0,8</Thickness>
     <Thickness x:Key="LayoutSummaryRoundTripButtonPadding">10,5,10,5</Thickness>
     <Thickness x:Key="LayoutSummaryRoundTripButtonGap">0,0,8,0</Thickness>
+    <!-- SPACE-19: code-created KS/recovery dialogs and conditional toolbars keep
+         their previously reviewed exact DIP values as named roles. -->
+    <Thickness x:Key="LayoutDialogNumberGap">0,6,0,12</Thickness>
+    <Thickness x:Key="LayoutDialogFieldGap">0,4,0,10</Thickness>
+    <Thickness x:Key="LayoutCompactDialogActionPadding">12,4,12,4</Thickness>
+    <Thickness x:Key="LayoutCompactButtonPadding">10,5,10,5</Thickness>
+    <Thickness x:Key="LayoutWrappedToolbarGap">0,3,0,0</Thickness>
+    <Thickness x:Key="LayoutToolbarGroupGap">8,0,0,0</Thickness>
 </ResourceDictionary>

@@ -61,23 +61,23 @@ public partial class EstimateView
             ShowInTaskbar = false
         };
         if (owner is not null) dialog.Owner = owner;
-        var panel = new DockPanel { Margin = new Thickness(16) };
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         var intro = new TextBlock
         {
             Text = $"Серверная смета перечитана. Сохраните введённые данные ({entries.Length} правок) " +
                 "для ручного восстановления. Автоматического повтора записи нет.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap")
         };
         DockPanel.SetDock(intro, Dock.Top);
         panel.Children.Add(intro);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutFormFooterGap") };
         DockPanel.SetDock(buttons, Dock.Bottom);
         panel.Children.Add(buttons);
         Button AddButton(string label)
         {
-            var button = new Button { Content = label, Padding = new Thickness(10, 5, 10, 5),
-                Margin = new Thickness(8, 0, 0, 0) };
+            var button = new Button { Content = label, Padding = LayoutSpacing.Get("LayoutCompactButtonPadding"),
+                Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
             buttons.Children.Add(button);
             return button;
         }

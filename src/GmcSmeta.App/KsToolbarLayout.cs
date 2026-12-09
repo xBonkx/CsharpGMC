@@ -16,6 +16,6 @@ internal static class KsToolbarLayout
         Grid.SetColumn(right, stacked ? 0 : 1);
         Grid.SetColumnSpan(right, stacked ? 2 : 1);
         right.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        right.Margin = stacked ? new Thickness(0, 3, 0, 0) : new Thickness(8, 0, 0, 0);
+        right.Margin = stacked ? LayoutSpacing.Get("LayoutWrappedToolbarGap") : LayoutSpacing.Get("LayoutToolbarGroupGap");
     }
 }

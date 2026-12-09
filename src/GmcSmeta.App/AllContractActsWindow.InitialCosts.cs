@@ -41,19 +41,19 @@ public partial class AllContractActsWindow
             MessageBox.Show(owner, ex.Message, "КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var start = new TextBox { Text = Money.Format(current.SinceStartNet), Margin = new Thickness(0, 4, 0, 10) };
-        var year = new TextBox { Text = Money.Format(current.YearNet), Margin = new Thickness(0, 4, 0, 10) };
-        var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10) };
-        var panel = new StackPanel { Margin = new Thickness(18) };
+        var start = new TextBox { Text = Money.Format(current.SinceStartNet), Margin = LayoutSpacing.Get("LayoutDialogFieldGap") };
+        var year = new TextBox { Text = Money.Format(current.YearNet), Margin = LayoutSpacing.Get("LayoutDialogFieldGap") };
+        var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogFieldGap") };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutComfortableDialogInset") };
         panel.Children.Add(new TextBlock
         {
             Text = $"Первая КС-3 № {first.Key} от {current.Date:dd.MM.yyyy}",
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8)
+            FontWeight = FontWeights.SemiBold, Margin = LayoutSpacing.Get("LayoutCompactSectionGap")
         });
         panel.Children.Add(new TextBlock
         {
             Text = "Введите требуемые итоговые суммы первой КС-3 без НДС. Разница будет сохранена как начальное выполнение по всему договору. Сумма за отчётный период и КС-2 не изменятся.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+            TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogIntroGap")
         });
         panel.Children.Add(new TextBlock { Text = $"С начала работ (расчёт без корректировки: {Money.Format(baseline.SinceStartNet)} ₽)", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(start);
@@ -61,8 +61,8 @@ public partial class AllContractActsWindow
         panel.Children.Add(year);
         panel.Children.Add(info);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var reset = new Button { Content = "Сбросить", Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
+        var reset = new Button { Content = "Сбросить", Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
         var save = new Button { Content = "Сохранить", IsDefault = false };
         save.SetResourceReference(StyleProperty, "PythonToolbarPrimary");
         buttons.Children.Add(reset);

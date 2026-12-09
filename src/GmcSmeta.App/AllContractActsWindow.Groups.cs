@@ -494,9 +494,9 @@ public partial class AllContractActsWindow
     {
         if (!CanUseTree || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
         var input = new TextBox { Text = group.Key,
-            Margin = new Thickness(0, 8, 0, 12) };
-        var datePicker = new DatePicker { SelectedDate = group.Date, Margin = new Thickness(0, 8, 0, 12) };
-        var panel = new StackPanel { Margin = new Thickness(18) };
+            Margin = LayoutSpacing.Get("LayoutDialogActionRowGap") };
+        var datePicker = new DatePicker { SelectedDate = group.Date, Margin = LayoutSpacing.Get("LayoutDialogActionRowGap") };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutComfortableDialogInset") };
         panel.Children.Add(new TextBlock { Text = "Номер КС-3 (номера КС-2 не изменятся)" });
         panel.Children.Add(input);
         panel.Children.Add(new TextBlock { Text = "Дата КС-3" });

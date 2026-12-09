@@ -75,9 +75,7 @@ public sealed class DesignClosureSourceTests
         // gap and visibility; LettersPdf is an independent print layout.
         var intentional = new HashSet<string>(StringComparer.Ordinal)
         {
-            "ObjectTotalsLayout.cs", "LettersPdf.cs", "KsSelectedGroupDialog.cs",
-            "AllContractActsWindow.Groups.cs", "AllContractActsWindow.InitialCosts.cs",
-            "EstimateView.CellRecovery.cs"
+            "ObjectTotalsLayout.cs", "LettersPdf.cs"
         };
         var literal = new Regex(@"\b(?:Margin|Padding|PagePadding)\s*=\s*new\s+(?:System\.Windows\.)?Thickness\s*\(\s*[+-]?\d+(?:\.\d+)?(?:\s*,\s*[+-]?\d+(?:\.\d+)?)*\s*\)");
         var violations = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
