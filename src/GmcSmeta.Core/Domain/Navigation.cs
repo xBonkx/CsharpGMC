@@ -24,6 +24,12 @@ public sealed record NavigationDocumentHeader(DocRow Document, bool IsNested, bo
 /// <summary>Списки боковой панели как MainWindow._object_lists / _docs_for_mode в Python.</summary>
 public static class Navigation
 {
+    public static IEnumerable<DocRow> VisibleDocuments(ObjectRow obj, IEnumerable<DocRow> documents,
+        NavigationMode mode) => documents.Where(d => d.ObjectId == obj.Id &&
+            (mode == NavigationMode.Archive ? obj.Archived || d.IsKpArchived :
+                !obj.Archived && !d.IsKpArchived &&
+                (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop")));
+
     public static IReadOnlyList<NavigationObject> Select(
         IEnumerable<ObjectRow> objects, IEnumerable<DocRow> documents,
         NavigationMode mode, string search = "")
@@ -36,12 +42,11 @@ public static class Navigation
         var result = new List<NavigationObject>();
         foreach (var obj in objects)
         {
-            if (obj.Archived != (mode == NavigationMode.Archive)) continue;
+            if (obj.Archived && mode != NavigationMode.Archive) continue;
             var all = byObject[obj.Id];
-            var visible = all.Where(d => mode == NavigationMode.Archive ||
-                (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop")).ToList();
-            if (visible.Count == 0 && !(mode == obj.EmptyMode && !all.Any()) &&
-                mode != NavigationMode.Archive) continue;
+            var visible = VisibleDocuments(obj, all, mode).ToList();
+            if (visible.Count == 0 && !(mode == obj.EmptyMode && !all.Any() && !obj.Archived) &&
+                !(mode == NavigationMode.Archive && obj.Archived)) continue;
             // Слова могут быть распределены между названием объекта и ОДНИМ видимым
             // документом, но не между разными документами и не между режимами.
             if (words.Length > 0 &&
@@ -57,7 +62,9 @@ public static class Navigation
     public static IReadOnlyList<NavigationYear> Years(IEnumerable<ObjectRow> objects,
         IEnumerable<DocRow> documents, NavigationMode mode, int currentYear, string search = "") =>
         Select(objects, documents, mode, search)
-            .GroupBy(g => Year(mode == NavigationMode.Archive ? g.Object.ArchivedOn : g.Object.CreatedAt,
+            .GroupBy(g => Year(mode == NavigationMode.Archive
+                ? g.Object.Archived ? g.Object.ArchivedOn : g.Documents.Select(d => d.KpArchivedOn).OrderByDescending(d => d, StringComparer.Ordinal).FirstOrDefault() ?? ""
+                : g.Object.CreatedAt,
                 mode == NavigationMode.Archive ? "Без года" : currentYear.ToString()))
             .OrderByDescending(g => g.Key != "Без года").ThenByDescending(g => g.Key, StringComparer.Ordinal)
             .Select(g => new NavigationYear(g.Key, g.ToList())).ToList();
