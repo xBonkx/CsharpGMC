@@ -569,6 +569,9 @@ public static partial class SqlServerActs
         return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
+    public sealed record ActQuantityEdit(long PositionId, decimal Qty, string Formula, bool AllowOver);
+    public const int QuantityWriteBatchLimit = 16;
+
     /// <summary>
     /// Количество с формулой (acts.apply_quantities): строка с формулой «@…» плюс
     /// зависимые пересчёты строк с формулами; проверка остатков по каждой
@@ -577,8 +580,17 @@ public static partial class SqlServerActs
     /// </summary>
     public static SqlServerDatabase.SaveResult SetQtyWithFormula(string connectionString,
         long actId, long positionId, decimal qty, string formula, string expectedRevision,
-        bool allowOver = false, long? expectedContractId = null)
+        bool allowOver = false, long? expectedContractId = null,
+        IReadOnlyList<ActQuantityEdit>? followingEdits = null)
     {
+        // Preserve the original FIFO semantics, including repeated positions
+        // and each edit's individual overrun confirmation. The entire bounded
+        // packet commits once or rolls back; never retry an uncertain commit.
+        var following = followingEdits?.ToArray() ?? Array.Empty<ActQuantityEdit>();
+        if (following.Length >= QuantityWriteBatchLimit ||
+            (following.Length != 0 && !expectedContractId.HasValue) ||
+            following.Any(edit => edit.PositionId <= 0 || edit.Qty < 0m))
+            return SqlServerDatabase.SaveResult.Fail("Недопустимый пакет объёмов КС-2.", expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -612,7 +624,17 @@ public static partial class SqlServerActs
 
         if (!PositionBelongsToContract(conn, tx, positionId, contractId))
             return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", rev);
-        ApplyWithFormula(conn, tx, actId, contractId, positionId, qty, formula, rev, expectedRevision, allowOver);
+        ApplyWithFormula(conn, tx, actId, contractId, positionId, qty, formula, rev, expectedRevision, allowOver,
+            syncWork: following.Length == 0);
+        foreach (var edit in following)
+        {
+            if (!PositionBelongsToContract(conn, tx, edit.PositionId, contractId))
+                throw new InvalidOperationException("Позиция пакета не принадлежит этому договору.");
+            ApplyWithFormula(conn, tx, actId, contractId, edit.PositionId, edit.Qty, edit.Formula,
+                rev, expectedRevision, edit.AllowOver, syncWork: false);
+        }
+        if (following.Length != 0)
+            SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);
@@ -743,7 +765,7 @@ public static partial class SqlServerActs
     /// </summary>
     private static void ApplyWithFormula(SqlConnection conn, SqlTransaction tx, long actId,
         long contractId, long positionId, decimal qty, string formula, string rev,
-        string expectedRevision, bool allowOver = false)
+        string expectedRevision, bool allowOver = false, bool syncWork = true)
     {
         var lines = new Dictionary<long, (string QtyFormula, decimal Qty)>();
         using (var read = new SqlCommand(
@@ -856,7 +878,7 @@ public static partial class SqlServerActs
                     update.ExecuteNonQuery();
                 }
         }
-        SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
+        if (syncWork) SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
     }
 
     private static long? lineId1(SqlConnection conn, SqlTransaction tx, long actId, long positionId)

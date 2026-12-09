@@ -67,6 +67,16 @@ public sealed class KsActTransitionSourceTests
         var queue = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ActsEditorView.QuantityQueue.cs"));
         Assert.Contains("session.Edits[session.Confirmed]", queue);
         Assert.Contains("var revision = _revision;", queue);
+        Assert.Contains("Take(SqlServerActs.QuantityWriteBatchLimit - 1)", queue);
+        Assert.Contains("session.Confirmed += 1 + following.Length;", queue);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerActs.cs"));
+        var writer = sql[sql.IndexOf("public static SqlServerDatabase.SaveResult SetQtyWithFormula", StringComparison.Ordinal)..
+            sql.IndexOf("public static SqlServerDatabase.SaveResult SetQuantitiesBatch", StringComparison.Ordinal)];
+        Assert.Contains("foreach (var edit in following)", writer);
+        Assert.Contains("edit.AllowOver, syncWork: false", writer);
+        Assert.Contains("if (!PositionBelongsToContract(conn, tx, edit.PositionId, contractId))", writer);
+        Assert.True(writer.IndexOf("foreach (var edit in following)", StringComparison.Ordinal) <
+            writer.IndexOf("tx.Commit()", StringComparison.Ordinal));
         Assert.Contains("_revision = saved.Revision;", queue);
         Assert.Contains("session.Reconciling = true;", queue);
         Assert.Contains("RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview, () =>", queue);

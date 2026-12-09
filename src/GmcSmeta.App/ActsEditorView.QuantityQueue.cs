@@ -248,14 +248,18 @@ public partial class ActsEditorView
                 if (session.Confirmed < session.Edits.Count)
                 {
                     var edit = session.Edits[session.Confirmed];
+                    var following = session.Edits.Skip(session.Confirmed + 1)
+                        .Take(SqlServerActs.QuantityWriteBatchLimit - 1)
+                        .Select(next => new SqlServerActs.ActQuantityEdit(next.PositionId, next.Qty, next.Formula, next.AllowOver))
+                        .ToArray();
                     var revision = _revision;
                     unknown = true;
                     var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
                         session.Target.ConnectionString, session.Target.ActId, edit.PositionId, edit.Qty,
-                        edit.Formula, revision, edit.AllowOver, session.Target.ContractId));
+                        edit.Formula, revision, edit.AllowOver, session.Target.ContractId, following));
                     unknown = false;
                     if (!saved.Saved) throw new InvalidOperationException(saved.Error ?? "Запись отклонена.");
-                    session.Confirmed++;
+                    session.Confirmed += 1 + following.Length;
                     if (!QuantityTargetCurrent(session))
                         throw new InvalidOperationException("Контекст акта изменился после записи.");
                     _revision = saved.Revision;
@@ -367,7 +371,7 @@ public partial class ActsEditorView
     {
         var text = $"Договор ID {session.Target.ContractId}, КС-2 ID {session.Target.ActId}\n" +
             failure + "\nСравните с серверными данными перед повторным вводом.\n" +
-            (unknown ? "Первая запись могла быть применена сервером.\n" : "") +
+            (unknown ? "Последний отправленный пакет мог быть применён сервером.\n" : "") +
             string.Join("\n", session.Edits.Skip(session.Confirmed)
                 .Select(e => $"{e.PositionId} · {e.Label}: {e.Input}"));
         var dialog = new Window
