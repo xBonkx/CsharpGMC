@@ -104,6 +104,8 @@ internal static class SummaryExcelChecks
             using var annotated = new XLWorkbook(output);
             Require(annotated.Worksheets.Count == 2, "Audit sheet missing: " + label);
             var report = annotated.Worksheet("Контроль");
+            Require(annotated.Worksheet(1).Cell("A4").GetString().Contains("расхождений"),
+                "Discrepant export must show a visible warning.");
             foreach (var address in addresses)
             {
                 Require(annotated.Worksheet(1).Cell(address).Style.Fill.BackgroundColor ==
@@ -122,7 +124,7 @@ internal static class SummaryExcelChecks
         MustMark(ws => { ws.Cell("G7").Clear(XLClearOptions.Contents); ws.Cell("H7").Value = 5; },
             "quantity assigned to wrong act despite identical total", "G7", "H7");
         MustMark(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer", "L10");
-        MustMark(ws => ws.Cell("A13").Value = "Extra position", "extra row", "M13");
+        MustMark(ws => ws.Cell("A13").Value = "Extra position", "extra row", "A13");
         MustMark(ws => ws.Cell("A3").Value = "Wrong financial overview", "overview totals", "A3");
         Require(sheet.Cell("A1").GetString() == "Объект — сводная по выполнению", "Captured title.");
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
