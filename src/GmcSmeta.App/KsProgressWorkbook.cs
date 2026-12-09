@@ -9,6 +9,9 @@ namespace GmcSmeta.App;
 /// or querying SQL. The caller owns the returned workbook.</summary>
 internal static class KsProgressWorkbook
 {
+    // Explicit currency symbol, independent of the workstation currency locale.
+    private const string MoneyFormat = "#,##0.00 \"₽\"";
+
     internal static XLWorkbook Create(SqlServerActs.SummaryData summary, ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts, string title, DateTime date, CancellationToken token = default)
     {
@@ -81,10 +84,10 @@ internal static class KsProgressWorkbook
                     if (displayed == Math.Truncate(displayed))
                         cell.Style.NumberFormat.Format = "#,##0";
                 }
-                sheet.Cell(index, 5).Style.NumberFormat.Format = "#,##0.00";
-                sheet.Cell(index, 6).Style.NumberFormat.Format = "#,##0.00";
-                sheet.Cell(index, offset + 1).Style.NumberFormat.Format = "#,##0.00";
-                sheet.Cell(index, offset + 3).Style.NumberFormat.Format = "#,##0.00";
+                sheet.Cell(index, 5).Style.NumberFormat.Format = MoneyFormat;
+                sheet.Cell(index, 6).Style.NumberFormat.Format = MoneyFormat;
+                sheet.Cell(index, offset + 1).Style.NumberFormat.Format = MoneyFormat;
+                sheet.Cell(index, offset + 3).Style.NumberFormat.Format = MoneyFormat;
                 if (row.FullyClosed)
                     sheet.Range(index, 1, index, headers.Count).Style.Fill.BackgroundColor =
                         ClosedXML.Excel.XLColor.FromHtml("#DCFCE7");
@@ -99,32 +102,35 @@ internal static class KsProgressWorkbook
                     ? $"SUM({letter}6:{letter}{index - 1})" : "0";
             }
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
-            sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = "#,##0.00";
-            sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
-            sheet.Cell(index, 10 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
+            sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = MoneyFormat;
+            sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = MoneyFormat;
+            sheet.Cell(index, 10 + acts.Count).Style.NumberFormat.Format = MoneyFormat;
             index++;
             sheet.Cell(index, 2).Value = "СМР";
             sheet.Cell(index, 6).Value = (double)totals.Smr;
             for (var i = 0; i < acts.Count; i++)
+            {
                 sheet.Cell(index, 7 + i).Value = (double)acts[i].Smr;
+                sheet.Cell(index, 7 + i).Style.NumberFormat.Format = MoneyFormat;
+            }
             // The individual act SMR values are the inputs; do not reconstruct gross act totals
-            // or historical material prices from today\u0027s estimate.
+            // or historical material prices from today's estimate.
             var lastActLetter = sheet.Cell(index, Math.Max(7, 6 + acts.Count)).Address.ColumnLetter;
             var smrDoneLetter = sheet.Cell(index, 8 + acts.Count).Address.ColumnLetter;
             sheet.Cell(index, 8 + acts.Count).FormulaA1 = acts.Count > 0
                 ? $"SUM(G{index}:{lastActLetter}{index})" : "0";
             sheet.Cell(index, 10 + acts.Count).FormulaA1 = $"F{index}-{smrDoneLetter}{index}";
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
-            sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = "#,##0.00";
-            sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
-            sheet.Cell(index, 10 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
+            sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = MoneyFormat;
+            sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = MoneyFormat;
+            sheet.Cell(index, 10 + acts.Count).Style.NumberFormat.Format = MoneyFormat;
             index++;
             sheet.Cell(index, 2).Value = "Сумма акта (с НДС)";
             for (var i = 0; i < acts.Count; i++)
             {
                 sheet.Cell(index, 7 + i).Value = (double)acts[i].Total;
                 sheet.Cell(index, 7 + i).Style.Font.Bold = true;
-                sheet.Cell(index, 7 + i).Style.NumberFormat.Format = "#,##0.00";
+                sheet.Cell(index, 7 + i).Style.NumberFormat.Format = MoneyFormat;
             }
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
             sheet.SheetView.FreezeRows(5);
