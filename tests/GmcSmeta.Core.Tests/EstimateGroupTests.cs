@@ -160,6 +160,35 @@ public sealed class EstimateGroupTests
     }
 
     [Fact]
+    public void GroupColorOrderUsesOnlyCommonTopLevelColorAndKeepsStableTies()
+    {
+        var rows = new[]
+        {
+            Pos(1, 11, 1, "Без цвета", "шт", 1, 10),
+            Pos(2, 12, 1, "Зелёный", "шт", 1, 10) with { CostColor = "#d4f0c8" },
+            Pos(3, 13, 1, "Зелёный", "шт", 1, 10) with { CostColor = "#D4F0C8" },
+            Pos(4, 14, 1, "Деталь", "шт", 1, 0, parent: 12) with { CostColor = "#F9D0D0" },
+            Pos(5, 15, 1, "Разные", "шт", 1, 10) with { CostColor = "#FFF1A8" },
+            Pos(6, 16, 1, "Разные", "шт", 1, 10),
+            Pos(7, 17, 1, "Жёлтый", "шт", 1, 10) with { CostColor = "#FFF1A8" },
+            Pos(8, 18, 1, "Другой цвет", "шт", 1, 10) with { CostColor = "#123456" }
+        };
+        var prepared = EstimateGroups.Prepare(rows);
+        var sorted = EstimateGroups.BuildPrepared(prepared, EstimateGroups.Same,
+            EstimateViewProjection.ByColor)[0].Groups;
+        Assert.Equal(new[] { 17, 12, 11, 15, 18 }, sorted.Select(g => g.Members[0].Id));
+        Assert.Equal(14, Assert.Single(sorted[1].Components).Id);
+        var reverse = EstimateGroups.BuildPrepared(prepared, EstimateGroups.Same,
+            EstimateViewProjection.WithDirection(EstimateViewProjection.ByColor, true))[0].Groups;
+        Assert.Equal(new[] { 11, 15, 18, 12, 17 }, reverse.Select(g => g.Members[0].Id));
+        Assert.Equal(70m, sorted.Sum(g => g.Amount));
+        Assert.Equal("#d4f0c8", rows[1].CostColor);
+        var changed = rows.Select(r => r.Id == 13 ? r with { CostColor = "" } : r).ToArray();
+        var refreshed = EstimateGroups.Build(changed, EstimateGroups.Same, EstimateViewProjection.ByColor)[0].Groups;
+        Assert.Equal(new[] { 17, 11, 12, 15, 18 }, refreshed.Select(g => g.Members[0].Id));
+    }
+
+    [Fact]
     public void MixedNullablePricesDoNotBecomeCommonAgain()
     {
         var rows = new[]

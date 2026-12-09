@@ -128,6 +128,13 @@ public static class EstimateGroups
         var field = EstimateViewProjection.SortField(sort);
         var descending = EstimateViewProjection.IsDescending(sort);
         var areaKeys = new EstimateAreaSortKeys(field);
+        // Group color depends on all top-level members. Calculate once per
+        // visible group rather than rescanning members in every comparison.
+        var colorRanks = field == EstimateViewProjection.ByColor
+            ? groups.ToDictionary(g => g.Key,
+                g => RowColorPalette.Rank(RowColorPalette.Common(g.Members.Select(p => p.CostColor))),
+                StringComparer.Ordinal)
+            : null;
         int Compare(Group a, Group b)
         {
             if (frozen is not null && frozen.TryGetValue(a.Key, out var ai) &&
@@ -141,8 +148,7 @@ public static class EstimateGroups
                 EstimateViewProjection.ByUnit => EstimateViewProjection.NaturalCompare(a.Unit, b.Unit),
                 EstimateViewProjection.ByBasis => EstimateViewProjection.NaturalCompare(a.Members[0].Basis, b.Members[0].Basis),
                 EstimateViewProjection.ByNote => EstimateViewProjection.NaturalCompare(a.Members[0].Note, b.Members[0].Note),
-                EstimateViewProjection.ByColor => RowColorPalette.Rank(RowColorPalette.Common(a.Members.Select(p => p.CostColor)))
-                    .CompareTo(RowColorPalette.Rank(RowColorPalette.Common(b.Members.Select(p => p.CostColor)))),
+                EstimateViewProjection.ByColor => colorRanks![a.Key].CompareTo(colorRanks[b.Key]),
                 EstimateViewProjection.ByAmount => a.Amount.CompareTo(b.Amount),
                 EstimateViewProjection.ByPrice => (a.CommonPrice ?? 0).CompareTo(b.CommonPrice ?? 0),
                 EstimateViewProjection.ByQuantity => a.Quantity.CompareTo(b.Quantity),

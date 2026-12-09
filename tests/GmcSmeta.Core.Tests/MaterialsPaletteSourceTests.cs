@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -8,17 +8,9 @@ public sealed class MaterialsPaletteSourceTests
     [Fact]
     public void PaletteAndMenuGlyphsMatchPython()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs"));
-        var palette = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsOrder.cs"));
-        var start = palette.IndexOf("public static class RowColorPalette", StringComparison.Ordinal);
-        var end = palette.IndexOf("public static int Rank", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var pairs = Regex.Matches(palette[start..end], @"\(""([^""]+)"", ""(#[A-F0-9]{6})""\)")
-            .Select(m => (m.Groups[1].Value, m.Groups[2].Value)).ToArray();
+        var code = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        // Compare the actual public palette, not its formatting in C#.
+        var pairs = RowColorPalette.Colors.ToArray();
         Assert.Equal(new[]
         {
             ("Жёлтый", "#FFF1A8"),
@@ -29,7 +21,7 @@ public sealed class MaterialsPaletteSourceTests
             ("Сиреневый", "#E6DAFA"),
             ("Серый", "#E3E6EA"),
         }, pairs);
-        var estimate = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.TemporaryView.cs"));
+        var estimate = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
         Assert.Contains("MatRowColors = RowColorPalette.Colors;", code);
         Assert.Contains("FillRowColorItems(items, MaterialsSetColor, canExecute)", code);
         Assert.Contains("FillRowColorItems(items, async color =>", estimate);
