@@ -100,6 +100,23 @@ public static class KsActSheetProjection
             : Label + (InAct ? $"   ·   СМР {Money.Format(Work)}   ·   тр. {Money.Format(Transport)}" : "");
     }
 
+    /// <summary>Retain ancestors of visible sections without adding unrelated
+    /// siblings. The visited set also bounds malformed cyclic parent links.</summary>
+    public static HashSet<long> IncludeSectionAncestors(
+        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, IEnumerable<long> direct)
+    {
+        var parents = systems.ToDictionary(s => s.SystemId, s => s.ParentId);
+        var visible = new HashSet<long>();
+        foreach (var id in direct)
+        {
+            var next = id;
+            while (visible.Add(next) && next != 0 &&
+                parents.TryGetValue(next, out var parent) && parent > 0)
+                next = parent;
+        }
+        return visible;
+    }
+
     /// <summary>Same section presentation for opening and quantity readback.
     /// Include manual allocations and negative material amounts, never alter SQL totals.</summary>
     public static IReadOnlyList<SectionDisplay> Sections(SqlServerActs.ActSheetData sheet,
@@ -113,12 +130,17 @@ public static class KsActSheetProjection
                 material[row.SystemId] += decimal.Round(row.LineQty * row.LinePrice, 2,
                     roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
         }
+        var included = IncludeSectionAncestors(sheet.Systems, sheet.Systems
+            .Where(s => material.ContainsKey(s.SystemId) ||
+                (!perPosition && (manual?.Smr.GetValueOrDefault(s.SystemId) ?? 0m) != 0m) ||
+                (manual?.Transport.GetValueOrDefault(s.SystemId) ?? 0m) != 0m)
+            .Select(s => s.SystemId));
         var result = new List<SectionDisplay>(sheet.Systems.Count);
         foreach (var system in sheet.Systems)
         {
             var work = perPosition ? 0m : manual?.Smr.GetValueOrDefault(system.SystemId) ?? 0m;
             var transport = manual?.Transport.GetValueOrDefault(system.SystemId) ?? 0m;
-            if (!material.ContainsKey(system.SystemId) && work == 0m && transport == 0m) continue;
+            if (!included.Contains(system.SystemId)) continue;
             result.Add(new SectionDisplay(system.SystemId, system.Label, system.IsSub,
                 material.GetValueOrDefault(system.SystemId), work, transport));
         }

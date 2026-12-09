@@ -140,6 +140,18 @@ public sealed class KsActSheetProjectionTests
     }
 
     [Fact]
+    public void FilterRetainsOnlyMatchingSectionsAndTheirAncestors()
+    {
+        var sheet = Sheet(Row(1, 2, "1"));
+        Assert.Equal(new long[] { 1, 2 }, KsActSheetProjection.Sections(sheet, null, false, false)
+            .Select(s => s.SystemId));
+        Assert.Equal(new long[] { 1, 2 }, KsActSheetProjection.IncludeSectionAncestors(sheet.Systems, new long[] { 2 })
+            .OrderBy(id => id));
+        Assert.Empty(KsActSheetProjection.IncludeSectionAncestors(sheet.Systems, Array.Empty<long>()));
+        Assert.Equal(new long[] { 3 }, KsActSheetProjection.IncludeSectionAncestors(sheet.Systems, new long[] { 3 }));
+    }
+
+    [Fact]
     public void ReadbackLayoutAllowsQuantityChangesButRejectsRenumberingOrMembershipChanges()
     {
         var original = Sheet(Row(1, 1, "1"), Row(2, 2, "2"));

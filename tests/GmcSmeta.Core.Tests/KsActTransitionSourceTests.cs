@@ -86,7 +86,10 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("if (!publishing) continue;", queue);
         Assert.DoesNotContain("FilterRows();", queue);
         Assert.Contains("filter(row) != visible.Contains(row)", queue);
-        Assert.Contains("PreserveQuantityViewport(view.Refresh)", queue);
+        Assert.Contains("PreserveQuantityViewport(() => view.Filter = filter)", queue);
+        Assert.Contains("var filter = BuildActRowFilter();", queue);
+        Assert.Contains("KsActSheetProjection.IncludeSectionAncestors(", editor);
+        Assert.Contains("r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r)", editor);
         Assert.Contains("GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity)", queue);
         Assert.Contains("if (beginPublish is not null && !beginPublish()) return true;", editor);
         Assert.Contains("RefreshQuantityFilterIfNeeded();", editor);

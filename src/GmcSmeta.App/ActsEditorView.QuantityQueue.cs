@@ -369,10 +369,11 @@ public partial class ActsEditorView
             (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
                 string.IsNullOrWhiteSpace(SearchBox.Text))) return;
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
-        if (view?.Filter is not { } filter) return;
+        if (view is null) return;
+        var filter = BuildActRowFilter();
         var visible = ActGrid.Items.OfType<KsRowVm>().ToHashSet();
         if (_rows.Any(row => filter(row) != visible.Contains(row)))
-            PreserveQuantityViewport(view.Refresh);
+            PreserveQuantityViewport(() => view.Filter = filter);
     }
 
     // Only structural or actual filter membership changes need a collection

@@ -560,14 +560,29 @@ public partial class ActsEditorView : UserControl
         if (_rows is null) return;
         var view = CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
         if (view is null) return;
+        view.Filter = BuildActRowFilter();
+        UpdateSelectionQty();
+    }
+
+    private Predicate<object> BuildActRowFilter()
+    {
         var words = SearchBox.Text.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var onlyAct = OnlyActToggle.IsChecked == true;
         var rest = OnlyRestToggle.IsChecked == true;
-        view.Filter = o => o is KsRowVm r &&
+        if (words.Length == 0 && !onlyAct && !rest) return o => o is KsRowVm;
+        var positions = (_rows ?? new ObservableCollection<KsRowVm>()).Where(r => !r.IsSection &&
             r.MatchesSearch(words) &&
             (!onlyAct || r.InAct) &&
-            (!rest || r.InAct || r.RestRaw > 0.000001m);
-        UpdateSelectionQty();
+            (!rest || r.InAct || r.RestRaw > 0.000001m)).ToHashSet();
+        // An ordinary section has no quantity of its own. Include it only
+        // when a visible position belongs to it or a descendant section.
+        // On the other filters keep money-only section headers as before.
+        var directSections = positions.Select(r => r.SystemId).Concat(
+            (_rows ?? new ObservableCollection<KsRowVm>()).Where(r => r.IsSection && !rest &&
+                r.MatchesSearch(words) && (!onlyAct || r.InAct)).Select(r => r.SystemId));
+        var sectionIds = KsActSheetProjection.IncludeSectionAncestors(
+            _sheet?.Systems ?? Array.Empty<SqlServerActs.ActSheetSystem>(), directSections);
+        return o => o is KsRowVm r && (r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r));
     }
 
     private void AllPositions_Click(object sender, RoutedEventArgs e)
