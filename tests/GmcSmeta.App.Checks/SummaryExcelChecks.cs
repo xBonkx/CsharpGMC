@@ -112,6 +112,7 @@ internal static class SummaryExcelChecks
             "quantity assigned to wrong act despite identical total");
         MustReject(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer");
         MustReject(ws => ws.Cell("A13").Value = "Extra position", "extra row");
+        MustReject(ws => ws.Cell("A3").Value = "Wrong financial overview", "overview totals");
         Require(sheet.Cell("A1").GetString() == "Объект — сводная по выполнению", "Captured title.");
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
         Require(sheet.Cell("G7").GetDouble() == 5 && sheet.Cell("H7").IsEmpty(), "Sparse act columns.");
@@ -182,6 +183,21 @@ internal static class SummaryExcelChecks
             Require(ws.Cell("G7").HasFormula && ws.Cell("G7").GetDouble() == 0 &&
                 ws.Cell("I7").HasFormula && ws.Cell("I7").GetDouble() == 5,
                 "No-act report must have zero completed quantity and full remaining quantity.");
+        }
+        var nestedSystems = new List<(GmcSmeta.Core.Db.SqlServerActs.SummarySystem System, bool SectionHeader)>
+        {
+            (new(1, "Родитель", false), true),
+            (new(2, "Подсистема", true, 1), false),
+            (new(1, "Родитель", false), false)
+        };
+        var nestedPositions = new[] { positions[0], positions[1] with { SystemId = 2 } };
+        var nested = new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, nestedSystems, nestedPositions);
+        using (var nestedBook = KsProgressWorkbook.Create(nested, totals, acts, "Вложенные системы", new DateTime(2026, 11, 28)))
+        {
+            using var nestedBytes = new System.IO.MemoryStream();
+            KsProgressExcelVerification.SaveAndVerify(nestedBook, nestedBytes, nested, totals, acts, CancellationToken.None);
+            Require(nestedBook.Worksheet(1).Cell("F11").GetDouble() == 90,
+                "Parent heading never duplicates its own positions or sums.");
         }
         // Act price may differ from the current estimate price; do not reconstruct paid money
         // from quantity times today's price. Include signed/draft and fractional amounts.
