@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from menu_inventory import candidates, git, snapshot, validate_review, REVIEW_FIELDS, write_csv, resolve_review_sources, coverage_report
+from menu_inventory import candidates, git, snapshot, validate_review, REVIEW_FIELDS, write_csv, resolve_review_sources, coverage_report, load_review_json
 
 class MenuInventoryTests(unittest.TestCase):
     def test_candidate_routes_and_default_editors(self):
@@ -70,6 +70,27 @@ class MenuInventoryTests(unittest.TestCase):
             validate_review([{**command, "handler": " UNKNOWN "}], rows)
         with self.assertRaises(ValueError):
             validate_review([{**command, "notes": "TBD"}], rows)
+
+    def test_duplicate_json_fields_and_unexplained_classification_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "review.json"
+            path.write_text('[{"command_id":"delete","command_id":"restore"}]', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON field: command_id"):
+                load_review_json(path)
+            path.write_text('[{"candidate_id":"c","reason":"test only"}]', encoding="utf-8")
+            self.assertEqual("c", load_review_json(path)[0]["candidate_id"])
+
+        rows = [dict(candidate_id="c", language="csharp", scope="source")]
+        command = {field: "N/A" for field in REVIEW_FIELDS}
+        command.update(menu_id="estimate", state="editable", command_id="delete",
+                       text="Delete", order=0, enabled="editable only", visible="yes",
+                       python_candidate_ids=[], csharp_candidate_ids=["c"], classification="EXTENSION")
+        with self.assertRaisesRegex(ValueError, "specific explanation"):
+            validate_review([command], rows)
+        with self.assertRaisesRegex(ValueError, "classification"):
+            validate_review([{**command, "classification": []}], rows)
+        self.assertEqual(1, validate_review(
+            [{**command, "notes": "C# only: an explicit new command"}], rows))
 
     def test_resolved_sources_keep_revision_path_line_and_scope(self):
         rows = [dict(candidate_id="p", language="python", scope="source", revision="py-sha", path="ui/menu.py", line=7),

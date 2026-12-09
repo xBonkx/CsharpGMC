@@ -98,6 +98,19 @@ def snapshot(root, revision, languages):
         files.append(dict(path=path, blob=oid, scope=scope(path), candidate_count=len(rows) - first))
     return dict(revision=sha, scanned_files=scanned, files=files, excluded=excluded, candidates=rows)
 
+def load_review_json(path):
+    """Reject duplicate fields rather than silently accepting the last value."""
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON field: {key}")
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+
+
 def validate_review(review, rows):
     """Check identity and traceability only; do not certify behavioral parity."""
     if not isinstance(review, list):
@@ -114,7 +127,7 @@ def validate_review(review, rows):
             raise ValueError("Missing or repeated menu/state/command identity")
         keys.add(key)
         classification = command["classification"]
-        if classification not in {"MATCH", "EXTENSION", "DEFECT", "N/A"}:
+        if not isinstance(classification, str) or classification not in {"MATCH", "EXTENSION", "DEFECT", "N/A"}:
             raise ValueError("Reviewed classification must be explicit")
         if type(command["order"]) is not int or command["order"] < 0:
             raise ValueError("Invalid order")
@@ -123,6 +136,8 @@ def validate_review(review, rows):
                 raise ValueError("Missing explicit value (use N/A when justified): " + field)
             if command[field].strip().casefold() in {"unknown", "todo", "tbd", "unverified", "review"}:
                 raise ValueError("Unreviewed value: " + field)
+        if classification in {"EXTENSION", "DEFECT", "N/A"} and command["notes"].strip().casefold() in {"n/a", "none", "-"}:
+            raise ValueError("Non-match classification requires a specific explanation")
         sources = {}
         for language in ("python", "csharp"):
             ids = command[language + "_candidate_ids"]
@@ -202,11 +217,11 @@ def main():
     cs = snapshot(args.csharp, args.csharp_ref, {"cs", "xaml"})
     py = snapshot(args.python, args.python_ref, {"py"})
     rows = cs.pop("candidates") + py.pop("candidates")
-    review = json.loads(args.review.read_text(encoding="utf-8-sig")) if args.review else []
+    review = load_review_json(args.review) if args.review else []
     if not isinstance(review, list):
         raise ValueError("Review must be a JSON array")
     reviewed = validate_review(review, rows)
-    exclusions = json.loads(args.exclusions.read_text(encoding="utf-8-sig")) if args.exclusions else []
+    exclusions = load_review_json(args.exclusions) if args.exclusions else []
     coverage = coverage_report(review, rows, exclusions)
     if args.require_complete and not coverage["complete"]:
         parser.error(f"{coverage['remaining']} candidates still unreviewed; no output written")
