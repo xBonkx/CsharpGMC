@@ -462,8 +462,12 @@ public partial class MainWindow
 
     private void SelectObjectFromNavigation(ObjectRow obj, bool preserveSearch = false, bool rebuildTree = true)
     {
-        var mode = WorkspaceNavigationPolicy.ForObject(obj.Archived, CurrentMode,
-            _docs.Where(d => d.ObjectId == obj.Id).Select(d => d.Kind), obj.EmptyMode);
+        var objectDocs = _docs.Where(d => d.ObjectId == obj.Id).ToArray();
+        var active = objectDocs.Where(d => !d.IsKpArchived).ToArray();
+        var archiveOnly = objectDocs.Any(d => d.IsKpArchived) &&
+            (CurrentMode == NavigationMode.Archive || active.Length == 0);
+        var mode = WorkspaceNavigationPolicy.ForObject(obj.Archived || archiveOnly, CurrentMode,
+            active.Select(d => d.Kind), obj.EmptyMode);
         _ready = false;
         (mode == NavigationMode.Archive ? ArchiveMode : mode == NavigationMode.Kp ? KpMode : ContractsMode).IsChecked = true;
         if (!preserveSearch) ObjectSearch.Clear();
