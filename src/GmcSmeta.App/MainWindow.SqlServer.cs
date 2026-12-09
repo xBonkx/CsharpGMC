@@ -86,12 +86,12 @@ public partial class MainWindow
             if (expectedRevision is not null && revision != expectedRevision)
                 throw new InvalidOperationException("Документ изменился. Обновите смету.");
             var metadata = Workspace.ReadObjectDocumentMetadata(_serverConn, objectId);
-            var contracts = metadata.Select(d => (Id: (long)d.Id,
+            var contracts = metadata.Where(d => !d.IsKpArchived).Select(d => (Id: (long)d.Id,
                 Title: d.Kind == "main" ? AgreementPresentation.FullAnnexTitle(d) : d.Title, d.Kind)).ToList();
             var agreement = baseId is null && copyFrom is null ? AgreementPresentation.Resolve(metadata) : null;
             var sourceIdForCompany = baseId ?? copyFrom;
             var source = sourceIdForCompany is long id ? metadata.FirstOrDefault(d => d.Id == id && (baseId is null || !d.IsStage)) : null;
-            if (sourceIdForCompany is not null && (source is null ||
+            if (sourceIdForCompany is not null && (source is null || source.IsKpArchived ||
                 !_docs.Any(d => Equals(DocumentMetadata(d), DocumentMetadata(source))) ||
                 (source.StageRest && (copyFrom is null || baseId is not null || kind != "kp")) ||
                 (baseId is not null && source.Kind != "main") ||
@@ -125,7 +125,7 @@ public partial class MainWindow
                 value.Name, value.CompanyId, value.BaseContractId) { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber };
             if (source is not null && (!DocumentLocallyCurrent(source) || !CanStartDocumentMutation(source)))
                 throw new InvalidOperationException("Исходный документ изменился или занят сохранением.");
-            if (value.CopyFrom is long chosen && !metadata.Any(d => d.Id == chosen && (!d.StageRest || value.Kind == "kp") &&
+            if (value.CopyFrom is long chosen && !metadata.Any(d => d.Id == chosen && !d.IsKpArchived && (!d.StageRest || value.Kind == "kp") &&
                     DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)))
                 throw new InvalidOperationException("Источник копии изменился или не принадлежит выбранной карточке.");
             var created = value.CopyFrom is long sourceId
@@ -309,7 +309,7 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
-            if (doc.Kind != "kp" ||
+            if (doc.Kind != "kp" || doc.IsKpArchived ||
                 _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent ||
                 CaptureObjectMutation(parent) is not { } captured ||
                 !DocumentMatchesServer(doc, captured.Revision) || !CanStartDocumentMutation(doc)) return;
