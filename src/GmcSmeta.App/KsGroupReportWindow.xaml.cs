@@ -4,7 +4,6 @@ using System.Windows.Input;
 using System.Threading;
 using System.IO;
 using System.Diagnostics;
-using Microsoft.Win32;
 using ClosedXML.Excel;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -249,15 +248,14 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             }
             if (_closed) return;
             var invalid = Path.GetInvalidFileNameChars();
-            var dialog = new SaveFileDialog
-            {
-                Title = pdf ? "Сохранить КС в PDF" : "Сохранить в Excel",
-                Filter = pdf ? "PDF (*.pdf)|*.pdf" : "Excel (*.xlsx)|*.xlsx",
-                FileName = string.Concat(name.Select(c => invalid.Contains(c) ? (pdf ? '_' : ' ') : c)).Trim()
-            };
             var owner = Window.GetWindow(this);
-            if ((owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) != true || _closed) return;
-            var destination = Path.GetFullPath(dialog.FileName);
+            var path = ContractDocumentSave.Destination(owner,
+                pdf ? "Сохранить КС в PDF" : "Сохранить в Excel",
+                pdf ? "PDF (*.pdf)|*.pdf" : "Excel (*.xlsx)|*.xlsx",
+                pdf ? ".pdf" : ".xlsx",
+                string.Concat(name.Select(c => invalid.Contains(c) ? (pdf ? '_' : ' ') : c)).Trim());
+            if (path is null || _closed || token.IsCancellationRequested) return;
+            var destination = Path.GetFullPath(path);
             StatusText.Text = "Формирование файла…";
             var timer = Stopwatch.StartNew();
             prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render), token);

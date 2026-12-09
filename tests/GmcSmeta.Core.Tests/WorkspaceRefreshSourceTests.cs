@@ -91,6 +91,8 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("_summaryExportCancellation?.Cancel();", workspace);
         Assert.Contains("if (_summaryExportCancellation is not null || _summaryCancellation is not null ||", export);
         Assert.Contains("var acts = _summaryActs.OrderBy", export);
+        Assert.Contains("ContractDocumentSave.Destination(owner,", export);
+        Assert.Contains("if (path is null || !IsCurrent()) return;", export);
         Assert.Contains("version == _summaryVersion", export);
         Assert.Contains("ReferenceEquals(summary, _summary)", export);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage", export);

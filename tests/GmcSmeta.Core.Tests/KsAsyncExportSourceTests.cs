@@ -5,11 +5,7 @@ public sealed class KsAsyncExportSourceTests
     [Fact]
     public void ExportsAwaitWorkerAndPublishOnlyAfterContextCheck()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ActsEditorView.xaml.cs")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ActsEditorView.Export.cs"));
+        var code = AppResourceSource.ReadSource("ActsEditorView.Export.cs");
         var start = code.IndexOf("private async void ExportAct_Click(", StringComparison.Ordinal);
         var end = code.IndexOf("private void ExportGroup_Click(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
@@ -36,11 +32,7 @@ public sealed class KsAsyncExportSourceTests
     [Fact]
     public void GroupExportsStageInBackgroundAndGuardPublication()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "KsGroupReportWindow.xaml.cs")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "KsGroupReportWindow.xaml.cs"))
+        var code = AppResourceSource.ReadSource("KsGroupReportWindow.xaml.cs")
             .Replace("\r\n", "\n");
         Assert.Contains("private async void Excel_Click(", code);
         Assert.Contains("private async void Pdf_Click(", code);
@@ -54,6 +46,8 @@ public sealed class KsAsyncExportSourceTests
         Assert.DoesNotContain("?? p.Report.Acts.FirstOrDefault()", code);
         Assert.Contains("if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];", code);
         Assert.Contains("if (_closed || _exportInProgress) return;", code);
+        Assert.Contains("ContractDocumentSave.Destination(owner,", code);
+        Assert.Contains("if (path is null || _closed || token.IsCancellationRequested) return;", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (_closed) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);
         var publish = code.IndexOf("prepared.Publish();", StringComparison.Ordinal);

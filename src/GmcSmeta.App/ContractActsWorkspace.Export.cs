@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using GmcSmeta.Core;
-using Microsoft.Win32;
 
 namespace GmcSmeta.App;
 
@@ -42,18 +41,11 @@ public partial class ContractActsWorkspace
         try
         {
             var invalid = Path.GetInvalidFileNameChars();
-            var dialog = new SaveFileDialog
-            {
-                Title = "Сохранить в Excel",
-                Filter = "Excel (*.xlsx)|*.xlsx",
-                DefaultExt = ".xlsx",
-                AddExtension = true,
-                OverwritePrompt = true,
-                FileName = string.Concat(("Сводная — " + title).Select(c => invalid.Contains(c) ? ' ' : c)).Trim(),
-            };
-            if ((owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) != true || !IsCurrent())
-                return;
-            var destination = Path.GetFullPath(dialog.FileName);
+            var path = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
+                "Excel (*.xlsx)|*.xlsx", ".xlsx",
+                string.Concat(("Сводная — " + title).Select(c => invalid.Contains(c) ? ' ' : c)).Trim());
+            if (path is null || !IsCurrent()) return;
+            var destination = Path.GetFullPath(path);
             SummaryExportButton.Content = "Формирование Excel…";
             var timer = Stopwatch.StartNew();
             prepared = await Task.Run(() => ExportFilePublication.Stage(destination, stream =>
