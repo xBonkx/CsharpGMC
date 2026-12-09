@@ -95,6 +95,14 @@ public sealed class WorkspaceRefreshSourceTests
         var publish = export.IndexOf("await Task.Run(prepared.Publish)", StringComparison.Ordinal);
         Assert.True(stage >= 0 && publish > stage);
         Assert.Contains("if (!IsCurrent()) return;", export[stage..publish]);
+        Assert.Contains("KsProgressExcelVerification.SaveAndVerify(book, stream, summary, totals, acts, token);",
+            export[stage..publish]);
+        var verification = Source("KsProgressExcelVerification.cs");
+        Assert.Contains("EvaluateFormulasBeforeSaving = true", verification);
+        Assert.Contains("new XLWorkbook(stream)", verification);
+        Assert.Contains("cell.CachedValue", verification);
+        Assert.Contains("seen.Count != summary.Positions.Count", verification);
+        Assert.Contains("decimal.Round(expected, decimals, MidpointRounding.AwayFromZero)", verification);
         Assert.Contains("await Task.Run(prepared.Dispose)", export);
         Assert.Contains("token.ThrowIfCancellationRequested();", workbook);
         Assert.DoesNotContain("SummaryGrid", workbook);
