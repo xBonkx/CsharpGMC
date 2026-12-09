@@ -164,6 +164,38 @@ public sealed class KsSelectedGroupPreviewTests
     }
 
     [Fact]
+    public void CorrectDateInsideSavedKs3PreservesMembersReportDateAndDeductions()
+    {
+        var original = Scope();
+        var reportDate = original.Acts[1].Date.AddDays(14);
+        var ids = new long[] { 109, 110 };
+        var ledger = original.ExplicitGroups.Reassign(original, "9", "9", new long[] { 109 }, true, reportDate);
+        var scope = ledger.Apply(original);
+        ledger = ledger.Reassign(scope, "10", "9", new long[] { 110 }, false);
+        scope = ledger.Apply(original);
+        var deductions = new Ks3Deductions(100m, 20m);
+        ledger = ledger.WithDeductions(scope, "9", ids, deductions);
+        scope = ledger.Apply(original);
+        var act = scope.Acts.Single(a => a.Id == 110);
+        var edit = new SqlServerActs.ActDraftEdit(act.Number, act.Date.AddDays(5),
+            act.Date.AddDays(-10), act.Date.AddDays(5), 0, 0, 0, false)
+            { GroupTransfer = new("9", "9", false) };
+        var proposed = ledger.PlanDraftTransfer(scope, act.Id, edit);
+        var changed = original with { Acts = original.Acts.Select(a => a.Id == act.Id
+            ? a with { Date = edit.Date, PeriodFrom = edit.PeriodFrom, PeriodTo = edit.PeriodTo } : a).ToArray() };
+        var report = KsGroupReport.Calculate(proposed.Apply(changed), "9");
+        Assert.Equal(reportDate, report.Date);
+        Assert.Equal(ids.OrderBy(id => id), report.Acts.Select(a => a.Id).OrderBy(id => id));
+        Assert.Equal(deductions, report.Deductions);
+        Assert.Equal(edit.Date, report.Acts.Single(a => a.Id == act.Id).Date);
+        Assert.Equal(original.Acts.Single(a => a.Id == 109).Date, report.Acts.Single(a => a.Id == 109).Date);
+        Assert.Throws<InvalidOperationException>(() => ledger.PlanDraftTransfer(scope, act.Id,
+            edit with { Date = reportDate.AddDays(1) }));
+        var signed = scope with { Acts = scope.Acts.Select(a => a.Id == 109 ? a with { Signed = true } : a).ToArray() };
+        Assert.Throws<InvalidOperationException>(() => ledger.PlanDraftTransfer(signed, act.Id, edit));
+    }
+
+    [Fact]
     public void PlusCreatesNewGroupOnlyInProposedLedgerAndRejectsOccupiedNumber()
     {
         var scope = Scope();
