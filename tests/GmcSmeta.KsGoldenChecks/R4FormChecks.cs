@@ -65,6 +65,31 @@ internal static partial class Program
             (decimal)act.Cell(work.Address.RowNumber,8).GetDouble(),"Priced work positions belong in SMR subtotal");
         MoneyEquals(package.Report.Acts[0].Materials-200m+package.Report.Acts[0].Transport,
             (decimal)act.Cell(material.Address.RowNumber,8).GetDouble(),"R4 material subtotal excludes printed work positions");
+        // Codes are fixed by the approved R4 form even when dynamic party text differs.
+        void CheckCodes(XLWorkbook output)
+        {
+            void Code(IXLWorksheet sheet, string address, string expected)
+            {
+                var cell = sheet.Cell(address);
+                Assert(cell.DataType == XLDataType.Text && cell.GetString() == expected &&
+                    cell.Style.NumberFormat.Format == "@", "Fixed R4 code: " + sheet.Name + "!" + address);
+            }
+            foreach (var sheet in output.Worksheets)
+            {
+                var isAct = sheet.Name.StartsWith("кс-2", StringComparison.OrdinalIgnoreCase);
+                Code(sheet, isAct ? "F6" : "G5", isAct ? "0322005" : "0322001");
+                Code(sheet, isAct ? "F7" : "G7", "91195995");
+                Code(sheet, isAct ? "F8" : "G8", "29759616");
+            }
+        }
+        CheckCodes(book);
+        using (var savedCodes = new MemoryStream())
+        {
+            book.SaveAs(savedCodes);
+            savedCodes.Position = 0;
+            using var reopenedCodes = new XLWorkbook(savedCodes);
+            CheckCodes(reopenedCodes);
+        }
         Roundtrip(book, "r4_ORIGINAL_FORM.xlsx", writeArtifact: true);
         var newPackage = package with { Scope = package.Scope with
             { OptionalDeductionsActIds = package.Report.Acts.Select(a => a.Id).ToHashSet() } };
