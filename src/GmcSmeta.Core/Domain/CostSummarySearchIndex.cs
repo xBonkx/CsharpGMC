@@ -21,12 +21,14 @@ public sealed class CostSummarySearchIndex
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,
         bool missingOnly, CostMissingPrice missingMask)
     {
+        // Impossible filters must not scan the snapshot or tokenize the query.
+        if (systems is { Count: 0 } ||
+            (missingOnly && missingMask == CostMissingPrice.None)) yield break;
+
         // Preserve the original space-splitting and invariant casing exactly.
         var words = (query ?? "").Split(' ',
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(word => word.ToLowerInvariant()).ToArray();
-        if (missingOnly && missingMask == CostMissingPrice.None) yield break;
-
         foreach (var entry in _entries)
         {
             if (systems is not null && !systems.Contains(entry.Row.SystemId)) continue;

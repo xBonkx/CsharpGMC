@@ -61,5 +61,10 @@ public sealed class CostSummarySearchIndexTests
         Assert.Single(before.Filter("старая система", null, false, CostMissingPrice.None));
         Assert.Empty(after.Filter("старая система", null, false, CostMissingPrice.None));
         Assert.Same(updated, Assert.Single(after.Filter("новая другой", null, false, CostMissingPrice.None)));
+        Assert.Empty(after.Filter("новая другой", new HashSet<long>(), false, CostMissingPrice.None));
+        Assert.Empty(after.Filter("новая другой", null, true, CostMissingPrice.None));
+        // A zero mask does not restrict results unless missingOnly is set.
+        Assert.Same(updated, Assert.Single(after.Filter("новая другой",
+            new HashSet<long> { updated.SystemId }, false, CostMissingPrice.None)));
     }
 }
