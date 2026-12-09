@@ -255,6 +255,12 @@ public sealed class KsWorkspaceProjectionTests
         }
         Assert.Same(groups, index.Filter("", null));
         Assert.Equal(acts.Sum(a => a.Total), groups.Sum(g => g.Total));
+        foreach (var match in actual)
+        {
+            var original = groups.Single(g => g.Key == match.Key);
+            if (original.Acts.Count == match.Acts.Count) Assert.Same(original, match);
+            else Assert.NotSame(original, match);
+        }
     }
 
 }

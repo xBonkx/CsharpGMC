@@ -26,28 +26,42 @@ public sealed class KsOverviewSearchIndex
         foreach (var entry in _entries)
         {
             var group = entry.Group;
+            // Keep an entirely matching group by reference. Allocate a
+            // replacement list only when a matching prefix must be split.
             List<SqlServerActs.ActInfo>? matches = null;
             decimal total = 0m;
             bool allSigned = true;
+            int count = 0;
             for (var i = 0; i < group.Acts.Count; i++)
             {
                 var act = group.Acts[i];
-                if (signed is not null && act.Signed != signed) continue;
-                var match = true;
-                foreach (var word in words)
-                    if (!entry.Text[i].Contains(word, StringComparison.OrdinalIgnoreCase))
+                var match = signed is null || act.Signed == signed;
+                if (match)
+                    foreach (var word in words)
+                        if (!entry.Text[i].Contains(word, StringComparison.OrdinalIgnoreCase))
+                        {
+                            match = false;
+                            break;
+                        }
+                if (!match)
+                {
+                    if (matches is null && count > 0)
                     {
-                        match = false;
-                        break;
+                        matches = new List<SqlServerActs.ActInfo>(count);
+                        for (var j = 0; j < i; j++) matches.Add(group.Acts[j]);
                     }
-                if (!match) continue;
-                (matches ??= new()).Add(act);
+                    continue;
+                }
+                if (matches is null && count != i)
+                    matches = new List<SqlServerActs.ActInfo>();
+                matches?.Add(act);
+                count++;
                 total += act.Total;
                 allSigned &= act.Signed;
             }
-            if (matches is null) continue;
-            result.Add(matches.Count == group.Acts.Count ? group :
-                new Group(group.Key, matches.Count, total, allSigned, matches));
+            if (count == 0) continue;
+            result.Add(count == group.Acts.Count ? group :
+                new Group(group.Key, count, total, allSigned, matches!));
         }
         return result;
     }

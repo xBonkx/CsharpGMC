@@ -27,6 +27,11 @@ public sealed class CostSummarySearchIndexTests
         var index = new CostSummarySearchIndex(rows, labels);
         var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(w => w.ToLowerInvariant()).ToArray();
+        // The text predicate is independent of system selection and missing
+        // flags. Evaluate the original expression once per query, not 96 times.
+        var textMatches = rows.Where(row => words.All(w =>
+            $"{row.Name} {labels.GetValueOrDefault(row.SystemId, "")} {row.Supplier}"
+                .ToLowerInvariant().Contains(w))).ToArray();
         IReadOnlySet<long>?[] selections = { null, new HashSet<long> { 1, 3 }, new HashSet<long>() };
         foreach (var systems in selections)
         foreach (var missingOnly in new[] { false, true })
@@ -36,10 +41,8 @@ public sealed class CostSummarySearchIndexTests
                 (systems is null || systems.Contains(row.SystemId)) &&
                 (!missingOnly || ((mask & 1) != 0 && row.NoPrice) ||
                     ((mask & 2) != 0 && row.NoCost) || ((mask & 4) != 0 && row.NowSell) ||
-                    ((mask & 8) != 0 && row.NowCost)) &&
-                words.All(w => $"{row.Name} {labels.GetValueOrDefault(row.SystemId, "")} {row.Supplier}"
-                    .ToLowerInvariant().Contains(w));
-            var expected = rows.Where(Original).ToArray();
+                    ((mask & 8) != 0 && row.NowCost));
+            var expected = textMatches.Where(Original).ToArray();
             var actual = index.Filter(query, systems, missingOnly, (CostMissingPrice)mask).ToArray();
             Assert.Equal(expected.Length, actual.Length);
             for (var i = 0; i < expected.Length; i++) Assert.Same(expected[i], actual[i]);
