@@ -192,8 +192,7 @@ public static class KsStandardFormLayout
             var quantity = ws.Cell(row, 6);
             if (quantity.DataType != XLDataType.Number) continue;
             var description = ws.Cell(row, 3).GetString();
-            if (description.Length > 60 || description.Contains('\n'))
-                ws.Row(row).ClearHeight(); // Let Excel fit the wrapped name at the final column width.
+            ws.Row(row).Height = KsExcelForms.DescriptionRowHeight(ws.Cell(row, 3), description);
             foreach (var column in new[] { 2, 5, 6 })
                 CenterBodyCell(ws.Cell(row, column));
             // ApplyExisting also accepts workbooks from the previous exporter.
