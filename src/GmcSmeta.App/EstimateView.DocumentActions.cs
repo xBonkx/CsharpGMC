@@ -89,8 +89,9 @@ public partial class EstimateView
             () => ordinary && Write(false) && snapshot.SmrMode == "pos" && workRows && SelectionCurrent());
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
         Group("Изменения проекта (спецификация)");
-        Add("Обновить из новой спецификации (изм.)…", UpdateSpec_Click, "Upload", () => kp && Write(false));
-        Add("Что менялось по изм. — отчёты…", SpecHistory_Click, "History", Current);
+        Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
+            () => Current() && CanOpenSpecificationUpdate(), kp);
+        Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
         Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
             () => ordinary && Write(false));
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
