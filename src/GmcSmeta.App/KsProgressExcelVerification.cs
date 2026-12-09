@@ -31,6 +31,8 @@ internal static class KsProgressExcelVerification
             !acts.ToHashSet().SetEquals(summary.Acts))
             throw Failure("состав актов отличается от сводной.");
 
+        Text(sheet.Cell(3, 1), KsProgressWorkbook.ProgressCaption(totals, acts));
+
         int offset = 7 + acts.Count;
         var headers = new[] { "№", "Наименование", "Ед.", "По смете", "Цена", "Сумма по смете" }
             .Concat(acts.Select(a => "КС № " + a.Number))
