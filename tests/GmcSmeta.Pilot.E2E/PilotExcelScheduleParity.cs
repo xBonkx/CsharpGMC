@@ -71,6 +71,11 @@ internal static class PilotExcelScheduleParity
                 PilotRunner.Check(expanded.Saved && expanded.Rows == 2501, "Original rows did not expand after restore: " + expanded.Error);
             }
         }
+        foreach (var mode in new[] { "sys_rect", "all_rect" })
+        {
+            CheckRectangularMode(p, mode, roundOnly: false);
+            CheckRectangularMode(p, mode, roundOnly: true);
+        }
         // An ordinary estimate still imports the exact Excel prices. The
         // history for this same catalog key must neither replace nor clear them.
         var priced = new ExcelImportBlock { Sheet = "КП", Title = "Priced Excel" };
@@ -96,5 +101,85 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts") == count, "Failed collapse left a partial import");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_mode_failure"); }
+    }
+
+    // Exercise both new modes on mixed source rows, including a document
+    // with no initially eligible rows. No production connection is used.
+    private static void CheckRectangularMode(PilotRunner p, string mode, bool roundOnly)
+    {
+        var block = new ExcelImportBlock { Sheet = "Спецификация", Title = "QA mixed", VolumesOnly = true };
+        var section = new ExcelImportSection { Name = "П1" };
+        if (!roundOnly)
+            section.Positions.Add(new ExcelImportPosition { Name = "Воздуховод 200x100 b=0.5",
+                Unit = "м", Quantity = 5, SourceRow = 10 });
+        section.Positions.Add(new ExcelImportPosition { Name = "Воздуховод Ø160 b=0.5",
+            Unit = "м", Quantity = 4, SourceRow = 11 });
+        block.Sections.Add(section);
+        var saved = SqlServerExcelImport.Import(p.PilotConnection, null, "QA rect " + mode + roundOnly,
+            "mixed.xlsx", [new(block, "kp", "", "", "QA mixed") { M2Mode = mode }], p.Revision());
+        var id = saved.ContractIds.Single();
+        using var conn = p.Conn();
+        PilotRunner.Check(Convert.ToString(PilotRunner.Scalar(conn,
+            "SELECT m2_mode FROM dbo.contracts WHERE id=@id", ("@id", id))) == mode,
+            "Rectangular mode persisted even with no eligible rows");
+        var snapshot = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);
+        var round = snapshot.Rows.Single(r => r.Name == "Воздуховод Ø160 b=0.5");
+        PilotRunner.Check(round.ParentId is null && !round.AreaMember && round.Quantity == 4,
+            "Initial circular duct must stay a source row");
+        if (!roundOnly)
+            PilotRunner.Check(snapshot.Rows.Single(r => r.Name == "Воздуховод 200x100 b=0.5").AreaMember,
+                "Initial rectangular duct should be grouped");
+
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "QA mixed rectangular update " + mode + roundOnly);
+            var incoming = new ExcelExistingSourceRow(1, null, "П1", "", "", round.Name,
+                round.Unit, 6, 111, 55, null, "", 11, null);
+            var rectangular = incoming with { Ordinal = 2, Name = "Воздуховод 250x100 b=0.5",
+                Quantity = 2, SourceRow = 12 };
+            var circular = incoming with { Ordinal = 3, Name = "Воздуховод Ø200 b=0.5",
+                Quantity = 3, SourceRow = 13 };
+            var source = new[] { incoming, rectangular, circular };
+            ExcelExistingUpdatePlan Plan()
+            {
+                var current = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);
+                return ExcelExistingUpdatePlan.Build(id, current.Revision,
+                    SqlServerExcelExistingUpdate.FileFingerprint(file), current.Rows,
+                    source, current.UniqueSystems, current.Protected, "rectangular-mode",
+                    additionBlocker: current.AdditionBlocker);
+            }
+
+            var plan = Plan();
+            foreach (var d in plan.Differences.Where(d => d.Source is not null))
+            {
+                PilotRunner.Check(d.SafeToApply, "Mixed source update selectable: " + d.Explanation);
+                d.Apply = true;
+            }
+            var applied = SqlServerExcelExistingUpdate.Apply(p.PilotConnection, file, plan);
+            PilotRunner.Check(applied.Saved, "Mixed update: " + applied.Error);
+            var after = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);
+            var oldRound = after.Rows.Single(r => r.Id == round.Id);
+            var newRound = after.Rows.Single(r => r.Name == circular.Name);
+            var newRect = after.Rows.Single(r => r.Name == rectangular.Name);
+            PilotRunner.Check(oldRound.ParentId is null && oldRound.Quantity == 6 &&
+                oldRound.Price == round.Price && oldRound.PurchasePrice == round.PurchasePrice &&
+                newRound.ParentId is null && newRound.Quantity == 3 && !newRound.AreaMember &&
+                newRect.ParentId is not null && newRect.AreaMember && newRect.Quantity == 2,
+                "Circular roots and rectangular detail remain separate after update");
+            PilotRunner.Check(Plan().Differences.Where(d => d.Source is not null)
+                .All(d => d.Existing is not null && !d.SafeToApply), "Mixed update must not duplicate rows");
+            var changed = SqlServerDatabase.CollapseArea(p.PilotConnection, id,
+                Area.IsWholeCollapseMode(mode), p.Revision());
+            PilotRunner.Check(!changed.Saved, "Changing an existing collapse policy requires expansion");
+            var expanded = SqlServerDatabase.ExpandArea(p.PilotConnection, id, null, p.Revision());
+            PilotRunner.Check(expanded.Saved && expanded.Rows == (roundOnly ? 1 : 2),
+                "Only rectangular rows should be expanded");
+            var final = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);
+            PilotRunner.Check(final.Rows.All(r => r.ParentId is null) &&
+                final.Rows.Single(r => r.Id == round.Id).Quantity == 6,
+                "Original rows survive expansion");
+        }
+        finally { File.Delete(file); }
     }
 }
