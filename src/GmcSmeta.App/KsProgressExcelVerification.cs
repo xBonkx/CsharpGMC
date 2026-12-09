@@ -17,6 +17,10 @@ internal static class KsProgressExcelVerification
         IReadOnlyList<SqlServerActs.ActInfo> acts, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        // Loaded workbooks can retain a clean but stale formula cache. Force every
+        // formula to recalculate, including dependent footer cells, before saving.
+        book.RecalculateAllFormulas();
+        token.ThrowIfCancellationRequested();
         book.SaveAs(stream, new SaveOptions { EvaluateFormulasBeforeSaving = true });
         token.ThrowIfCancellationRequested();
         stream.Position = 0;
@@ -71,6 +75,7 @@ internal static class KsProgressExcelVerification
         // Keep the clean file one-sheet; warnings are persisted only when needed.
         // Write separately before replacing the staging stream (the reopened workbook owns it).
         using var annotated = new MemoryStream();
+        saved.RecalculateAllFormulas();
         saved.SaveAs(annotated, new SaveOptions { EvaluateFormulasBeforeSaving = true });
         token.ThrowIfCancellationRequested();
         annotated.Position = 0;
