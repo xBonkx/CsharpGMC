@@ -2,6 +2,9 @@ name: C# SQL Server - build and safe unit tests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - qa/ks-summary-b0440f2
 
 # Large migration blocks can create many short commits. Build only the newest
 # revision on each branch; canceled intermediate runs are not acceptance checks.
