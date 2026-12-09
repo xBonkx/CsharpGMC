@@ -1145,7 +1145,15 @@ public partial class ActsEditorView : UserControl
         var edits = KsBatchQuantities.FillRemaining(states);
         if (edits.Count == 0)
         {
-            SetStatus("Нечего добавлять: всё уже сдано или не выдано");
+            var over = states.Count(s => !s.OutOfKp &&
+                s.ClosedByOthers + s.LineQty > s.QtyByKp + 0.000001m);
+            var linked = states.Count(s => s.Linked);
+            var extras = states.Count(s => s.OutOfKp);
+            ShowActBatchWarning("Закрыть выделенное не удалось: нет объёмов для автоматического заполнения." +
+                (over > 0 ? $"\nПозиций с превышением сметы: {over}." : "") +
+                (linked > 0 ? $"\nПозиций со связанными формулами: {linked}." : "") +
+                (extras > 0 ? $"\nПозиций вне сметы: {extras}." : "") +
+                "\nПроверьте остатки и при необходимости введите объём вручную.");
             return;
         }
         await SaveBatchAsync(edits, $"В акт вписано строк: {edits.Count}", target);
@@ -1276,6 +1284,26 @@ public partial class ActsEditorView : UserControl
         await SaveBatchAsync(edits, $"Закрыто разделов: {chosenTops.Count}, вписано строк: {edits.Count}", target);
     }
 
+    private void ShowActBatchWarning(string reason)
+    {
+        SetStatus(reason.Replace("\n", " "), true);
+        if (IsLoaded && IsVisible)
+            MessageBox.Show(Window.GetWindow(this), reason, "КС-2 · заполнение объёмов",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private async Task ReportActBatchFailureAsync(ActCommandTarget target, string reason)
+    {
+        bool SameAct() => IsLoaded && _actId == target.ActId && _contractId == target.ContractId &&
+            _connectionString == target.ConnectionString;
+        if (!SameAct()) return;
+        _revision = "";
+        ShowActBatchWarning(reason);
+        if (!SameAct()) return;
+        await ReloadActAfterSave();
+        if (SameAct()) SetStatus(reason.Replace("\n", " "), true);
+    }
+
     /// <summary>Пакет объёмов одной транзакцией (acts.apply_quantities).</summary>
     private async Task SaveBatchAsync(List<(long PositionId, decimal Qty)> edits, string doneMessage,
         ActCommandTarget? confirmedTarget = null)
@@ -1289,8 +1317,8 @@ public partial class ActsEditorView : UserControl
                 target.ConnectionString, target.ActId, edits, target.Revision, target.ContractId));
             if (!saved.Saved)
             {
-                SetStatus("Ошибка: " + saved.Error, true);
-                _revision = "";
+                await ReportActBatchFailureAsync(target, "Объёмы не изменены.\n" +
+                    (saved.Error ?? "Сервер отклонил операцию."));
                 return;
             }
             _revision = saved.Revision;
@@ -1299,8 +1327,8 @@ public partial class ActsEditorView : UserControl
         }
         catch (Exception ex)
         {
-            _revision = "";
-            SetStatus("Исход сохранения неизвестен: " + ex.Message + " Обновите КС перед новой правкой.", true);
+            await ReportActBatchFailureAsync(target, "Сохранение не подтверждено: " + ex.Message +
+                "\nПроверьте данные после сверки перед повтором.");
         }
     }
 
@@ -1321,8 +1349,8 @@ public partial class ActsEditorView : UserControl
                 connectionString, contractId, actId, edits, charges, revision));
             if (!saved.Saved)
             {
-                _revision = "";
-                SetStatus("Изменения не сохранены: " + saved.Error, true);
+                await ReportActBatchFailureAsync(target, "Объёмы и суммы не изменены.\n" +
+                    (saved.Error ?? "Сервер отклонил операцию."));
                 return;
             }
             _revision = saved.Revision;
@@ -1331,8 +1359,8 @@ public partial class ActsEditorView : UserControl
         }
         catch (Exception ex)
         {
-            _revision = "";
-            SetStatus("Сохранение не подтверждено: " + ex.Message + ". Обновите КС перед повтором.", true);
+            await ReportActBatchFailureAsync(target, "Сохранение не подтверждено: " + ex.Message +
+                "\nПроверьте данные после сверки перед повтором.");
         }
     }
 

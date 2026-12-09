@@ -723,12 +723,20 @@ public static partial class SqlServerActs
             if(!string.IsNullOrEmpty(Convert.ToString(manual.ExecuteScalar(),CultureInfo.InvariantCulture)))
                 return SqlServerDatabase.SaveResult.Fail("Сначала отредактируйте ручную разбивку СМР/транспорта по разделам; пакет не меняет её автоматически.",rev);
         }
-        foreach (var (positionId, qty) in changes)
+        try
         {
-            if (!PositionBelongsToContract(conn, tx, positionId, contractId))
-                throw new InvalidOperationException($"Позиция {positionId} не относится к договору акта.");
-            ApplyWithFormula(conn, tx, actId, contractId, positionId, qty,
-                "", rev, expectedRevision);
+            foreach (var (positionId, qty) in changes)
+            {
+                if (!PositionBelongsToContract(conn, tx, positionId, contractId))
+                    throw new InvalidOperationException($"Позиция {positionId} не относится к договору акта.");
+                ApplyWithFormula(conn, tx, actId, contractId, positionId, qty,
+                    "", rev, expectedRevision);
+            }
+        }
+        catch (QuantityOverrunException ex)
+        {
+            tx.Rollback();
+            return SqlServerDatabase.SaveResult.Fail(ex.Message, rev);
         }
 
         if (charges is not null)
@@ -771,6 +779,8 @@ public static partial class SqlServerActs
     /// проверка остатков по каждой строке (вне КП — свободно), запись, журнал act/line,
     /// СМР «по поз.» пересчитывается. Откат по исключению делает вызывающий.
     /// </summary>
+    private sealed class QuantityOverrunException(string message) : InvalidOperationException(message) { }
+
     private static void ApplyWithFormula(SqlConnection conn, SqlTransaction tx, long actId,
         long contractId, long positionId, decimal qty, string formula, string rev,
         string expectedRevision, bool allowOver = false, bool syncWork = true)
@@ -806,22 +816,26 @@ public static partial class SqlServerActs
                 throw new InvalidOperationException($"Позиция {pid} из формулы не относится к договору.");
             decimal qtyByKp = 0m;
             bool outOfKp;
+            string positionName;
             using (var read = new SqlCommand(
-                "SELECT qty, out_of_kp FROM dbo.positions WHERE id=@id", conn, tx))
+                "SELECT qty, out_of_kp, ISNULL(name,N'') FROM dbo.positions WHERE id=@id", conn, tx))
             {
                 read.Parameters.AddWithValue("@id", pid);
                 using var r = read.ExecuteReader();
                 if (!r.Read()) throw new InvalidOperationException("Позиция формулы отсутствует в базе.");
                 qtyByKp = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
                 outOfKp = !r.IsDBNull(1) && Convert.ToBoolean(r.GetValue(1), CultureInfo.InvariantCulture);
+                positionName = r.GetString(2);
             }
             var closedOthers = closedByOthers.GetValueOrDefault(pid);
             var oldQty = lines.TryGetValue(pid, out var line) ? line.Qty : 0m;
             if (newQty < -Eps)
                 throw new InvalidOperationException("Количество не может быть отрицательным.");
             if (!allowOver && !outOfKp && ActQuantityPolicy.ExceedsKp(newQty, qtyByKp, closedOthers, oldQty, Eps))
-                throw new InvalidOperationException(
-                    $"Сверх КП: доступно {ActQuantityPolicy.Remaining(qtyByKp, closedOthers):0.######}");
+                throw new QuantityOverrunException(
+                    $"Сверх КП: доступно {ActQuantityPolicy.Remaining(qtyByKp, closedOthers):0.######}, " +
+                    $"требуется {newQty:0.######}.\nПозиция: {positionName}" +
+                    (fromEdit ? "" : "\nПревышение возникло при пересчёте связанной формулы."));
 
             decimal? newPrice = null, newWorkPrice = null;
             if (fromEdit || lines.ContainsKey(pid))
