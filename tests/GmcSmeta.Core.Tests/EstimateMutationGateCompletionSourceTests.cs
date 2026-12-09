@@ -380,6 +380,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("PublishMovePreview(confirmedPreview, confirmedMoneyPending, 0)", move);
         Assert.Contains("_queuedMoveSteps.Clear();", move);
         Assert.Contains("if (acquired) _writeLock.Release();", move);
-        Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !_isKp || _doc.IsStage", Source("EstimateView.SpecUpdate.cs"));
+        var spec = Source("EstimateView.SpecificationUpdate.cs");
+        Assert.Contains("bool TargetCurrent() => _isKp && !_doc.IsStage && !_doc.StageRest", spec);
+        Assert.Contains("ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision)", spec);
+        Assert.Contains("plan.ContractId != _contractId || plan.Revision != revision", spec);
+        Assert.Contains("expected => expected == plan.Revision", spec);
+        Assert.Contains("Выполняется сверка…\", TargetCurrent);", spec);
     }
 }
