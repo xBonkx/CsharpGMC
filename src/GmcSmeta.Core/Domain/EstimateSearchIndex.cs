@@ -11,6 +11,7 @@ public sealed class EstimateSearchIndex
     public IReadOnlyList<EstimateRow> Rows { get; }
     private int[]? _parents;
     private string? _lastQuery;
+    private string[]? _lastWords;
     private IReadOnlyList<EstimateRow>? _lastResult;
 
     private int[] BuildParents()
@@ -33,6 +34,14 @@ public sealed class EstimateSearchIndex
         if (_lastResult is not null && string.Equals(query, _lastQuery, StringComparison.Ordinal))
             return _lastResult;
         var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        // Matching already ignores case and splits on whitespace. Reuse an
+        // equivalent query without rebuilding the visibility map or rows.
+        if (_lastResult is not null && _lastWords is not null &&
+            words.SequenceEqual(_lastWords, StringComparer.OrdinalIgnoreCase))
+        {
+            _lastQuery = query;
+            return _lastResult;
+        }
         var parents = _parents ??= BuildParents();
         var visible = new bool[Rows.Count];
         int? matchedLevel = null;
@@ -60,6 +69,7 @@ public sealed class EstimateSearchIndex
         for (var i = 0; i < Rows.Count; i++)
             if (visible[i]) result.Add(Rows[i]);
         _lastQuery = query;
+        _lastWords = words;
         return _lastResult = result.AsReadOnly();
     }
 

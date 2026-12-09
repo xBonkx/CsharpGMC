@@ -137,5 +137,6 @@ public static class KsWorkspaceProjection
 
     public static IReadOnlyList<Ks3Group> Filter(
         IReadOnlyList<Ks3Group> source, string? search, bool? signed) =>
-        new KsOverviewSearchIndex(source).Filter(search, signed);
+        string.IsNullOrWhiteSpace(search) && signed is null
+            ? source : new KsOverviewSearchIndex(source).Filter(search, signed);
 }

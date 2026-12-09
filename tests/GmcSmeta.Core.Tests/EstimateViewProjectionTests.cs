@@ -438,6 +438,22 @@ public sealed class EstimateViewProjectionTests
     }
 
     [Fact]
+    public void EquivalentSearchTermsReuseRowsWithoutChangingHierarchy()
+    {
+        var rows = Example();
+        var index = new EstimateSearchIndex(rows);
+        var result = index.Match("Комплект");
+        Assert.Same(result, index.Match("  КОМПЛЕКТ\t"));
+        Assert.Equal(EstimateFilter.Apply(rows, "КОМПЛЕКТ"), result);
+        Assert.Same(rows, index.Match(" "));
+        Assert.Same(result, index.Match("комплект"));
+        var changed = index.Match("В2");
+        Assert.NotSame(result, changed);
+        Assert.Equal(EstimateFilter.Apply(rows, "В2"), changed);
+        Assert.Same(changed, index.Match(" в2 "));
+    }
+
+    [Fact]
     public void SearchIndexRejectsOldSnapshotAndMatchesLargeHierarchy()
     {
         var rows = new List<EstimateRow> { Section(0, 10, "root") };

@@ -254,10 +254,12 @@ public sealed class KsWorkspaceProjectionTests
             Assert.Equal(expected[i].Acts.All(a => a.Signed), actual[i].Signed);
         }
         Assert.Same(groups, index.Filter("", null));
+        Assert.Same(groups, KsWorkspaceProjection.Filter(groups, " \t ", null));
         Assert.Equal(acts.Sum(a => a.Total), groups.Sum(g => g.Total));
+        var originals = groups.ToDictionary(g => g.Key, StringComparer.Ordinal);
         foreach (var match in actual)
         {
-            var original = groups.Single(g => g.Key == match.Key);
+            var original = originals[match.Key];
             if (original.Acts.Count == match.Acts.Count) Assert.Same(original, match);
             else Assert.NotSame(original, match);
         }

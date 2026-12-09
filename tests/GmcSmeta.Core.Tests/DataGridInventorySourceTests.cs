@@ -6,19 +6,10 @@ public sealed class DataGridInventorySourceTests
 {
     private static readonly XNamespace P = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
-    private static string App()
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        return Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-    }
+    private static string App() => AppResourceSource.AppDirectory();
 
     private static IEnumerable<string> Sources(string app, string pattern) =>
-        Directory.EnumerateFiles(app, pattern, SearchOption.AllDirectories)
-            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
-                .Any(part => part is "bin" or "obj"));
+        AppResourceSource.EnumerateSources(app, pattern);
 
     private static string? Attr(XElement element, string property) => (string?)element.Attribute(property);
 
