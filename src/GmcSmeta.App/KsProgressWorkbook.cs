@@ -177,7 +177,8 @@ internal static class KsProgressWorkbook
             // Include totals and rows beyond 200, but exclude the long report heading.
             // Fit values, not the long captions; headers are allowed to wrap.
             // Footer money in the act columns is included in the measurement.
-            sheet.Column(column).AdjustToContents(6, lastRow, 8, 28);
+            var minWidth = column == 6 || column == lastColumn ? 11 : 8;
+            sheet.Column(column).AdjustToContents(6, lastRow, minWidth, 28);
         }
         var table = sheet.Range(5, 1, lastRow, lastColumn);
         table.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
