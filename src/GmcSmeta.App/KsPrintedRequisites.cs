@@ -6,6 +6,12 @@ namespace GmcSmeta.App;
 /// <summary>Header cells only; financial tables and historical files are untouched.</summary>
 internal static class KsPrintedRequisites
 {
+    // Fixed codes of the owner-approved R4 form. Do not apply to other forms.
+    internal const string Ks2Okud = "0322005";
+    internal const string Ks3Okud = "0322001";
+    internal const string R4CustomerOkpo = "91195995";
+    internal const string R4ContractorOkpo = "29759616";
+
     internal static void DnsAct(IXLWorksheet ws, SqlServerKsPrintData.Package p, SqlServerActs.ActInfo act)
     {
         // I15 is an empty legacy red marker outside the DNS KS-2 form.
@@ -28,9 +34,9 @@ internal static class KsPrintedRequisites
     {
         var legal = KsLegalRequisites.ForDocument(p, act.ContractId);
         var r = p.Requisites;
-        var originalHeader = ws.Cell("B7").GetString();
-        PreserveCode(ws, "F7", originalHeader.Split('\n').FirstOrDefault()?.Trim() == "Заказчик: " + Customer(p));
-        PreserveCode(ws, "F8", originalHeader.Split('\n').Skip(1).FirstOrDefault()?.Trim() == "Генподрядчик: " + Contractor(legal));
+        WriteR4Code(ws, "F6", Ks2Okud);
+        WriteR4Code(ws, "F7", R4CustomerOkpo);
+        WriteR4Code(ws, "F8", R4ContractorOkpo);
         ws.Cell("B7").Value = "Заказчик: " + Customer(p) + "\nГенподрядчик: " + Contractor(legal) +
             "\nОбъект: " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
         ws.Cell("B7").Style.Alignment.WrapText = true;
@@ -57,8 +63,9 @@ internal static class KsPrintedRequisites
     {
         var legal = KsLegalRequisites.ForSummary(p);
         var r = p.Requisites;
-        PreserveCode(ws, "G7", !string.IsNullOrWhiteSpace(Customer(p)) && ws.Cell("A7").GetString().TrimEnd().EndsWith(Customer(p), StringComparison.Ordinal));
-        PreserveCode(ws, "G8", !string.IsNullOrWhiteSpace(Contractor(legal)) && ws.Cell("A8").GetString().TrimEnd().EndsWith(Contractor(legal), StringComparison.Ordinal));
+        WriteR4Code(ws, "G5", Ks3Okud);
+        WriteR4Code(ws, "G7", R4CustomerOkpo);
+        WriteR4Code(ws, "G8", R4ContractorOkpo);
         ws.Cell("A7").Value = "Заказчик  (Генподрядчик) - " + Customer(p);
         ws.Cell("A8").Value = "Подрядчик (Субподрядчик) - " + Contractor(legal);
         ws.Cell("A9").Value = "Стройка- " + (string.IsNullOrWhiteSpace(r.SiteFull) ? r.ObjectName : r.SiteFull);
@@ -84,10 +91,15 @@ internal static class KsPrintedRequisites
         if (!string.Equals(Comparable(cell.GetString()), Comparable(value), StringComparison.Ordinal))
             cell.Value = value;
     }
-    private static void PreserveCode(IXLWorksheet ws, string address, bool sameParty)
+    private static void WriteR4Code(IXLWorksheet ws, string address, string code)
     {
-        if (!sameParty) ws.Cell(address).Clear(XLClearOptions.Contents);
+        var cell = ws.Cell(address);
+        cell.Style.NumberFormat.Format = "@";
+        cell.Value = code; // Identifiers, not quantities: preserve the leading zero of OKUD.
     }
+
+    internal static string R4OkpoCaption =>
+        "  •  ОКПО: заказчик " + R4CustomerOkpo + ", подрядчик " + R4ContractorOkpo;
 
     private static void Parts(IXLWorksheet ws, string date, string day, string month, string year)
     {
