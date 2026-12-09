@@ -139,6 +139,29 @@ internal static class SummaryExcelChecks
                 Require(emptySheet.Cell(address).HasFormula && emptySheet.Cell(address).GetDouble() == 0,
                     "Empty report formulas must not reference themselves: " + address);
         }
+        // Act price may differ from the current estimate price; do not reconstruct paid money
+        // from quantity times today's price. Include signed/draft and fractional amounts.
+        var historicalActs = new[] { acts[0] with { Smr = 12.34m }, acts[1] with { Smr = 5.67m } };
+        var historicalRow = positions[0] with { QtyByKp = 6m, DoneSum = 43.21m, Left = 1m, LeftSum = 10m };
+        using (var history = KsProgressWorkbook.Create(
+                   new GmcSmeta.Core.Db.SqlServerActs.SummaryData(historicalActs, systems, new[] { historicalRow }),
+                   totals with { Smr = 25m }, historicalActs, "Разные цены", new DateTime(2026, 11, 28)))
+        {
+            using var historyBytes = new System.IO.MemoryStream();
+            history.SaveAs(historyBytes);
+            historyBytes.Position = 0;
+            using var savedHistory = new XLWorkbook(historyBytes);
+            var ws = savedHistory.Worksheet(1);
+            Require(ws.Cell("F9").HasFormula && ws.Cell("J9").HasFormula && ws.Cell("L9").HasFormula &&
+                Math.Abs(ws.Cell("F9").GetDouble() - 60) < 0.000001 &&
+                Math.Abs(ws.Cell("J9").GetDouble() - 43.21) < 0.000001 &&
+                Math.Abs(ws.Cell("L9").GetDouble() - 10) < 0.000001,
+                "Material totals preserve the application's historical act and remainder amounts.");
+            Require(Math.Abs(ws.Cell("J10").GetDouble() - 18.01) < 0.000001 &&
+                Math.Abs(ws.Cell("L10").GetDouble() - 6.99) < 0.000001 &&
+                ws.Cell("G11").GetDouble() == 50 && ws.Cell("H11").GetDouble() == 20,
+                "SMR and gross act amounts retain the snapshot's financial semantics.");
+        }
         var longName = string.Join(" ", Enumerable.Repeat("Вентилятор центробежный канальный с шумоглушителем", 8));
         var manyRows = Enumerable.Range(1, 220).Select(i =>
             new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(i, 1, i.ToString(), i == 220 ? longName : "Позиция", "компл",
