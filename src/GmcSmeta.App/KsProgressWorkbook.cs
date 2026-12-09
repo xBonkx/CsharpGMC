@@ -58,9 +58,13 @@ internal static class KsProgressWorkbook
                     if (quantity != 0m && actColumns.TryGetValue(actId, out var column))
                         sheet.Cell(index, column).Value = (double)quantity;
                 var offset = 7 + acts.Count;
-                sheet.Cell(index, offset).Value = (double)row.DoneRaw;
+                // Same quantity rules as KsProgressProjection: all displayed acts,
+                // including drafts and corrections; preserve negative remaining quantities.
+                var doneLetter = sheet.Cell(index, offset).Address.ColumnLetter;
+                sheet.Cell(index, offset).FormulaA1 = acts.Count > 0
+                    ? $"SUM(G{index}:{sheet.Cell(index, offset - 1).Address.ColumnLetter}{index})" : "0";
                 sheet.Cell(index, offset + 1).Value = (double)row.DoneSumRaw;
-                sheet.Cell(index, offset + 2).Value = (double)row.LeftRaw;
+                sheet.Cell(index, offset + 2).FormulaA1 = $"D{index}-{doneLetter}{index}";
                 sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;
                 sheet.Cell(index, offset + 4).Value = (double)row.IssuedRaw;
                 sheet.Range(index, 4, index, offset + 4).Style.NumberFormat.Format = "#,##0.###";
@@ -71,7 +75,9 @@ internal static class KsProgressWorkbook
                 {
                     var cell = sheet.Cell(index, column);
                     if (cell.IsEmpty()) continue;
-                    var displayed = Math.Round(cell.GetDouble(), 3, MidpointRounding.AwayFromZero);
+                    var raw = column == offset ? (double)row.DoneRaw
+                        : column == offset + 2 ? (double)row.LeftRaw : cell.GetDouble();
+                    var displayed = Math.Round(raw, 3, MidpointRounding.AwayFromZero);
                     if (displayed == Math.Truncate(displayed))
                         cell.Style.NumberFormat.Format = "#,##0";
                 }
