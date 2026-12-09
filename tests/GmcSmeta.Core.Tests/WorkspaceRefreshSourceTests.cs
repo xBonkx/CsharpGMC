@@ -75,7 +75,10 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("sheet.Cell(index, offset + 1).Value = (double)row.DoneSumRaw;", workbook);
         Assert.Contains("sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;", workbook);
         Assert.Contains("new[] { 6, 8 + acts.Count, 10 + acts.Count }", workbook);
-        Assert.Contains("SUM({letter}6:{letter}{index - 1})", workbook);
+        Assert.Contains("SUM({letter}{FirstDataRow}:{letter}{index - 1})", workbook);
+        Assert.Contains("internal const int HeaderRow = 4;", workbook);
+        Assert.Contains("sheet.SheetView.FreezeRows(HeaderRow);", workbook);
+        Assert.Contains("int row = KsProgressWorkbook.FirstDataRow;", Source("KsProgressExcelVerification.cs"));
         Assert.DoesNotContain("doneSumByAct", workbook);
     }
 
