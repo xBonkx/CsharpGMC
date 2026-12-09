@@ -17,7 +17,7 @@ internal static class KsProgressWorkbook
         IReadOnlyList<SqlServerActs.ActInfo> acts, string title, DateTime date, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var book = new XLWorkbook();
+        var book = new XLWorkbook { CalculateMode = XLCalculateMode.Auto };
         try
         {
             var sheet = book.Worksheets.Add("Лист1");
