@@ -151,6 +151,62 @@ public sealed class ExcelExistingUpdateTests
     }
 
     [Fact]
+    public void InitialAndLastConfirmedNamesAreSeparateAndMetadataSurvives()
+    {
+        var initial = ExcelSourceIdentity.Initial("{\"custom\":42}", "Клапан", 2m);
+        var applied = ExcelSourceIdentity.Applied(initial, "Клапан новой марки", 3m);
+        using var doc = System.Text.Json.JsonDocument.Parse(applied);
+        Assert.Equal("Клапан", doc.RootElement.GetProperty("src").GetString());
+        Assert.Equal("Клапан новой марки", doc.RootElement.GetProperty("excel_source_name").GetString());
+        Assert.Equal("3", doc.RootElement.GetProperty("excel_imported_qty").GetString());
+        Assert.Equal(42, doc.RootElement.GetProperty("custom").GetInt32());
+        var old = Old(name: "Маркировка коллеги", quantity: 3) with { ExtraJson = applied };
+        var row = Assert.Single(Build(new[] { old }, new[] { Incoming(name: "Клапан новой марки", quantity: 4) }).Differences);
+        Assert.Equal(old.Id, row.Existing!.Id);
+        Assert.True(row.SafeForBulk);
+        Assert.Equal("Маркировка коллеги", row.Existing.Name);
+    }
+
+    [Fact]
+    public void RenameMappingCanBeConfirmedWithoutQuantityChange()
+    {
+        var old = Old(name: "Ручная марка") with { ExtraJson = ExcelSourceIdentity.Initial("{}", "Клапан", 2) };
+        var input = Incoming(name: "Новая марка", quantity: 2);
+        var plan = Build(new[] { old }, new[] { input });
+        Assert.Equal(new long[] { old.Id }, plan.MappingCandidates(1).Select(r => r.Id));
+        var mapped = Assert.Single(plan.WithExplicitMapping(1, old.Id).Differences);
+        Assert.True(mapped.SafeToApply);
+        Assert.False(mapped.SafeForBulk);
+        mapped.Apply = true;
+        Assert.Equal(ExcelExistingAction.ApplyQuantity, mapped.Action);
+        Assert.Equal("Ручная марка", mapped.Existing!.Name);
+    }
+
+    [Fact]
+    public void RenameMappingCannotStealMatchedRowOrChangeUnit()
+    {
+        var old = Old() with { ExtraJson = ExcelSourceIdentity.Initial("{}", "Клапан", 2) };
+        var input = Incoming(2, "Новая марка");
+        var plan = Build(new[] { old }, new[] { Incoming(), input });
+        Assert.Empty(plan.MappingCandidates(2));
+        Assert.Throws<InvalidOperationException>(() => plan.WithExplicitMapping(2, old.Id));
+        var wrongUnit = Build(new[] { old }, new[] { input with { Unit = "кг" } });
+        Assert.Empty(wrongUnit.MappingCandidates(2));
+    }
+
+    [Fact]
+    public void PotentialRenameCannotBeBulkAdded()
+    {
+        var old = Old() with { ExtraJson = ExcelSourceIdentity.Initial("{}", "Клапан", 2) };
+        var input = Incoming(name: "Новая марка") with { Number = "2" };
+        var plan = Build(new[] { old }, new[] { input });
+        var diff = Assert.Single(plan.Differences.Where(d => d.Source is not null));
+        Assert.True(diff.SafeToApply);
+        Assert.False(diff.SafeForBulk);
+        Assert.Equal(ExcelExistingChangeKind.Added, diff.Kind);
+    }
+
+    [Fact]
     public void DifferentUnitOrRenamedWithoutSourceMustNotCreateDuplicate()
     {
         var changedUnit = Old() with { Unit = "м²" };

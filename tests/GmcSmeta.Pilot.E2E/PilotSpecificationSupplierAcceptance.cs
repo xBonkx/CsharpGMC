@@ -96,6 +96,9 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(!blocked.SafeToApply, "Order reference must block quantity");
             Verify(2, "plan");
 
+            // The original row is supplier-protected above. Test the new
+            // rename-only mapping on an independent imported document.
+            CheckSourceIdentity(p, supplier);
             foreach (var whole in new[] { false, true })
                 CheckCollapsed(p, whole, supplier);
         }
@@ -284,6 +287,63 @@ internal static class PilotSpecificationSupplierAcceptance
                     "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id",
                     ("@id", contract)) == 3, "No duplicate area positions");
             }
+        }
+        finally { File.Delete(file); }
+    }
+
+    private static void CheckSourceIdentity(PilotRunner p, long supplier)
+    {
+        var cs = p.PilotConnection;
+        var block = new ExcelImportBlock { Sheet = "QA identity", Title = "QA identity", VolumesOnly = true };
+        var section = new ExcelImportSection { Name = "П1" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Клапан КВК-160", Unit = "шт", Quantity = 10, SourceRow = 3 });
+        block.Sections.Add(section);
+        var saved = SqlServerExcelImport.Import(cs, null, "QA identity", "identity.xlsx",
+            [new(block, "kp", "", "", "QA identity")], p.Revision());
+        var contract = saved.ContractIds.Single();
+        var initial = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
+        using var conn = p.Conn();
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET name=N'Марка коллеги',price=5400,purchase_price=3000,work_price=400 WHERE id=@id; " +
+            "INSERT dbo.procurement(position_id,supplier_id,source,stage) VALUES(@id,@supplier,N'buy',N'plan')",
+            ("@id", initial.Id), ("@supplier", supplier));
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "QA source rename with same quantity");
+            var snapshot = SqlServerExcelExistingUpdate.Read(cs, contract);
+            var incoming = new ExcelExistingSourceRow(1, null, "П1", "", "", "Клапан новая марка", "шт",
+                10, 0, null, null, "", 3, null);
+            ExcelExistingUpdatePlan Plan(ExcelExistingSourceRow source)
+            {
+                var current = SqlServerExcelExistingUpdate.Read(cs, contract);
+                return ExcelExistingUpdatePlan.Build(contract, current.Revision,
+                    SqlServerExcelExistingUpdate.FileFingerprint(file), current.Rows,
+                    new[] { source }, current.UniqueSystems, current.Protected,
+                    "identity-test", additionBlocker: current.AdditionBlocker);
+            }
+            var plan = Plan(incoming).WithExplicitMapping(1, initial.Id);
+            var diff = plan.Differences.Single(d => d.Source is not null);
+            PilotRunner.Check(diff.SafeToApply && !diff.SafeForBulk, "Rename-only manual mapping requires explicit approval");
+            diff.Apply = true;
+            var applied = SqlServerExcelExistingUpdate.Apply(cs, file, plan);
+            PilotRunner.Check(applied.Saved, "Rename-only import");
+            var after = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
+            PilotRunner.Check(after.Id == initial.Id && after.Name == "Марка коллеги" &&
+                after.Price == 5400 && after.PurchasePrice == 3000 && after.WorkPrice == 400 &&
+                ExcelSourceIdentity.MatchName(after.ExtraJson, "") == incoming.Name, "Source name saved without overwriting manual fields");
+            PilotRunner.Check(PilotRunner.Long(conn,
+                "SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id=@id AND supplier_id=@supplier",
+                ("@id", initial.Id), ("@supplier", supplier)) == 1, "Supplier preserved");
+            File.WriteAllText(file, "QA next source quantity");
+            var next = Plan(incoming with { Quantity = 14 });
+            var matched = next.Differences.Single(d => d.Source is not null);
+            PilotRunner.Check(matched.Existing?.Id == initial.Id && matched.SafeForBulk,
+                "Next import automatically resolves remembered name and baseline");
+            var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), applied.Revision);
+            PilotRunner.Check(undone.Saved, "Rename-only undo");
+            var restored = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
+            PilotRunner.Check(restored.ExtraJson == snapshot.Rows.Single().ExtraJson &&
+                restored.Name == "Марка коллеги" && restored.Quantity == 10, "Undo restores original provenance");
         }
         finally { File.Delete(file); }
     }

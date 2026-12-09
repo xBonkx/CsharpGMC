@@ -223,6 +223,6 @@ public static class SqlServerExcelAppend
             Catalog.Key(p.Name, p.Unit), p.Number, basis, p.Name, p.Unit, (double)p.Quantity,
             (double)p.Price, p.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
             p.WorkPrice is decimal work ? (double)work : DBNull.Value,
-            p.Note, p.Extra.Count == 0 ? "" : JsonSerializer.Serialize(p.Extra), p.SourceRow);
+            p.Note, ExcelSourceIdentity.Initial(JsonSerializer.Serialize(p.Extra), p.Name, p.Quantity), p.SourceRow);
     }
 }

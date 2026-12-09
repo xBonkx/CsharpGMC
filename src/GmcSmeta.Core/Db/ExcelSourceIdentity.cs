@@ -45,7 +45,7 @@ public static class ExcelSourceIdentity
         return data.ToJsonString();
     }
 
-    public static string Applied(string extra, string visible, string source, decimal quantity)
+    public static string Applied(string extra, string source, decimal quantity)
     {
         var data = Object(extra);
         // For a legacy row without provenance the historical initial name

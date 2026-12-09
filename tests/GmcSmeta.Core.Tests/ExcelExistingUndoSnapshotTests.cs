@@ -84,4 +84,19 @@ public sealed class ExcelExistingUndoSnapshotTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlServerExcelExistingUpdate.UndoQuantities(connectionString, 123, Hash, "after-rev"));
     }
+
+    [Fact]
+    public void NewJournalKeepsBeforeAndAppliedIdentityForUndo()
+    {
+        var old = new ExcelExistingQuantityUndoRow(1, 2, null, "Ручная марка", "шт",
+            2, 2, 100, 50, null, "", "", 10, "{\"src\":\"Клапан\"}");
+        var row = old with { AppliedExtraJson = ExcelSourceIdentity.Applied(old.ExtraJson, "Новая марка", 2) };
+        var roundTrip = System.Text.Json.JsonSerializer.Deserialize<ExcelExistingQuantityUndoRow>(
+            System.Text.Json.JsonSerializer.Serialize(row));
+        Assert.Equal(row, roundTrip);
+        Assert.Equal("Клапан", ExcelSourceIdentity.MatchName(roundTrip!.ExtraJson, ""));
+        Assert.Equal("Новая марка", ExcelSourceIdentity.MatchName(roundTrip.AppliedExtraJson, ""));
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize<ExcelExistingQuantityUndoRow>(
+            System.Text.Json.JsonSerializer.Serialize(old))!.AppliedExtraJson);
+    }
 }

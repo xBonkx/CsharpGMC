@@ -135,7 +135,7 @@ public static partial class SqlServerExcelExistingUpdate
     private static ExcelExistingQuantityUndoRow WithSourceIdentity(
         ExcelExistingQuantityUndoRow row, ExcelExistingDifference edit) =>
         row with { AppliedExtraJson = ExcelSourceIdentity.Applied(row.ExtraJson,
-            edit.Existing!.Name, edit.Source!.Name, edit.Source.Quantity) };
+            edit.Source!.Name, edit.Source.Quantity) };
 
     private static void ValidateAreaUndo(SqlConnection conn, SqlTransaction tx, long contractId,
         string areaMode, ExcelExistingUndoSnapshot snapshot, CancellationToken token)

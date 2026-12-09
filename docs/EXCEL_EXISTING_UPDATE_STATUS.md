@@ -1,3 +1,7 @@
+## 10.12.2026 — локальное запоминание исходной маркировки (PARTIAL)
+
+Используются существующие positions.id и extra_json: src (первая известная маркировка), excel_source_name (последняя подтверждённая маркировка), excel_imported_qty (последнее подтверждённое количество). Первичный импорт, добавление и подтверждённая актуализация обновляют метаданные; исходное src не перезаписывается при актуализации. Сопоставление новой маркировки 1:1 только с незанятой импортированной строкой того же раздела и единицы, без изменения геометрии свёртки. Возможные переименования нельзя массово добавить. Undo атомарно возвращает предыдущий JSON и количество; старые журналы без AppliedExtraJson читаются. ID из нового Excel не изобретается, повторяющиеся имена остаются неоднозначными. Без миграции, Revit и рабочей БД. Тесты добавлены, не запущены.
+
 # Excel existing-KP safe update — PR #49/#53 baseline
 
 > Historical baseline for the original safe-update PRs. For subsequent Issue #71 mapping, undo snapshot, remaining fail-closed restrictions and **actual PASS/FAIL/SKIP**, see [EXCEL_EXISTING_UPDATE_ISSUE71_ACCEPTANCE.md](EXCEL_EXISTING_UPDATE_ISSUE71_ACCEPTANCE.md). This baseline is not evidence of Windows/SQL acceptance for #71.

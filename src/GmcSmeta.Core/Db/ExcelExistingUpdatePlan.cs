@@ -294,6 +294,14 @@ public sealed class ExcelExistingUpdatePlan
         var nearNumbers = new HashSet<string>(existing.Where(r => !string.IsNullOrWhiteSpace(r.Number))
             .Select(r => Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) +
                 "\u001f" + Normalize(r.Number) + "\u001f" + Normalize(r.Unit, true)), StringComparer.Ordinal);
+        // If an old imported row disappeared from the new list, a new name
+        // in that same scope might be its replacement. Do not bulk-add it.
+        static string Scope(string system, string parent, string unit) =>
+            Key(system, parent, "", unit);
+        var unmatchedScopes = existing.Where(r => r.IsImported && (r.ParentId is null || r.AreaMember) &&
+                !incomingGroups.ContainsKey(Key(r.SectionPath, r.ParentName, originalNames[r.Id], r.Unit)) &&
+                !reservedIds.Contains(r.Id))
+            .Select(r => Scope(r.SectionPath, r.ParentName, r.Unit)).ToHashSet();
         var available = new HashSet<string>(availableSystems.Select(x => Normalize(x)), StringComparer.Ordinal);
         token.ThrowIfCancellationRequested();
         var matched = new HashSet<long>();
@@ -356,12 +364,15 @@ public sealed class ExcelExistingUpdatePlan
                     available.Contains(Normalize(source.SectionPath)) && incomingGroups[key] == 1;
                 var additionIssue = canAdd ? additionBlocker?.Invoke(source) : null;
                 canAdd &= additionIssue is null;
+                var possibleRename = unmatchedScopes.Contains(Scope(source.SectionPath, source.ParentName, source.Unit));
                 diffs.Add(new ExcelExistingDifference
                 {
                     Kind = canAdd ? ExcelExistingChangeKind.Added : ExcelExistingChangeKind.Conflict,
                     Source = source, Existing = null, SafeToApply = canAdd,
-                    SafeForBulk = canAdd,
-                    Explanation = canAdd ? "Новая позиция в существующем разделе. При свёртке попадёт в группу м²; действующие расценки сохраняются." :
+                    SafeForBulk = canAdd && !possibleRename,
+                    Explanation = canAdd ? (possibleRename
+                        ? "В разделе есть отсутствующая в Excel позиция той же единицы. Проверьте сопоставление 1:1 или подтвердите добавление отдельно."
+                        : "Новая позиция в существующем разделе. При подходящем режиме попадёт в группу м²; действующие расценки сохраняются.") :
                     additionIssue ?? "Похожая существующая строка, новый/неоднозначный раздел, новый компонент либо заблокированный договор. Добавление требует проверки."
                 });
                 continue;
