@@ -21,26 +21,6 @@ public sealed class SharedLayoutMetricsTests
         Assert.Contains("Margin=\"{StaticResource LayoutEmbeddedPageMargin}\"", Source(file));
     }
 
-    [Theory]
-    [InlineData("ProcurementPane.xaml", "ProcurementWindow.xaml", "LayoutProcurementPaneMargin")]
-    [InlineData("ShipmentsPane.xaml", "ShipmentsWindow.xaml", "LayoutShipmentsPaneMargin")]
-    public void StandaloneHostOverridesOnlyItsOwnPaneMargin(string pane, string window, string key)
-    {
-        Assert.Contains("Margin=\"{DynamicResource " + key + "}\"", Source(pane));
-        Assert.Contains("<Thickness x:Key=\"" + key + "\">22,18,22,16</Thickness>", Source(window));
-        Assert.Contains("<Thickness x:Key=\"" + key + "\">24,6,24,14</Thickness>", Source("Theme/LayoutMetrics.xaml"));
-    }
-
-    [Fact]
-    public void StandaloneCostRetainsItsOwnMargin()
-    {
-        var metrics = XDocument.Parse(Source("Theme/LayoutMetrics.xaml"));
-        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        Assert.Equal("24,6,24,14", metrics.Descendants().Single(e => (string?)e.Attribute(x + "Key") == "LayoutCostPaneMargin").Value);
-        Assert.Contains("Margin=\"{DynamicResource LayoutCostPaneMargin}\"", Source("CostSummaryPane.xaml"));
-        Assert.Contains("<Thickness x:Key=\"LayoutCostPaneMargin\">22,18,22,16</Thickness>", Source("CostSummaryWindow.xaml"));
-    }
-
     [Fact]
     public void ThemeUsesCommonMetricsWithoutRemovingSummaryInnerMargin()
     {

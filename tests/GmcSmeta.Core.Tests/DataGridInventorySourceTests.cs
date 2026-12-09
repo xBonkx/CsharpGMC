@@ -104,6 +104,18 @@ public sealed class DataGridInventorySourceTests
 
                 Assert.Equal("True", Effective("EnableRowVirtualization"));
                 Assert.Equal("Recycling", Effective("VirtualizingPanel.VirtualizationMode"));
+                // KS row-height contracts live with the shared grid inventory.
+                // Keep explicit row virtualization, not just inherited values.
+                if (name is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml" or
+                    "Ks3ReportWindow.xaml" or "KsGroupReportWindow.xaml")
+                {
+                    Assert.Equal("True", Attr(grid, "EnableRowVirtualization"));
+                    if (name is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml")
+                        Assert.Equal("True", (string?)grid.Attribute(XName.Get(
+                            "AdaptiveGridRowHeight.Enabled", "clr-namespace:GmcSmeta.App")));
+                    else
+                        Assert.Equal("27", Attr(grid, "MinRowHeight"));
+                }
                 if (id != "EstimateTotalsPanel.xaml:TotalsGrid")
                     Assert.Equal("True", Effective("EnableColumnVirtualization"));
                 else

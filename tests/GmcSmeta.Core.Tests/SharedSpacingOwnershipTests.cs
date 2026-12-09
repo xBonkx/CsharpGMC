@@ -64,8 +64,14 @@ public sealed class SharedSpacingOwnershipTests
             ("ShipmentsPane.xaml", "LayoutShipmentsPaneMargin", "ShipmentsWindow.xaml"),
         };
 
+        var metricDocument = Load("Theme/LayoutMetrics.xaml");
         foreach (var (paneFile, key, windowFile) in cases)
         {
+            // Verify the typed resource once, not the formatting of its XAML.
+            var metric = Assert.Single(metricDocument.Descendants(W + "Thickness")
+                .Where(e => (string?)e.Attribute(X + "Key") == key));
+            Assert.Equal("24,6,24,14", metric.Value);
+
             // The pane root must consume the mode-scoped margin dynamically; a
             // StaticResource would freeze the embedded value and ignore the host.
             var root = Assert.Single(Load(paneFile).Root!.Elements(W + "Grid"));
@@ -74,11 +80,9 @@ public sealed class SharedSpacingOwnershipTests
             // The standalone window overrides the same key to the dialog margin.
             var resources = Load(windowFile).Root!.Element(W + "Window.Resources");
             Assert.NotNull(resources);
-            var overrideValue = resources!.Elements()
-                .Where(e => (string?)e.Attribute(X + "Key") == key)
-                .Select(e => e.Value)
-                .SingleOrDefault();
-            Assert.Equal("22,18,22,16", overrideValue);
+            var overrideMetric = Assert.Single(resources!.Elements(W + "Thickness")
+                .Where(e => (string?)e.Attribute(X + "Key") == key));
+            Assert.Equal("22,18,22,16", overrideMetric.Value);
         }
 
         // Acts: the embedded workspace owns the page margin once, while the

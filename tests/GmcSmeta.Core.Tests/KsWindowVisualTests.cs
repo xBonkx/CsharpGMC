@@ -36,24 +36,6 @@ public sealed class KsWindowVisualTests
         Assert.Contains("Converter={StaticResource NonBlankToolTip}", tree);
     }
 
-    [Theory]
-    [InlineData("ActsEditorView.xaml", "ActGrid")]
-    [InlineData("ContractActsWorkspace.xaml", "SummaryGrid")]
-    [InlineData("ContractActsWorkspace.xaml", "ExtraGrid")]
-    [InlineData("Ks3ReportWindow.xaml", "PreviousGrid")]
-    [InlineData("KsGroupReportWindow.xaml", "ActGrid")]
-    [InlineData("KsGroupReportWindow.xaml", "PreviousGrid")]
-    public void TablesKeepCompactReadableRowsAndVirtualization(string file, string name)
-    {
-        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var grid = XDocument.Parse(Source(file)).Descendants()
-            .Single(e => e.Name.LocalName == "DataGrid" && (string?)e.Attribute(x + "Name") == name);
-        if (file is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml")
-            Assert.Equal("True", (string?)grid.Attribute(XName.Get("AdaptiveGridRowHeight.Enabled", "clr-namespace:GmcSmeta.App")));
-        else Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
-        Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));
-    }
-
     [Fact]
     public void AllActsTreeIsEmbeddedAndSupportsExactMarkedSelection()
     {

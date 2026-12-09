@@ -31,9 +31,6 @@ public sealed class KsCompactLayoutSourceTests
             CultureInfo.InvariantCulture, out var value) ? value :
             double.Parse((string)c.Attribute("MinWidth")!, CultureInfo.InvariantCulture));
         Assert.True(width <= limit, $"{gridName}: {width}");
-        if (file is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml")
-            Assert.Equal("True", (string?)grid.Attribute(XName.Get("AdaptiveGridRowHeight.Enabled", "clr-namespace:GmcSmeta.App")));
-        else Assert.Equal("27", (string?)grid.Attribute("MinRowHeight"));
         Assert.Equal("Auto", (string?)grid.Attribute("ScrollViewer.HorizontalScrollBarVisibility"));
     }
 
