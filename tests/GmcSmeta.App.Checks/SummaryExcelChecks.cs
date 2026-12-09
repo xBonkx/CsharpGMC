@@ -112,7 +112,7 @@ internal static class SummaryExcelChecks
                 border.LeftBorder == XLBorderStyleValues.Thin &&
                 border.RightBorder == XLBorderStyleValues.Thin, "Missing table grid: " + address);
         }
-        foreach (var address in new[] { "F7", "F8", "F10", "J10", "L10", "J11", "L11" })
+        foreach (var address in new[] { "F7", "F8", "I7", "I8", "K7", "K8", "F10", "J10", "L10", "J11", "L11" })
             Require(sheet.Cell(address).HasFormula, "Expected formula: " + address);
         Require(sheet.Cell("F7").GetDouble() == 50 && sheet.Cell("F8").GetDouble() == 40 &&
             sheet.Cell("J11").GetDouble() == 0 && sheet.Cell("L11").GetDouble() == 0,
@@ -123,7 +123,15 @@ internal static class SummaryExcelChecks
         sheet.Cell("D7").Value = 6;
         Require(sheet.Cell("F7").GetDouble() == 60 && sheet.Cell("F10").GetDouble() == 100,
             "Editing estimate quantity recalculates amount and material total.");
+        Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 1,
+            "Changing estimate quantity recalculates remaining quantity.");
         sheet.Cell("D7").Value = 5;
+        sheet.Cell("H7").Value = 2;
+        Require(sheet.Cell("I7").GetDouble() == 7 && sheet.Cell("K7").GetDouble() == -2,
+            "Additional act quantity recalculates completion and preserves a negative remainder.");
+        sheet.Cell("H7").Clear(XLClearOptions.Contents);
+        Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 0,
+            "Blank act quantities count as zero.");
         sheet.Cell("G11").Value = 10;
         Require(sheet.Cell("J11").GetDouble() == 10 && sheet.Cell("L11").GetDouble() == -10,
             "SMR totals and remaining balance recalculate.");
@@ -138,6 +146,18 @@ internal static class SummaryExcelChecks
             foreach (var address in new[] { "F6", "H6", "J6", "H7", "J7" })
                 Require(emptySheet.Cell(address).HasFormula && emptySheet.Cell(address).GetDouble() == 0,
                     "Empty report formulas must not reference themselves: " + address);
+        }
+        var noActs = Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>();
+        var unstarted = positions[0] with { Done = 0m, DoneSum = 0m, Left = 5m, LeftSum = 50m,
+            PerAct = new Dictionary<long, decimal>() };
+        using (var noActBook = KsProgressWorkbook.Create(
+                   new GmcSmeta.Core.Db.SqlServerActs.SummaryData(noActs, systems, new[] { unstarted }),
+                   totals, noActs, "Без КС", new DateTime(2026, 11, 28)))
+        {
+            var ws = noActBook.Worksheet(1);
+            Require(ws.Cell("G7").HasFormula && ws.Cell("G7").GetDouble() == 0 &&
+                ws.Cell("I7").HasFormula && ws.Cell("I7").GetDouble() == 5,
+                "No-act report must have zero completed quantity and full remaining quantity.");
         }
         // Act price may differ from the current estimate price; do not reconstruct paid money
         // from quantity times today's price. Include signed/draft and fractional amounts.
@@ -165,7 +185,7 @@ internal static class SummaryExcelChecks
         var longName = string.Join(" ", Enumerable.Repeat("Вентилятор центробежный канальный с шумоглушителем", 8));
         var manyRows = Enumerable.Range(1, 220).Select(i =>
             new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(i, 1, i.ToString(), i == 220 ? longName : "Позиция", "компл",
-                1234.125m, i == 220 ? 123456789012.34m : 10m, 1m, 10m, 3m, 30m, 4m,
+                1234.125m, i == 220 ? 123456789012.34m : 10m, 1m, 10m, 1233.125m, 12331.25m, 4m,
                 new Dictionary<long, decimal> { [101] = 1m })).ToArray();
         using (var layoutBook = KsProgressWorkbook.Create(
                    new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, manyRows),
@@ -192,7 +212,7 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("E7").Style.NumberFormat.Format == "#,##0.00" &&
             sheet.Cell("J7").Style.NumberFormat.Format == "#,##0.00", "Money keeps two decimal places.");
         var fractional = new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(3, 1, "3", "Дробные", "м2",
-            43.804m, 10m, 38.357m, 383.57m, 5.447m, 54.47m, 0.0001m,
+            43.804m, 10m, 37.357m, 383.57m, 6.447m, 64.47m, 0.0001m,
             new Dictionary<long, decimal> { [101] = 38.357m, [102] = -1m });
         using (var fractionalBook = KsProgressWorkbook.Create(
                    new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, new[] { fractional }),
@@ -207,7 +227,9 @@ internal static class SummaryExcelChecks
                 Require(fractions.Cell(address).Style.NumberFormat.Format == "#,##0.###",
                     "Fractional quantity precision retained: " + address);
             Require(fractions.Cell("D7").GetDouble() == 43.804 &&
-                fractions.Cell("G7").GetDouble() == 38.357 && fractions.Cell("K7").GetDouble() == 5.447,
+                fractions.Cell("G7").GetDouble() == 38.357 &&
+                Math.Abs(fractions.Cell("I7").GetDouble() - 37.357) < 0.000001 &&
+                Math.Abs(fractions.Cell("K7").GetDouble() - 6.447) < 0.000001,
                 "Fractional quantities remain numeric and unchanged.");
             Require(fractions.Cell("H7").Style.NumberFormat.Format == "#,##0" &&
                 fractions.Cell("M7").Style.NumberFormat.Format == "#,##0" &&
