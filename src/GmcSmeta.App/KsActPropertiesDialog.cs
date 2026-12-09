@@ -211,7 +211,9 @@ internal static class KsActPropertiesDialog
                 {
                     var naturalGroupChanged = act.ExplicitKs3Group is null &&
                         KsWorkspaceProjection.GroupKey(act with { Number = edit.Number }) != origin;
-                    if (selected.Key != origin || naturalGroupChanged)
+                    var savedGroupDateChanged = act.ExplicitKs3Group is not null &&
+                        edit.Date.Date != act.Date.Date;
+                    if (selected.Key != origin || naturalGroupChanged || savedGroupDateChanged)
                     {
                         edit = edit with { GroupTransfer = new SqlServerActs.Ks3Transfer(origin,
                             selected.Key, selected.IsNew, selected.IsNew ? selected.Date : null) };
