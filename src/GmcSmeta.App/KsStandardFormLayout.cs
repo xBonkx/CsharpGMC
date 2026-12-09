@@ -314,5 +314,7 @@ public static class KsStandardFormLayout
             sign += 3;
         }
         Print(ws, source, sign - 1, 9);
+        ws.PageSetup.PageOrientation = XLPageOrientation.Portrait;
+        ws.PageSetup.FitToPages(1, 1);
     }
 }
