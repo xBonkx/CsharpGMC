@@ -523,7 +523,8 @@ public partial class MainWindow : Window
     /// <summary>Меню «Ещё» страницы объекта.</summary>
     private void ObjectMore_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not UIElement anchor || _selectedObject is not { } obj) return;
+        if (sender is not UIElement anchor || _selectedObject is not { } obj ||
+            (CurrentMode == NavigationMode.Archive && !obj.Archived)) return;
         var connection = _sqlConnectionString;
         var mode = CurrentMode;
         var menu = new ContextMenu();
@@ -713,7 +714,7 @@ public partial class MainWindow : Window
 
     private void BeginPageRename()
     {
-        if (_selectedObject is not { } obj || obj.Archived ||
+        if (_selectedObject is not { } obj || obj.Archived || CurrentMode == NavigationMode.Archive ||
             CaptureObjectMutation(obj) is not { } target) return;
         _pageRenameTarget = (obj, target.Connection, target.Revision, target.Mode);
         ObjectRenameBox.Text = obj.Name;
@@ -1090,7 +1091,11 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(item);
             }
-            if (CurrentMode == NavigationMode.Archive && !selected.Archived) return;
+            if (CurrentMode == NavigationMode.Archive && !selected.Archived)
+            {
+                e.Handled = true;
+                return; // This branch contains only archived KP, not the whole active folder.
+            }
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
             menu.Items.Add(new Separator());
@@ -1236,13 +1241,13 @@ public partial class MainWindow : Window
             }
             if (!doc.IsKpArchived)
             {
-            menu.Items.Add(new Separator());
-            var delete = ContextMenuIcons.Create(
-                doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
-                "Trash", SqlWritesEnabled && !doc.Locked && !doc.IsStage && !doc.StageRest &&
-                    parent?.Archived == false && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
-            delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
-            menu.Items.Add(delete);
+                menu.Items.Add(new Separator());
+                var delete = ContextMenuIcons.Create(
+                    doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
+                    "Trash", activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest &&
+                        !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
+                delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
+                menu.Items.Add(delete);
             }
         }
 
@@ -1324,6 +1329,11 @@ public partial class MainWindow : Window
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
         ActivateDocumentsWorkspace();
+        if (_docs.FirstOrDefault(d => d.Id == contractId && d.IsKpArchived) is { } archivedKp)
+        {
+            await ShowArchivedKpAsync(archivedKp);
+            return;
+        }
         if (_openDocumentId == contractId)
         {
             if (showStages && PageHost.Content is EstimateView stagePage)
