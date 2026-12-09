@@ -179,22 +179,29 @@ internal static class SummaryExcelChecks
         Require(!sheet.Cell("J7").HasFormula && !sheet.Cell("G12").HasFormula &&
             sheet.Cell("G12").GetDouble() == 50 && sheet.Cell("H12").GetDouble() == 20,
             "Historical money and actual gross act amounts remain authoritative.");
+        // ClosedXML does not reliably invalidate dependency caches on reopened files.
+        // Simulate Excel automatic calculation explicitly; assert the actual results unchanged.
         sheet.Cell("D7").Value = 6;
+        reopened.RecalculateAllFormulas();
         Require(sheet.Cell("F7").GetDouble() == 60 && sheet.Cell("F10").GetDouble() == 100,
             "Editing estimate quantity recalculates amount and material total.");
         Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 1,
             "Changing estimate quantity recalculates remaining quantity.");
         sheet.Cell("D7").Value = 5;
         sheet.Cell("H7").Value = 2;
+        reopened.RecalculateAllFormulas();
         Require(sheet.Cell("I7").GetDouble() == 7 && sheet.Cell("K7").GetDouble() == -2,
             "Additional act quantity recalculates completion and preserves a negative remainder.");
         sheet.Cell("H7").Clear(XLClearOptions.Contents);
+        reopened.RecalculateAllFormulas();
         Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 0,
             "Blank act quantities count as zero.");
         sheet.Cell("G11").Value = 10;
+        reopened.RecalculateAllFormulas();
         Require(sheet.Cell("J11").GetDouble() == 10 && sheet.Cell("L11").GetDouble() == -10,
             "SMR totals and remaining balance recalculate.");
         sheet.Cell("G11").Value = 0;
+        reopened.RecalculateAllFormulas();
         using (var empty = KsProgressWorkbook.Create(
                    new GmcSmeta.Core.Db.SqlServerActs.SummaryData(Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>(),
                        Array.Empty<(GmcSmeta.Core.Db.SqlServerActs.SummarySystem, bool)>(),
