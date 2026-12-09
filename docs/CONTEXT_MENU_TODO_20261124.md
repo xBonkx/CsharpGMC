@@ -685,3 +685,6 @@ Pinned base `aba7a87ca8d30dd9a7bd58c37de5921de1d265f9`. `ProcurementToShop_Click
 ### CTX-047.01 pinned C# UI inventory 20261129
 
 29.11.2026 — CODE READY (inventory package, not runtime implementation): [complete pinned WPF source scan and exclusion register](CTX_04701_CSHARP_INVENTORY_20261129.md). 332 App/Launcher files read with matching SHA/bytes; 2530 lexical candidate lines, 135 zero-hit files; 841 explicit exclusions for non-UI/test/developer-tool projects. All 1173 tracked CS/XAML paths accounted for, no duplicate paths or candidate lines. No manual end-to-end semantic audit, no runtime/test/SQL execution. CTX-047.03 and CTX-048 mapping/acceptance remain separate. Earlier CTX-034.02 recheck confirmed existing owner decision blocker, no policy change. Reservation released.
+
+### CTX-048.04 — 09.12.2026, PARTIAL
+Валидатор реестра отклоняет неоднозначный JSON (повторные поля), некорректный тип classification и необоснованные EXTENSION/DEFECT/N/A; добавлен unittest. Коммит 8d4c8b4134c481514a3ec1c011ab581616893101. Проверка полного manifest с двумя зафиксированными ревизиями и запуск тестов остаются открытыми.

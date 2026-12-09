@@ -76,3 +76,8 @@
 - CTX-009.04 / UNIFY-01.06 PARTIAL: StyledMessageBox нормализует только неявный default для Question/Warning: YesNo → No, OKCancel/YesNoCancel → Cancel; действует до выбора WPF/native fallback. Явные defaults и информационные диалоги сохранены. Существующий source guard расширен.
 - CTX-041.01 / UNIFY-01.03 PARTIAL: ContextMenuTarget централизует распознавание клавиатурного вызова и отвергает отключённый DataGrid также на мышиных маршрутах. MenuBehaviorChecks дополнен сценарием disabled grid с сохранённым выбором; физические Shift+F10/Menu не проверены.
 - Коммиты 14bdae06252dd01fc8a93e9cbfff1e987442af98 и ac0cc7ad276c6a8dcfb284313480e3356f13ca8c. Компиляция и тесты не запускались; только статическая сверка исходников. SQL, финансы и RELEASE_VERSION не изменялись. Полная унификация и приёмка остаются открытыми.
+
+## 11. Пятый проход — 09.12.2026
+- CTX-048.04 PARTIAL: menu_inventory.py отвергает повторные поля входного JSON, неверный тип classification и необоснованные EXTENSION/DEFECT/N/A. Один новый unittest проверяет случаи отказа и корректную запись. Полный межъязыковой manifest и реальный прогон валидатора ещё открыты. Коммит 8d4c8b4134c481514a3ec1c011ab581616893101.
+- UNIFY-01.02/01.08 PARTIAL: усилен общий отложенный сброс сортировки и устранены два повторных SaveFileDialog в XlsxExport через существующий ContractDocumentSave.Destination. Source test и WPF regression расширены; тесты не запускались. Коммит 50230b33562e97e8647a1a9dbadb2252328b8eb5.
+- Только исходники/документация; новая сборка и выпуск отсутствуют. SQL, финансы и формы документов не изменялись. Не отмечать DONE до приёмки.
