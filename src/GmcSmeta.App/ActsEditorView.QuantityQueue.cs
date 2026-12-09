@@ -214,18 +214,29 @@ public partial class ActsEditorView
                 // Do not publish a readback over a live editor or modal confirmation.
                 await Task.Delay(180);
                 if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null ||
-                    ActGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true })
+                    System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource) is IEditableCollectionView { IsEditingItem: true })
                     continue;
                 if (session.PresentationFailure is { } finalPresentationFailure)
                     throw new InvalidOperationException(finalPresentationFailure);
                 if (!QuantityTargetCurrent(session))
                     throw new InvalidOperationException("Контекст акта изменился.");
-                session.Reconciling = true;
+                var confirmedCount = session.Confirmed;
                 var preview = session.Preview.Snapshot();
-                if (!await RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview))
+                // A slow readback must not block typing. Publish only if the
+                // user has not started another edit while SQL was reading.
+                var publishing = false;
+                if (!await RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview, () =>
+                {
+                    if (!QuantityTargetCurrent(session) || session.Edits.Count != confirmedCount ||
+                        session.Planning || session.PresentationFailure is not null || _qtyEditor is not null ||
+                        System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource) is IEditableCollectionView { IsEditingItem: true })
+                        return false;
+                    session.Reconciling = true;
+                    publishing = true;
+                    return true;
+                }))
                     throw new InvalidOperationException("Не удалось сверить акт после записи.");
-                // Filtering was postponed during the edit series to avoid moving the cursor.
-                FilterRows();
+                if (!publishing) continue;
                 SetStatus($"КС-2 сохранена · {session.Confirmed} правок");
                 break;
             }
@@ -263,6 +274,43 @@ public partial class ActsEditorView
         SetStatus("Очередь КС-2 остановлена: " + failure, true);
         if (session.Confirmed < session.Edits.Count)
             ShowQuantityRecovery(session, failure, unknown);
+    }
+
+    private void RefreshQuantityFilterIfNeeded()
+    {
+        if (_rows is null ||
+            (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
+                string.IsNullOrWhiteSpace(SearchBox.Text))) return;
+        var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
+        if (view?.Filter is not { } filter) return;
+        var visible = ActGrid.Items.OfType<KsRowVm>().ToHashSet();
+        if (_rows.Any(row => filter(row) != visible.Contains(row)))
+            PreserveQuantityViewport(view.Refresh);
+    }
+
+    // Only structural or actual filter membership changes need a collection
+    // reset. Restore surviving cells by stable ID, never by row index.
+    private void PreserveQuantityViewport(Action refresh)
+    {
+        static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
+        var cells = GridSelectionScope.CaptureCells<KsRowVm>(ActGrid, Identity);
+        var current = ActGrid.CurrentCell;
+        var id = current.Item is KsRowVm active ? Identity(active) : 0L;
+        var scroll = ActScroll();
+        var vertical = scroll?.VerticalOffset ?? 0;
+        var horizontal = scroll?.HorizontalOffset ?? 0;
+        refresh();
+        var visible = ActGrid.Items.OfType<KsRowVm>().ToArray();
+        if (id != 0 && current.Column is { Visibility: Visibility.Visible } column &&
+            ActGrid.Columns.Contains(column))
+        {
+            var match = visible.Where(row => Identity(row) == id).Take(2).ToArray();
+            if (match.Length == 1)
+                ActGrid.CurrentCell = new DataGridCellInfo(match[0], column);
+        }
+        GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity);
+        scroll?.ScrollToHorizontalOffset(horizontal);
+        scroll?.ScrollToVerticalOffset(vertical);
     }
 
     private void ShowQuantityRecovery(QuantitySession session, string failure, bool unknown)

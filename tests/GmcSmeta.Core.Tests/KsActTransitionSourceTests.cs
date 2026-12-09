@@ -69,7 +69,15 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("var revision = _revision;", queue);
         Assert.Contains("_revision = saved.Revision;", queue);
         Assert.Contains("session.Reconciling = true;", queue);
-        Assert.Contains("RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview)", queue);
+        Assert.Contains("RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview, () =>", queue);
+        Assert.Contains("session.Edits.Count != confirmedCount", queue);
+        Assert.Contains("if (!publishing) continue;", queue);
+        Assert.DoesNotContain("FilterRows();", queue);
+        Assert.Contains("filter(row) != visible.Contains(row)", queue);
+        Assert.Contains("PreserveQuantityViewport(view.Refresh)", queue);
+        Assert.Contains("GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity)", queue);
+        Assert.Contains("if (beginPublish is not null && !beginPublish()) return true;", editor);
+        Assert.Contains("RefreshQuantityFilterIfNeeded();", editor);
         Assert.Contains("StepRow(row.PositionId, step, order, queued: true)", queue);
         Assert.Contains("await ReloadAsync(session.Target.ActId, reuseList: false, requiredReadback: true)", queue);
         var save = editor[editor.IndexOf("private async Task SaveQtyAsync", StringComparison.Ordinal)..

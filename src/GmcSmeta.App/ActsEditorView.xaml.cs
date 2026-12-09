@@ -854,7 +854,8 @@ public partial class ActsEditorView : UserControl
 
     /// <summary>Обновление одной строки (ks_view._refresh_rows): перечитать лист и поправить
     /// только изменившиеся ячейки, суммы разделов, плитки и список актов — без пересборки грида.</summary>
-    private async Task<bool> RefreshChangedRowsAsync(long editedPositionId, SqlServerActs.ActSheetData? preview = null)
+    private async Task<bool> RefreshChangedRowsAsync(long editedPositionId, SqlServerActs.ActSheetData? preview = null,
+        Func<bool>? beginPublish = null)
     {
         var connectionString = _connectionString;
         var contractId = _contractId;
@@ -885,6 +886,9 @@ public partial class ActsEditorView : UserControl
         }
         if (_actId != actId || _contractId != contractId || _connectionString != connectionString ||
             _revision != revision) return false;
+        // A queue read can finish after a new local edit has started.
+        // Leave that edit and its preview intact; the queue will read again.
+        if (beginPublish is not null && !beginPublish()) return true;
         var sheet = loaded.Sheet!;
         _sheet = sheet;
         _acts = loaded.Acts;
@@ -900,7 +904,7 @@ public partial class ActsEditorView : UserControl
         {
             // A quantity change can add/remove an extra row or allocation header.
             // Never retain an obsolete row under a newly confirmed revision.
-            BuildGrid();
+            PreserveQuantityViewport(BuildGrid);
         }
         else
         {
@@ -942,9 +946,11 @@ public partial class ActsEditorView : UserControl
                 vm.InAct = section.InAct;
                 vm.Amount = SectionAmountText(section);
             }
-            if (filterChanged && (OnlyActToggle.IsChecked == true || OnlyRestToggle.IsChecked == true ||
-                !string.IsNullOrWhiteSpace(SearchBox.Text)))
-                FilterRows();
+            // Preview already updates InAct and names, so comparing only
+            // server values against the preview can miss a membership change.
+            // Do not refresh the collection if the visible membership is unchanged.
+            if (beginPublish is not null || filterChanged)
+                RefreshQuantityFilterIfNeeded();
         }
         FillTiles();
         UpdateSelectionQty();
