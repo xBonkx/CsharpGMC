@@ -84,10 +84,34 @@ internal static class SummaryExcelChecks
             90m, 0m, 90m, 90m, 0m, 2);
         using var book = KsProgressWorkbook.Create(summary, totals, acts, "Объект", new DateTime(2026,11,28));
         using var bytes = new System.IO.MemoryStream();
-        book.SaveAs(bytes);
+        KsProgressExcelVerification.SaveAndVerify(book, bytes, summary, totals, acts, CancellationToken.None);
         bytes.Position = 0;
         using var reopened = new XLWorkbook(bytes);
         var sheet = reopened.Worksheet(1);
+        // The guard must reject a single kopeck, a source-precision quantity,
+        // missing formulas, and swapped act columns, not just wrong grand totals.
+        void MustReject(Action<IXLWorksheet> corrupt, string label)
+        {
+            using var source = new System.IO.MemoryStream(bytes.ToArray());
+            using var damaged = new XLWorkbook(source);
+            corrupt(damaged.Worksheet(1));
+            using var output = new System.IO.MemoryStream();
+            try
+            {
+                KsProgressExcelVerification.SaveAndVerify(damaged, output, summary, totals, acts,
+                    CancellationToken.None);
+            }
+            catch (System.IO.InvalidDataException) { return; }
+            throw new Exception("Verification accepted corrupted XLSX: " + label);
+        }
+        MustReject(ws => ws.Cell("J7").Value = 50.01, "one kopeck");
+        MustReject(ws => ws.Cell("D7").Value = 5.000001, "one millionth of quantity");
+        MustReject(ws => ws.Cell("K7").Value = 0, "missing remainder formula");
+        MustReject(ws => ws.Cell("K8").FormulaA1 = "D8-I8+0.001", "wrong remainder formula");
+        MustReject(ws => { ws.Cell("G7").Clear(XLClearOptions.Contents); ws.Cell("H7").Value = 5; },
+            "quantity assigned to wrong act despite identical total");
+        MustReject(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer");
+        MustReject(ws => ws.Cell("A13").Value = "Extra position", "extra row");
         Require(sheet.Cell("A1").GetString() == "Объект — сводная по выполнению", "Captured title.");
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
         Require(sheet.Cell("G7").GetDouble() == 5 && sheet.Cell("H7").IsEmpty(), "Sparse act columns.");
@@ -168,7 +192,9 @@ internal static class SummaryExcelChecks
                    totals with { Smr = 25m }, historicalActs, "Разные цены", new DateTime(2026, 11, 28)))
         {
             using var historyBytes = new System.IO.MemoryStream();
-            history.SaveAs(historyBytes);
+            KsProgressExcelVerification.SaveAndVerify(history, historyBytes,
+                new GmcSmeta.Core.Db.SqlServerActs.SummaryData(historicalActs, systems, new[] { historicalRow }),
+                totals with { Smr = 25m }, historicalActs, CancellationToken.None);
             historyBytes.Position = 0;
             using var savedHistory = new XLWorkbook(historyBytes);
             var ws = savedHistory.Worksheet(1);
@@ -226,12 +252,14 @@ internal static class SummaryExcelChecks
                    totals, acts, "Дробные", new DateTime(2026, 11, 28)))
         {
             using var fractionalBytes = new System.IO.MemoryStream();
-            fractionalBook.SaveAs(fractionalBytes);
+            KsProgressExcelVerification.SaveAndVerify(fractionalBook, fractionalBytes,
+                new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, new[] { fractional }),
+                totals, acts, CancellationToken.None);
             fractionalBytes.Position = 0;
             using var savedFractions = new XLWorkbook(fractionalBytes);
             var fractions = savedFractions.Worksheet(1);
             foreach (var address in new[] { "D7", "G7", "I7", "K7" })
-                Require(fractions.Cell(address).Style.NumberFormat.Format == "#,##0.###",
+                Require(fractions.Cell(address).Style.NumberFormat.Format == "#,##0.######",
                     "Fractional quantity precision retained: " + address);
             Require(fractions.Cell("D7").GetDouble() == 43.804 &&
                 fractions.Cell("G7").GetDouble() == 38.357 &&
@@ -239,8 +267,8 @@ internal static class SummaryExcelChecks
                 Math.Abs(fractions.Cell("K7").GetDouble() - 6.447) < 0.000001,
                 "Fractional quantities remain numeric and unchanged.");
             Require(fractions.Cell("H7").Style.NumberFormat.Format == "#,##0" &&
-                fractions.Cell("M7").Style.NumberFormat.Format == "#,##0" &&
-                fractions.Cell("M7").GetDouble() == 0.0001, "Negative integers and rounded zero, raw value retained.");
+                fractions.Cell("M7").Style.NumberFormat.Format == "#,##0.######" &&
+                fractions.Cell("M7").GetDouble() == 0.0001, "Negative integers and sub-thousandth quantities preserve displayed precision.");
         }
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
