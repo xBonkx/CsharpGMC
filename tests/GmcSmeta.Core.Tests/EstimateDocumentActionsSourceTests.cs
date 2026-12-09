@@ -42,6 +42,18 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void PermanentPositionSortingIsNotAnEstimateAction()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.DoesNotContain("Пересортировать строки КП", menu);
+        Assert.DoesNotContain(", Sort_Click,", menu);
+        var cells = Source("EstimateView.Cells.cs");
+        Assert.DoesNotContain("private void Sort_Click(", cells);
+        Assert.DoesNotContain("SqlServerEditorOps.SortPositions(", cells);
+        Assert.Contains("private async void ToSections_Click(", cells);
+    }
+
+    [Fact]
     public void ComputedStageRestCanBeCopiedWithoutEnablingSourceEdits()
     {
         var tree = Source("MainWindow.xaml.cs");
