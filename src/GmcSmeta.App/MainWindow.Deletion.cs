@@ -119,7 +119,7 @@ public partial class MainWindow
 
     private async void DeleteSqlServerContractFlow(DocRow doc, string? expectedRevision = null)
     {
-        if (!CanDeleteWorkspace || doc.Locked || doc.IsStage || doc.StageRest ||
+        if (!CanDeleteWorkspace || doc.IsKpArchived || doc.Locked || doc.IsStage || doc.StageRest ||
             _objects.FirstOrDefault(row => row.Id == doc.ObjectId && !row.Archived) is not { } parent ||
             CaptureObjectMutation(parent) is not { } captured || !CanStartDocumentMutation(doc)) return;
         var page = PageHost.Content;
