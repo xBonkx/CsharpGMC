@@ -4,14 +4,7 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SharedLayoutMetricsTests
 {
-    private static string Source(string file)
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
-            root = root.Parent;
-        Assert.NotNull(root);
-        return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
-    }
+    private static string Source(string file) => AppResourceSource.ReadResourceSource(file);
 
     [Theory]
     [InlineData("ContractActsWorkspace.xaml")]

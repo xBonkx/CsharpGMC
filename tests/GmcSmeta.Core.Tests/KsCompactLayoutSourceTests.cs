@@ -5,14 +5,7 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsCompactLayoutSourceTests
 {
-    private static string Source(string name)
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        var path = Path.Combine("src", "GmcSmeta.App", name);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
-        Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, path));
-    }
+    private static string Source(string name) => AppResourceSource.ReadSource(name);
 
     [Theory]
     [InlineData("ActsEditorView.xaml", "ActGrid", 10, 826)]

@@ -4,15 +4,10 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SharedTypographyMetricsTests
 {
-    private static string Source(string file)
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var path = Path.Combine(root!.FullName, "src", "GmcSmeta.App", file);
-        return file == "EstimateView.xaml" ? AppResourceSource.Load(path).ToString() : AppResourceSource.ReadAllText(path);
-    }
+    private static string Source(string file) =>
+        file == "EstimateView.xaml"
+            ? AppResourceSource.Load(Path.Combine(AppResourceSource.AppDirectory(), file)).ToString()
+            : AppResourceSource.ReadResourceSource(file);
 
     // Each role has one expected value, checked both at its defining resource
     // and through App.xaml. Keep the Qt point conversion distinct from DIP

@@ -8,11 +8,7 @@ public sealed class OptionalToolTipBindingTests
     [Fact]
     public void OptionalTextHintsUseSharedConverter()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var app = AppResourceSource.AppDirectory();
         var cases = new Dictionary<string, string[]>
         {
             ["EstimateMaterialsPanel.xaml"] = ["NameTooltip", "PriceTooltip", "CostTooltip", "MarkupTooltip", "NoteTooltip"],

@@ -13,6 +13,29 @@ internal static class AppResourceSource
     private static readonly XNamespace W = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
+    // Resolve the checkout consistently for source tests, regardless of the
+    // test runner's working directory. Do not cache mutable XML documents.
+    internal static string AppDirectory()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null &&
+            !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+    }
+
+    internal static string ReadSource(string name) =>
+        File.ReadAllText(Path.Combine(AppDirectory(), name));
+
+    internal static string ReadResourceSource(string name) =>
+        ReadAllText(Path.Combine(AppDirectory(), name));
+
+    internal static IEnumerable<string> EnumerateSources(string app, string pattern) =>
+        Directory.EnumerateFiles(app, pattern, SearchOption.AllDirectories)
+            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
+                .Any(part => part is "obj" or "bin"));
+
     internal static string ReadAllText(string path) =>
         IsApplication(path) ? Load(path).ToString() : File.ReadAllText(path);
 

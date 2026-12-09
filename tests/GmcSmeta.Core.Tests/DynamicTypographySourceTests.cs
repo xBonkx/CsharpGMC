@@ -4,14 +4,7 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class DynamicTypographySourceTests
 {
-    private static string AppDirectory()
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        return Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-    }
+    private static string AppDirectory() => AppResourceSource.AppDirectory();
 
     [Fact]
     public void CodeCreatedUiFontSizesUseNamedRolesOrMeasuredScale()
@@ -23,9 +16,7 @@ public sealed class DynamicTypographySourceTests
         var setter = new Regex(@"\bFontSizeProperty\s*,\s*\d+(?:\.\d+)?(?:[dDfF])?\b");
         var violations = new List<string>();
         var app = AppDirectory();
-        foreach (var file in Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
-            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
-                .Any(part => part is "obj" or "bin")))
+        foreach (var file in AppResourceSource.EnumerateSources(app, "*.cs"))
         {
             var lineNo = 0;
             foreach (var line in File.ReadLines(file))
@@ -48,9 +39,7 @@ public sealed class DynamicTypographySourceTests
         var attribute = new Regex(@"\bFontSize\s*=\s*""\s*\d+(?:\.\d+)?\s*""");
         var violations = new List<string>();
         var app = AppDirectory();
-        foreach (var file in Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
-            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
-                .Any(part => part is "obj" or "bin")))
+        foreach (var file in AppResourceSource.EnumerateSources(app, "*.xaml"))
         {
             var text = File.ReadAllText(file);
             void Report(int index, string line)

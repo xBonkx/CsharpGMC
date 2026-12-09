@@ -7,22 +7,13 @@ public sealed class SharedTextRoleCoverageTests
     private static readonly XNamespace W = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static string AppDirectory()
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        return Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-    }
+    private static string AppDirectory() => AppResourceSource.AppDirectory();
 
     [Fact]
     public void DirectTextBlockHintsUseSharedContrastRoleAcrossXaml()
     {
         var app = AppDirectory();
-        var files = Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
-            .Where(file => !Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)
-                .Any(part => part is "obj" or "bin")).ToArray();
+        var files = AppResourceSource.EnumerateSources(app, "*.xaml").ToArray();
         Assert.True(files.Length >= 40, "Expected complete app XAML tree.");
         var violations = new List<string>();
         foreach (var file in files)
