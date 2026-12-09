@@ -6,11 +6,13 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
-/// <summary>Fail-closed export acceptance against the original accepted program snapshot.
-/// No SQL access, no UI reads, no modification of the workbook or user data.</summary>
+/// <summary>Audit saved Excel against the accepted program snapshot. Annotate mismatches
+/// without altering their values or formulas. No SQL access or user-data writes.</summary>
 internal static class KsProgressExcelVerification
 {
-    internal static void SaveAndVerify(XLWorkbook book, Stream stream,
+    private sealed record Issue(string Address, string Field, string Expected, string Actual, string Detail);
+
+    internal static int SaveAndVerify(XLWorkbook book, Stream stream,
         SqlServerActs.SummaryData summary, ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts, CancellationToken token)
     {
@@ -19,17 +21,71 @@ internal static class KsProgressExcelVerification
         token.ThrowIfCancellationRequested();
         stream.Position = 0;
         using var saved = new XLWorkbook(stream);
-        Verify(saved.Worksheet(1), summary, totals, acts, token);
+        var issues = Verify(saved.Worksheet(1), summary, totals, acts, token);
         token.ThrowIfCancellationRequested();
+        if (issues.Count == 0) return 0;
+
+        // Annotate the actual reopened file. Never replace or repair the offending values.
+        var sheet = saved.Worksheet(1);
+        var report = saved.Worksheets.Add("Контроль");
+        report.Cell(1, 1).Value = $"Обнаружено расхождений: {issues.Count}. Исходные данные — программа.";
+        report.Range(1, 1, 1, 5).Merge();
+        report.Cell(1, 1).Style.Font.Bold = true;
+        report.Cell(1, 1).Style.Font.FontColor = XLColor.FromHtml("#991B1B");
+        report.Cell(1, 1).Style.Alignment.WrapText = true;
+        report.Row(1).Height = 32;
+        XlsxExport.Header(report, 2, new[] { "Ячейка", "Столбец", "В программе", "В Excel", "Причина" });
+        var red = XLColor.FromHtml("#FECACA");
+        var darkRed = XLColor.FromHtml("#991B1B");
+        for (int i = 0; i < issues.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var issue = issues[i];
+            var cell = sheet.Cell(issue.Address);
+            cell.Style.Fill.BackgroundColor = red;
+            cell.Style.Font.FontColor = darkRed;
+            var r = i + 3;
+            report.Cell(r, 1).Value = issue.Address;
+            report.Cell(r, 2).Value = issue.Field;
+            report.Cell(r, 3).Value = issue.Expected;
+            report.Cell(r, 4).Value = issue.Actual;
+            report.Cell(r, 5).Value = issue.Detail;
+            report.Cell(r, 1).Style.Fill.BackgroundColor = red;
+        }
+        report.Column(1).Width = 12;
+        report.Column(2).Width = 24;
+        report.Column(3).Width = 32;
+        report.Column(4).Width = 32;
+        report.Column(5).Width = 48;
+        report.Range(3, 2, issues.Count + 2, 5).Style.Alignment.WrapText = true;
+        report.Rows(3, issues.Count + 2).AdjustToContents();
+        report.SheetView.FreezeRows(2);
+        // Keep the clean file one-sheet; warnings are persisted only when needed.
+        // Write separately before replacing the staging stream (the reopened workbook owns it).
+        using var annotated = new MemoryStream();
+        saved.SaveAs(annotated, new SaveOptions { EvaluateFormulasBeforeSaving = true });
+        token.ThrowIfCancellationRequested();
+        annotated.Position = 0;
+        stream.Position = 0;
+        stream.SetLength(0);
+        annotated.CopyTo(stream);
+        return issues.Count;
     }
 
-    internal static void Verify(IXLWorksheet sheet, SqlServerActs.SummaryData summary,
+    private static List<Issue> Verify(IXLWorksheet sheet, SqlServerActs.SummaryData summary,
         ContractTotals totals, IReadOnlyList<SqlServerActs.ActInfo> acts, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        var issues = new List<Issue>();
+        void Add(IXLCell cell, string expected, string actual, string detail)
+        {
+            var field = cell.Address.RowNumber < 5 ? "Шапка / структура" :
+                sheet.Cell(5, cell.Address.ColumnNumber).GetString();
+            issues.Add(new Issue(cell.Address.ToString(), field, expected, actual, detail));
+        }
         if (acts.Count != summary.Acts.Count ||
             !acts.ToHashSet().SetEquals(summary.Acts))
-            throw Failure("состав актов отличается от сводной.");
+            Add(sheet.Cell(3, 1), "Состав актов программы", "Другой состав", "Состав актов отличается от сводной.");
 
         Text(sheet.Cell(3, 1), KsProgressWorkbook.ProgressCaption(totals, acts));
 
@@ -58,7 +114,8 @@ internal static class KsProgressExcelVerification
             foreach (var p in bySystem[system.SystemId])
             {
                 token.ThrowIfCancellationRequested();
-                if (!seen.Add(p.PositionId)) throw Failure("повтор позиции в исходной сводной.");
+                if (!seen.Add(p.PositionId))
+                    Add(sheet.Cell(row, 2), "Одна позиция", p.Name, "Повтор позиции в исходной сводной.");
                 Text(sheet.Cell(row, 1), p.NumText);
                 Text(sheet.Cell(row, 2), p.Name);
                 Text(sheet.Cell(row, 3), p.Unit);
@@ -81,7 +138,8 @@ internal static class KsProgressExcelVerification
             }
         }
         if (seen.Count != summary.Positions.Count)
-            throw Failure("не все позиции исходной сводной присутствуют в Excel.");
+            Add(sheet.Cell(row, 2), summary.Positions.Count.ToString(), seen.Count.ToString(),
+                "Не все исходные позиции присутствуют в Excel.");
 
         // Totals use the program's decimal source amounts, not sums of Excel cells.
         Text(sheet.Cell(row, 2), "ИТОГО материалы");
@@ -106,43 +164,50 @@ internal static class KsProgressExcelVerification
         for (int c = 1; c <= headers.Length; c++)
             if (c != 2 && !(c >= 7 && c < offset)) Blank(sheet.Cell(row, c));
         if (sheet.LastRowUsed()?.RowNumber() != row || sheet.LastColumnUsed()?.ColumnNumber() != headers.Length)
-            throw Failure("не совпадают границы таблицы.");
+        {
+            var actualRow = sheet.LastRowUsed()?.RowNumber() ?? 0;
+            var actualColumn = sheet.LastColumnUsed()?.ColumnNumber() ?? 0;
+            Add(sheet.Cell(Math.Max(1, actualRow), Math.Max(1, actualColumn)),
+                $"{row} × {headers.Length}", $"{actualRow} × {actualColumn}", "Не совпадают границы таблицы.");
+        }
+        return issues;
+
+        void Number(IXLCell cell, decimal expected, int decimals, bool formula = false)
+        {
+            var actual = cell.Value;
+            if (cell.HasFormula != formula)
+            {
+                Add(cell, expected.ToString(), actual.ToString(),
+                    formula ? "Отсутствует формула." : "Ожидалось исходное число.");
+                return;
+            }
+            // Compare both the saved result and reopened value at source precision.
+            if (formula && !Matches(cell.CachedValue, expected, decimals))
+                Add(cell, expected.ToString(), cell.CachedValue.ToString(), "Не совпадает сохранённый результат формулы.");
+            else if (!Matches(actual, expected, decimals))
+                Add(cell, expected.ToString(), actual.ToString(), "Не совпадает числовое значение.");
+        }
+
+        void Text(IXLCell cell, string expected)
+        {
+            if (cell.HasFormula || cell.GetString() != expected)
+                Add(cell, expected, cell.GetString(), "Не совпадает строка или заголовок.");
+        }
+
+        void Blank(IXLCell cell)
+        {
+            if (cell.HasFormula || !cell.IsEmpty())
+                Add(cell, "(пусто)", cell.Value.ToString(), "Ожидалась пустая ячейка.");
+        }
     }
 
-    private static void Number(IXLCell cell, decimal expected, int decimals, bool formula = false)
+    private static bool Matches(XLCellValue actual, decimal expected, int decimals)
     {
-        if (cell.HasFormula != formula)
-            throw Failure($"{cell.Address}: ожидалось {(formula ? "вычисление формулой" : "исходное число")}.");
-        // Check the saved formula cache as well as the reopened cell value.
-        // Excel numbers are binary doubles; compare decimal precision, never a loose ruble tolerance.
-        if (formula) Compare(cell, cell.CachedValue, expected, decimals);
-        Compare(cell, cell.Value, expected, decimals);
-    }
-
-    private static void Compare(IXLCell cell, XLCellValue actual, decimal expected, int decimals)
-    {
-        if (!actual.IsNumber || !double.IsFinite(actual.GetNumber()))
-            throw Failure($"{cell.Address}: отсутствует корректное число.");
+        if (!actual.IsNumber || !double.IsFinite(actual.GetNumber())) return false;
         decimal value;
         try { value = (decimal)actual.GetNumber(); }
-        catch (OverflowException) { throw Failure($"{cell.Address}: число вне допустимого диапазона."); }
-        if (decimal.Round(value, decimals, MidpointRounding.AwayFromZero) !=
-            decimal.Round(expected, decimals, MidpointRounding.AwayFromZero))
-            throw Failure($"{cell.Address}: по программе {expected}, в Excel {value}.");
+        catch (OverflowException) { return false; }
+        return decimal.Round(value, decimals, MidpointRounding.AwayFromZero) ==
+            decimal.Round(expected, decimals, MidpointRounding.AwayFromZero);
     }
-
-    private static void Text(IXLCell cell, string expected)
-    {
-        if (cell.HasFormula || cell.GetString() != expected)
-            throw Failure($"{cell.Address}: не совпадает строка или заголовок.");
-    }
-
-    private static void Blank(IXLCell cell)
-    {
-        if (cell.HasFormula || !cell.IsEmpty())
-            throw Failure($"{cell.Address}: ожидалась пустая ячейка.");
-    }
-
-    private static InvalidDataException Failure(string detail) =>
-        new("Сводная Excel не сохранена: контроль соответствия не пройден. " + detail);
 }
