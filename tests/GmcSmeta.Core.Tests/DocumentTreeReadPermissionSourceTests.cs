@@ -27,6 +27,33 @@ public sealed class DocumentTreeReadPermissionSourceTests
     }
 
     [Fact]
+    public void OrdinaryKpTreeMenuHidesContractWorkspacesAndEditorDuplicates()
+    {
+        var code = Source("MainWindow.xaml.cs");
+        var start = code.IndexOf("else if (target is { Tag: DocRow doc })", StringComparison.Ordinal);
+        var end = code.IndexOf("menu.PlacementTarget = NavigationTree;", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var menu = code[start..end];
+        Assert.Contains("var compactKp = doc.Kind == \"kp\" && !doc.IsStage && !doc.StageRest;", menu);
+        Assert.Contains("if (contractWorkspace)\n            {", menu.Replace("\r\n", "\n"));
+        var gate = menu.IndexOf("if (contractWorkspace)", StringComparison.Ordinal);
+        var files = menu.IndexOf("AddDocumentFileMenu", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && files > gate);
+        var workspace = menu[gate..files];
+        Assert.Contains("OpenProcurement(doc)", workspace);
+        Assert.Contains("OpenShipments(doc)", workspace);
+        Assert.Contains("OpenActs(doc)", workspace);
+        Assert.DoesNotContain("TransferRates(doc)", menu);
+        Assert.Equal(3, menu.Split("if (!compactKp)").Length - 1);
+        Assert.Contains("RunDocumentWrite(() => DeleteSqlServerContractFlow(doc))", menu);
+        Assert.Contains("RunDocumentCommand(() => ExportEstimate(doc))", menu);
+        var editor = Source("EstimateView.DocumentActions.cs");
+        foreach (var route in new[] { "TransferRates_Click", "ToggleInlineStages_Click", "CompareDocs_Click",
+            "ShowHistory_Click", "EditTitle_Click" })
+            Assert.Contains(route, editor);
+    }
+
+    [Fact]
     public void StageRouteValidatesFullParentAndDoesNotFallbackToUnrelatedDocument()
     {
         var code = Source("MainWindow.SqlServer.cs");
