@@ -1072,11 +1072,14 @@ KsRequisitesWindow: 22+16+10=48 до текста поля; LetterEditorWindow �
 
 ## Выдача — SHIP-VIS
 
-- [ ] **SHIP-VIS-01 · P1** — Поиск и оформление панели действий: 190/32, лупа и очистка, placeholder, точные edit/check/x glyphs, подписи stock/rest, сохранение операций и фильтров. Windows/DPI, узкое окно, режим черновика/выданной ведомости; segmented отдельно.
+- [x] **SHIP-VIS-01 · P1** — Поиск и оформление панели действий: 190/32, лупа и очистка, placeholder, точные edit/check/x glyphs, подписи stock/rest, сохранение операций и фильтров. Windows/DPI, узкое окно, режим черновика/выданной ведомости; segmented отдельно. **DONE 09.12.2026**, [приёмка](SHIP_VIS_01_03_ACCEPTANCE_20261209.md).
+  - 09.12.2026: на скомпилированной панели без SQL подтверждены ширина 190 DIP, лупа `GlyphSearch` `#94A3B8`, placeholder «Найти…», очистка `IconOnlyX` 26×26 (скрыта/появляется/очищает и возвращает фокус), исходные `IconLabelMore/Edit/Check/Upload/X` и tooltip stock/rest; 900-DIP окно без обрезки. Высота поля адаптивная (`PythonIconSearch`, без локального `Height`/`Padding`) — фиксированные 32 DIP заменены в `ae5e1734`, это закреплено `ShipmentToolbarVisualSourceTests`; в строке тулбара отрисовалось 38 DIP. PNG 96/120/144 DPI, `--shipment-design-check` PASS.
 
-- [ ] **SHIP-VIS-02 · P1** — Динамическая панель четырёх шагов: current blue, done green/✓, pending muted, state по подтверждённой ведомости и успешному экспорту (не отмене/ошибке), переходы/пустой экран/DPI; стиль печати реализован, Windows-приёмка открыта.
+- [x] **SHIP-VIS-02 · P1** — Динамическая панель четырёх шагов: current blue, done green/✓, pending muted, state по подтверждённой ведомости и успешному экспорту (не отмене/ошибке), переходы/пустой экран/DPI; стиль печати реализован, Windows-приёмка открыта. **DONE 09.12.2026**, [приёмка](SHIP_VIS_01_03_ACCEPTANCE_20261209.md).
+  - 09.12.2026: черновик `done/done/now/pending`, текущий шаг `#E8F0FE`/`#1E40AF` Bold, выполненный `#15803D` с `✓`, три разделителя 12 DIP; успешный экспорт переводит шаг 3 в `done`, шаг 4 — в `now`; `Fixed` закрывает все четыре; пустой экран скрывает панель и снимает подсветку экспорта. `--shipment-design-check` PASS, PNG 96/120/144 DPI.
 
-- [ ] **SHIP-VIS-03 · P1** — Карточки ведомостей: номер/дата, получатель/предупреждение, исходные Ok/Warn цвета, склонение количества, tooltip, selection/readback и DPI.
+- [x] **SHIP-VIS-03 · P1** — Карточки ведомостей: номер/дата, получатель/предупреждение, исходные Ok/Warn цвета, склонение количества, tooltip, selection/readback и DPI. **DONE 09.12.2026**, [приёмка](SHIP_VIS_01_03_ACCEPTANCE_20261209.md).
+  - 09.12.2026: Bold/Wrap заголовок с полным tooltip и accessible name, предупреждение `#B45309` для «кому — не указано», плашки `#FEF3E2`/`#B45309` SemiBold и `#E7F6EC`/`#15803D` Normal, склонение 1/2/4/5/11/21/22/25, tooltip получателя, выделение `#E8F0FE`/`#2563EB`; две карточки реализованы, живой SQL-readback не повторялся. PNG 96/120/144 DPI, `--shipment-design-check` PASS.
 
 - [ ] **SHIP-VIS-04 · P1** — Сегменты фильтров выдачи: оригинальная подложка/Segment, 3:4:4, независимые группы, корректный forced fixed filter, сохранение search/document и scroll/selection, Windows/DPI/2500+ строк.
 

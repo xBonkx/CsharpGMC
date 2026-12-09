@@ -311,6 +311,13 @@ internal static class Program
                 finally { procurementShopApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--shipment-design-check")
+            {
+                var shipmentDesignApp = CreateApplication();
+                try { ShipmentDesignChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { shipmentDesignApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
             {
                 var gapApp = CreateApplication();
@@ -650,6 +657,7 @@ internal static class Program
         ProcurementBadgeChecks.Run(null, writeEvidence: false);
         ProcurementHistoryCompactChecks.Run(null, writeEvidence: false);
         ProcurementShopSelectionChecks.Run(null, writeEvidence: false);
+        ShipmentDesignChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
