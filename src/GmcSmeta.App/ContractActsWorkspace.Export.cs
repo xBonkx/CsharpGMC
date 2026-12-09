@@ -60,7 +60,7 @@ public partial class ContractActsWorkspace
             {
                 using var book = KsProgressWorkbook.Create(summary, totals, acts, title, date, token);
                 token.ThrowIfCancellationRequested();
-                book.SaveAs(stream);
+                KsProgressExcelVerification.SaveAndVerify(book, stream, summary, totals, acts, token);
                 token.ThrowIfCancellationRequested();
             }), token);
             var renderMs = timer.ElapsedMilliseconds;
