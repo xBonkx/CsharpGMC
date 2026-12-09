@@ -256,6 +256,7 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        RequireKpActive(conn, tx, sourceId);
 
         var src = ReadSourceContract(conn, tx, sourceId);
         var (objName, archived) = ReadObjectName(conn, tx, src.ObjectId);
@@ -598,6 +599,7 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        RequireKpActive(conn, tx, id);
 
         ContractInfo old;
         using (var current = new SqlCommand(
@@ -753,6 +755,7 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        RequireKpActive(conn, tx, id);
 
         string oldPhase = "", kind = "";
         long objectId = 0;
@@ -818,6 +821,7 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        RequireKpActive(conn, tx, id);
 
         long objectId = 0;
         string title = "";
@@ -1021,6 +1025,7 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        RequireKpActive(conn, tx, contractId);
         var info = DescribeContractForDelete(conn, tx, contractId);
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
         SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
