@@ -1,3 +1,4 @@
+using System.Globalization;
 using ClosedXML.Excel;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -44,7 +45,13 @@ internal static class KsProgressWorkbook
                     index++;
                     continue;
                 }
-                sheet.Cell(index, 1).Value = row.Num;
+                var numberCell = sheet.Cell(index, 1);
+                if (TryNumericPositionNumber(row.Num, out var number))
+                {
+                    numberCell.Value = number;
+                    numberCell.Style.NumberFormat.Format = "0";
+                }
+                else numberCell.Value = row.Num;
                 sheet.Cell(index, 2).Value = row.Name;
                 sheet.Cell(index, 3).Value = row.Unit;
                 sheet.Cell(index, 4).Value = (double)row.QtyRaw;
@@ -151,6 +158,16 @@ internal static class KsProgressWorkbook
             $"({PctOf(matClosed, totals.Materials):0.0}%)   ·   СМР: {Money.Format(smrClosed)} из " +
             $"{Money.Format(totals.Smr)} ({PctOf(smrClosed, totals.Smr):0.0}%)   ·   Всего: " +
             $"{Money.Format(signed)} из {Money.Format(totals.Total)} ({PctOf(signed, totals.Total):0.0}%)";
+    }
+
+    // Only canonical integers are numbers. Hierarchical identifiers, leading zeros
+    // and identifiers beyond Excel's 15-digit precision must remain literal.
+    internal static bool TryNumericPositionNumber(string text, out long number)
+    {
+        number = 0;
+        return text.Length is > 0 and <= 15 &&
+            long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out number) &&
+            number.ToString(CultureInfo.InvariantCulture) == text;
     }
 
     private static decimal PctOf(decimal part, decimal whole) =>
