@@ -1,4 +1,8 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -50,6 +54,82 @@ public partial class MainWindow
         {
             LogError(ex);
             MessageBox.Show(this, ex.Message, "Архив КП", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    // The independently archived KP has a deliberately read-only preview:
+    // no edit controls, undo, write queues or cost mutation paths are attached.
+    private async Task ShowArchivedKpAsync(DocRow doc)
+    {
+        if (_sqlConnectionString is not { } connection || !CanStartDocumentMutation(doc)) return;
+        ResetPageSelection();
+        var panel = new DockPanel { Margin = new Thickness(12) };
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        header.Children.Add(new TextBlock { Text = doc.Title, FontSize = 20,
+            FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = new Thickness(0, 4, 0, 4) };
+        header.Children.Add(caption);
+        if (SqlWritesEnabled && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
+        {
+            var restore = new Button { Content = "Вернуть КП в работу…",
+                Style = (Style)FindResource("PythonToolbarButton"), HorizontalAlignment = HorizontalAlignment.Left };
+            restore.Click += (_, _) =>
+            {
+                if (ReferenceEquals(PageHost.Content, panel) && DocumentLocallyCurrent(doc))
+                    ToggleKpArchive(doc);
+            };
+            header.Children.Add(restore);
+        }
+        DockPanel.SetDock(header, Dock.Top);
+        panel.Children.Add(header);
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+            CanUserDeleteRows = false, RowHeaderWidth = 0, EnableRowVirtualization = true,
+            EnableColumnVirtualization = true, GridLinesVisibility = DataGridGridLinesVisibility.All
+        };
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        void Column(string name, string property, DataGridLength width, string? format = null)
+        {
+            var binding = new Binding(property) { Mode = BindingMode.OneWay };
+            if (format is not null) binding.StringFormat = format;
+            grid.Columns.Add(new DataGridTextColumn { Header = name, Binding = binding, Width = width });
+        }
+        Column("№", nameof(EstimateRow.Num), new DataGridLength(50));
+        Column("Наименование", nameof(EstimateRow.Name), new DataGridLength(1, DataGridLengthUnitType.Star));
+        Column("Ед.", nameof(EstimateRow.Unit), new DataGridLength(60));
+        Column("Кол-во", nameof(EstimateRow.DisplayQty), new DataGridLength(90), "0.######");
+        Column("Цена", nameof(EstimateRow.DisplayPrice), new DataGridLength(110), "N2");
+        Column("Сумма", nameof(EstimateRow.DisplayAmount), new DataGridLength(130), "N2");
+        panel.Children.Add(grid);
+        ShowPage(panel);
+        _openDocumentId = doc.Id;
+        SynchronizeNavigation(doc);
+        var generation = _estimateOpenGeneration;
+        bool Current() => !_startupClosed && connection == _sqlConnectionString &&
+            generation == _estimateOpenGeneration && ReferenceEquals(PageHost.Content, panel);
+        try
+        {
+            var estimate = await Task.Run(async () =>
+            {
+                using var conn = await SqlServerDatabase.OpenAsync(connection, CancellationToken.None);
+                var revision = SqlServerDatabase.Revision(conn);
+                var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id);
+                if (metadata is null || !metadata.IsKpArchived || string.IsNullOrWhiteSpace(revision))
+                    throw new InvalidOperationException("Состояние КП изменилось. Нажмите F5.");
+                var data = await EstimateReader.LoadSqlAsync(conn, doc.Id, CancellationToken.None);
+                if (revision != SqlServerDatabase.Revision(conn))
+                    throw new InvalidOperationException("Данные изменились во время чтения. Нажмите F5.");
+                return data;
+            });
+            if (!Current()) return;
+            grid.ItemsSource = estimate.Rows;
+            caption.Text = $"КП в архиве · только просмотр · итог {Money.Format(estimate.Totals.Total)} ₽";
+        }
+        catch (Exception ex)
+        {
+            LogError(ex);
+            if (Current()) caption.Text = "Не удалось открыть КП: " + ex.Message;
         }
     }
 }
