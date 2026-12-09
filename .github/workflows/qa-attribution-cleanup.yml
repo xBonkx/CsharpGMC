@@ -1,0 +1,74 @@
+name: Prepare verified attribution cleanup
+on:
+  push:
+    branches:
+      - qa/attribution-cleanup-20261209
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rewrite only the known automated trailers in a new branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, subprocess
+          def git(*args, data=None):
+              return subprocess.check_output(["git", *args], input=data)
+          original = "b0440f28b932f3564122697523cde7cf21cae411"
+          targets = set("""587630745e71313ef33f39a2ecb0bf8293cab529
+          dff5b2bf470ddbf59c1831d9c9429b59e4a167f1
+          18419480f440f7482e2f9382b44d7fd17587f6f9
+          5bc780f8ab8bdce8e589c608de3a35ecc5d36632
+          3b59c24b7280a08081eabb9eeb33024cc00e24fd
+          1b3d4629facc84fcfbbd2a3549ba7264332e0eeb""".split())
+          commits = git("rev-list", "--topo-order", "--reverse", original).decode().splitlines()
+          if not targets.issubset(commits):
+              raise SystemExit("Some known attributed commits are not ancestors of the chosen snapshot.")
+          new = {}
+          removed = set()
+          signed = 0
+          rewritten = 0
+          for sha in commits:
+              raw = git("cat-file", "commit", sha)
+              headers, msg = raw.split(b"\n\n", 1)
+              parents = re.findall(rb"(?m)^parent ([0-9a-f]{40})$", headers)
+              changed_parent = any(new.get(p.decode(), p.decode()) != p.decode() for p in parents)
+              if sha in targets:
+                  lines = msg.splitlines(keepends=True)
+                  remove = [line for line in lines if re.fullmatch(rb"(?:.*Generated with Codebuff|Co-Authored-By: Codebuff <noreply@codebuff\.com>)[ \t]*\r?\n?", line, re.I)]
+                  if len(remove) != 2:
+                      raise SystemExit(f"Unexpected attribution format in {sha}")
+                  msg = b"".join(line for line in lines if line not in remove)
+                  removed.add(sha)
+              elif re.search(rb"(?im)^Co-Authored-By:.*(?:codebuff|freebuff)", msg):
+                  raise SystemExit(f"Additional attribution not authorized for rewrite: {sha}")
+              if not changed_parent and sha not in targets:
+                  new[sha] = sha
+                  continue
+              # Keep all author/committer metadata and exact file tree. Rewritten signed
+              # commits cannot retain a valid signature over a different parent or message.
+              headers, stripped = re.subn(rb"(?m)^gpgsig(?:-sha256)? [^\n]*(?:\n [^\n]*)*\n?", b"", headers)
+              signed += stripped
+              headers = re.sub(rb"(?m)^parent ([0-9a-f]{40})$", lambda m: b"parent " + new.get(m[1].decode(), m[1].decode()).encode(), headers)
+              updated = git("hash-object", "-t", "commit", "-w", "--stdin", data=headers + b"\n\n" + msg).decode().strip()
+              new[sha] = updated
+              rewritten += 1
+              # Every rewritten commit must retain its exact source tree.
+              assert git("rev-parse", sha + "^{tree}") == git("rev-parse", updated + "^{tree}")
+          assert removed == targets
+          tip = new[original]
+          assert git("rev-list", "--count", original) == git("rev-list", "--count", tip)
+          assert not git("diff", "--name-only", original, tip)
+          assert not re.search(rb"(?im)^Co-Authored-By:.*(?:codebuff|freebuff)", git("log", "--format=%B", tip))
+          subprocess.check_call(["git", "branch", "qa/attribution-cleaned-20261209", tip])
+          print(f"Verified: {len(removed)} attribution messages cleaned, {rewritten} commits rewritten, {signed} invalidated commit signatures removed; same commit count and exact file trees. Original={original} cleaned={tip}")
+          PY
+          # Never force-push or modify main/tags/releases. Only create a new branch.
+          git push origin refs/heads/qa/attribution-cleaned-20261209:refs/heads/qa/attribution-cleaned-20261209
