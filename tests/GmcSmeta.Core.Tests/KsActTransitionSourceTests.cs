@@ -78,6 +78,17 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity)", queue);
         Assert.Contains("if (beginPublish is not null && !beginPublish()) return true;", editor);
         Assert.Contains("RefreshQuantityFilterIfNeeded();", editor);
+        var preview = queue[queue.IndexOf("private void PublishQuantityPreview", StringComparison.Ordinal)..
+            queue.IndexOf("private async Task UpdateQuantityTotalsAsync", StringComparison.Ordinal)];
+        Assert.Contains("session.PositionRows ??=", preview);
+        Assert.Contains("foreach (var p in changes)", preview);
+        Assert.DoesNotContain("Preview.Snapshot()", preview);
+        Assert.DoesNotContain("ProjectActSections(", preview);
+        var totals = queue[queue.IndexOf("private async Task UpdateQuantityTotalsAsync", StringComparison.Ordinal)..
+            queue.IndexOf("private KsRowVm MakeQuantityPreviewRow", StringComparison.Ordinal)];
+        Assert.Contains("await Task.Run", totals);
+        Assert.Contains("if (version != session.Edits.Count) continue;", totals);
+        Assert.Contains("session.Reconciling", totals);
         Assert.Contains("StepRow(row.PositionId, step, order, queued: true)", queue);
         Assert.Contains("await ReloadAsync(session.Target.ActId, reuseList: false, requiredReadback: true)", queue);
         var save = editor[editor.IndexOf("private async Task SaveQtyAsync", StringComparison.Ordinal)..

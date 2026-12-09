@@ -23,6 +23,8 @@ public partial class ActsEditorView
         public bool Planning { get; set; }
         public string? PresentationFailure { get; set; }
         public Window? Owner { get; set; }
+        public Dictionary<long, KsRowVm>? PositionRows { get; set; }
+        public bool TotalsPending { get; set; }
     }
     private QuantitySession? _quantitySession;
     private bool CanEditQueuedQuantity => _quantitySession is { Reconciling: false, Planning: false, PresentationFailure: null } session &&
@@ -123,11 +125,14 @@ public partial class ActsEditorView
 
     private void PublishQuantityPreview(IReadOnlyList<SqlServerActs.ActSheetRow> changes)
     {
-        var map = changes.ToDictionary(p => p.PositionId);
+        var session = _quantitySession!;
         if (_rows is not null)
-            foreach (var vm in _rows)
+        {
+            var index = session.PositionRows ??= _rows.Where(r => !r.IsSection)
+                .ToDictionary(r => r.PositionId);
+            foreach (var p in changes)
             {
-                if (vm.IsSection || !map.TryGetValue(vm.PositionId, out var p)) continue;
+                if (!index.TryGetValue(p.PositionId, out var vm)) continue;
                 var projected = MakeQuantityPreviewRow(p);
                 vm.Now = projected.Now;
                 vm.NowValue = projected.NowValue;
@@ -141,24 +146,69 @@ public partial class ActsEditorView
                 vm.Warn = projected.Warn;
                 vm.OverLeft = projected.OverLeft;
             }
-        var snapshot = _quantitySession!.Preview.Snapshot();
-        var sections = ProjectActSections(snapshot).ToDictionary(s => s.SystemId);
-        if (_rows is not null)
-            foreach (var vm in _rows.Where(r => r.IsSection))
-                if (sections.TryGetValue(vm.SystemId, out var section))
-                {
-                    vm.Name = section.Name;
-                    vm.InAct = section.InAct;
-                    vm.Amount = SectionAmountText(section);
-                }
-        // The aggregate is deliberately labelled provisional. Exact discount/VAT,
-        // positional SMR and all other totals are produced by authoritative readback.
-        MatValue.Text = Money.Format(snapshot.Positions.Where(p => p.LineId.HasValue)
-            .Sum(p => LineAmount(p.LineQty, p.LinePrice)));
+        }
+        // Keep the cell update synchronous, but never scan/project the whole
+        // act or recalculate section totals on the keyboard commit path.
         TotalValue.Text = "Сверка…";
         TotalTaxLine.Text = "Сохранение изменений в SQL Server";
-        TotLine.Text = "Предварительные материалы: " + MatValue.Text + " · Итоги на сверке…";
+        TotLine.Text = "Итоги на сверке…";
         UpdateSelectionQty();
+        if (!session.TotalsPending) _ = UpdateQuantityTotalsAsync(session);
+    }
+
+    private async Task UpdateQuantityTotalsAsync(QuantitySession session)
+    {
+        session.TotalsPending = true;
+        try
+        {
+            while (QuantityTargetCurrent(session) && !session.Reconciling)
+            {
+                await Task.Delay(60);
+                if (!QuantityTargetCurrent(session) || session.Reconciling ||
+                    session.PresentationFailure is not null) return;
+                // Snapshot on the dispatcher: the mutable preview is owned by
+                // the edit session. Only detached data reaches the worker.
+                var version = session.Edits.Count;
+                var snapshot = session.Preview.Snapshot();
+                var details = _details;
+                var positional = _isPosSmr;
+                var roundRows = _roundRows;
+                var (sections, materials) = await Task.Run(() =>
+                {
+                    var projection = ProjectActSections(snapshot, details, positional, roundRows)
+                        .ToDictionary(section => section.SystemId);
+                    var sum = snapshot.Positions.Where(p => p.LineId.HasValue)
+                        .Sum(p => decimal.Round(p.LineQty * p.LinePrice, 2,
+                            roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven));
+                    return (projection, sum);
+                });
+                if (!QuantityTargetCurrent(session) || session.Reconciling ||
+                    session.PresentationFailure is not null) return;
+                if (version != session.Edits.Count) continue;
+                if (_rows is not null)
+                    foreach (var vm in _rows.Where(r => r.IsSection))
+                        if (sections.TryGetValue(vm.SystemId, out var section))
+                        {
+                            vm.Name = section.Name;
+                            vm.InAct = section.InAct;
+                            vm.Amount = SectionAmountText(section);
+                        }
+                MatValue.Text = Money.Format(materials);
+                TotLine.Text = "Предварительные материалы: " + MatValue.Text + " · Итоги на сверке…";
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            // A preliminary display is optional; the independent SQL writer
+            // and mandatory authoritative readback still own correctness.
+            if (QuantityTargetCurrent(session) && !session.Reconciling)
+            {
+                MatValue.Text = "Сверка…";
+                TotLine.Text = "Предварительные итоги недоступны · Ожидание сверки";
+            }
+        }
+        finally { session.TotalsPending = false; }
     }
 
     private KsRowVm MakeQuantityPreviewRow(SqlServerActs.ActSheetRow p)

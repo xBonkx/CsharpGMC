@@ -6,17 +6,21 @@ namespace GmcSmeta.App;
 
 public partial class ActsEditorView
 {
-    private IReadOnlyList<KsActSheetProjection.SectionDisplay> ProjectActSections(SqlServerActs.ActSheetData sheet)
+    private IReadOnlyList<KsActSheetProjection.SectionDisplay> ProjectActSections(SqlServerActs.ActSheetData sheet) =>
+        ProjectActSections(sheet, _details, _isPosSmr, _roundRows);
+
+    private static IReadOnlyList<KsActSheetProjection.SectionDisplay> ProjectActSections(
+        SqlServerActs.ActSheetData sheet, SqlServerActs.ActDetails? details, bool positional, bool roundRows)
     {
-        var manual = _details is not null && !string.IsNullOrEmpty(_details.SectionAmountsJson)
+        var manual = details is not null && !string.IsNullOrEmpty(details.SectionAmountsJson)
             ? KsActAllocation.Resolve(
                 sheet.Positions.Where(p => p.LineId is not null)
                     .Select(p => new KsActAllocation.Line(p.SystemId, p.LineQty, p.LinePrice, p.LineWorkPrice)).ToList(),
                 sheet.Systems.Select(s => s.SystemId).ToHashSet(),
-                _details.Smr, _details.Transport, _isPosSmr, _details.SmrBySystem,
-                _details.SectionAmountsJson, _roundRows)
+                details.Smr, details.Transport, positional, details.SmrBySystem,
+                details.SectionAmountsJson, roundRows)
             : null;
-        return KsActSheetProjection.Sections(sheet, manual, _isPosSmr, _roundRows);
+        return KsActSheetProjection.Sections(sheet, manual, positional, roundRows);
     }
 
     private static string SectionAmountText(KsActSheetProjection.SectionDisplay section) =>
