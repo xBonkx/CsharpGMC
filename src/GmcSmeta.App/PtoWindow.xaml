@@ -48,7 +48,7 @@
             </TextBlock.Style>
           </TextBlock>
         </Grid>
-        <ComboBox x:Name="StatusFilter" Grid.Column="1" MinHeight="{StaticResource LayoutFieldMinHeight}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" SelectionChanged="Filter_Changed">
+        <ComboBox x:Name="StatusFilter" Grid.Column="1" MinHeight="{StaticResource LayoutFieldMinHeight}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}" SelectionChanged="Filter_Changed">
           <ComboBoxItem Content="Все статусы" IsSelected="True"/>
           <ComboBoxItem Content="Черновик"/>
           <ComboBoxItem Content="На проверке"/>

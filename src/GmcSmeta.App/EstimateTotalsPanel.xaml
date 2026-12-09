@@ -69,7 +69,7 @@
                     
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock Text="{Binding Name}" ToolTip="{Binding NameTip}" Style="{StaticResource TotalsArticleText}"/>
+                            <TextBlock Text="{Binding Name}" ToolTip="{Binding NameTip, Converter={StaticResource NonBlankToolTip}}" Style="{StaticResource TotalsArticleText}"/>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
@@ -97,7 +97,7 @@
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding SellText}" Style="{StaticResource TotalsArticleMoney}"
-                                       ToolTip="{Binding SellTip}"/>
+                                       ToolTip="{Binding SellTip, Converter={StaticResource NonBlankToolTip}}"/>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate>

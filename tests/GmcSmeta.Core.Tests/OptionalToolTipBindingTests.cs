@@ -18,6 +18,11 @@ public sealed class OptionalToolTipBindingTests
             ["EstimateMaterialsPanel.xaml"] = ["NameTooltip", "PriceTooltip", "CostTooltip", "MarkupTooltip", "NoteTooltip"],
             ["ProcurementPane.xaml"] = ["NameTooltip", "SupplierTooltip", "OrderCaption", "NoteCaption"],
             ["DirectorView.xaml"] = ["WarningTip", "Text"],
+            ["EstimateTotalsPanel.xaml"] = ["NameTip", "SellTip"],
+            ["PeopleWindow.xaml"] = ["SelectedItem.Label", "SelectedItem.Name"],
+            ["PassportsWindow.xaml"] = ["Text"],
+            ["PtoWindow.xaml"] = ["Text"],
+            ["PtoEditorWindow.xaml"] = ["Text"],
         };
         foreach (var (file, paths) in cases)
         {
