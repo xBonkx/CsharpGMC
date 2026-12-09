@@ -1,3 +1,5 @@
+09.12.2026 - SPACE-22 → DONE (+1). Компактный режим: итоги объекта на коротком экране теперь управляются общим `ObjectCardLayout.ShowTotals` (порог 560 DIP, явный выбор оператора сохраняется), 8 новых unit-случаев и source-guard; 60 карточек/страницу и сжимаемая ширина уже покрыты. Release build 0 ошибок, 29/29 профильных xUnit, `--layout-toggle-check` PASS, `--visual-audit` exit 0 при DPI 96. [Приёмка](SPACE_22_COMPACT_MODE_ACCEPTANCE_20261209.md)
+
 09.12.2026 - PRC-VIS-04/05 → DONE (+2). История движений: свёрнутая строка 22 DIP (2/4, chevron 12, SemiBold), раскрытая сетка 155 DIP read-only/recycling, количество справа, кнопки 32×32 с исходными глифами, placeholder замены, ленивая загрузка без SQL. Цех: GlyphSettings 14 `#A21CAF` только для shop с tooltip, счётчик `#1E40AF`/SemiBold и Ctrl/Shift, пустой footer без высоты; правка поставщика OneWay сохранена. PNG 96/120/144 DPI, смежные 24/24, `--procurement-history-check` и `--procurement-shop-check` PASS. [04](PRC_VIS_04_HISTORY_COMPACT_ACCEPTANCE_20261209.md), [05](PRC_VIS_05_SHOP_SELECTION_ACCEPTANCE_20261209.md)
 
 09.12.2026 - PRC-VIS-03 → DONE (+1). Плашки закупок: все 13 статусов и 4 срока из `ProcurementBadgePalette` совпадают на скомпилированной панели (фон, подпись, foreground, border `#46`+foreground), `CornerRadius=5`, `BorderThickness=1`, `MinHeight=18`, SemiBold, подсказки статуса/срока. Без даты плашка срока `Collapsed` и не занимает места, высота строки не меняется; правка стадии/даты и фильтры не менялись. Пиксельная проверка альфа-70 края и скругления, PNG 96/120/144 DPI. `ProcurementBadgeContractTests` 4/4, смежные 28/28, `--procurement-badge-check` PASS. [Приёмка](PRC_VIS_03_PROCUREMENT_BADGES_ACCEPTANCE_20261209.md)
@@ -893,7 +895,7 @@ Live scrolling вместо deferred; подробности в [CHANGELOG](CHAN
   - **Реализация и критерий приёмки:** Проверить скрытые чипы, hint bars, панели СМР, ПНР, footer и режимы; Hidden используется только если намеренно резервирует место.
 - [x] **SPACE-21 · P2** — Отступы при показе/скрытии боковой панели. **DONE 07.12.2026**, [приёмка](HIDDEN_AND_SIDEBAR_ACCEPTANCE_20261207.md).
   - **Реализация и критерий приёмки:** Python main_window.py:1500 предусматривает место для show-side; при Ctrl+B область контента меняется без двойного отступа и наложения кнопки.
-- [ ] **SPACE-22 · P2** — Компактный режим на меньшем разрешении.
+- [x] **SPACE-22 · P2** — Компактный режим на меньшем разрешении. **DONE 09.12.2026**, [приёмка](SPACE_22_COMPACT_MODE_ACCEPTANCE_20261209.md).
   - **Реализация и критерий приёмки:** 1366×768 и DPI 125/150: тулбары корректно переносятся при реальной нехватке ширины, поля/таблицы прокручиваются, пустые зоны не растут.
 
 ## Типографика — FONT

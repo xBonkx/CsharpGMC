@@ -70,7 +70,7 @@ public partial class MainWindow
         ObjectTotalsToggle.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         // On a short viewport keep document cards usable. The user's explicit
         // choice takes priority for the current page; resizing never changes it.
-        var show = available && (_objectTotalsUserVisible ?? (ObjectPage.ActualHeight <= 0 || ObjectPage.ActualHeight >= 560));
+        var show = ObjectCardLayout.ShowTotals(available, ObjectPage.ActualHeight, _objectTotalsUserVisible);
         var visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (ObjectTotals.Visibility != visibility) ObjectTotals.Visibility = visibility;
         ObjectTotalsToggle.Content = show ? "Скрыть итоги" : "Показать итоги";

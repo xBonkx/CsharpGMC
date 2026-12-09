@@ -34,6 +34,19 @@ public class ObjectCardLayoutTests
         Assert.Null(ObjectCardLayout.RestoreGeometry(1800,300,1200,800,600,400));
     }
 
+    [Theory]
+    [InlineData(true, 0, null, true)]
+    [InlineData(true, 559.9, null, false)]
+    [InlineData(true, 560, null, true)]
+    [InlineData(true, 900, null, true)]
+    [InlineData(true, 400, true, true)]
+    [InlineData(true, 900, false, false)]
+    [InlineData(false, 0, true, false)]
+    [InlineData(false, 900, null, false)]
+    public void TotalsFollowCompactHeightUnlessOperatorChoseOtherwise(
+        bool available, double height, bool? userChoice, bool expected) =>
+        Assert.Equal(expected, ObjectCardLayout.ShowTotals(available, height, userChoice));
+
     [Fact]
     public void EmptyObject_StillOffersNewKpCard()
     {

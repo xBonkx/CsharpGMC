@@ -47,4 +47,17 @@ public sealed class ObjectCardTransitionSourceTests
         Assert.Contains("if (_objectCardTransitionPending || !ReferenceEquals(PageHost.Content, ObjectPage)", main);
         Assert.Contains("_openDocumentId is not null && PageHost.Content is EstimateView editing", navigation);
     }
+
+    [Fact]
+    public void ObjectTotalsUseCompactHeightHelperAndKeepExplicitChoice()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.ObjectCards.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var cards = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "MainWindow.ObjectCards.cs"));
+        Assert.Contains("ObjectPage_SizeChanged", cards);
+        Assert.Contains("ObjectCardLayout.ShowTotals(available, ObjectPage.ActualHeight, _objectTotalsUserVisible)", cards);
+        Assert.Contains("_objectTotalsUserVisible = ObjectTotals.Visibility != Visibility.Visible", cards);
+    }
 }

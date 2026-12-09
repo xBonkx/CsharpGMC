@@ -21,6 +21,16 @@ public static class ObjectCardLayout
 
     public const int CardsPerPage = 60;
 
+    /// <summary>Below this object-page height the document cards take priority over totals.</summary>
+    public const double CompactTotalsHeight = 560;
+
+    /// <summary>
+    /// Totals are hidden on a short viewport only when the operator has not made an
+    /// explicit choice for the current page. The choice survives resizes.
+    /// </summary>
+    public static bool ShowTotals(bool available, double actualHeight, bool? userChoice) =>
+        available && (userChoice ?? (actualHeight <= 0 || actualHeight >= CompactTotalsHeight));
+
     public static (int Page, int Pages, int First, int Count) PageRange(int count, int requestedPage)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
