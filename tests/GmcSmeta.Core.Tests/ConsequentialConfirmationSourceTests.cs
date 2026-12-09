@@ -47,6 +47,20 @@ public sealed class ConsequentialConfirmationSourceTests
     }
 
     [Theory]
+    [InlineData("MainWindow.ContractTransfer.cs", "IsDefault=false", "ModalFormKeyboard.Configure(dialog,picker,cancel,picker,cancel,confirm)", "if(picker.SelectedItem is ObjectRow) dialog.DialogResult=true")]
+    [InlineData("KsSelectedGroupDialog.cs", "IsDefault = false", "ModalFormKeyboard.Configure(this, _number, cancel, _number, cancel, ok)", "if (!string.IsNullOrWhiteSpace(GroupNumber)) DialogResult = true")]
+    public void TransferAndGroupingRequireExplicitConfirmation(string file, string noDefault, string focus, string guard)
+    {
+        var source = Source(file);
+        Assert.Contains(noDefault, source);
+        Assert.DoesNotContain("IsDefault=true", source);
+        Assert.DoesNotContain("IsDefault = true", source);
+        Assert.Contains(focus, source);
+        Assert.Contains(guard, source);
+        Assert.Contains("IsCancel", source);
+    }
+
+    [Theory]
     [InlineData("ReplaceDialog.xaml", "Accept_Click")]
     [InlineData("ArchiveYearDialog.xaml", "Move_Click")]
     public void ConsequentialDialogDoesNotDefaultToApply(string file, string click)

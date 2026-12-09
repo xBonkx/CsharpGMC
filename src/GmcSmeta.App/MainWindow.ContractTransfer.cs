@@ -46,12 +46,13 @@ public partial class MainWindow
             var actions=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
             var cancel=new Button{Content="Отмена",IsCancel=true,MinWidth=100};
             cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-            var confirm=new Button{Content="Перенести",IsDefault=true,IsEnabled=false,MinWidth=110};
+            var confirm=new Button{Content="Перенести",IsDefault=false,IsEnabled=false,MinWidth=110};
             picker.SelectionChanged+=(_,_)=>confirm.IsEnabled=picker.SelectedItem is ObjectRow;
-            confirm.Click+=(_,_)=>dialog.DialogResult=true;
+            confirm.Click+=(_,_)=>{ if(picker.SelectedItem is ObjectRow) dialog.DialogResult=true; };
             DynamicFormLayout.StyleActions(confirm,cancel);
             actions.Children.Add(cancel);actions.Children.Add(confirm);
             dialog.Content=DynamicFormLayout.WithFooter(panel,actions);
+            ModalFormKeyboard.Configure(dialog,picker,cancel,picker,cancel,confirm);
             if(dialog.ShowDialog()!=true||picker.SelectedItem is not ObjectRow target ||
                 !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !_objects.Any(o => Equals(o, target))) return;

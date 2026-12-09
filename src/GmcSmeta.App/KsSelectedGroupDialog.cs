@@ -36,12 +36,13 @@ internal sealed class KsSelectedGroupDialog : Window
         _number.Margin = new Thickness(0, 6, 0, 12);
         panel.Children.Add(_number);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var ok = new Button { Content = "Сохранить КС-3", IsDefault = true, Padding = new Thickness(12, 4, 12, 4) };
+        var ok = new Button { Content = "Сохранить КС-3", IsDefault = false, Padding = new Thickness(12, 4, 12, 4) };
         ok.Click += (_, _) => { if (!string.IsNullOrWhiteSpace(GroupNumber)) DialogResult = true; };
         buttons.Children.Add(ok);
-        buttons.Children.Add(new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 4, 12, 4) });
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 4, 12, 4) };
+        buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
         Content = panel;
-        Loaded += (_, _) => _number.Focus();
+        ModalFormKeyboard.Configure(this, _number, cancel, _number, cancel, ok);
     }
 }
