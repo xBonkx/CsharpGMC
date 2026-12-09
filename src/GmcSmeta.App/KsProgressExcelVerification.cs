@@ -41,14 +41,16 @@ internal static class KsProgressExcelVerification
         XlsxExport.Header(report, 2, new[] { "Ячейка", "Столбец", "В программе", "В Excel", "Причина" });
         var red = XLColor.FromHtml("#FECACA");
         var darkRed = XLColor.FromHtml("#991B1B");
-        var notice = sheet.Range(4, 1, 4, 11 + acts.Count);
-        notice.Merge();
+        // No spacer row: show the warning beside the existing date in row 2.
+        // Keep the summary caption and all column headers untouched.
+        var notice = sheet.Range(2, 1, 2, 11 + acts.Count);
         notice.Style.Fill.BackgroundColor = red;
-        sheet.Cell(4, 1).Value = $"Внимание: расхождений — {issues.Count}. Подробности на листе «Контроль».";
-        sheet.Cell(4, 1).Style.Font.FontColor = darkRed;
-        sheet.Cell(4, 1).Style.Font.Bold = true;
-        sheet.Cell(4, 1).Style.Alignment.WrapText = true;
-        sheet.Row(4).Height = 30;
+        var dateCell = sheet.Cell(2, 1);
+        dateCell.Value = $"{dateCell.GetString()}   ·   Внимание: расхождений — {issues.Count}. Подробности на листе «Контроль».";
+        dateCell.Style.Font.FontColor = darkRed;
+        dateCell.Style.Font.Bold = true;
+        dateCell.Style.Alignment.WrapText = false;
+        dateCell.Style.Alignment.ShrinkToFit = true;
         for (int i = 0; i < issues.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -92,8 +94,8 @@ internal static class KsProgressExcelVerification
         var issues = new List<Issue>();
         void Add(IXLCell cell, string expected, string actual, string detail)
         {
-            var field = cell.Address.RowNumber < 5 ? "Шапка / структура" :
-                sheet.Cell(5, cell.Address.ColumnNumber).GetString();
+            var field = cell.Address.RowNumber < KsProgressWorkbook.HeaderRow ? "Шапка / структура" :
+                sheet.Cell(KsProgressWorkbook.HeaderRow, cell.Address.ColumnNumber).GetString();
             issues.Add(new Issue(cell.Address.ColumnLetter + cell.Address.RowNumber, field, expected, actual, detail));
         }
         if (acts.Count != summary.Acts.Count ||
@@ -107,13 +109,13 @@ internal static class KsProgressExcelVerification
             .Concat(acts.Select(a => "КС № " + a.Number))
             .Concat(new[] { "Сдано всего", "Сдано, руб.", "Остаток", "Остаток, руб.", "Выдано на объект" }).ToArray();
         for (int c = 1; c <= headers.Length; c++)
-            Text(sheet.Cell(5, c), headers[c - 1]);
+            Text(sheet.Cell(KsProgressWorkbook.HeaderRow, c), headers[c - 1]);
 
         // Independently walk the source system/position IDs, not the renderer's row DTOs.
         // Section headers are not positions. Each source position must appear exactly once.
         var bySystem = summary.Positions.ToLookup(p => p.SystemId);
         var seen = new HashSet<long>();
-        int row = 6;
+        int row = KsProgressWorkbook.FirstDataRow;
         foreach (var (system, sectionHeader) in summary.Systems)
         {
             token.ThrowIfCancellationRequested();
