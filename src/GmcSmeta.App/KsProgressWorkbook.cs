@@ -168,14 +168,16 @@ internal static class KsProgressWorkbook
         sheet.Row(2).Height = 15;
         sheet.Row(3).Height = 32;
         sheet.Row(4).Height = 4;
-        sheet.Column(1).Width = 8;
-        sheet.Column(2).Width = 72;
-        sheet.Column(3).Width = 10;
+        sheet.Column(1).Width = 6;
+        sheet.Column(2).Width = 50;
+        sheet.Column(3).Width = 7;
         for (var column = 4; column <= lastColumn; column++)
         {
             token.ThrowIfCancellationRequested();
             // Include totals and rows beyond 200, but exclude the long report heading.
-            sheet.Column(column).AdjustToContents(5, lastRow, 14, 28);
+            // Fit values, not the long captions; headers are allowed to wrap.
+            // Footer money in the act columns is included in the measurement.
+            sheet.Column(column).AdjustToContents(6, lastRow, 8, 28);
         }
         var table = sheet.Range(5, 1, lastRow, lastColumn);
         table.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
