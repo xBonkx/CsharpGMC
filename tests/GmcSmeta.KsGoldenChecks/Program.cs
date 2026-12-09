@@ -74,6 +74,7 @@ internal static partial class Program
         Check("R4: tagged original form, portrait KS3 and short signatories", CheckR4Form);
         Check("DNS: XLSX formulas preserve half-kopeck round_rows", CheckDnsRoundRows);
         Check("DNS: cumulative formulas, prior years and XLSX roundtrip", CheckDnsCumulativeFormulas);
+        Check("KS3: single portrait A4 page for all supported forms", CheckKs3SinglePage);
         Check("R4: positional SMR is printed as work rows", CheckR4PositionSmr);
         Check("Dneprovsky: external customer KS/PDF template must fail closed",
             CheckDneprovsky);
@@ -384,6 +385,30 @@ internal static partial class Program
             (decimal)summary.Cell(form == "dns" ? "G32" : "G29").GetDouble(),
             "Multi-DS group gross");
         Roundtrip(book, form + "_MULTI_DS.xlsx", writeArtifact: true);
+    }
+
+    private static void CheckKs3SinglePage()
+    {
+        foreach (var form in new[] { "standard", "dns", "r4" })
+        {
+            var original = Fixture(form, 2);
+            var report = original.Report with { Deductions = new Ks3Deductions(10m, 20m) };
+            using var book = KsCustomerForms.Create(original with { Report = report });
+            void Verify(XLWorkbook workbook)
+            {
+                var summary = workbook.Worksheets.Single(w =>
+                    w.Name.StartsWith("кс-3", StringComparison.OrdinalIgnoreCase));
+                Assert(summary.PageSetup.PageOrientation == XLPageOrientation.Portrait,
+                    form + " KS3 portrait");
+                Assert(summary.PageSetup.PaperSize == XLPaperSize.A4Paper, form + " KS3 A4");
+                Assert(summary.PageSetup.PagesWide == 1 && summary.PageSetup.PagesTall == 1,
+                    form + " KS3 must fit one page");
+                Assert(summary.PageSetup.PrintAreas.Single().RangeAddress.LastAddress.ColumnNumber == 9,
+                    form + " KS3 history columns must remain outside print area");
+            }
+            Verify(book);
+            Roundtrip(book, form + "_SINGLE_PAGE.xlsx", writeArtifact: false, verifyReopened: Verify);
+        }
     }
 
     private static void CheckDnsCumulativeFormulas()
