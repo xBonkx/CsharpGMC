@@ -92,6 +92,25 @@ class MenuInventoryTests(unittest.TestCase):
         self.assertEqual(1, validate_review(
             [{**command, "notes": "C# only: an explicit new command"}], rows))
 
+    def test_identity_placeholders_are_rejected(self):
+        rows = [dict(candidate_id="p", language="python", scope="source"),
+                dict(candidate_id="c", language="csharp", scope="source")]
+        command = {field: "N/A" for field in REVIEW_FIELDS}
+        command.update(menu_id="estimate", state="editable", command_id="delete", order=0,
+                       python_candidate_ids=["p"], csharp_candidate_ids=["c"], classification="MATCH")
+        self.assertEqual(1, validate_review([command], rows))
+        for field in ("menu_id", "state", "command_id"):
+            for value in ("UNKNOWN", "ToDo", "TBD", "unverified", "REVIEW", "N/A", "None", "-"):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "placeholder"):
+                    validate_review([{**command, field: value}], rows)
+
+    def test_exclusion_placeholders_are_rejected(self):
+        rows = [{"candidate_id": "c"}]
+        for reason in ("UNKNOWN", "ToDo", "TBD", "unverified", "REVIEW", "N/A", " None ", "-"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "specific reason"):
+                coverage_report([], rows, [{"candidate_id": "c", "reason": reason}])
+        self.assertTrue(coverage_report([], rows, [{"candidate_id": "c", "reason": "test fixture only"}])["complete"])
+
     def test_resolved_sources_keep_revision_path_line_and_scope(self):
         rows = [dict(candidate_id="p", language="python", scope="source", revision="py-sha", path="ui/menu.py", line=7),
                 dict(candidate_id="c", language="csharp", scope="source", revision="cs-sha", path="Menu.cs", line=12)]

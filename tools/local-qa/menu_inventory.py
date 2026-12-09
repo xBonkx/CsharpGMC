@@ -45,6 +45,8 @@ FIELDS = ["candidate_id", "language", "revision", "path", "line", "kinds", "sour
 REVIEW_FIELDS = ["menu_id", "module", "target", "state", "command_id", "text", "order", "shortcut",
                  "icon", "enabled", "visible", "handler", "dialog", "python_candidate_ids",
                  "csharp_candidate_ids", "classification", "notes"]
+PLACEHOLDERS = {"unknown", "todo", "tbd", "unverified", "review"}
+NO_EVIDENCE = PLACEHOLDERS | {"n/a", "none", "-"}
 
 def candidates(source, suffix):
     for line, value in enumerate(source.splitlines(), 1):
@@ -123,8 +125,9 @@ def validate_review(review, rows):
         if not isinstance(command, dict) or set(command) != set(REVIEW_FIELDS):
             raise ValueError("Invalid reviewed command fields")
         key = tuple(command[name] for name in ("menu_id", "state", "command_id"))
-        if any(not isinstance(value, str) or not value.strip() or value != value.strip() for value in key) or key in keys:
-            raise ValueError("Missing or repeated menu/state/command identity")
+        if any(not isinstance(value, str) or not value.strip() or value != value.strip()
+               or value.casefold() in NO_EVIDENCE for value in key) or key in keys:
+            raise ValueError("Missing, placeholder or repeated menu/state/command identity")
         keys.add(key)
         classification = command["classification"]
         if not isinstance(classification, str) or classification not in {"MATCH", "EXTENSION", "DEFECT", "N/A"}:
@@ -134,9 +137,9 @@ def validate_review(review, rows):
         for field in ("module", "target", "text", "shortcut", "icon", "enabled", "visible", "handler", "dialog", "notes"):
             if not isinstance(command[field], str) or not command[field].strip():
                 raise ValueError("Missing explicit value (use N/A when justified): " + field)
-            if command[field].strip().casefold() in {"unknown", "todo", "tbd", "unverified", "review"}:
+            if command[field].strip().casefold() in PLACEHOLDERS:
                 raise ValueError("Unreviewed value: " + field)
-        if classification in {"EXTENSION", "DEFECT", "N/A"} and command["notes"].strip().casefold() in {"n/a", "none", "-"}:
+        if classification in {"EXTENSION", "DEFECT", "N/A"} and command["notes"].strip().casefold() in NO_EVIDENCE:
             raise ValueError("Non-match classification requires a specific explanation")
         sources = {}
         for language in ("python", "csharp"):
@@ -181,9 +184,7 @@ def coverage_report(review, rows, exclusions):
         item, reason = entry["candidate_id"], entry["reason"]
         if not isinstance(item, str) or item not in ids or item in excluded or item in mapped:
             raise ValueError("Unknown, repeated or mapped exclusion candidate")
-        if not isinstance(reason, str) or not reason.strip() or reason.strip().casefold() in {
-            "unknown", "todo", "tbd", "unverified", "review", "n/a"
-        }:
+        if not isinstance(reason, str) or not reason.strip() or reason.strip().casefold() in NO_EVIDENCE:
             raise ValueError("Candidate exclusion requires a specific reason")
         excluded.add(item)
     missing = sorted(ids - mapped - excluded)
