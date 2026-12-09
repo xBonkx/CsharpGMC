@@ -100,8 +100,6 @@ public partial class EstimateView
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
-        Add("Пересортировать строки КП (запись)…", Sort_Click, "Sort",
-            () => ordinary && Write(false) && primary is EditableEstimateRow && SelectionCurrent());
         menu.Items.Add(new Separator());
         Add("Удалить документ…", DeleteContract_Click, "Trash", () => ordinary && Write(false), danger: true);
 
