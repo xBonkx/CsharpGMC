@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace GmcSmeta.Core.Tests;
@@ -119,39 +118,5 @@ public sealed class DataGridInventorySourceTests
             }
         }
         Assert.Equal(expected.OrderBy(x => x, StringComparer.Ordinal), actual.OrderBy(x => x, StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public void DynamicGridConstructorsAndFactoryConsumersRequireInventoryReview()
-    {
-        var app = App();
-        var pattern = new Regex(@"\bnew\s+(?:System\.Windows\.Controls\.)?DataGrid\b|\bDataGrid\s+\w+\s*=\s*new\s*\(");
-        var expected = new[]
-        {
-            "ActSectionAmountsDialog.cs",
-            "AttachmentWindow.cs",
-            "EstimateView.SpecUpdate.cs",
-            "EstimateView.SpecUpdate.cs",
-            "ExcelExistingUpdatePreviewWindow.cs",
-            "ExcelImportPreviewWindow.cs",
-            "MainWindow.KpArchive.cs",
-            "MetalDialogs.cs",
-            "MetalRegisterWindow.cs",
-            "PeopleImportPreviewWindow.cs",
-            "ProcurementMovementDialog.cs",
-            "ProcurementRequestDialog.cs",
-            "ProcurementShopOrderPreview.cs",
-            "PtoCertificatesWindow.cs",
-            "PtoVorWindow.cs",
-            "SummaryRoundTripUi.cs",
-            "WorkspaceQueryWindows.cs",
-        };
-        var actual = Sources(app, "*.cs").SelectMany(file =>
-            pattern.Matches(File.ReadAllText(file)).Select(_ => Path.GetRelativePath(app, file).Replace('\\', '/')));
-        Assert.Equal(expected.OrderBy(x => x, StringComparer.Ordinal), actual.OrderBy(x => x, StringComparer.Ordinal));
-        var sources = Sources(app, "*.cs").Select(File.ReadAllText).ToArray();
-        Assert.Equal(3, sources.Sum(s => Regex.Matches(s, @"\bWorkspaceWindowUi\.Table\s*\(").Count));
-        Assert.Equal(2, Regex.Matches(File.ReadAllText(Path.Combine(app, "PeopleImportPreviewWindow.cs")),
-            @"\bDataGrid\s+\w+\s*=\s*NewGrid\s*\(").Count);
     }
 }

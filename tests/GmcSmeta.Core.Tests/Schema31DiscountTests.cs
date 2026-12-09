@@ -23,10 +23,14 @@ public class Schema31DiscountTests
             discountPercent: 10m);
         Assert.Equal(1275m, act.Net);
         Assert.Equal(1147.50m, act.Gross);
+        Assert.Equal(206.93m, act.Vat);
+        Assert.Equal(940.57m, act.Ks3Net);
         Assert.Equal(act.Gross, act.Ks3Net + act.Vat);
         var manual = KsFinancialPolicy.Calculate(1882837.04m, 0, 0, 0, 22m, false,
             discountPercent: 3.543436268m, manualTotalCents: 178197078L);
         Assert.Equal(1781970.78m, manual.Gross);
+        Assert.Equal(321338.99m, manual.Vat);
+        Assert.Equal(1460631.79m, manual.Ks3Net);
         Assert.Equal(manual.Gross, manual.Ks3Net + manual.Vat);
         Assert.Equal(0m, DiscountPolicy.Payable(100m, 10m, 0));
         Assert.Equal(110m, DiscountPolicy.Payable(100m, 10m, 11000));

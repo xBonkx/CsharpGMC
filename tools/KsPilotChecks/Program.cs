@@ -76,8 +76,11 @@ internal static class Program
             }
             var mat=KsFinancialPolicy.Materials(moneyRows,act.RowsExact,act.RoundRows);
             var calculated=KsFinancialPolicy.Calculate(mat,act.Smr,act.Transport,act.Pnr,
-                act.VatRate,act.VatOnTop,act.GrossAdjustmentCents);
+                act.VatRate,act.VatOnTop,act.GrossAdjustmentCents,
+                act.DiscountPercent,act.ManualTotalCents);
+            Check(calculated.Materials==act.Materials,"Act materials differ from SQL snapshot.");
             Check(calculated.Gross==act.Total,"Act gross differs from SQL snapshot.");
+            Check(calculated.Vat==act.Vat,"Act VAT differs from SQL snapshot.");
             Check(calculated.Ks3Net==act.Ks3Net,"Act net differs from SQL snapshot.");
             Console.WriteLine("PASS actual SQL KS finances: net="+act.Ks3Net.ToString("0.00",
                 CultureInfo.InvariantCulture)+" gross="+act.Total.ToString("0.00",CultureInfo.InvariantCulture));
