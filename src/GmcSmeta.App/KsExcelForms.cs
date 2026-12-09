@@ -57,6 +57,40 @@ public static class KsExcelForms
         throw new InvalidOperationException("Не удалось выбрать уникальное имя листа.");
     }
 
+    // Excel column widths are measured in default-font digit widths, not
+    // characters of the actual name. Reserve room for wider glyphs and padding.
+    // Explicit line breaks (including blank lines) each consume a physical line.
+    internal static double DescriptionRowHeight(IXLCell cell, string text, double minimum = 18.75)
+    {
+        cell.Style.Alignment.WrapText = true;
+        var fontSize = Math.Max(1d, cell.Style.Font.FontSize);
+        var width = cell.Worksheet.Column(cell.Address.ColumnNumber).Width;
+        var capacity = Math.Max(1, (int)Math.Floor((width - 1) * 9d / fontSize));
+        var lines = 0;
+        foreach (var paragraph in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            var occupied = 0;
+            lines++;
+            foreach (var word in paragraph.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (occupied > 0 && occupied + 1 + word.Length > capacity)
+                {
+                    lines++;
+                    occupied = 0;
+                }
+                if (occupied > 0) occupied++;
+                occupied += word.Length;
+                if (occupied > capacity)
+                {
+                    lines += (occupied - 1) / capacity;
+                    occupied = (occupied - 1) % capacity + 1;
+                }
+            }
+        }
+        var height = Math.Max(minimum, lines * Math.Max(14d, fontSize * 1.4) + 4d);
+        return Math.Min(409.5, Math.Ceiling(height * 4) / 4);
+    }
+
     private static void Start(IXLWorksheet ws, params double[] widths)
     {
         ws.Style.Font.FontName = "Arial";
@@ -384,7 +418,7 @@ public static class KsExcelForms
         ws.Cell(row,6).Style.NumberFormat.Format=QuantityNumberFormat(qty);
         ws.Range(row,7,row,8).Style.NumberFormat.Format=AmountFormat;
         if(italic)ws.Cell(row,3).Style.Font.Italic=true;
-        ws.Row(row).Height=Math.Min(90,Math.Max(22,Math.Ceiling(description.Length/75d)*13));
+        ws.Row(row).Height=DescriptionRowHeight(ws.Cell(row,3), description, 22);
         Borders(ws,row,row,8);
     }
 
