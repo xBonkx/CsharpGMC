@@ -20,7 +20,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", menu);
         Assert.Contains("if (!item.IsEnabled || !allowed())", menu);
         Assert.Contains("menu.IsOpen = false;\n                handler(s, args);", menu.Replace("\r\n", "\n"));
-        Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", menu);
+        Assert.DoesNotContain("bool SelectionCurrent()", menu);
         Assert.DoesNotContain("ExtraActionsExpander", Source("EstimateView.xaml"));
     }
 
@@ -39,6 +39,16 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("Click=\"ObjectAccess_Click\"", card);
         Assert.Contains("Click=\"ObjectOrders_Click\"", card);
         Assert.Contains("estimate.RequestRefresh()", Source("MainWindow.Navigation.cs"));
+    }
+
+    [Fact]
+    public void WorkPriceBatchDialogIsNotAnEstimateAction()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.DoesNotContain("Цена работы для выделенных строк", menu);
+        Assert.DoesNotContain("SetWork_Click", menu);
+        Assert.DoesNotContain("SetWork_Click(", Source("EstimateView.Cells.cs"));
+        Assert.Contains("FillWork_Click", menu);
     }
 
     [Fact]
