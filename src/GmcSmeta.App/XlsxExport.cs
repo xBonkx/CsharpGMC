@@ -23,14 +23,9 @@ public static class XlsxExport
     public static bool SaveWorkbook(Window? owner, string suggestedName,
         Action<XLWorkbook> fill, bool autoFit = true)
     {
-        var dialog = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Сохранить в Excel",
-            Filter = "Excel (*.xlsx)|*.xlsx",
-            FileName = SanitizeFileName(suggestedName),
-        };
-        if (owner is not null && dialog.ShowDialog(owner) != true) return false;
-        if (owner is null && dialog.ShowDialog() != true) return false;
+        var destination = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
+            "Excel (*.xlsx)|*.xlsx", ".xlsx", SanitizeFileName(suggestedName));
+        if (destination is null) return false;
         try
         {
             using var workbook = new XLWorkbook();
@@ -41,7 +36,7 @@ public static class XlsxExport
                 foreach (var sheet in workbook.Worksheets)
                     sheet.Columns().AdjustToContents(
                         1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
-            ExportFilePublication.Write(dialog.FileName, stream => workbook.SaveAs(stream));
+            ExportFilePublication.Write(destination, stream => workbook.SaveAs(stream));
         }
         catch (Exception ex)
         {
@@ -50,7 +45,7 @@ public static class XlsxExport
         }
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dialog.FileName)
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination)
             { UseShellExecute = true });
         }
         catch
@@ -64,20 +59,15 @@ public static class XlsxExport
     public static bool SaveCreatedWorkbook(Window? owner, string suggestedName,
         Func<XLWorkbook> create)
     {
-        var dialog = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Сохранить в Excel",
-            Filter = "Excel (*.xlsx)|*.xlsx",
-            FileName = SanitizeFileName(suggestedName)
-        };
-        if (owner is not null && dialog.ShowDialog(owner) != true) return false;
-        if (owner is null && dialog.ShowDialog() != true) return false;
+        var destination = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
+            "Excel (*.xlsx)|*.xlsx", ".xlsx", SanitizeFileName(suggestedName));
+        if (destination is null) return false;
         try
         {
             using var workbook = create();
             if (workbook.Worksheets.Count == 0)
                 throw new InvalidOperationException("В книге нет листов.");
-            ExportFilePublication.Write(dialog.FileName, stream => workbook.SaveAs(stream));
+            ExportFilePublication.Write(destination, stream => workbook.SaveAs(stream));
         }
         catch (Exception ex)
         {
@@ -86,7 +76,7 @@ public static class XlsxExport
         }
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dialog.FileName)
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination)
             { UseShellExecute = true });
         }
         catch { /* Excel viewer is optional. */ }

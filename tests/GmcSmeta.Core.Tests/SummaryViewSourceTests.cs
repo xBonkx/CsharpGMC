@@ -145,6 +145,10 @@ public sealed class SummaryViewSourceTests
         Assert.True(handled >= 0 && dispatch > handled && clear > dispatch);
         Assert.Contains("ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view)", source);
         Assert.Contains("current.PropertyName != sortMemberPath", source);
+        Assert.Contains("!ReferenceEquals(grid.ItemsSource, itemsSource)", source);
+        Assert.Contains("!grid.Columns.Contains(sortColumn) || sortColumn.Visibility != Visibility.Visible", source);
+        Assert.Contains("sortColumn.SortMemberPath != sortMemberPath", source);
+        Assert.Contains("sortColumn.SortDirection != ListSortDirection.Descending", source);
     }
 
     [Fact]

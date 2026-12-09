@@ -52,7 +52,7 @@ public static class ContractDocumentSave
         });
     }
 
-    private static string? Destination(Window? owner, string title, string filter,
+    internal static string? Destination(Window? owner, string title, string filter,
         string extension, string suggested)
     {
         var safe = string.Concat(suggested.Select(ch =>

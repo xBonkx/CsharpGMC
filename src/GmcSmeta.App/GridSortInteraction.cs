@@ -41,13 +41,19 @@ internal static class GridSortInteraction
 
         // WPF raises Sorting while the view is still inside its sort transaction.
         // Defer the third-click reset to avoid re-entering ListCollectionView refresh.
-        var sortMemberPath = e.Column.SortMemberPath;
+        var sortColumn = e.Column;
+        var sortMemberPath = sortColumn.SortMemberPath;
+        var itemsSource = grid.ItemsSource;
         e.Handled = true;
         grid.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
         {
-            if (!grid.IsLoaded || grid.ItemsSource is null ||
+            if (!grid.IsLoaded || !grid.IsEnabled || grid.ItemsSource is null ||
+                !ReferenceEquals(grid.ItemsSource, itemsSource) ||
                 !ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view) ||
-                view.IsEditingItem || view.IsAddingNew || view.CustomSort is not null ||
+                !grid.Columns.Contains(sortColumn) || sortColumn.Visibility != Visibility.Visible ||
+                sortColumn.SortMemberPath != sortMemberPath ||
+                sortColumn.SortDirection != ListSortDirection.Descending ||
+                !view.CanSort || view.IsEditingItem || view.IsAddingNew || view.CustomSort is not null ||
                 view.GroupDescriptions.Count != 0 || view.SortDescriptions.Count != 1)
                 return;
 

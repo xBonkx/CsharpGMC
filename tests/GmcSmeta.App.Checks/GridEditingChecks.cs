@@ -214,6 +214,14 @@ internal static class GridEditingChecks
                 $"Deferred third click must leave a freshly opened edit alone: editing={editableView.IsEditingItem}, direction={first.SortDirection}, descriptors={view.SortDescriptions.Count}");
             editableView.CommitEdit();
             SortClick();
+            grid.IsEnabled = false;
+            Pump();
+            Require(view.SortDescriptions.Count == 1 &&
+                view.SortDescriptions[0].Direction == ListSortDirection.Descending,
+                "Deferred reset must leave a disabled grid alone");
+            grid.IsEnabled = true;
+            Pump();
+            SortClick();
             Pump();
             Require(first.SortDirection is null && view.SortDescriptions.Count == 0 &&
                 grid.Items.Cast<Row>().SequenceEqual(rows), "Third header click restores source order");
