@@ -34,6 +34,10 @@ public sealed class ExcelExistingDifference
     public required ExcelExistingDbRow? Existing { get; init; }
     public required string Explanation { get; init; }
     public bool SafeToApply { get; init; }
+    public bool CanConfirmLegacySource { get; init; }
+    public bool CanMap => Source is not null &&
+        (Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
+         Kind == ExcelExistingChangeKind.Conflict && Existing is null || CanConfirmLegacySource);
     /// <summary>Only proven, unmodified source quantities may be selected in bulk.</summary>
     public bool SafeForBulk { get; init; }
     public ExcelExistingAction Action { get; set; } = ExcelExistingAction.Skip;
@@ -148,6 +152,7 @@ public sealed class ExcelExistingUpdatePlan
         return before is not null && after is not null && before.Value.Key == after.Value.Key &&
             a is double av && b is double bv && double.IsFinite(av) && double.IsFinite(bv) &&
             Math.Abs(av - bv) < 1e-9 &&
+            Area.Sections(old.Name).SequenceEqual(Area.Sections(source.Name)) &&
             Area.KeepSeparateInRectangularMode(old.Name, old.Unit) ==
                 Area.KeepSeparateInRectangularMode(source.Name, source.Unit);
     }
@@ -192,10 +197,8 @@ public sealed class ExcelExistingUpdatePlan
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (!Differences.Any(d => d.Source?.Ordinal == sourceOrdinal &&
-                (d.Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
-                 d.Kind == ExcelExistingChangeKind.Conflict && d.Existing is null)))
-            throw new InvalidOperationException("Выберите новую или неоднозначную строку без подтверждённого соответствия.");
+        if (!Differences.Any(d => d.Source?.Ordinal == sourceOrdinal && d.CanMap))
+            throw new InvalidOperationException("Выберите новую, неоднозначную или старую строку без исходной маркировки.");
         if (!MappingCandidates(sourceOrdinal, token).Any(row => row.Id == existingId))
             throw new InvalidOperationException("ID не является безопасным кандидатом этого договора.");
         var mappings = new Dictionary<int, long>(_manualMappings) { [sourceOrdinal] = existingId };
@@ -397,9 +400,9 @@ public sealed class ExcelExistingUpdatePlan
             var quantityChanged = row.Quantity != source.Quantity;
             var rememberRename = mappings.ContainsKey(source.Ordinal) &&
                 Normalize(originalNames[row.Id]) != Normalize(source.Name);
-            var confirmLegacySource = mappings.ContainsKey(source.Ordinal) &&
-                incomingGroups[key] == 1 && candidates.Length <= 1 &&
+            var missingLegacySource = incomingGroups[key] == 1 && candidates.Length == 1 &&
                 ExcelSourceIdentity.FirstName(row.ExtraJson) is null;
+            var confirmLegacySource = mappings.ContainsKey(source.Ordinal) && missingLegacySource;
             var selectedChange = quantityChanged || rememberRename || confirmLegacySource;
             var priceChanged = row.Price != source.Price ||
                 row.PurchasePrice != source.PurchasePrice || row.WorkPrice != source.WorkPrice;
@@ -409,11 +412,14 @@ public sealed class ExcelExistingUpdatePlan
                 !string.IsNullOrWhiteSpace(row.Formulas) &&
                 row.Formulas != "{}";
             var hasBaseline = HasUnchangedImportQuantity(row);
+            var canConfirmLegacySource = missingLegacySource && !mappings.ContainsKey(source.Ordinal) &&
+                !restricted && SameScope(source, row);
             var warning = restricted
                 ? "Изменение объёма защищено: ручная строка, формула, связь с КС/ДС/этапами/закупками либо блокировка."
                 : hasBaseline
                     ? "Исходный объём соответствует зафиксированному значению Excel."
                     : "Исходный объём не подтверждён: возможно ручное изменение. Только индивидуальное подтверждение; массовый выбор запрещён.";
+            if (canConfirmLegacySource) warning += " Первая маркировка не сохранена. Можно подтвердить соответствие 1:1 даже без изменения объёма.";
             if (rememberRename || confirmLegacySource) warning += " Подтверждённое исходное имя будет запомнено после применения; маркировка КП не изменится.";
             if (row.AreaMember) warning += " Исходная деталь свёртки м²: пересчитается площадь сводной строки без изменения её расценок и поставщика.";
             if (priceChanged) warning += " Цены Excel отличаются; сохранены ручные цены сметы.";
@@ -424,6 +430,7 @@ public sealed class ExcelExistingUpdatePlan
                     : priceChanged || noteChanged ? ExcelExistingChangeKind.Conflict : ExcelExistingChangeKind.Unchanged,
                 Source = source, Existing = row,
                 SafeToApply = selectedChange && !restricted,
+                CanConfirmLegacySource = canConfirmLegacySource,
                 SafeForBulk = quantityChanged && !rememberRename && !confirmLegacySource && !restricted && hasBaseline,
                 Explanation = warning
             });

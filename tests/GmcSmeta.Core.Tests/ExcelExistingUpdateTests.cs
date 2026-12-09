@@ -136,6 +136,42 @@ public sealed class ExcelExistingUpdateTests
     }
 
     [Fact]
+    public void LegacyUnchangedRowCanRememberSourceWithExplicitConfirmation()
+    {
+        var old = Old(quantity: 2);
+        var input = Incoming(quantity: 2);
+        var plan = Build(new[] { old }, new[] { input });
+        var diff = Assert.Single(plan.Differences);
+        Assert.True(diff.CanConfirmLegacySource);
+        Assert.True(diff.CanMap);
+        Assert.False(diff.SafeToApply);
+        var mapped = Assert.Single(plan.WithExplicitMapping(input.Ordinal, old.Id).Differences);
+        Assert.True(mapped.SafeToApply);
+        Assert.False(mapped.SafeForBulk);
+        Assert.False(mapped.CanConfirmLegacySource);
+        mapped.Apply = true;
+        Assert.Single(plan.WithExplicitMapping(input.Ordinal, old.Id).Differences);
+        Assert.Single(Build(new[] { old with { HasDependencies = true } }, new[] { input }).Differences,
+            d => !d.CanConfirmLegacySource && !d.SafeToApply);
+    }
+
+    [Fact]
+    public void EqualPerimeterDoesNotAllowMappingDifferentCollapsedSections()
+    {
+        var old = Old(name: "Воздуховод 300x100") with
+        {
+            Unit = "м", ParentId = 99, AreaMember = true,
+            ExtraJson = ExcelSourceIdentity.Initial("{}", "Воздуховод 300x100", 2)
+        };
+        var incoming = Incoming(name: "Воздуховод 200x200") with { Unit = "м" };
+        Assert.Equal(Area.RowArea(old.Name, old.Unit, 1, null),
+            Area.RowArea(incoming.Name, incoming.Unit, 1, null));
+        var plan = Build(new[] { old }, new[] { incoming });
+        Assert.Empty(plan.MappingCandidates(incoming.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => plan.WithExplicitMapping(incoming.Ordinal, old.Id));
+    }
+
+    [Fact]
     public void MissingFromExcelIsInformationalNeverDeleted()
     {
         var p = Build(new[] { Old(), Old(2, "Решётка") }, new[] { Incoming() });

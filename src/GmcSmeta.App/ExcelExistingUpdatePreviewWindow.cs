@@ -320,10 +320,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     {
         if (_closed || _busy) return;
         if (Plan is not { } plan || _grid.SelectedItem is not ExcelExistingDifference target ||
-            !(target.Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
-              target.Kind == ExcelExistingChangeKind.Conflict && target.Existing is null) || target.Source is null)
+            !target.CanMap || target.Source is null)
         {
-            MessageBox.Show(this, "Выбери новую или неоднозначную строку Excel в таблице.",
+            MessageBox.Show(this, "Выбери новую, неоднозначную или старую строку без исходной маркировки.",
                 "Сопоставление 1:1", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
