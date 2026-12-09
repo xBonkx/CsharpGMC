@@ -370,6 +370,8 @@ public partial class EstimateView
             return;
         }
         var toLock = !snapshot.Locked;
+        // КП не подписывается как смета. Старую блокировку можно только снять.
+        if (_isKp && toLock) return;
         var answer = MessageBox.Show(Window.GetWindow(this),
             toLock ? "Заблокировать смету? Цены, количество и строки больше не поменяются случайно."
                 : "Снять блокировку? Цены и количество снова можно менять.",
