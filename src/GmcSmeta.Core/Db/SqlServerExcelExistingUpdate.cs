@@ -255,7 +255,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_price FLOAT NOT NULL,
                 old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
                 old_note NVARCHAR(MAX) NOT NULL,
-                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL,
+                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, new_extra NVARCHAR(MAX) NOT NULL,
                 old_source_row INT NULL);
               CREATE TABLE #excel_new(
                 idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) NOT NULL,
@@ -277,7 +277,7 @@ public static partial class SqlServerExcelExistingUpdate
                 ("old_price",typeof(double)),
                 ("old_purchase_price",typeof(double)), ("old_work_price",typeof(double)),
                 ("old_note",typeof(string)),
-                ("old_formula",typeof(string)), ("old_extra",typeof(string)),
+                ("old_formula",typeof(string)), ("old_extra",typeof(string)), ("new_extra",typeof(string)),
                 ("old_source_row",typeof(int)) }) table.Columns.Add(name, type);
             foreach (var old in quantitySnapshot)
             {
@@ -286,7 +286,8 @@ public static partial class SqlServerExcelExistingUpdate
                     old.Name, old.Unit, (double)old.Price,
                     old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
                     old.WorkPrice is decimal work ? (double)work : DBNull.Value,
-                    old.Note, old.Formulas, old.ExtraJson, old.SourceRow is int sr ? sr : DBNull.Value);
+                    old.Note, old.Formulas, old.ExtraJson, old.AppliedExtraJson ?? old.ExtraJson,
+                    old.SourceRow is int sr ? sr : DBNull.Value);
             }
             BulkCopy(conn, tx, "#excel_changes", table);
             cancellationToken.ThrowIfCancellationRequested();
@@ -322,7 +323,7 @@ public static partial class SqlServerExcelExistingUpdate
                     throw new DBConcurrencyException("Позиция, формула или связь изменились. Импорт отменён целиком.");
             }
             using (var update = new SqlCommand(
-                @"UPDATE p SET qty=e.new_qty
+                @"UPDATE p SET qty=e.new_qty,extra_json=e.new_extra
                   FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
             {
                 update.CommandTimeout = 180;
@@ -406,10 +407,8 @@ public static partial class SqlServerExcelExistingUpdate
                         ?? throw new InvalidOperationException("Некорректные данные источника Excel.");
                 if (extra.ContainsKey("m2") || extra.ContainsKey("m2_sys") || extra.ContainsKey("m2_order"))
                     throw new InvalidOperationException("Служебные поля свёртки м² в Excel не допускаются.");
-                extra["src"] = source.Name;
                 extra["excel_source_sha256"] = plan.FileSha256;
-                extra["excel_imported_qty"] = source.Quantity.ToString(CultureInfo.InvariantCulture);
-                var extraText = JsonSerializer.Serialize(extra);
+                var extraText = ExcelSourceIdentity.Initial(JsonSerializer.Serialize(extra), source.Name, source.Quantity);
                 table.Rows.Add(source.Ordinal, sy, minOrders.GetValueOrDefault(sy), key, source.Number, source.Basis, source.Name,
                     source.Unit, (double)source.Quantity, (double)source.Price,
                     source.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,

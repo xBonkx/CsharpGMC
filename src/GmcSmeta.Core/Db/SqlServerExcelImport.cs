@@ -371,7 +371,8 @@ public static class SqlServerExcelImport
     private static void AddPosition(DataTable table, int idx, int? parent, long sectionId, int order,
         ExcelImportPosition position)
     {
-        var extra = position.Extra.Count == 0 ? "" : JsonSerializer.Serialize(position.Extra);
+        var extra = ExcelSourceIdentity.Initial(JsonSerializer.Serialize(position.Extra),
+            position.Name, position.Quantity);
         var basis = position.Extra.TryGetValue("basis", out var b) ? b[..Math.Min(64,b.Length)] : "";
         table.Rows.Add(idx, parent is int id ? id : DBNull.Value, sectionId, order,
             Catalog.Key(position.Name, position.Unit), position.Number, basis, position.Name,

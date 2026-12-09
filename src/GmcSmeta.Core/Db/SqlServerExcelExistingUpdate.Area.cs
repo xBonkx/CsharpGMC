@@ -121,13 +121,21 @@ public static partial class SqlServerExcelExistingUpdate
         long contractId, string areaMode, IReadOnlyList<ExcelExistingDifference> edits, CancellationToken token)
     {
         if (areaMode == "")
-            return edits.Select(d => QuantityEdit(d.Existing!, d.Source!.Quantity)).ToArray();
+            return edits.Select(d => WithSourceIdentity(QuantityEdit(d.Existing!, d.Source!.Quantity), d)).ToArray();
         var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
         var live = projection.Rows.ToDictionary(r => r.Id);
         if (edits.Any(d => !live.TryGetValue(d.Existing!.Id, out var current) || current != d.Existing))
             throw new DBConcurrencyException("Состав или значения свёрнутого КП изменились. Повтори сравнение.");
-        return projection.QuantityEdits(edits.ToDictionary(d => d.Existing!.Id, d => d.Source!.Quantity));
+        var selected = edits.ToDictionary(d => d.Existing!.Id);
+        return projection.QuantityEdits(edits.ToDictionary(d => d.Existing!.Id, d => d.Source!.Quantity),
+            allowUnchanged: true).Select(row => selected.TryGetValue(row.Id, out var edit)
+                ? WithSourceIdentity(row, edit) : row).ToArray();
     }
+
+    private static ExcelExistingQuantityUndoRow WithSourceIdentity(
+        ExcelExistingQuantityUndoRow row, ExcelExistingDifference edit) =>
+        row with { AppliedExtraJson = ExcelSourceIdentity.Applied(row.ExtraJson,
+            edit.Existing!.Name, edit.Source!.Name, edit.Source.Quantity) };
 
     private static void ValidateAreaUndo(SqlConnection conn, SqlTransaction tx, long contractId,
         string areaMode, ExcelExistingUndoSnapshot snapshot, CancellationToken token)
@@ -136,11 +144,13 @@ public static partial class SqlServerExcelExistingUpdate
         var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
         var inverse = projection.QuantityEdits(snapshot.QuantityEdits
             .Where(r => AreaRole(areaMode, r) != 2)
-            .ToDictionary(r => r.Id, r => r.BeforeQuantity));
+            .ToDictionary(r => r.Id, r => r.BeforeQuantity), allowUnchanged: true);
         var expected = snapshot.QuantityEdits.Select(r => r with
         {
             BeforeQuantity = r.AppliedQuantity,
-            AppliedQuantity = r.BeforeQuantity
+            AppliedQuantity = r.BeforeQuantity,
+            ExtraJson = r.AppliedExtraJson ?? r.ExtraJson,
+            AppliedExtraJson = null
         }).OrderBy(r => r.Id);
         if (!inverse.OrderBy(r => r.Id).SequenceEqual(expected))
             throw new DBConcurrencyException("Состав или площадь свёртки изменились. Undo отменён.");

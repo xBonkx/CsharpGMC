@@ -103,7 +103,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_name NVARCHAR(2000) NOT NULL, old_unit NVARCHAR(32) NOT NULL,
                 old_price FLOAT NOT NULL, old_purchase_price FLOAT NULL,
                 old_work_price FLOAT NULL, old_note NVARCHAR(MAX) NOT NULL,
-                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL,
+                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, applied_extra NVARCHAR(MAX) NOT NULL,
                 old_source_row INT NULL);", conn, tx))
             create.ExecuteNonQuery();
         var table = new DataTable();
@@ -113,7 +113,7 @@ public static partial class SqlServerExcelExistingUpdate
             ("old_name",typeof(string)), ("old_unit",typeof(string)),
             ("old_price",typeof(double)), ("old_purchase_price",typeof(double)),
             ("old_work_price",typeof(double)), ("old_note",typeof(string)),
-            ("old_formula",typeof(string)), ("old_extra",typeof(string)),
+            ("old_formula",typeof(string)), ("old_extra",typeof(string)), ("applied_extra",typeof(string)),
             ("old_source_row",typeof(int)) })
             table.Columns.Add(name, type);
         foreach (var old in snapshot.QuantityEdits)
@@ -123,7 +123,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old.Name, old.Unit, (double)old.Price,
                 old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
                 old.WorkPrice is decimal work ? (double)work : DBNull.Value,
-                old.Note, old.Formulas, old.ExtraJson,
+                old.Note, old.Formulas, old.ExtraJson, old.AppliedExtraJson ?? old.ExtraJson,
                 old.SourceRow is int source ? source : DBNull.Value);
 
         BulkCopy(conn, tx, "#excel_undo_qty", table);
@@ -142,7 +142,7 @@ public static partial class SqlServerExcelExistingUpdate
                 OR p.name<>e.old_name OR p.unit<>e.old_unit
                 OR ISNULL(p.note,N'')<>e.old_note
                 OR ISNULL(p.formulas,N'')<>e.old_formula
-                OR ISNULL(p.extra_json,N'')<>e.old_extra
+                OR ISNULL(p.extra_json,N'')<>e.applied_extra
                 OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
                 OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
                     ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
@@ -164,7 +164,7 @@ public static partial class SqlServerExcelExistingUpdate
         }
         cancellationToken.ThrowIfCancellationRequested();
         using (var update = new SqlCommand(
-            @"UPDATE p SET qty=e.old_qty
+            @"UPDATE p SET qty=e.old_qty,extra_json=e.old_extra
               FROM dbo.positions p JOIN #excel_undo_qty e ON e.id=p.id", conn, tx))
         {
             update.CommandTimeout = 180;

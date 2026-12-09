@@ -150,7 +150,7 @@ internal sealed class ExcelExistingAreaProjection
         catch (OverflowException) { return false; }
     }
 
-    internal ExcelExistingQuantityUndoRow[] QuantityEdits(IReadOnlyDictionary<long, decimal> changes)
+    internal ExcelExistingQuantityUndoRow[] QuantityEdits(IReadOnlyDictionary<long, decimal> changes, bool allowUnchanged = false)
     {
         var byId = Rows.ToDictionary(r => r.Id);
         var deltas = new List<ExcelExistingQuantityUndoRow>();
@@ -158,7 +158,7 @@ internal sealed class ExcelExistingAreaProjection
         foreach (var (id, quantity) in changes)
         {
             if (!byId.TryGetValue(id, out var old) || Protected(old) || !old.IsImported ||
-                quantity < 0 || quantity == old.Quantity ||
+                quantity < 0 || (!allowUnchanged && quantity == old.Quantity) ||
                 (!old.AreaMember && (old.ParentId is not null || old.HasChildren)))
                 throw new InvalidOperationException("Исходная позиция защищена либо изменилась.");
             if (old.AreaMember) affected.Add(old.ParentId!.Value);

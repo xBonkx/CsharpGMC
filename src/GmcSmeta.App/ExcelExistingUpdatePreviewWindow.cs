@@ -318,9 +318,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     {
         if (_closed || _busy) return;
         if (Plan is not { } plan || _grid.SelectedItem is not ExcelExistingDifference target ||
-            target.Kind != ExcelExistingChangeKind.Ambiguous || target.Source is null)
+            !(target.Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
+              target.Kind == ExcelExistingChangeKind.Conflict && target.Existing is null) || target.Source is null)
         {
-            MessageBox.Show(this, "Выбери неоднозначную строку Excel в таблице.",
+            MessageBox.Show(this, "Выбери новую или неоднозначную строку Excel в таблице.",
                 "Сопоставление 1:1", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -356,7 +357,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         if (candidates.Count == 0)
         {
             MessageBox.Show(this,
-                "Нет кандидатов с доказанным совпадением раздела, родителя, исходного имени и единицы. " +
+                "Нет свободных кандидатов в том же разделе с той же единицей измерения. " +
                 "Изменение stable ID, перенос системы и m:n здесь запрещены. Строка останется SKIP.",
                 "Нет безопасного соответствия", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
@@ -378,7 +379,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 " | " + source.SectionPath + " | родитель: " + source.ParentName +
                 " | " + source.Name + " / " + source.Unit +
                 " | количество " + source.Quantity + " | цена " + source.Price +
-                "\nВыбери ровно одну SQL-позицию. Ручные цены, формулы и связанные документы не изменятся. " +
+                "\nВыбери ровно одну SQL-позицию. Ручная маркировка, цены, формулы и связанные документы не изменятся. " +
                 "После сопоставления все галочки сбрасываются.",
             TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogIntroGap")
         };
@@ -431,7 +432,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     "Excel: " + source.Name + " / " + source.Unit + " / " + source.Quantity +
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
-                    "Все действия останутся SKIP до отдельного подтверждения.",
+                    "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет.",
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;
             mapping = true;
@@ -448,7 +449,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 }, token);
                 if (dialogClosed || _closed || token.IsCancellationRequested || !ReferenceEquals(Plan, plan)) return;
                 PublishPlan(result.Plan, result.HasSafe);
-                _summary.Text = "Ручное 1:1 сопоставление сохранено только в плане предпросмотра. " +
+                _summary.Text = "Сопоставление запомнится после применения отмеченной строки. " +
                     "Выбор изменений сброшен: отметь нужную строку отдельно. " +
                     "Ни одна SQL-запись ещё не изменена.";
                 dialog.DialogResult = true;

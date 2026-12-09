@@ -92,7 +92,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
         var writes = System.Text.RegularExpressions.Regex.Matches(sql, @"\bUPDATE\s+\w+\s+SET\s+[^\r\n]+");
         var update = Assert.Single(writes.Cast<System.Text.RegularExpressions.Match>());
-        Assert.Equal("UPDATE p SET qty=e.new_qty", update.Value);
+        Assert.Equal("UPDATE p SET qty=e.new_qty,extra_json=e.new_extra", update.Value);
         Assert.Contains("OR p.qty<>e.old_qty OR p.price<>e.old_price", sql);
         Assert.Contains("EXCEPT SELECT e.old_purchase_price,e.old_work_price", sql);
         Assert.Contains("WHERE q.position_id=e.id AND ", sql);

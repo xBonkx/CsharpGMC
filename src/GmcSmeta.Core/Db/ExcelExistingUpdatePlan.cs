@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -116,29 +117,37 @@ public sealed class ExcelExistingUpdatePlan
 
     private static string MatchName(ExcelExistingDbRow row)
     {
-        if (!string.IsNullOrWhiteSpace(row.ExtraJson))
-        {
-            try
-            {
-                using var json = JsonDocument.Parse(row.ExtraJson);
-                if (json.RootElement.ValueKind == JsonValueKind.Object &&
-                    json.RootElement.TryGetProperty("src", out var src) &&
-                    src.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(src.GetString()))
-                    return src.GetString()!;
-            }
-            catch (JsonException) { /* Keep the visible name; never guess provenance. */ }
-        }
-        return row.Name;
+        return ExcelSourceIdentity.MatchName(row.ExtraJson, row.Name);
     }
 
     private static string Key(string system, string parent, string name, string unit) =>
         Normalize(system) + "\u001f" + Normalize(parent) + "\u001f" +
         Normalize(name) + "\u001f" + Normalize(unit, true);
 
+    private static bool SameScope(ExcelExistingSourceRow source, ExcelExistingDbRow old) =>
+        source.ParentOrdinal is null && (old.ParentId is null || old.AreaMember) &&
+        Normalize(source.SectionPath) == Normalize(old.SectionPath) &&
+        Normalize(source.ParentName) == Normalize(old.ParentName) &&
+        Normalize(source.Unit, true) == Normalize(old.Unit, true);
+
+    // Renaming a grouped detail must not silently change its area/material.
+    private static bool CompatibleArea(ExcelExistingSourceRow source, ExcelExistingDbRow old)
+    {
+        if (!old.AreaMember) return true;
+        var before = Area.Material(old.Name, old.Unit);
+        var after = Area.Material(source.Name, source.Unit);
+        var a = Area.RowArea(old.Name, old.Unit, 1, null);
+        var b = Area.RowArea(source.Name, source.Unit, 1, null);
+        return before is not null && after is not null && before.Value.Key == after.Value.Key &&
+            a is double av && b is double bv && double.IsFinite(av) && double.IsFinite(bv) &&
+            Math.Abs(av - bv) < 1e-9 &&
+            Area.KeepSeparateInRectangularMode(old.Name, old.Unit) ==
+                Area.KeepSeparateInRectangularMode(source.Name, source.Unit);
+    }
+
     /// <summary>
-    /// Candidates have the same contract-scoped section, parent, source name and unit.
-    /// Changed identities, invented IDs and m:n mappings remain blocked.
+    /// Exact matches retain precedence. An explicit rename may bind an otherwise
+    /// unmatched imported row in the same section and unit, never an occupied ID.
     /// </summary>
     public IReadOnlyList<ExcelExistingDbRow> MappingCandidates(int sourceOrdinal, CancellationToken token = default)
     {
@@ -148,12 +157,22 @@ public sealed class ExcelExistingUpdatePlan
         var key = Key(source.SectionPath, source.ParentName, source.Name, source.Unit);
         var reserved = _manualMappings.Where(m => m.Key != sourceOrdinal)
             .Select(m => m.Value).ToHashSet();
-        var result = _originalRows.Where(old =>
+        var exact = _originalRows.Where(old =>
+            Key(old.SectionPath, old.ParentName, MatchName(old), old.Unit) == key).ToArray();
+        var incomingKeys = _sourceRows.Select(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit)).ToHashSet();
+        var occupied = Differences.Where(d => d.Source is not null && d.Source.Ordinal != sourceOrdinal &&
+            d.Existing is not null && d.Kind != ExcelExistingChangeKind.Ambiguous)
+            .Select(d => d.Existing!.Id).ToHashSet();
+        var allowRename = exact.Length == 0 && source.StableId is null &&
+            _sourceRows.Count(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit) == key) == 1;
+        var result = (allowRename ? _originalRows : exact).Where(old =>
             {
                 token.ThrowIfCancellationRequested();
-                return Key(old.SectionPath, old.ParentName, MatchName(old), old.Unit) == key &&
-                    (source.StableId is null || source.StableId == old.Id) &&
-                    !reserved.Contains(old.Id);
+                return (source.StableId is null || source.StableId == old.Id) &&
+                    !reserved.Contains(old.Id) && !occupied.Contains(old.Id) &&
+                    (!allowRename || (old.IsImported && SameScope(source, old) &&
+                        !incomingKeys.Contains(Key(old.SectionPath, old.ParentName, MatchName(old), old.Unit)) &&
+                        CompatibleArea(source, old)));
             }).OrderBy(old => old.Id).ToArray();
         token.ThrowIfCancellationRequested();
         return result;
@@ -167,8 +186,9 @@ public sealed class ExcelExistingUpdatePlan
     {
         token.ThrowIfCancellationRequested();
         if (!Differences.Any(d => d.Source?.Ordinal == sourceOrdinal &&
-                d.Kind == ExcelExistingChangeKind.Ambiguous))
-            throw new InvalidOperationException("Ручное сопоставление разрешено только для неоднозначных строк.");
+                (d.Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
+                 d.Kind == ExcelExistingChangeKind.Conflict && d.Existing is null)))
+            throw new InvalidOperationException("Выберите новую или неоднозначную строку без подтверждённого соответствия.");
         if (!MappingCandidates(sourceOrdinal, token).Any(row => row.Id == existingId))
             throw new InvalidOperationException("ID не является безопасным кандидатом этого договора.");
         var mappings = new Dictionary<int, long>(_manualMappings) { [sourceOrdinal] = existingId };
@@ -246,29 +266,34 @@ public sealed class ExcelExistingUpdatePlan
         if (mappings.Values.Distinct().Count() != mappings.Count)
             throw new InvalidOperationException("Несколько Excel-строк нельзя сопоставить одной SQL-позиции.");
         var byId = existing.ToDictionary(r => r.Id);
+        var originalNames = existing.ToDictionary(r => r.Id, MatchName);
+        var byKey = existing.GroupBy(r => Key(r.SectionPath, r.ParentName, originalNames[r.Id], r.Unit))
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        var incomingGroups = incoming.GroupBy(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit))
+            .ToDictionary(g => g.Key, g => g.Count());
         foreach (var mapping in mappings)
         {
             token.ThrowIfCancellationRequested();
             var source = sourceByOrdinal.GetValueOrDefault(mapping.Key);
             if (source is null || source.ParentOrdinal is not null ||
                 !byId.TryGetValue(mapping.Value, out var current) ||
-                source.StableId is long stable && stable != current.Id ||
-                Key(source.SectionPath, source.ParentName, source.Name, source.Unit) !=
-                Key(current.SectionPath, current.ParentName, MatchName(current), current.Unit))
-                throw new InvalidOperationException("Ручное сопоставление нарушает stable ID/раздел/родителя/имя/единицу.");
+                source.StableId is long stable && stable != current.Id)
+                throw new InvalidOperationException("Ручное сопоставление нарушает ID или область договора.");
+            var incomingKey = Key(source.SectionPath, source.ParentName, source.Name, source.Unit);
+            var oldKey = Key(current.SectionPath, current.ParentName, originalNames[current.Id], current.Unit);
+            if (incomingKey != oldKey &&
+                (source.StableId is not null || !current.IsImported || !SameScope(source, current) ||
+                 byKey.ContainsKey(incomingKey) || incomingGroups[incomingKey] != 1 ||
+                 incomingGroups.ContainsKey(oldKey) || !CompatibleArea(source, current)))
+                throw new InvalidOperationException("Нельзя менять соответствие занятой позиции, раздел, единицу или геометрию свёртки.");
         }
         var reservedIds = mappings.Values.ToHashSet();
-        var originalNames = existing.ToDictionary(r => r.Id, MatchName);
-        var byKey = existing.GroupBy(r => Key(r.SectionPath, r.ParentName, originalNames[r.Id], r.Unit))
-            .ToDictionary(g => g.Key, g => g.ToArray());
         var nearNames = new HashSet<string>(existing.Select(r =>
             Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) + "\u001f" +
             Normalize(originalNames[r.Id])), StringComparer.Ordinal);
         var nearNumbers = new HashSet<string>(existing.Where(r => !string.IsNullOrWhiteSpace(r.Number))
             .Select(r => Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) +
                 "\u001f" + Normalize(r.Number) + "\u001f" + Normalize(r.Unit, true)), StringComparer.Ordinal);
-        var incomingGroups = incoming.GroupBy(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit))
-            .ToDictionary(g => g.Key, g => g.Count());
         var available = new HashSet<string>(availableSystems.Select(x => Normalize(x)), StringComparer.Ordinal);
         token.ThrowIfCancellationRequested();
         var matched = new HashSet<long>();
@@ -343,11 +368,15 @@ public sealed class ExcelExistingUpdatePlan
             }
 
             var quantityChanged = row.Quantity != source.Quantity;
+            var rememberRename = mappings.ContainsKey(source.Ordinal) &&
+                Normalize(originalNames[row.Id]) != Normalize(source.Name);
+            var selectedChange = quantityChanged || rememberRename;
             var priceChanged = row.Price != source.Price ||
                 row.PurchasePrice != source.PurchasePrice || row.WorkPrice != source.WorkPrice;
             var noteChanged = !string.Equals(row.Note, source.Note, StringComparison.Ordinal);
             var restricted = contractLocked || !row.IsImported || row.HasDependencies ||
-                row.HasSignedAct || !string.IsNullOrWhiteSpace(row.Formulas) &&
+                row.HasSignedAct || !ExcelSourceIdentity.Valid(row.ExtraJson) ||
+                !string.IsNullOrWhiteSpace(row.Formulas) &&
                 row.Formulas != "{}";
             var hasBaseline = HasUnchangedImportQuantity(row);
             var warning = restricted
@@ -355,16 +384,17 @@ public sealed class ExcelExistingUpdatePlan
                 : hasBaseline
                     ? "Исходный объём соответствует зафиксированному значению Excel."
                     : "Исходный объём не подтверждён: возможно ручное изменение. Только индивидуальное подтверждение; массовый выбор запрещён.";
+            if (rememberRename) warning += " Новое исходное имя будет запомнено после применения; маркировка КП не изменится.";
             if (row.AreaMember) warning += " Исходная деталь свёртки м²: пересчитается площадь сводной строки без изменения её расценок и поставщика.";
             if (priceChanged) warning += " Цены Excel отличаются; сохранены ручные цены сметы.";
             if (noteChanged) warning += " Примечание отличается; исходное примечание сохранено.";
             diffs.Add(new ExcelExistingDifference
             {
-                Kind = quantityChanged ? (restricted ? ExcelExistingChangeKind.Conflict : ExcelExistingChangeKind.Changed)
+                Kind = selectedChange ? (restricted ? ExcelExistingChangeKind.Conflict : ExcelExistingChangeKind.Changed)
                     : priceChanged || noteChanged ? ExcelExistingChangeKind.Conflict : ExcelExistingChangeKind.Unchanged,
                 Source = source, Existing = row,
-                SafeToApply = quantityChanged && !restricted,
-                SafeForBulk = quantityChanged && !restricted && hasBaseline,
+                SafeToApply = selectedChange && !restricted,
+                SafeForBulk = quantityChanged && !rememberRename && !restricted && hasBaseline,
                 Explanation = warning
             });
         }

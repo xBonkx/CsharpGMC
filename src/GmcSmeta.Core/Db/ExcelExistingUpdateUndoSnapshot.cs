@@ -10,7 +10,11 @@ public sealed record ExcelExistingQuantityUndoRow(
     long Id, long SystemId, long? ParentId, string Name, string Unit,
     decimal BeforeQuantity, decimal AppliedQuantity, decimal Price,
     decimal? PurchasePrice, decimal? WorkPrice, string Note, string Formulas,
-    int? SourceRow, string ExtraJson);
+    int? SourceRow, string ExtraJson)
+{
+    // Null for historic journals and derived area summaries.
+    public string? AppliedExtraJson { get; init; }
+}
 
 public sealed record ExcelExistingUndoSnapshot(
     int Version, long ContractId, string OperationId, string PlanId,
