@@ -44,7 +44,10 @@ public sealed class DocumentTreeReadPermissionSourceTests
         Assert.Contains("OpenShipments(doc)", workspace);
         Assert.Contains("OpenActs(doc)", workspace);
         Assert.DoesNotContain("TransferRates(doc)", menu);
-        Assert.Equal(3, menu.Split("if (!compactKp)").Length - 1);
+        Assert.Equal(2, menu.Split("if (!compactKp)").Length - 1);
+        Assert.Contains("if (!compactKp || doc.IsKpArchived)", menu);
+        Assert.Contains("ToggleKpArchive(doc)", menu);
+        Assert.Contains("if (!doc.IsKpArchived)", menu);
         Assert.Contains("RunDocumentWrite(() => DeleteSqlServerContractFlow(doc))", menu);
         Assert.Contains("RunDocumentCommand(() => ExportEstimate(doc))", menu);
         var editor = Source("EstimateView.DocumentActions.cs");
