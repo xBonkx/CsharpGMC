@@ -20,9 +20,6 @@ internal static class KsProgressWorkbook
         try
         {
             var sheet = book.Worksheets.Add("Лист1");
-            var matClosed = acts.Sum(a => a.Materials);
-            var smrClosed = acts.Sum(a => a.Smr);
-            var signed = acts.Where(a => a.Signed).Sum(a => a.Total);
             var headers = new List<string> { "№", "Наименование", "Ед.", "По смете", "Цена", "Сумма по смете" };
             headers.AddRange(acts.Select(a => "КС № " + a.Number));
             headers.AddRange(new[] { "Сдано всего", "Сдано, руб.", "Остаток", "Остаток, руб.", "Выдано на объект" });
@@ -30,11 +27,7 @@ internal static class KsProgressWorkbook
             sheet.Cell(1, 1).Style.Font.Bold = true;
             sheet.Cell(1, 1).Style.Font.FontSize = 14;
             sheet.Cell(2, 1).Value = $"на {date:dd.MM.yyyy}";
-            sheet.Cell(3, 1).Value =
-                $"Материалы: сдано {Money.Format(matClosed)} из {Money.Format(totals.Materials)} " +
-                $"({PctOf(matClosed, totals.Materials):0.0}%)   ·   СМР: {Money.Format(smrClosed)} из " +
-                $"{Money.Format(totals.Smr)} ({PctOf(smrClosed, totals.Smr):0.0}%)   ·   Всего: " +
-                $"{Money.Format(signed)} из {Money.Format(totals.Total)} ({PctOf(signed, totals.Total):0.0}%)";
+            sheet.Cell(3, 1).Value = ProgressCaption(totals, acts);
             XlsxExport.Header(sheet, 5, headers);
             int index = 6;
             var actColumns = acts.Select((act, i) => (act.Id, Column: 7 + i))
@@ -146,6 +139,18 @@ internal static class KsProgressWorkbook
             book.Dispose();
             throw;
         }
+    }
+
+    // The exported overview text is a snapshot too; use the same caption for acceptance.
+    internal static string ProgressCaption(ContractTotals totals, IReadOnlyList<SqlServerActs.ActInfo> acts)
+    {
+        var matClosed = acts.Sum(a => a.Materials);
+        var smrClosed = acts.Sum(a => a.Smr);
+        var signed = acts.Where(a => a.Signed).Sum(a => a.Total);
+        return $"Материалы: сдано {Money.Format(matClosed)} из {Money.Format(totals.Materials)} " +
+            $"({PctOf(matClosed, totals.Materials):0.0}%)   ·   СМР: {Money.Format(smrClosed)} из " +
+            $"{Money.Format(totals.Smr)} ({PctOf(smrClosed, totals.Smr):0.0}%)   ·   Всего: " +
+            $"{Money.Format(signed)} из {Money.Format(totals.Total)} ({PctOf(signed, totals.Total):0.0}%)";
     }
 
     private static decimal PctOf(decimal part, decimal whole) =>
