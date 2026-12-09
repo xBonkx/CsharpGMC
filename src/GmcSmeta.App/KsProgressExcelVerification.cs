@@ -124,7 +124,18 @@ internal static class KsProgressExcelVerification
                 token.ThrowIfCancellationRequested();
                 if (!seen.Add(p.PositionId))
                     Add(sheet.Cell(row, 2), "Одна позиция", p.Name, "Повтор позиции в исходной сводной.");
-                Text(sheet.Cell(row, 1), p.NumText);
+                var numberCell = sheet.Cell(row, 1);
+                if (KsProgressWorkbook.TryNumericPositionNumber(p.NumText, out var number))
+                {
+                    if (numberCell.HasFormula || !numberCell.Value.IsNumber ||
+                        numberCell.Value.GetNumber() != number)
+                        Add(numberCell, p.NumText, numberCell.Value.ToString(),
+                            "Номер позиции должен быть точным целым числом.");
+                }
+                else if (numberCell.Value.IsNumber)
+                    Add(numberCell, p.NumText, numberCell.Value.ToString(),
+                        "Составной номер должен сохраняться как текст.");
+                else Text(numberCell, p.NumText);
                 Text(sheet.Cell(row, 2), p.Name);
                 Text(sheet.Cell(row, 3), p.Unit);
                 Number(sheet.Cell(row, 4), p.QtyByKp, 6);
