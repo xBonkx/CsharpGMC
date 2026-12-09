@@ -31,7 +31,7 @@ public sealed class DocumentTreeReadPermissionSourceTests
     {
         var code = Source("MainWindow.xaml.cs");
         var start = code.IndexOf("else if (target is { Tag: DocRow doc })", StringComparison.Ordinal);
-        var end = code.IndexOf("menu.PlacementTarget = NavigationTree;", start, StringComparison.Ordinal);
+        var end = code.IndexOf("menu.PlacementTarget =", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var menu = code[start..end];
         Assert.Contains("var compactKp = doc.Kind == \"kp\" && !doc.IsStage && !doc.StageRest;", menu);
