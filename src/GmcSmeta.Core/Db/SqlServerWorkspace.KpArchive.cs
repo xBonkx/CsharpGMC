@@ -11,6 +11,19 @@ public static partial class SqlServerWorkspace
     private static string KpArchiveKey(long id) =>
         "gmc_kp_archived:" + id.ToString(CultureInfo.InvariantCulture);
 
+    internal static bool IsKpArchived(SqlConnection conn, SqlTransaction tx, long id)
+    {
+        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=@key", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = KpArchiveKey(id);
+        return cmd.ExecuteScalar() is not null and not DBNull;
+    }
+
+    internal static void RequireKpActive(SqlConnection conn, SqlTransaction tx, long id)
+    {
+        if (IsKpArchived(conn, tx, id))
+            throw new InvalidOperationException("КП в архиве. Сначала верните его в работу.");
+    }
+
     public static bool SetKpArchived(string connectionString, long documentId, bool archived, string expectedRevision)
     {
         RequirePilotDatabase(connectionString);
