@@ -47,6 +47,9 @@ public sealed class NavigationMutationFenceSourceTests
         Assert.Contains("menuConnection == _sqlConnectionString", code);
         Assert.Contains("_objects.Any(row => Equals(row, parent))", code);
         Assert.Contains("!doc.Locked && !doc.IsStage && !doc.StageRest", code);
-        Assert.Contains("ContextMenuIcons.Create(\"Скопировать расценки…\", \"Copy\", editable)", code);
+        Assert.DoesNotContain("ContextMenuIcons.Create(\"Скопировать расценки…\", \"Copy\", editable)", code);
+        var editor = Source("EstimateView.DocumentActions.cs");
+        Assert.Contains("Add(\"Скопировать расценки\", TransferRates_Click, \"Download\", () => Write(false), kp);", editor);
+        Assert.Contains("CanChangeHeader(snapshot, revision, allowLocked)", editor);
     }
 }
