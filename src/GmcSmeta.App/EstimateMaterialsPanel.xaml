@@ -194,7 +194,7 @@
                                 </Viewbox>
                             </Button>
                             <TextBlock Style="{StaticResource DocumentNameDisplay}"
-                                       VerticalAlignment="Center" ToolTip="{Binding NameTooltip}"/>
+                                       VerticalAlignment="Center" ToolTip="{Binding NameTooltip, Converter={StaticResource NonBlankToolTip}}"/>
                         </DockPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
@@ -229,7 +229,7 @@
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding PriceText}" Style="{StaticResource CompactCostMoney}"
-                                   ToolTip="{Binding PriceTooltip}"/>
+                                   ToolTip="{Binding PriceTooltip, Converter={StaticResource NonBlankToolTip}}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -246,7 +246,7 @@
                                     CellStyle="{StaticResource MaterialsCellOrange}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip}">
+                        <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
                                     <Style.Triggers>
@@ -278,7 +278,7 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding MarkupText}" ToolTip="{Binding MarkupTooltip}">
+                        <TextBlock Text="{Binding MarkupText}" ToolTip="{Binding MarkupTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
                                     <Style.Triggers>
@@ -350,7 +350,7 @@
                     <DataTemplate>
                         <TextBlock Text="{Binding NoteText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    Foreground="#334155"
-                                   ToolTip="{Binding NoteTooltip}"/>
+                                   ToolTip="{Binding NoteTooltip, Converter={StaticResource NonBlankToolTip}}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>

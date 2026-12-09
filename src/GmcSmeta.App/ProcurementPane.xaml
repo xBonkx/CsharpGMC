@@ -392,7 +392,7 @@
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding Name}" Header="Наименование" Width="*" MinWidth="190" IsReadOnly="True" HeaderStyle="{StaticResource ProcurementTextHeader}">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <DockPanel LastChildFill="True" ToolTip="{Binding NameTooltip}">
+                            <DockPanel LastChildFill="True" ToolTip="{Binding NameTooltip, Converter={StaticResource NonBlankToolTip}}">
                                 <Viewbox DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,4,0"
                                          VerticalAlignment="Center" IsHitTestVisible="False">
                                     <Viewbox.Style>
@@ -429,7 +429,7 @@
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding Supplier}" Header="Поставщик" Width="120" HeaderStyle="{StaticResource ProcurementTextHeader}">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <DockPanel LastChildFill="True" ToolTip="{Binding SupplierTooltip}">
+                            <DockPanel LastChildFill="True" ToolTip="{Binding SupplierTooltip, Converter={StaticResource NonBlankToolTip}}">
                                 <Viewbox DockPanel.Dock="Left" Width="14" Height="14" Margin="0,0,4,0"
                                          VerticalAlignment="Center" IsHitTestVisible="False">
                                     <Viewbox.Style>
@@ -446,7 +446,7 @@
                                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSettings}" Stroke="#A21CAF"/>
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock Text="{Binding Supplier}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SupplierTooltip}"
+                                <TextBlock Text="{Binding Supplier}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SupplierTooltip, Converter={StaticResource NonBlankToolTip}}"
                                            VerticalAlignment="Center"/>
                             </DockPanel>
                         </DataTemplate>
@@ -488,7 +488,7 @@
                     </DataGridTemplateColumn.CellEditingTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding OrderCaption}" Header="Заявка / счёт" Width="130" HeaderStyle="{StaticResource ProcurementTextHeader}">
-                    <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding OrderCaption}" ToolTip="{Binding OrderCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding OrderCaption}" ToolTip="{Binding OrderCaption, Converter={StaticResource NonBlankToolTip}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding OrderRef, Mode=OneWay}" Style="{StaticResource CompactCostEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding ExpectedCaption}" local:TableColumnMenu.FitDisplayPath="ExpectedCaption" local:TableColumnMenu.FitExtra="20" Header="Ожидаем" Width="86" HeaderStyle="{StaticResource ProcurementHeader}">
@@ -516,7 +516,7 @@
                 <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="IssueDateText" Header="Дата выдачи" Binding="{Binding IssueDateText}" Width="96" IsReadOnly="True" ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource ProcurementHeader}"/>
                 <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="RemainingText" Header="Осталось" Binding="{Binding RemainingText}" Width="80" IsReadOnly="True" ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource ProcurementHeader}"/>
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding NoteCaption}" Header="Примечание / замена" Width="200" MinWidth="100" HeaderStyle="{StaticResource ProcurementTextHeader}">
-                    <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding NoteCaption}" ToolTip="{Binding NoteCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding NoteCaption}" ToolTip="{Binding NoteCaption, Converter={StaticResource NonBlankToolTip}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
                     <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding Note, Mode=OneWay}" Style="{StaticResource CompactCostEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTemplateColumn x:Name="ProcCostColumn" Header="Наша цена" ClipboardContentBinding="{Binding CostPrice}" Width="90" Visibility="Collapsed" HeaderStyle="{StaticResource ProcurementMoneyHeader}" local:TableColumnMenu.FitDisplayPath="CostPrice">

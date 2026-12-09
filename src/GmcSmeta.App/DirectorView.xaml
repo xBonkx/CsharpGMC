@@ -90,7 +90,7 @@
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="TextTrimming" Value="None"/>
             <Setter Property="LineStackingStrategy" Value="MaxHeight"/>
-            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </Style>
         <Style x:Key="DirectorMoney" TargetType="TextBlock" BasedOn="{StaticResource DirectorText}">
             <Setter Property="TextAlignment" Value="Right"/>
@@ -133,7 +133,7 @@
             <!-- Python keeps every director row 40 DIP and elides a long object name; the full name is in the tooltip. -->
             <Setter Property="TextWrapping" Value="NoWrap"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-            <Setter Property="ToolTip" Value="{Binding WarningTip}"/>
+            <Setter Property="ToolTip" Value="{Binding WarningTip, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding KpOnly}" Value="True"><Setter Property="Foreground" Value="{StaticResource UiMutedTextBrush}"/></DataTrigger>
                 <DataTrigger Binding="{Binding Incomplete}" Value="True"><Setter Property="Foreground" Value="#B45309"/></DataTrigger>
@@ -231,7 +231,7 @@
                 <DataGrid.Columns>
                     <DataGridTemplateColumn Header="Карточка" Width="3.0*" MinWidth="180" HeaderStyle="{StaticResource DirectorObjectHeader}" SortMemberPath="DisplayObject">
                         <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                            <DockPanel LastChildFill="True" ToolTip="{Binding WarningTip}">
+                            <DockPanel LastChildFill="True" ToolTip="{Binding WarningTip, Converter={StaticResource NonBlankToolTip}}">
                                 <!-- director_view.py marks incomplete rows with the warning sign; Qt shows it as a
                                      filled yellow triangle, so the sign is a vector shape, not a font outline. -->
                                 <Canvas x:Name="DirectorWarningSign" DockPanel.Dock="Left" Width="15" Height="15" Margin="0,0,4,0"
