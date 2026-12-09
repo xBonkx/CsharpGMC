@@ -75,6 +75,7 @@ internal static partial class Program
         Check("DNS: XLSX formulas preserve half-kopeck round_rows", CheckDnsRoundRows);
         Check("DNS: cumulative formulas, prior years and XLSX roundtrip", CheckDnsCumulativeFormulas);
         Check("KS3: single portrait A4 page for all supported forms", CheckKs3SinglePage);
+        Check("KS2: multiline descriptions and printable width across all forms", CheckKs2MultilineDescriptions);
         Check("R4: positional SMR is printed as work rows", CheckR4PositionSmr);
         Check("Dneprovsky: external customer KS/PDF template must fail closed",
             CheckDneprovsky);
@@ -385,6 +386,33 @@ internal static partial class Program
             (decimal)summary.Cell(form == "dns" ? "G32" : "G29").GetDouble(),
             "Multi-DS group gross");
         Roundtrip(book, form + "_MULTI_DS.xlsx", writeArtifact: true);
+    }
+
+    private static void CheckKs2MultilineDescriptions()
+    {
+        const string name = "Защита воздуховодов\nСостав работ:\n1. Монтаж стоек\n2. Монтаж стали\n\n3. Проверка креплений";
+        foreach (var form in new[] { "standard", "dns", "r4" })
+        {
+            var original=Fixture(form,2);
+            var package=original with
+            {
+                Lines=original.Lines.Select((line,i)=>i==0 ? line with { Name=name } : line).ToArray()
+            };
+            using var book=KsCustomerForms.Create(package);
+            void Verify(XLWorkbook workbook)
+            {
+                var sheet=workbook.Worksheets.First();
+                var cell=sheet.Column(form=="r4"?4:3).CellsUsed().Single(c=>c.GetString()==name);
+                Assert(cell.Style.Alignment.WrapText, form+" wrap text");
+                Assert(sheet.Row(cell.Address.RowNumber).Height>=88, form+" six explicit lines need adequate height");
+                Assert(sheet.PageSetup.PagesWide==1 && sheet.PageSetup.PagesTall==0,
+                    form+" KS2 print all columns on one page across");
+                Assert(sheet.PageSetup.PrintAreas.Single().RangeAddress.LastAddress.ColumnNumber==8,
+                    form+" all eight KS2 columns must print");
+            }
+            Verify(book);
+            Roundtrip(book,form+"_MULTILINE.xlsx",writeArtifact:false,verifyReopened:Verify);
+        }
     }
 
     private static void CheckKs3SinglePage()
