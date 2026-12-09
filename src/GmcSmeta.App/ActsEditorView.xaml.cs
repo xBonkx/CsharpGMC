@@ -1819,11 +1819,17 @@ public partial class ActsEditorView : UserControl
     {
         if (!IsCurrentActCommand(target) || _signed || _contractLocked)
         {
-            SetStatus("Акт или данные изменились. Откройте свойства заново.", true);
+            ReportFailure("Акт или данные изменились. Откройте свойства заново.");
             return;
         }
         bool SameAct() => _connectionString == target.ConnectionString && _contractId == target.ContractId &&
             _actId == target.ActId && IsLoaded;
+        void ReportFailure(string text)
+        {
+            SetStatus(text, true);
+            if (IsLoaded && IsVisible)
+                MessageBox.Show(Window.GetWindow(this), text, "Свойства КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
         SetStatus("Сохранение свойств акта…");
         try
         {
@@ -1832,20 +1838,28 @@ public partial class ActsEditorView : UserControl
             if (!SameAct()) return;
             if (!saved.Saved)
             {
-                SetStatus("Не сохранено: " + saved.Error, true);
                 _revision = "";
-                Reload();
+                await ReloadAsync(target.ActId, reuseList: false);
+                if (SameAct()) ReportFailure("Не сохранено: " + saved.Error);
                 return;
             }
             _revision = saved.Revision;
+            await ReloadAsync(target.ActId, reuseList: false);
+            if (!SameAct()) return;
+            if (_loadFailed || _details is not { } actual || actual.Id != target.ActId ||
+                actual.Date.Date != edit.Date.Date || actual.PeriodFrom.Date != edit.PeriodFrom.Date ||
+                actual.PeriodTo.Date != edit.PeriodTo.Date || actual.Number != edit.Number)
+            {
+                ReportFailure("Запись подтверждена SQL, но новые реквизиты не удалось сверить. Обновите КС.");
+                return;
+            }
             SetStatus(message.Length > 0 ? message : "Свойства акта сохранены");
-            Reload();
         }
         catch (Exception ex)
         {
             if (!SameAct()) return;
             _revision = "";
-            SetStatus("Исход сохранения неизвестен: " + ex.Message + " Обновите КС перед новой правкой.", true);
+            ReportFailure("Исход сохранения неизвестен: " + ex.Message + " Обновите КС перед новой правкой.");
         }
     }
 
