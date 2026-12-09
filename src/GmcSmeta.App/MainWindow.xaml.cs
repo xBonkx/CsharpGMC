@@ -1090,6 +1090,7 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(item);
             }
+            if (CurrentMode == NavigationMode.Archive && !selected.Archived) return;
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
             menu.Items.Add(new Separator());
@@ -1137,12 +1138,19 @@ public partial class MainWindow : Window
             {
                 if (CanWriteMenu()) RunDocumentCommand(action);
             }
-            var activeWrite = SqlWritesEnabled && parent is { Archived: false };
+            var activeWrite = SqlWritesEnabled && parent is { Archived: false } && !doc.IsKpArchived;
             var contractWorkspace = activeWrite && (doc.Kind is "main" or "dop") && !doc.IsStage && !doc.StageRest;
             // Ordinary KP editor already exposes these tools in its document actions.
             // Keep tree lifecycle commands, exports and file access; preserve special stage routes.
             var compactKp = doc.Kind == "kp" && !doc.IsStage && !doc.StageRest;
-            if (doc.Kind == "kp")
+            if (compactKp && parent is { Archived: false })
+            {
+                var archive = ContextMenuIcons.Create(doc.IsKpArchived ? "Вернуть КП в работу…" : "Перенести КП в архив…",
+                    "Check", SqlWritesEnabled);
+                archive.Click += (_, _) => RunDocumentWrite(() => ToggleKpArchive(doc));
+                menu.Items.Add(archive);
+            }
+            if (doc.Kind == "kp" && !doc.IsKpArchived)
             {
                 var editable = activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest;
                 var make = ContextMenuIcons.Create("Оформить как приложение…", "Check", editable);
@@ -1192,7 +1200,7 @@ public partial class MainWindow : Window
             AddKpExport("Позиционная смета — Excel", pdf: false, positional: true);
             AddKpExport("Позиционная смета — PDF", pdf: true, positional: true);
             menu.Items.Add(exportKp);
-            if (!compactKp)
+            if (!compactKp || doc.IsKpArchived)
             {
                 var compare = ContextMenuIcons.Create("Сравнить с другим документом…", "List");
                 compare.Click += (_, _) => RunDocumentCommand(() => OpenCompare(doc));
@@ -1215,7 +1223,7 @@ public partial class MainWindow : Window
                 menu.Items.Add(acts);
             }
             menu.Items.Add(new Separator());
-            AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
+            if (!doc.IsKpArchived) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
             var link = ContextMenuIcons.Create("Создать ссылку .gmcs…", "FilePlus");
             link.Click += (_, _) => RunDocumentCommand(() => CreateGmcsLink(doc));
             menu.Items.Add(link);
@@ -1226,6 +1234,8 @@ public partial class MainWindow : Window
                 props.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc));
                 menu.Items.Add(props);
             }
+            if (!doc.IsKpArchived)
+            {
             menu.Items.Add(new Separator());
             var delete = ContextMenuIcons.Create(
                 doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
@@ -1233,6 +1243,7 @@ public partial class MainWindow : Window
                     parent?.Archived == false && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
             delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
             menu.Items.Add(delete);
+            }
         }
 
         menu.PlacementTarget = NavigationTree;
@@ -1547,7 +1558,7 @@ public partial class MainWindow : Window
         try
         {
             var obj = _objects.First(o => o.Id == doc.ObjectId);
-            var mode = WorkspaceNavigationPolicy.ForDocument(obj.Archived, doc.Kind);
+            var mode = WorkspaceNavigationPolicy.ForDocument(obj.Archived || doc.IsKpArchived, doc.Kind);
             if (mode != CurrentMode)
             {
                 _ready = false;
