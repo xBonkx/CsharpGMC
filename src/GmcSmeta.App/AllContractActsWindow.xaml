@@ -47,7 +47,7 @@
                 </Border.Style>
             <Grid MinHeight="31">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Status}">
+                <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Status, Converter={StaticResource NonBlankToolTip}}">
                     <Ellipse.Style>
                         <Style TargetType="Ellipse">
                             <Setter Property="Fill" Value="#94A3B8"/>

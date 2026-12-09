@@ -968,13 +968,14 @@ public partial class ActsEditorView : UserControl
         if (selected is null || selected.Count == 0)
         {
             SelectionQty.Text = "";
+            SelectionQty.ToolTip = null;
             SelectionQty.Visibility = Visibility.Collapsed;
             return;
         }
         var text = KsSelectionQuantity.Describe(selected.Select(r => (r.Unit, r.NowValue)),
             CultureInfo.CurrentCulture);
         SelectionQty.Text = text;
-        SelectionQty.ToolTip = text;
+        SelectionQty.ToolTip = string.IsNullOrWhiteSpace(text) ? null : text;
         SelectionQty.Visibility = Visibility.Visible;
     }
 
