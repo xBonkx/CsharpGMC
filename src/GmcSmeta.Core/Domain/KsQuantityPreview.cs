@@ -27,7 +27,9 @@ public sealed class KsQuantityPreview
     {
         if (!_rows.TryGetValue(id, out var own))
             throw new InvalidOperationException("Позиция не найдена в текущем акте.");
-        if (own.OutOfKp) return new([], [], true);
+        // A new or deleted extra changes the act's structural numbering.
+        // An existing extra with a positive volume is safe to preview in place.
+        if (own.OutOfKp && own.LineId is null) return new([], [], true);
         var changes = new List<SqlServerActs.ActSheetRow>();
         var over = new List<SqlServerActs.ActSheetRow>();
         foreach (var (pid, qty, expression, _) in ActCommandPolicy.PlanFormulaUpdates(
@@ -35,16 +37,17 @@ public sealed class KsQuantityPreview
         {
             if (!_rows.TryGetValue(pid, out var row))
                 throw new InvalidOperationException("Позиция формулы не найдена.");
-            // Deleting an extra may delete the underlying estimate position.
-            if (row.OutOfKp) return new([], [], true);
             if (qty < -Eps) throw new InvalidOperationException("Количество не может быть отрицательным.");
-            if (ActQuantityPolicy.ExceedsKp(qty, row.QtyByKp, row.ClosedByOthers, row.LineQty, Eps))
+            // Deleting an extra may delete the underlying estimate position.
+            if (row.OutOfKp && (row.LineId is null || qty <= Eps)) return new([], [], true);
+            if (!row.OutOfKp && ActQuantityPolicy.ExceedsKp(qty, row.QtyByKp, row.ClosedByOthers, row.LineQty, Eps))
                 over.Add(row);
             var exists = qty > Eps;
             changes.Add(row with
             {
                 LineId = exists ? row.LineId ?? -1 : null,
                 LineQty = exists ? Money.FromDouble((double)qty) : 0m,
+                QtyByKp = row.OutOfKp ? Money.FromDouble((double)(row.ClosedByOthers + qty)) : row.QtyByKp,
                 LineFormula = exists ? expression : "",
                 LinePrice = exists ? row.LineId.HasValue ? row.LinePrice : row.Price : 0m,
                 LineWorkPrice = exists ? row.LineId.HasValue ? row.LineWorkPrice : row.WorkPrice : 0m,
@@ -62,6 +65,23 @@ public sealed class KsQuantityPreview
             if (row.LineId.HasValue) _lines[row.PositionId] = (row.LineFormula, row.LineQty);
             else _lines.Remove(row.PositionId);
         }
+    }
+
+    /// <summary>Provisional amounts use the same financial policy as the SQL
+    /// act list. Never publish this as a confirmed server result.</summary>
+    public static KsFinancialPolicy.Amounts FinancialAmounts(SqlServerActs.ActSheetData sheet,
+        SqlServerActs.ActDetails details, SqlServerActs.ActInfo current)
+    {
+        var lines = sheet.Positions.Where(p => p.LineId.HasValue).ToArray();
+        var materials = KsFinancialPolicy.Materials(lines.Select(p => (p.LineQty, p.LinePrice)),
+            current.RowsExact, current.RoundRows);
+        var smr = details.SmrMode == "pos"
+            ? Money.FromDouble(FinanceReader.PythonRound(lines.Sum(p =>
+                FinanceReader.PythonRound((double)p.LineQty * (double)p.LineWorkPrice))))
+            : details.Smr;
+        return KsFinancialPolicy.Calculate(materials, smr, details.Transport, details.Pnr,
+            current.VatRate, current.VatOnTop, current.GrossAdjustmentCents,
+            current.DiscountPercent, current.ManualTotalCents);
     }
 
     public SqlServerActs.ActSheetData Snapshot() =>

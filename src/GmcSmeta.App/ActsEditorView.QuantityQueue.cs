@@ -67,7 +67,7 @@ public partial class ActsEditorView
         if (plan.RequiresLegacy)
         {
             if (existing is null) return QueueQuantityResult.Fallback;
-            SetStatus("Дождитесь сохранения очереди перед изменением позиции вне сметы.", true);
+            SetStatus("Для удаления или добавления доппозиции дождитесь сверки. Esc — завершить ввод.", true);
             return QueueQuantityResult.Rejected;
         }
         var allowOver = plan.Over.Count > 0;
@@ -160,8 +160,9 @@ public partial class ActsEditorView
     {
         // Keep the cell update synchronous, but never scan/project the whole
         // act or recalculate section totals on the keyboard commit path.
-        TotalValue.Text = "Сверка…";
-        TotalTaxLine.Text = "Сохранение изменений в SQL Server";
+        // Retain the last visible total until the worker has a new estimate.
+        TotalValue.ToolTip = null;
+        TotalTaxLine.Text = "Предварительно · пересчёт…";
         TotLine.Text = "Итоги на сверке…";
         if (!session.TotalsPending) _ = UpdateQuantityTotalsAsync(session);
     }
@@ -181,16 +182,15 @@ public partial class ActsEditorView
                 var version = session.Edits.Count;
                 var snapshot = session.Preview.Snapshot();
                 var details = session.PreviewDetails;
+                if (Current is not { } current) return;
                 var positional = _isPosSmr;
                 var roundRows = _roundRows;
-                var (sections, materials) = await Task.Run(() =>
+                var (sections, amounts) = await Task.Run(() =>
                 {
                     var projection = ProjectActSections(snapshot, details, positional, roundRows)
                         .ToDictionary(section => section.SystemId);
-                    var sum = snapshot.Positions.Where(p => p.LineId.HasValue)
-                        .Sum(p => decimal.Round(p.LineQty * p.LinePrice, 2,
-                            roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven));
-                    return (projection, sum);
+                    var financial = KsQuantityPreview.FinancialAmounts(snapshot, details, current);
+                    return (projection, financial);
                 });
                 if (!QuantityTargetCurrent(session) || session.Reconciling ||
                     session.PresentationFailure is not null) return;
@@ -203,8 +203,13 @@ public partial class ActsEditorView
                             vm.InAct = section.InAct;
                             vm.Amount = SectionAmountText(section);
                         }
-                MatValue.Text = Money.Format(materials);
-                TotLine.Text = "Предварительные материалы: " + MatValue.Text + " · Итоги на сверке…";
+                MatValue.Text = Money.Format(amounts.Materials);
+                if (positional && !SmrInput.IsKeyboardFocusWithin)
+                    SmrInput.Text = Money.Format(amounts.Smr);
+                TotalValue.Text = Money.Format(amounts.Gross);
+                TotalTaxLine.Text = "Предварительно · НДС " + Money.Format(amounts.Vat);
+                TotLine.Text = "Предварительно: материалы " + MatValue.Text +
+                    " · СМР " + Money.Format(amounts.Smr) + " · Итого " + TotalValue.Text + " · сверка…";
                 return;
             }
         }
@@ -215,6 +220,8 @@ public partial class ActsEditorView
             if (QuantityTargetCurrent(session) && !session.Reconciling)
             {
                 MatValue.Text = "Сверка…";
+                TotalValue.Text = "Сверка…";
+                TotalTaxLine.Text = "Ожидание подтверждения SQL";
                 TotLine.Text = "Предварительные итоги недоступны · Ожидание сверки";
             }
         }
@@ -224,14 +231,14 @@ public partial class ActsEditorView
     private KsRowVm MakeQuantityPreviewRow(SqlServerActs.ActSheetRow p)
     {
         var shown = ActQuantityFormulas.Display(p.LineFormula ?? "", RefNumbers());
-        var left = p.QtyByKp - p.ClosedByOthers - p.LineQty;
+        var left = p.OutOfKp ? 0m : p.QtyByKp - p.ClosedByOthers - p.LineQty;
         var inAct = p.LineId.HasValue;
         var now = p.LineQty != 0m || shown.Length > 0 ? Qty(p.LineQty) : "";
         return new KsRowVm
         {
             Now = now, NowValue = p.LineQty,
             NowRaw = shown.Length > 0 ? shown : KsQuantityDisplay.Editor(p.LineQty, now.Length != 0),
-            NowToolTip = shown, Left = Math.Abs(left) > 0.000000001m ? Qty(left) : "—",
+            NowToolTip = shown, Left = p.OutOfKp ? "" : Math.Abs(left) > 0.000000001m ? Qty(left) : "—",
             LeftRaw = left, InAct = inAct,
             Price = Money.Format(inAct ? p.LinePrice : p.Price),
             Amount = inAct ? Money.Format(LineAmount(p.LineQty, p.LinePrice)) : "",

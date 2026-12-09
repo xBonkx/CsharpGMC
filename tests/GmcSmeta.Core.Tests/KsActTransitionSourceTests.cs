@@ -99,6 +99,8 @@ public sealed class KsActTransitionSourceTests
         var totals = queue[queue.IndexOf("private async Task UpdateQuantityTotalsAsync", StringComparison.Ordinal)..
             queue.IndexOf("private KsRowVm MakeQuantityPreviewRow", StringComparison.Ordinal)];
         Assert.Contains("await Task.Run", totals);
+        Assert.Contains("KsQuantityPreview.FinancialAmounts(snapshot, details, current)", totals);
+        Assert.Contains("TotalValue.Text = Money.Format(amounts.Gross)", totals);
         Assert.Contains("if (version != session.Edits.Count) continue;", totals);
         Assert.Contains("session.Reconciling", totals);
         Assert.Contains("StepRow(row.PositionId, step, order, queued: true)", queue);

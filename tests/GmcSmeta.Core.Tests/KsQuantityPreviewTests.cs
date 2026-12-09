@@ -46,11 +46,40 @@ public sealed class KsQuantityPreviewTests
     }
 
     [Fact]
-    public void ExtraAndCycleDoNotChangePreview()
+    public void PositiveExtraCanBeQueuedButStructuralDeletionCannot()
     {
         var preview = Preview(Row(1, 5), Row(2, 10, "@1*2", extra: true));
-        Assert.True(preview.Prepare(1, 8, "").RequiresLegacy);
+        var plan = preview.Prepare(1, 8, "");
+        Assert.False(plan.RequiresLegacy);
+        Assert.Empty(plan.Over);
+        preview.Apply(plan);
+        Assert.Equal(16m, preview.Snapshot().Positions[1].LineQty);
+        Assert.True(preview.Prepare(1, 0, "").RequiresLegacy);
+        Assert.True(preview.Prepare(2, 0, "").RequiresLegacy);
         Assert.Throws<InvalidOperationException>(() => preview.Prepare(1, 0, "@1"));
-        Assert.Equal(5m, preview.Snapshot().Positions[0].LineQty);
+        Assert.Equal(8m, preview.Snapshot().Positions[0].LineQty);
+        var extra = preview.Prepare(2, 120, "");
+        Assert.False(extra.RequiresLegacy);
+        Assert.Empty(extra.Over);
+        preview.Apply(extra);
+        Assert.Equal(120m, preview.Snapshot().Positions[1].LineQty);
+    }
+
+    [Fact]
+    public void ProvisionalFullAmountsUseVatDiscountManualTotalAndPositionalSmr()
+    {
+        var sheet = Preview(Row(1, 2) with { LineWorkPrice = 3m }).Snapshot();
+        var day = new DateTime(2026, 12, 9);
+        var details = new SqlServerActs.ActDetails(1, 1, "1", day, day, day,
+            false, false, 999m, 4m, 2m, false, "pos");
+        var current = new SqlServerActs.ActInfo(1, "1", day, day, day, false, 1, 0m,
+            VatRate: 20m, VatOnTop: true, DiscountPercent: 10m);
+        var result = KsQuantityPreview.FinancialAmounts(sheet, details, current);
+        Assert.Equal(20m, result.Materials);
+        Assert.Equal(6m, result.Smr);
+        Assert.Equal(6.4m, result.Vat);
+        Assert.Equal(34.56m, result.Gross);
+        var manual = KsQuantityPreview.FinancialAmounts(sheet, details, current with { ManualTotalCents = 3000 });
+        Assert.Equal(30m, manual.Gross);
     }
 }

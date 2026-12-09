@@ -709,7 +709,7 @@ public partial class ActsEditorView : UserControl
     {
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
             (ActWritePending && !CanEditQueuedQuantity) || e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
-            || _signed || _contractLocked || row.IsSection || (row.OutOfKp && _quantitySession is not null))
+            || _signed || _contractLocked || row.IsSection)
         {
             e.Cancel = true;
         }
