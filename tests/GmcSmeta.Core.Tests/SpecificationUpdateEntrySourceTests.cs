@@ -21,6 +21,10 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("Add(\"Актуализировать из спецификации…\", SpecificationUpdate_Click", actions);
         Assert.Contains("() => Current() && CanOpenSpecificationUpdate(), kp)", actions);
         Assert.DoesNotContain(", UpdateSpec_Click,", actions);
+        var legacy = Read("EstimateView.SpecUpdate.cs");
+        Assert.DoesNotContain("UpdateSpec_Click(", legacy);
+        Assert.DoesNotContain("SqlServerSpecUpdate.Apply(", legacy);
+        Assert.Contains("SqlServerSpecUpdate.ReadHistory(", legacy);
         Assert.Contains("_isKp && !_doc.IsStage && !_doc.StageRest", entry);
         Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString)", entry);
         Assert.Contains("new[] { document }", entry);
