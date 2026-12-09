@@ -296,6 +296,7 @@ public static class KsCustomerForms
                 ws.Cell(row,3).Value=item.Section;
                 ws.Cell(row,5).Value="*";
                 ws.Cell(row,3).Style.Font.Bold=true;
+                ws.Row(row).Height=KsExcelForms.DescriptionRowHeight(ws.Cell(row,3), item.Section);
             }
             else if(item.Line is { } line)
             {
@@ -310,7 +311,7 @@ public static class KsCustomerForms
                     : "ROUND(F"+row+"*G"+row+",2)");
                 ws.Range(row,7,row,8).Style.NumberFormat.Format=MoneyFormat;
                 rows.Add("H"+row);
-                ws.Row(row).Height=Math.Max(18.75,Math.Ceiling(line.Name.Length/85d)*14+4);
+                ws.Row(row).Height=KsExcelForms.DescriptionRowHeight(ws.Cell(row,3), line.Name);
             }
         }
         // Reconcile rows with the same authoritative SQL Server figures used by the UI.
@@ -394,7 +395,7 @@ public static class KsCustomerForms
                     : "ROUND(F"+row+"*G"+row+",2)";
                 (item.Work?workRefs:materialRefs).Add("H"+row);
             }
-            ws.Row(row).Height=KsR4FormLayout.RowHeight(ws.Cell(row,4), item.Name);
+            ws.Row(row).Height=KsExcelForms.DescriptionRowHeight(ws.Cell(row,4), item.Name);
         }
         // Formula subtotals retain the customer's layout but reconcile to the
         // authoritative full act totals (including special rounding modes).
@@ -428,6 +429,7 @@ public static class KsCustomerForms
         ws.Cell(end+3,6).Value=(act.VatOnTop ? "НДС " : "в т.ч. НДС ") +
             act.VatRate.ToString("0.##",Invariant)+"%";
         KsR4FormLayout.Print(ws,last+delta,"H");
+        ws.PageSetup.FitToPages(1, 0);
         return (end+2,end+3);
     }
 
