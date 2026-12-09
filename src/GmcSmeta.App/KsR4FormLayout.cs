@@ -14,9 +14,5 @@ internal static class KsR4FormLayout
         ws.ShowGridLines = false;
     }
 
-    // Keep the existing customer's row-height rule. Excel stores its 32.2pt
-    // two-line rows as 32.25pt in the owner's corrected reference workbook.
-    internal static double RowHeight(IXLCell cell, string name) =>
-        Math.Round(Math.Min(409.5,Math.Max(18.75,Math.Ceiling(name.Length/60d)*14.1+4))*4,
-            MidpointRounding.AwayFromZero)/4;
+
 }
