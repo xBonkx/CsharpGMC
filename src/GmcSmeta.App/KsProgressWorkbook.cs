@@ -21,7 +21,7 @@ internal static class KsProgressWorkbook
             var smrClosed = acts.Sum(a => a.Smr);
             var signed = acts.Where(a => a.Signed).Sum(a => a.Total);
             var headers = new List<string> { "№", "Наименование", "Ед.", "По смете", "Цена", "Сумма по смете" };
-            headers.AddRange(acts.Select(a => "№ " + a.Number));
+            headers.AddRange(acts.Select(a => "КС № " + a.Number));
             headers.AddRange(new[] { "Сдано всего", "Сдано, руб.", "Остаток", "Остаток, руб.", "Выдано на объект" });
             sheet.Cell(1, 1).Value = title + " — сводная по выполнению";
             sheet.Cell(1, 1).Style.Font.Bold = true;
@@ -36,7 +36,6 @@ internal static class KsProgressWorkbook
             int index = 6;
             var actColumns = acts.Select((act, i) => (act.Id, Column: 7 + i))
                 .ToDictionary(a => a.Id, a => a.Column);
-            decimal estimateSum = 0m, doneSum = 0m, leftSum = 0m;
             foreach (var row in VisibleSummaryRows(summary))
             {
                 token.ThrowIfCancellationRequested();
@@ -54,11 +53,7 @@ internal static class KsProgressWorkbook
                 sheet.Cell(index, 3).Value = row.Unit;
                 sheet.Cell(index, 4).Value = (double)row.QtyRaw;
                 sheet.Cell(index, 5).Value = (double)row.PriceRaw;
-                var amount = row.QtyRaw * row.PriceRaw;
-                estimateSum += amount;
-                doneSum += row.DoneSumRaw;
-                leftSum += row.LeftSumRaw;
-                sheet.Cell(index, 6).Value = (double)amount;
+                sheet.Cell(index, 6).FormulaA1 = $"D{index}*E{index}";
                 foreach (var (actId, quantity) in row.PerAct)
                     if (quantity != 0m && actColumns.TryGetValue(actId, out var column))
                         sheet.Cell(index, column).Value = (double)quantity;
@@ -91,9 +86,12 @@ internal static class KsProgressWorkbook
             }
             // как в Python export_summary_excel: Сдано, руб. = 8+n, Остаток, руб. = 10+n
             sheet.Cell(index, 2).Value = "ИТОГО материалы";
-            sheet.Cell(index, 6).Value = (double)estimateSum;
-            sheet.Cell(index, 8 + acts.Count).Value = (double)doneSum;
-            sheet.Cell(index, 10 + acts.Count).Value = (double)leftSum;
+            foreach (var column in new[] { 6, 8 + acts.Count, 10 + acts.Count })
+            {
+                var letter = sheet.Cell(6, column).Address.ColumnLetter;
+                sheet.Cell(index, column).FormulaA1 = index > 6
+                    ? $"SUM({letter}6:{letter}{index - 1})" : "0";
+            }
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
             sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = "#,##0.00";
             sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
@@ -103,8 +101,13 @@ internal static class KsProgressWorkbook
             sheet.Cell(index, 6).Value = (double)totals.Smr;
             for (var i = 0; i < acts.Count; i++)
                 sheet.Cell(index, 7 + i).Value = (double)acts[i].Smr;
-            sheet.Cell(index, 8 + acts.Count).Value = (double)smrClosed;
-            sheet.Cell(index, 10 + acts.Count).Value = (double)(totals.Smr - smrClosed);
+            // The individual act SMR values are the inputs; do not reconstruct gross act totals
+            // or historical material prices from today\u0027s estimate.
+            var lastActLetter = sheet.Cell(index, Math.Max(7, 6 + acts.Count)).Address.ColumnLetter;
+            var smrDoneLetter = sheet.Cell(index, 8 + acts.Count).Address.ColumnLetter;
+            sheet.Cell(index, 8 + acts.Count).FormulaA1 = acts.Count > 0
+                ? $"SUM(G{index}:{lastActLetter}{index})" : "0";
+            sheet.Cell(index, 10 + acts.Count).FormulaA1 = $"F{index}-{smrDoneLetter}{index}";
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
             sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = "#,##0.00";
             sheet.Cell(index, 8 + acts.Count).Style.NumberFormat.Format = "#,##0.00";
@@ -145,8 +148,9 @@ internal static class KsProgressWorkbook
             sheet.Cell(row, 1).Style.Alignment.WrapText = true;
         }
         sheet.Row(1).Height = 32;
-        sheet.Row(2).Height = 20;
+        sheet.Row(2).Height = 15;
         sheet.Row(3).Height = 32;
+        sheet.Row(4).Height = 4;
         sheet.Column(1).Width = 8;
         sheet.Column(2).Width = 72;
         sheet.Column(3).Width = 10;
@@ -156,9 +160,15 @@ internal static class KsProgressWorkbook
             // Include totals and rows beyond 200, but exclude the long report heading.
             sheet.Column(column).AdjustToContents(5, lastRow, 14, 28);
         }
-        sheet.Range(5, 1, lastRow, lastColumn).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        var table = sheet.Range(5, 1, lastRow, lastColumn);
+        table.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        // Explicit cell borders remain visible on filled section and completed rows.
+        table.Style.Border.InsideBorder = XLBorderStyleValues.Thin;
+        table.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        table.Style.Border.InsideBorderColor = XLColor.FromHtml("#CBD5E1");
+        table.Style.Border.OutsideBorderColor = XLColor.FromHtml("#CBD5E1");
         sheet.Range(6, 2, lastRow, 2).Style.Alignment.WrapText = true;
-        sheet.Row(5).Height = 36;
+        sheet.Row(5).Height = 30;
         // ClosedXML auto-height does not measure soft wraps. Measure the same font
         // explicitly, keeping the cell value intact and allowing for word boundaries.
         var engine = ClosedXML.Graphics.DefaultGraphicEngine.Instance.Value;
@@ -180,8 +190,9 @@ internal static class KsProgressWorkbook
                     used += width;
                 }
             }
-            sheet.Row(row).Height = Math.Min(409, Math.Max(20,
-                lines * Math.Max(15, engine.GetTextHeight(cell.Style.Font, 96) * 0.75 + 2) + 4));
+            // Compact single-line rows; grow only when the name actually wraps.
+            var lineHeight = Math.Max(14, engine.GetTextHeight(cell.Style.Font, 96) * 0.75);
+            sheet.Row(row).Height = Math.Min(409, Math.Max(15, lines * lineHeight + 1));
         }
     }
 
