@@ -69,9 +69,11 @@ public sealed class WorkspaceRefreshSourceTests
         var workbook = Source("KsProgressWorkbook.cs");
         Assert.Contains("KsWorkspaceProjection.ExportSummaryGroups(summary)", workbook);
         Assert.Contains("foreach (var (actId, quantity) in row.PerAct)", workbook);
-        Assert.Contains("estimateSum += amount;", workbook);
-        Assert.Contains("doneSum += row.DoneSumRaw;", workbook);
-        Assert.Contains("leftSum += row.LeftSumRaw;", workbook);
+        Assert.Contains("sheet.Cell(index, 6).FormulaA1 = $\"D{index}*E{index}\";", workbook);
+        Assert.Contains("sheet.Cell(index, offset + 1).Value = (double)row.DoneSumRaw;", workbook);
+        Assert.Contains("sheet.Cell(index, offset + 3).Value = (double)row.LeftSumRaw;", workbook);
+        Assert.Contains("new[] { 6, 8 + acts.Count, 10 + acts.Count }", workbook);
+        Assert.Contains("SUM({letter}6:{letter}{index - 1})", workbook);
         Assert.DoesNotContain("doneSumByAct", workbook);
     }
 
