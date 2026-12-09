@@ -443,19 +443,58 @@ public static class KsCustomerForms
         ws.Cell("G31").FormulaA1=FormulaSum(refs.Select(x=>SheetRef(x.Name)+"H"+x.Vat));
         ws.Cell("G32").FormulaA1=FormulaSum(refs.Select(x=>SheetRef(x.Name)+"H"+x.Total));
         ws.Cell("G29").FormulaA1="G30";
-        ws.Cell("D29").Value=(double)g.SinceStartNet;
-        ws.Cell("F29").Value=(double)g.YearNet;
         for(int i=0;i<g.Previous.Count;i++)
         {
             var prior=g.Previous[i];
             var col=10+i;
             ws.Cell(26,col).Value="КС-2 №"+prior.Key;
-            ws.Cell(28,col).Value=(double)prior.Net;
+            ws.Cell(27,col).Value=prior.Date.Year;
+            ws.Cell(27,col).Style.NumberFormat.Format="0";
+            ws.Cell(27,col).Style.Alignment.Horizontal=XLAlignmentHorizontalValues.Center;
             ws.Cell(29,col).Value=(double)prior.Net;
-            ws.Cell(30,col).Value=(double)prior.Net;
+            ws.Cell(28,col).FormulaA1=ws.Cell(29,col).Address.ToString();
+            ws.Cell(30,col).FormulaA1=ws.Cell(29,col).Address.ToString();
             ws.Cell(31,col).Value=(double)prior.Vat;
             ws.Cell(32,col).Value=(double)prior.Gross;
         }
+
+        // The printed cumulative columns follow the editable history on the right.
+        // Keep the report's existing net/gross basis and any amounts outside the
+        // displayed history (e.g. imported opening balances) as explicit inputs.
+        var amountRow=g.GrossCumulative?32:29;
+        var currentAmount=g.GrossCumulative?g.PeriodGross:g.PeriodNet;
+        decimal PriorAmount(KsPreviousGroup prior) => g.GrossCumulative?prior.Gross:prior.Net;
+        var extraStart=g.SinceStartNet-currentAmount-g.Previous.Sum(PriorAmount);
+        var extraYear=g.YearNet-currentAmount-g.Previous.Where(x=>x.Date.Year==g.Date.Year).Sum(PriorAmount);
+        var startFormula="G"+amountRow;
+        var yearFormula=startFormula;
+        if(g.Previous.Count>0)
+        {
+            var last=9+g.Previous.Count;
+            var amounts=ws.Cell(amountRow,10).Address.ToString()+":"+ws.Cell(amountRow,last).Address.ToString();
+            var years=ws.Cell(27,10).Address.ToString()+":"+ws.Cell(27,last).Address.ToString();
+            startFormula+="+SUM("+amounts+")";
+            yearFormula+="+SUMIF("+years+",YEAR($D$21),"+amounts+")";
+        }
+        if(extraStart!=0m || extraYear!=0m)
+        {
+            // Outside the print area; no unexplained constant in the formulas.
+            var col=10+g.Previous.Count;
+            ws.Column(col).Width=26;
+            ws.Cell(26,col).Value="Начальные / прочие суммы";
+            ws.Cell(28,col).Value="С начала работ";
+            ws.Cell(29,col).Value=(double)extraStart;
+            ws.Cell(30,col).Value="С начала года";
+            ws.Cell(31,col).Value=(double)extraYear;
+            ws.Cell(29,col).Style.NumberFormat.Format=MoneyFormat;
+            ws.Cell(31,col).Style.NumberFormat.Format=MoneyFormat;
+            startFormula+="+"+ws.Cell(29,col).Address.ToString();
+            yearFormula+="+"+ws.Cell(31,col).Address.ToString();
+        }
+        ws.Cell("D29").FormulaA1="ROUND("+startFormula+",2)";
+        ws.Cell("F29").FormulaA1="ROUND("+yearFormula+",2)";
+        ws.Cell("D28").FormulaA1="D29";
+        ws.Cell("F28").FormulaA1="F29";
         if (g.Deductions is { IsEmpty: false } deductions)
         {
             var count = 1 + (deductions.Advance != 0m ? 1 : 0) + (deductions.Warranty != 0m ? 1 : 0);
