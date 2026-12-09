@@ -17,6 +17,10 @@ public sealed class SpecificationUpdateEntrySourceTests
         string Read(string name) => Source("GmcSmeta.App", name);
         var entry = Read("EstimateView.SpecificationUpdate.cs");
         Assert.Contains("AddSpecificationUpdateCommand(menu);", Read("EstimateView.xaml.cs"));
+        var actions = Read("EstimateView.DocumentActions.cs");
+        Assert.Contains("Add(\"Актуализировать из спецификации…\", SpecificationUpdate_Click", actions);
+        Assert.Contains("() => Current() && CanOpenSpecificationUpdate(), kp)", actions);
+        Assert.DoesNotContain(", UpdateSpec_Click,", actions);
         Assert.Contains("_isKp && !_doc.IsStage && !_doc.StageRest", entry);
         Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString)", entry);
         Assert.Contains("new[] { document }", entry);
