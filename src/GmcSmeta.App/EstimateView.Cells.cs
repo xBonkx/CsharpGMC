@@ -267,47 +267,6 @@ public partial class EstimateView
         }
     }
 
-    /// <summary>Сортировка строк выбранной системы с сохранением комплектующих.</summary>
-    private void Sort_Click(object sender, RoutedEventArgs e)
-    {
-        if (_estimate?.Locked != false) return;
-        if (_serverConflict)
-        {
-            SetStatus("Сначала обнови смету: данные изменились.", true);
-            return;
-        }
-        if (EstimateGrid.SelectedItem is not EditableEstimateRow row || row.IsVirtual)
-        {
-            SetStatus("Выберите реальный раздел или его позицию.", true);
-            return;
-        }
-        var systemId = row.Source.SystemId;
-        var snapshot = _estimate!;
-        var displayedRevision = _serverRevision;
-        bool Current() => !_doc.IsStage && CanChangeHeader(snapshot, displayedRevision, false) &&
-            ReferenceEquals(row, EstimateGrid.SelectedItem) && _rows.Contains(row);
-        if (!Current()) return;
-        var menu = new ContextMenu();
-        MenuItem Add(string header, string how)
-        {
-            var item = new MenuItem { Header = header };
-            item.Click += async (_, _) =>
-            {
-                if (!Current()) return;
-                await RunEstimateMutationAsync("Сортировка…", revision => revision != displayedRevision
-                    ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повторите сортировку.", revision)
-                    : SqlServerEditorOps.SortPositions(_sqlConnectionString, _contractId, systemId, how, displayedRevision),
-                    "Сортировка выполнена ✓", () =>
-                        ReferenceEquals(row, EstimateGrid.SelectedItem) && _rows.Contains(row) && !_doc.IsStage);
-            };
-            return item;
-        }
-        menu.Items.Add(Add("По названию (А→Я)", "name"));
-        menu.Items.Add(Add("По сумме (дорогие вперёд)", "sum"));
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
-        menu.IsOpen = true;
-    }
-
     /// <summary>Выделенные верхние позиции → новые разделы.</summary>
     private async void ToSections_Click(object sender, RoutedEventArgs e)
     {
