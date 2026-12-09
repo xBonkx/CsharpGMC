@@ -2,13 +2,28 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ContextMenuOpeningIoSourceTests
 {
-    private static string Source(string file)
+    private static string Source(string file) => AppResourceSource.ReadSource(file);
+
+    [Theory]
+    [InlineData("EstimateView.Materials.cs", "MaterialsGrid_ContextMenuOpening")]
+    [InlineData("EstimateView.CostSummary.cs", "SummaryGrid_ContextMenuOpening")]
+    [InlineData("ProcurementPane.xaml.cs", "BuyGrid_ContextMenuOpening")]
+    [InlineData("StagesDialog.xaml.cs", "StagesGrid_ContextMenuOpening")]
+    [InlineData("ActsEditorView.ExtraMenu.cs", "AddExtraMoveCommands")]
+    [InlineData("AttachmentWindow.cs", "AttachmentMenu_Opening")]
+    public void ReviewedMenuBuildersDoNotDirectlyAccessDatabaseOrFileSystem(string file, string method)
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
-            root = root.Parent;
-        Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        // This is a narrow static guard over reviewed builders, not proof that
+        // every transitive helper is I/O-free. Keep deferred commands separate.
+        var source = Source(file).ReplaceLineEndings("\n");
+        var start = source.IndexOf("void " + method + "(", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing {file}:{method}");
+        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
+        Assert.True(end > start, $"Missing method boundary {file}:{method}");
+        var body = source[start..end];
+        Assert.DoesNotMatch(
+            @"\b(?:SqlServer\w*\s*\.|SqlConnection\b|SqlCommand\b|File\s*\.\s*Exists\s*\(|Directory\s*\.\s*Exists\s*\(|GetAwaiter\s*\(|ExecuteReader(?:Async)?\s*\(|ReadSharedExtras\s*\()",
+            body);
     }
 
     [Fact]
