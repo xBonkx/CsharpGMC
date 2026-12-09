@@ -262,6 +262,7 @@ public static partial class SqlServerCostSummary
 
     internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)
     {
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId)) return false;
         using var guard = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
