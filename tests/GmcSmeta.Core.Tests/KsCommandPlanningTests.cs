@@ -80,6 +80,27 @@ public sealed class KsCommandPlanningTests
     }
 
     [Fact]
+    public void BatchRefusalIsVisibleAndRestoresAUsableSnapshot()
+    {
+        var code = Source("ActsEditorView.xaml.cs");
+        Assert.Contains("MessageBox.Show(Window.GetWindow(this), reason", code);
+        Assert.Contains("Позиций с превышением сметы:", code);
+        Assert.Contains("await ReportActBatchFailureAsync(target, ", code);
+        var failure = code[code.IndexOf("private async Task ReportActBatchFailureAsync", StringComparison.Ordinal)..
+            code.IndexOf("private async Task SaveBatchAsync", StringComparison.Ordinal)];
+        Assert.Contains("ShowActBatchWarning(reason);", failure);
+        Assert.Contains("await ReloadActAfterSave();", failure);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerActs.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerActs.cs"));
+        Assert.Contains("catch (QuantityOverrunException ex)", sql);
+        Assert.Contains("tx.Rollback();", sql);
+        Assert.Contains("Превышение возникло при пересчёте связанной формулы.", sql);
+    }
+
+    [Fact]
     public void ExportRequiresPreDialogGenerationBeforeStartingWorker()
     {
         var code = Source("ActsEditorView.Export.cs");

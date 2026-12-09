@@ -71,7 +71,9 @@ public sealed class LegalNavigationIdentityTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         Assert.Contains("a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0", source);
         Assert.Contains("LegalMetadataEnabled(conn, token)", source);
-        Assert.Contains("LegalIdentity = reader.FieldCount == 20", source);
+        Assert.Contains("LegalIdentity = reader.FieldCount >= 20", source);
+        Assert.Contains("KpArchivedOn = reader.FieldCount is 15 or 21", source);
+        Assert.Contains("reader.IsDBNull(14) ? null : SqlInteger.ReadInt64(reader, 14)", source);
         Assert.Contains("base_contract_id, \\\"order\\\", company_id FROM contracts", source);
     }
 }

@@ -63,11 +63,11 @@ public partial class MainWindow
     {
         if (_sqlConnectionString is not { } connection || !CanStartDocumentMutation(doc)) return;
         ResetPageSelection();
-        var panel = new DockPanel { Margin = new Thickness(12) };
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        header.Children.Add(new TextBlock { Text = doc.Title, FontSize = 20,
+        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutAuxTabPageMargin") };
+        var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
+        header.Children.Add(new TextBlock { Text = doc.Title, FontSize = (double)FindResource("UiSummaryTitleSize"),
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = new Thickness(0, 4, 0, 4) };
+        var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = LayoutSpacing.Get("LayoutFormStackedFieldGap") };
         header.Children.Add(caption);
         if (SqlWritesEnabled && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
         {
@@ -101,6 +101,8 @@ public partial class MainWindow
         Column("Кол-во", nameof(EstimateRow.DisplayQty), new DataGridLength(90), "0.######");
         Column("Цена", nameof(EstimateRow.DisplayPrice), new DataGridLength(110), "N2");
         Column("Сумма", nameof(EstimateRow.DisplayAmount), new DataGridLength(130), "N2");
+        grid.SetResourceReference(FrameworkElement.StyleProperty, "DocumentTable");
+        TableColumnMenu.SetKey(grid, "archived-kp-preview");
         panel.Children.Add(grid);
         ShowPage(panel);
         _openDocumentId = doc.Id;

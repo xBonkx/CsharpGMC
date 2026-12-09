@@ -134,6 +134,7 @@ public sealed class DataGridInventorySourceTests
             "EstimateView.SpecUpdate.cs",
             "ExcelExistingUpdatePreviewWindow.cs",
             "ExcelImportPreviewWindow.cs",
+            "MainWindow.KpArchive.cs",
             "MetalDialogs.cs",
             "MetalRegisterWindow.cs",
             "PeopleImportPreviewWindow.cs",

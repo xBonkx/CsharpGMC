@@ -57,6 +57,7 @@ public sealed class KsSelectionQuantityTests
         Assert.Contains("Where(r => !r.IsSection).ToList()", source);
         Assert.Contains("KsSelectionQuantity.Describe(selected.Select(r => (r.Unit, r.NowValue))", source);
         Assert.Contains("SelectionQty.Visibility = Visibility.Collapsed;", source);
-        Assert.Contains("SelectionQty.ToolTip = text;", source);
+        Assert.Contains("SelectionQty.ToolTip = string.IsNullOrWhiteSpace(text) ? null : text;", source);
+        Assert.Contains("SelectionQty.ToolTip = null;", source);
     }
 }
