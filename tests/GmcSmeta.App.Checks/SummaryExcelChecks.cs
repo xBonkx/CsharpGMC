@@ -104,7 +104,7 @@ internal static class SummaryExcelChecks
             using var annotated = new XLWorkbook(output);
             Require(annotated.Worksheets.Count == 2, "Audit sheet missing: " + label);
             var report = annotated.Worksheet("Контроль");
-            Require(annotated.Worksheet(1).Cell("A4").GetString().Contains("расхождений"),
+            Require(annotated.Worksheet(1).Cell("A2").GetString().Contains("расхождений"),
                 "Discrepant export must show a visible warning.");
             Require(count >= addresses.Length, "Audit missed a dependent cell: " + label +
                 "; actual entries: " + string.Join(", ", report.Column(1).CellsUsed().Select(c => c.GetString())));
@@ -116,25 +116,32 @@ internal static class SummaryExcelChecks
                     "Missing audit entry: " + address);
             }
             if (label == "one kopeck")
-                Require(Math.Abs(annotated.Worksheet(1).Cell("J7").GetDouble() - 50.01) < 0.000001,
+                Require(Math.Abs(annotated.Worksheet(1).Cell("J6").GetDouble() - 50.01) < 0.000001,
                     "Audit must not repair or hide the original erroneous value.");
         }
-        MustMark(ws => ws.Cell("A7").Value = "1", "position number stored as text", "A7");
-        MustMark(ws => ws.Cell("J7").Value = 50.01, "one kopeck", "J7", "J10");
-        MustMark(ws => ws.Cell("D7").Value = 5.000001, "one millionth of quantity", "D7", "K7");
-        MustMark(ws => ws.Cell("K7").Value = 0, "missing remainder formula", "K7");
-        MustMark(ws => ws.Cell("K8").FormulaA1 = "D8-I8+0.001", "wrong remainder formula", "K8");
-        MustMark(ws => { ws.Cell("G7").Clear(XLClearOptions.Contents); ws.Cell("H7").Value = 5; },
-            "quantity assigned to wrong act despite identical total", "G7", "H7");
-        MustMark(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer", "L10");
-        MustMark(ws => ws.Cell("A13").Value = "Extra position", "extra row", "A13");
+        MustMark(ws => ws.Cell("A6").Value = "1", "position number stored as text", "A6");
+        MustMark(ws => ws.Cell("J6").Value = 50.01, "one kopeck", "J6", "J9");
+        MustMark(ws => ws.Cell("D6").Value = 5.000001, "one millionth of quantity", "D6", "K6");
+        MustMark(ws => ws.Cell("K6").Value = 0, "missing remainder formula", "K6");
+        MustMark(ws => ws.Cell("K7").FormulaA1 = "D7-I7+0.001", "wrong remainder formula", "K7");
+        MustMark(ws => { ws.Cell("G6").Clear(XLClearOptions.Contents); ws.Cell("H6").Value = 5; },
+            "quantity assigned to wrong act despite identical total", "G6", "H6");
+        MustMark(ws => ws.Cell("L9").FormulaA1 = "31", "wrong material footer", "L9");
+        MustMark(ws => ws.Cell("A12").Value = "Extra position", "extra row", "A12");
         MustMark(ws => ws.Cell("A3").Value = "Wrong financial overview", "overview totals", "A3");
         Require(sheet.Cell("A1").GetString() == "Объект — сводная по выполнению", "Captured title.");
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
-        Require(sheet.Cell("G7").GetDouble() == 5 && sheet.Cell("H7").IsEmpty(), "Sparse act columns.");
-        Require(sheet.Cell("H8").GetDouble() == 1 && sheet.Cell("G8").IsEmpty(), "Second act.");
-        Require(sheet.Cell("A7").DataType == XLDataType.Number && sheet.Cell("A7").GetDouble() == 1 &&
-            sheet.Cell("A8").DataType == XLDataType.Number && sheet.Cell("A8").GetDouble() == 2,
+        Require(sheet.Cell("A3").GetString().StartsWith("Материалы:") &&
+            sheet.Cell("A4").GetString() == "№" && sheet.Cell("B5").GetString() == "П1",
+            "Exactly four header rows, without a blank row before the table.");
+        Require(sheet.Row(1).Height == 18 && sheet.Row(2).Height == 15 && sheet.Row(3).Height == 15 &&
+            sheet.Cell("A1").Style.Font.FontSize == 12 && sheet.Cell("A3").Style.Font.FontSize == 10 &&
+            sheet.SheetView.SplitRow == 4 && sheet.SheetView.SplitColumn == 2,
+            "Compact title, date, progress caption and frozen table header.");
+        Require(sheet.Cell("G6").GetDouble() == 5 && sheet.Cell("H6").IsEmpty(), "Sparse act columns.");
+        Require(sheet.Cell("H7").GetDouble() == 1 && sheet.Cell("G7").IsEmpty(), "Second act.");
+        Require(sheet.Cell("A6").DataType == XLDataType.Number && sheet.Cell("A6").GetDouble() == 1 &&
+            sheet.Cell("A7").DataType == XLDataType.Number && sheet.Cell("A7").GetDouble() == 2,
             "Plain position numbers are numeric after saving.");
         var literalPositions = new[] { positions[0] with { NumText = "8.1.2" },
             positions[1] with { NumText = "002" } };
@@ -147,23 +154,23 @@ internal static class SummaryExcelChecks
             literalBytes.Position = 0;
             using var literalSaved = new XLWorkbook(literalBytes);
             var ws = literalSaved.Worksheet(1);
-            Require(ws.Cell("A7").DataType == XLDataType.Text && ws.Cell("A7").GetString() == "8.1.2" &&
-                ws.Cell("A8").DataType == XLDataType.Text && ws.Cell("A8").GetString() == "002",
+            Require(ws.Cell("A6").DataType == XLDataType.Text && ws.Cell("A6").GetString() == "8.1.2" &&
+                ws.Cell("A7").DataType == XLDataType.Text && ws.Cell("A7").GetString() == "002",
                 "Hierarchy and leading zeros are not destroyed.");
         }
-        Require(sheet.Cell("B9").GetString() == "Пустая", "Empty header retained.");
-        Require(sheet.Cell("F10").GetDouble() == 90 && sheet.Cell("J10").GetDouble() == 60 &&
-            sheet.Cell("L10").GetDouble() == 30, "Summary totals.");
+        Require(sheet.Cell("B8").GetString() == "Пустая", "Empty header retained.");
+        Require(sheet.Cell("F9").GetDouble() == 90 && sheet.Cell("J9").GetDouble() == 60 &&
+            sheet.Cell("L9").GetDouble() == 30, "Summary totals.");
         Require(sheet.Column(1).Width == 6 && sheet.Column(2).Width == 50 && sheet.Column(3).Width == 7,
             "Number, name and unit widths must not grow with report title.");
         Require(sheet.Range("A1:M1").IsMerged() && sheet.Range("A3:M3").IsMerged(),
             "Report headings span the table.");
-        Require(sheet.Cell("G5").GetString() == "КС № 1" && sheet.Cell("H5").GetString() == "КС № 2",
+        Require(sheet.Cell("G4").GetString() == "КС № 1" && sheet.Cell("H4").GetString() == "КС № 2",
             "Act headings explicitly identify KS numbers.");
-        Require(sheet.Cell("B7").Style.Alignment.WrapText && sheet.Row(5).Height == 30 &&
-            sheet.Row(7).Height >= 15 && sheet.Row(7).Height < 20,
+        Require(sheet.Cell("B6").Style.Alignment.WrapText && sheet.Row(4).Height == 28 &&
+            sheet.Row(6).Height >= 15 && sheet.Row(6).Height < 20,
             "Compact rows preserve wrapping and two-line headers.");
-        foreach (var address in new[] { "A5", "B6", "B7", "H7", "B8", "B10", "M12" })
+        foreach (var address in new[] { "A4", "B5", "B6", "H6", "B7", "B9", "M11" })
         {
             var border = sheet.Cell(address).Style.Border;
             Require(border.TopBorder == XLBorderStyleValues.Thin &&
@@ -171,36 +178,36 @@ internal static class SummaryExcelChecks
                 border.LeftBorder == XLBorderStyleValues.Thin &&
                 border.RightBorder == XLBorderStyleValues.Thin, "Missing table grid: " + address);
         }
-        foreach (var address in new[] { "F7", "F8", "I7", "I8", "K7", "K8", "F10", "J10", "L10", "J11", "L11" })
+        foreach (var address in new[] { "F6", "F7", "I6", "I7", "K6", "K7", "F9", "J9", "L9", "J10", "L10" })
             Require(sheet.Cell(address).HasFormula, "Expected formula: " + address);
-        Require(sheet.Cell("F7").GetDouble() == 50 && sheet.Cell("F8").GetDouble() == 40 &&
-            sheet.Cell("J11").GetDouble() == 0 && sheet.Cell("L11").GetDouble() == 0,
+        Require(sheet.Cell("F6").GetDouble() == 50 && sheet.Cell("F7").GetDouble() == 40 &&
+            sheet.Cell("J10").GetDouble() == 0 && sheet.Cell("L10").GetDouble() == 0,
             "Formula values match original amounts.");
-        Require(!sheet.Cell("J7").HasFormula && !sheet.Cell("G12").HasFormula &&
-            sheet.Cell("G12").GetDouble() == 50 && sheet.Cell("H12").GetDouble() == 20,
+        Require(!sheet.Cell("J6").HasFormula && !sheet.Cell("G11").HasFormula &&
+            sheet.Cell("G11").GetDouble() == 50 && sheet.Cell("H11").GetDouble() == 20,
             "Historical money and actual gross act amounts remain authoritative.");
         // ClosedXML does not reliably invalidate dependency caches on reopened files.
         // Simulate Excel automatic calculation explicitly; assert the actual results unchanged.
-        sheet.Cell("D7").Value = 6;
+        sheet.Cell("D6").Value = 6;
         reopened.RecalculateAllFormulas();
-        Require(sheet.Cell("F7").GetDouble() == 60 && sheet.Cell("F10").GetDouble() == 100,
+        Require(sheet.Cell("F6").GetDouble() == 60 && sheet.Cell("F9").GetDouble() == 100,
             "Editing estimate quantity recalculates amount and material total.");
-        Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 1,
+        Require(sheet.Cell("I6").GetDouble() == 5 && sheet.Cell("K6").GetDouble() == 1,
             "Changing estimate quantity recalculates remaining quantity.");
-        sheet.Cell("D7").Value = 5;
-        sheet.Cell("H7").Value = 2;
+        sheet.Cell("D6").Value = 5;
+        sheet.Cell("H6").Value = 2;
         reopened.RecalculateAllFormulas();
-        Require(sheet.Cell("I7").GetDouble() == 7 && sheet.Cell("K7").GetDouble() == -2,
+        Require(sheet.Cell("I6").GetDouble() == 7 && sheet.Cell("K6").GetDouble() == -2,
             "Additional act quantity recalculates completion and preserves a negative remainder.");
-        sheet.Cell("H7").Clear(XLClearOptions.Contents);
+        sheet.Cell("H6").Clear(XLClearOptions.Contents);
         reopened.RecalculateAllFormulas();
-        Require(sheet.Cell("I7").GetDouble() == 5 && sheet.Cell("K7").GetDouble() == 0,
+        Require(sheet.Cell("I6").GetDouble() == 5 && sheet.Cell("K6").GetDouble() == 0,
             "Blank act quantities count as zero.");
-        sheet.Cell("G11").Value = 10;
+        sheet.Cell("G10").Value = 10;
         reopened.RecalculateAllFormulas();
-        Require(sheet.Cell("J11").GetDouble() == 10 && sheet.Cell("L11").GetDouble() == -10,
+        Require(sheet.Cell("J10").GetDouble() == 10 && sheet.Cell("L10").GetDouble() == -10,
             "SMR totals and remaining balance recalculate.");
-        sheet.Cell("G11").Value = 0;
+        sheet.Cell("G10").Value = 0;
         reopened.RecalculateAllFormulas();
         using (var empty = KsProgressWorkbook.Create(
                    new GmcSmeta.Core.Db.SqlServerActs.SummaryData(Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>(),
@@ -209,7 +216,7 @@ internal static class SummaryExcelChecks
                    totals, Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>(), "Пустая", new DateTime(2026, 11, 28)))
         {
             var emptySheet = empty.Worksheet(1);
-            foreach (var address in new[] { "F6", "H6", "J6", "H7", "J7" })
+            foreach (var address in new[] { "F5", "H5", "J5", "H6", "J6" })
                 Require(emptySheet.Cell(address).HasFormula && emptySheet.Cell(address).GetDouble() == 0,
                     "Empty report formulas must not reference themselves: " + address);
         }
@@ -221,8 +228,8 @@ internal static class SummaryExcelChecks
                    totals, noActs, "Без КС", new DateTime(2026, 11, 28)))
         {
             var ws = noActBook.Worksheet(1);
-            Require(ws.Cell("G7").HasFormula && ws.Cell("G7").GetDouble() == 0 &&
-                ws.Cell("I7").HasFormula && ws.Cell("I7").GetDouble() == 5,
+            Require(ws.Cell("G6").HasFormula && ws.Cell("G6").GetDouble() == 0 &&
+                ws.Cell("I6").HasFormula && ws.Cell("I6").GetDouble() == 5,
                 "No-act report must have zero completed quantity and full remaining quantity.");
         }
         var nestedSystems = new List<(GmcSmeta.Core.Db.SqlServerActs.SummarySystem System, bool SectionHeader)>
@@ -237,7 +244,7 @@ internal static class SummaryExcelChecks
         {
             using var nestedBytes = new System.IO.MemoryStream();
             KsProgressExcelVerification.SaveAndVerify(nestedBook, nestedBytes, nested, totals, acts, CancellationToken.None);
-            Require(nestedBook.Worksheet(1).Cell("F11").GetDouble() == 90,
+            Require(nestedBook.Worksheet(1).Cell("F10").GetDouble() == 90,
                 "Parent heading never duplicates its own positions or sums.");
         }
         // Act price may differ from the current estimate price; do not reconstruct paid money
@@ -255,14 +262,14 @@ internal static class SummaryExcelChecks
             historyBytes.Position = 0;
             using var savedHistory = new XLWorkbook(historyBytes);
             var ws = savedHistory.Worksheet(1);
-            Require(ws.Cell("F9").HasFormula && ws.Cell("J9").HasFormula && ws.Cell("L9").HasFormula &&
-                Math.Abs(ws.Cell("F9").GetDouble() - 60) < 0.000001 &&
-                Math.Abs(ws.Cell("J9").GetDouble() - 43.21) < 0.000001 &&
-                Math.Abs(ws.Cell("L9").GetDouble() - 10) < 0.000001,
+            Require(ws.Cell("F8").HasFormula && ws.Cell("J8").HasFormula && ws.Cell("L8").HasFormula &&
+                Math.Abs(ws.Cell("F8").GetDouble() - 60) < 0.000001 &&
+                Math.Abs(ws.Cell("J8").GetDouble() - 43.21) < 0.000001 &&
+                Math.Abs(ws.Cell("L8").GetDouble() - 10) < 0.000001,
                 "Material totals preserve the application's historical act and remainder amounts.");
-            Require(Math.Abs(ws.Cell("J10").GetDouble() - 18.01) < 0.000001 &&
-                Math.Abs(ws.Cell("L10").GetDouble() - 6.99) < 0.000001 &&
-                ws.Cell("G11").GetDouble() == 50 && ws.Cell("H11").GetDouble() == 20,
+            Require(Math.Abs(ws.Cell("J9").GetDouble() - 18.01) < 0.000001 &&
+                Math.Abs(ws.Cell("L9").GetDouble() - 6.99) < 0.000001 &&
+                ws.Cell("G10").GetDouble() == 50 && ws.Cell("H10").GetDouble() == 20,
                 "SMR and gross act amounts retain the snapshot's financial semantics.");
         }
         var longName = string.Join(" ", Enumerable.Repeat("Вентилятор центробежный канальный с шумоглушителем", 8));
@@ -281,24 +288,24 @@ internal static class SummaryExcelChecks
             var layout = savedLayout.Worksheet(1);
             Require(layout.Column(1).Width == 6 && layout.Column(2).Width == 50,
                 "Long report title and names must not expand the table.");
-            Require(layout.Cell("B226").GetString() == longName && layout.Row(226).Height > 60,
+            Require(layout.Cell("B225").GetString() == longName && layout.Row(225).Height > 60,
                 "Long name is intact and has enough wrapped lines.");
             Require(layout.Column(5).Width > sheet.Column(5).Width && layout.Column(5).Width <= 28,
                 "Large money values beyond row 200 affect numeric column width.");
-            Require(layout.Cell("E226").GetDouble() == 123456789012.34 &&
-                layout.SheetView.SplitRow == 5 && layout.SheetView.SplitColumn == 2,
+            Require(layout.Cell("E225").GetDouble() == 123456789012.34 &&
+                layout.SheetView.SplitRow == 4 && layout.SheetView.SplitColumn == 2,
                 "Layout preserves numbers and frozen panes.");
         }
-        foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7" })
+        foreach (var address in new[] { "D6", "G6", "I6", "K6", "M6" })
             Require(sheet.Cell(address).Style.NumberFormat.Format == "#,##0",
                 "Whole quantities must not have a trailing decimal separator: " + address);
         const string rubles = "#,##0.00 \"₽\"";
-        foreach (var address in new[] { "E7", "F7", "J7", "L7", "F10", "J10", "L10",
-                     "F11", "G11", "H11", "J11", "L11", "G12", "H12" })
+        foreach (var address in new[] { "E6", "F6", "J6", "L6", "F9", "J9", "L9",
+                     "F10", "G10", "H10", "J10", "L10", "G11", "H11" })
             Require(sheet.Cell(address).Style.NumberFormat.Format == rubles &&
                 sheet.Cell(address).DataType == XLDataType.Number,
                 "Money is numeric, with ruble sign and two decimals: " + address);
-        foreach (var address in new[] { "D7", "G7", "I7", "K7", "M7", "H8" })
+        foreach (var address in new[] { "D6", "G6", "I6", "K6", "M6", "H7" })
             Require(!sheet.Cell(address).Style.NumberFormat.Format.Contains("₽"),
                 "Quantity must not be formatted as money: " + address);
         var fractional = new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(3, 1, "3", "Дробные", "м2",
@@ -315,17 +322,17 @@ internal static class SummaryExcelChecks
             fractionalBytes.Position = 0;
             using var savedFractions = new XLWorkbook(fractionalBytes);
             var fractions = savedFractions.Worksheet(1);
-            foreach (var address in new[] { "D7", "G7", "I7", "K7" })
+            foreach (var address in new[] { "D6", "G6", "I6", "K6" })
                 Require(fractions.Cell(address).Style.NumberFormat.Format == "#,##0.######",
                     "Fractional quantity precision retained: " + address);
-            Require(fractions.Cell("D7").GetDouble() == 43.804 &&
-                fractions.Cell("G7").GetDouble() == 38.357 &&
-                Math.Abs(fractions.Cell("I7").GetDouble() - 37.357) < 0.000001 &&
-                Math.Abs(fractions.Cell("K7").GetDouble() - 6.447) < 0.000001,
+            Require(fractions.Cell("D6").GetDouble() == 43.804 &&
+                fractions.Cell("G6").GetDouble() == 38.357 &&
+                Math.Abs(fractions.Cell("I6").GetDouble() - 37.357) < 0.000001 &&
+                Math.Abs(fractions.Cell("K6").GetDouble() - 6.447) < 0.000001,
                 "Fractional quantities remain numeric and unchanged.");
-            Require(fractions.Cell("H7").Style.NumberFormat.Format == "#,##0" &&
-                fractions.Cell("M7").Style.NumberFormat.Format == "#,##0.######" &&
-                fractions.Cell("M7").GetDouble() == 0.0001, "Negative integers and sub-thousandth quantities preserve displayed precision.");
+            Require(fractions.Cell("H6").Style.NumberFormat.Format == "#,##0" &&
+                fractions.Cell("M6").Style.NumberFormat.Format == "#,##0.######" &&
+                fractions.Cell("M6").GetDouble() == 0.0001, "Negative integers and sub-thousandth quantities preserve displayed precision.");
         }
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
