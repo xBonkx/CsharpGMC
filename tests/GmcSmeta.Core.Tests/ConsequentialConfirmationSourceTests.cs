@@ -60,6 +60,21 @@ public sealed class ConsequentialConfirmationSourceTests
         Assert.Contains("IsCancel", source);
     }
 
+    [Fact]
+    public void InitialCostsRequireExplicitValidatedSaveAndCancelDoesNotWrite()
+    {
+        var source = Source("AllContractActsWindow.InitialCosts.cs");
+        Assert.Contains("IsDefault = false", source);
+        Assert.DoesNotContain("IsDefault = true", source);
+        Assert.Contains("ModalFormKeyboard.Configure(dialog, start, cancel, start, year, reset, cancel, save)", source);
+        Assert.Contains("if (start.IsKeyboardFocused) start.SelectAll()", source);
+        Assert.Contains("save.Click += (_, _) => { if (ValidateInput()) dialog.DialogResult = true; };", source);
+        var cancel = source.IndexOf("if (dialog.ShowDialog() != true", StringComparison.Ordinal);
+        var write = source.IndexOf("SqlServerKsInitialCosts.Save(", StringComparison.Ordinal);
+        Assert.True(cancel >= 0 && write > cancel);
+        Assert.Contains("!ReferenceEquals(scope, _scope)", source[cancel..write]);
+    }
+
     [Theory]
     [InlineData("ReplaceDialog.xaml", "Accept_Click")]
     [InlineData("ArchiveYearDialog.xaml", "Move_Click")]

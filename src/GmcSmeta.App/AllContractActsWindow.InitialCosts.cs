@@ -63,7 +63,7 @@ public partial class AllContractActsWindow
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var reset = new Button { Content = "Сбросить", Margin = new Thickness(0, 0, 8, 0) };
         var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
-        var save = new Button { Content = "Сохранить", IsDefault = true };
+        var save = new Button { Content = "Сохранить", IsDefault = false };
         save.SetResourceReference(StyleProperty, "PythonToolbarPrimary");
         buttons.Children.Add(reset);
         buttons.Children.Add(cancel);
@@ -103,7 +103,8 @@ public partial class AllContractActsWindow
             ValidateInput();
         };
         save.Click += (_, _) => { if (ValidateInput()) dialog.DialogResult = true; };
-        dialog.Loaded += (_, _) => { start.Focus(); start.SelectAll(); };
+        ModalFormKeyboard.Configure(dialog, start, cancel, start, year, reset, cancel, save);
+        dialog.Loaded += (_, _) => { if (start.IsKeyboardFocused) start.SelectAll(); };
         ValidateInput();
         if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         // Capture plain values on the dispatcher. Do not access any WPF
