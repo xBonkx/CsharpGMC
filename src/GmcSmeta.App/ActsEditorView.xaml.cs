@@ -60,7 +60,8 @@ public partial class ActsEditorView : UserControl
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        (ActGrid.ItemsSource is System.ComponentModel.IEditableCollectionView { IsEditingItem: true });
+        (ActGrid.ItemsSource is not null && CollectionViewSource.GetDefaultView(ActGrid.ItemsSource)
+            is IEditableCollectionView { IsEditingItem: true });
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
@@ -1507,103 +1508,11 @@ public partial class ActsEditorView : UserControl
 
     // -------------------------------------------------------------- СМР / транспорт / ПНР
 
-    private async void SmrInput_Commit(object sender, RoutedEventArgs e) =>
-        await SaveChargeAsync(ActChargeKind.Smr);
-
-    private async void TrInput_Commit(object sender, RoutedEventArgs e) =>
-        await SaveChargeAsync(ActChargeKind.Transport);
-
-    private async void PnrInput_Commit(object sender, RoutedEventArgs e) =>
-        await SaveChargeAsync(ActChargeKind.Pnr);
+    private void SmrInput_Commit(object sender, RoutedEventArgs e) => QueueCharge(ActChargeKind.Smr);
+    private void TrInput_Commit(object sender, RoutedEventArgs e) => QueueCharge(ActChargeKind.Transport);
+    private void PnrInput_Commit(object sender, RoutedEventArgs e) => QueueCharge(ActChargeKind.Pnr);
 
     private enum ActChargeKind { Smr, Transport, Pnr }
-
-    /// <summary>Сумма в плитке (ks_view._save_amount): опечатка не затирает сохранённое,
-    /// больше остатка по договору — предупреждение.</summary>
-    private async Task SaveChargeAsync(ActChargeKind kind)
-    {
-        var target = CaptureActCommand();
-        var current = Current;
-        var totals = _totals;
-        if (target is null || current is null || current.Signed || _contractLocked || totals is null || _details is null) return;
-        if(kind!=ActChargeKind.Pnr&&!string.IsNullOrEmpty(_details.SectionAmountsJson))return;
-        var input = kind switch
-        {
-            ActChargeKind.Smr => SmrInput,
-            ActChargeKind.Transport => TrInput,
-            _ => PnrInput,
-        };
-        decimal v;
-        try
-        {
-            v = string.IsNullOrWhiteSpace(input.Text) ? 0m
-                : NumberText.Parse(input.Text)
-                  ?? throw new InvalidOperationException("Некорректная сумма");
-        }
-        catch (Exception)
-        {
-            SetStatus($"Не число: «{input.Text}». Пишите цифрами, например 12 или 1 250,50", true);
-            FillTiles();
-            return;
-        }
-        var oldValue = kind switch
-        {
-            ActChargeKind.Smr => current.Smr,
-            ActChargeKind.Transport => current.Transport,
-            _ => current.Pnr,
-        };
-        if (Math.Abs(oldValue - v) < 0.005m) return;
-        if (kind == ActChargeKind.Smr && _isPosSmr)
-        {
-            // СМР «по поз.» считаются по строкам акта, ручной ввод запрещён
-            FillTiles();
-            return;
-        }
-        var smr = kind == ActChargeKind.Smr ? v : _details.Smr;
-        var tr = kind == ActChargeKind.Transport ? v : _details.Transport;
-        var pnr = kind == ActChargeKind.Pnr ? v : _details.Pnr;
-        try
-        {
-            var edit = new SqlServerActs.ActDraftEdit(_details.Number, _details.Date, _details.PeriodFrom,
-                _details.PeriodTo, smr, tr, pnr, _details.SmrBySystem,
-                _details.DsNo, _details.DsDate, _details.DsExtra);
-            if (!IsCurrentActCommand(target) || _signed || _contractLocked) return;
-            var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
-            if (_connectionString != target.ConnectionString || _contractId != target.ContractId || _actId != target.ActId) return;
-            if (!saved.Saved)
-            {
-                SetStatus("Ошибка: " + saved.Error, true);
-                _revision = "";
-                Reload();
-                return;
-            }
-            _revision = saved.Revision;
-            var contractValue = kind switch
-            {
-                ActChargeKind.Smr => totals.Smr,
-                ActChargeKind.Transport => totals.Transport,
-                _ => totals.Pnr,
-            };
-            var other = _acts.Where(a => a.Id != current.Id).Sum(a => kind switch
-            {
-                ActChargeKind.Smr => a.Smr,
-                ActChargeKind.Transport => a.Transport,
-                _ => a.Pnr,
-            });
-            var left = contractValue - other;
-            if (v - left > 0.005m)
-                SetStatus($"Внимание: это больше остатка по договору на {Money.Format(v - left)}", true);
-            else
-                SetStatus("Сумма сохранена");
-        }
-        catch (Exception ex)
-        {
-            _revision = "";
-            SetStatus("Исход сохранения неизвестен: " + ex.Message + " Обновите КС перед новой правкой.", true);
-        }
-        Reload();
-    }
 
     private async void SmrBySystem_Changed(object sender, RoutedEventArgs e)
     {

@@ -71,7 +71,7 @@ public sealed class KsMutationRouteInventoryTests
     [Theory]
     [InlineData("Create", 1)]
     [InlineData("Delete", 1)]
-    [InlineData("SetQtyWithFormula", 1)]
+    [InlineData("SetQtyWithFormula", 2)]
     [InlineData("SetQuantitiesBatch", 1)]
     [InlineData("SetQuantitiesAndChargesBatch", 1)]
     [InlineData("ToggleSigned", 1)]
@@ -87,6 +87,7 @@ public sealed class KsMutationRouteInventoryTests
         var files = new[] { "ActsEditorView.xaml.cs", "ActsEditorView.Adjustments.cs",
             "ActsEditorView.ExtraMenu.cs", "ActsEditorView.MoreCommands.cs", "EstimateView.Cells.cs",
             "ActsEditorView.Loading.cs", "ActsEditorView.CreateAct.cs",
+            "ActsEditorView.QuantityQueue.cs", "ActsEditorView.ChargeQueue.cs",
             "ContractActsWorkspace.xaml.cs", "ContractActsWorkspace.CreateAct.cs" };
         var pattern = @"\bSqlServerActs\." + System.Text.RegularExpressions.Regex.Escape(method) + @"\s*\(";
         var count = files.Sum(file => System.Text.RegularExpressions.Regex.Matches(Source(file), pattern).Count);

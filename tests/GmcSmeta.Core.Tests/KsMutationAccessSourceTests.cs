@@ -45,7 +45,6 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Theory]
-    [InlineData("private async Task SaveChargeAsync(")]
     [InlineData("private async void SmrBySystem_Changed(")]
     public void HeaderWritesUseFrozenActAndContract(string marker)
     {
@@ -55,6 +54,21 @@ public sealed class KsMutationAccessSourceTests
         var guard = source.IndexOf("if (!IsCurrentActCommand(target) || _signed || _contractLocked)", capture, StringComparison.Ordinal);
         var write = source.IndexOf("target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId", guard, StringComparison.Ordinal);
         Assert.True(start >= 0 && capture > start && guard > capture && write > guard);
+    }
+
+    [Fact]
+    public void ChargeWritesShareTheQuantityQueueAndUseFreshRevisionCheckedHeader()
+    {
+        var source = Source("ActsEditorView.ChargeQueue.cs");
+        Assert.Contains("existing?.Target ?? CaptureActCommand()", source);
+        Assert.Contains("session.Edits.Add(new(0, value", source);
+        Assert.Contains("SqlServerActs.ReadDetails(target.ConnectionString, target.ActId)", source);
+        Assert.Contains("details.ContractId != target.ContractId", source);
+        Assert.Contains("SqlServerActs.SaveDraft(target.ConnectionString, target.ActId, edit, revision, target.ContractId)", source);
+        var queue = Source("ActsEditorView.QuantityQueue.cs");
+        Assert.Contains("TakeWhile(next => next.Charge is null)", queue);
+        Assert.Contains("SaveQueuedCharge(session.Target, revision, charge, edit.Qty)", queue);
+        Assert.Contains("ChargeEditorActive()", queue);
     }
 
     [Fact]

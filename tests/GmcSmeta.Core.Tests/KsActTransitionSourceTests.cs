@@ -68,6 +68,8 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("session.Edits[session.Confirmed]", queue);
         Assert.Contains("var revision = _revision;", queue);
         Assert.Contains("Take(SqlServerActs.QuantityWriteBatchLimit - 1)", queue);
+        Assert.Contains("TakeWhile(next => next.Charge is null)", queue);
+        Assert.Contains("ChargeEditorActive()", queue);
         Assert.Contains("session.Confirmed += 1 + following.Length;", queue);
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerActs.cs"));
         var writer = sql[sql.IndexOf("public static SqlServerDatabase.SaveResult SetQtyWithFormula", StringComparison.Ordinal)..

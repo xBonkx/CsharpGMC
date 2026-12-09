@@ -12,11 +12,14 @@ public partial class ActsEditorView
 {
     private enum QueueQuantityResult { Accepted, Rejected, Fallback }
     private sealed record QueuedQuantity(long PositionId, decimal Qty, string Formula,
-        bool AllowOver, string Input, string Label);
-    private sealed class QuantitySession(ActCommandTarget target, SqlServerActs.ActSheetData sheet)
+        bool AllowOver, string Input, string Label, ActChargeKind? Charge = null);
+    private sealed class QuantitySession(ActCommandTarget target, SqlServerActs.ActSheetData sheet,
+        SqlServerActs.ActDetails details)
     {
         public ActCommandTarget Target { get; } = target;
         public KsQuantityPreview Preview { get; } = new(sheet);
+        public SqlServerActs.ActDetails PreviewDetails { get; set; } = details;
+        public string? ChargeWarning { get; set; }
         public List<QueuedQuantity> Edits { get; } = new();
         public int Confirmed { get; set; }
         public bool Reconciling { get; set; }
@@ -51,8 +54,8 @@ public partial class ActsEditorView
         var existing = _quantitySession;
         if (existing is not null && !CanEditQueuedQuantity) return QueueQuantityResult.Rejected;
         var target = existing?.Target ?? CaptureActCommand();
-        if (target is null || _sheet is null) return QueueQuantityResult.Rejected;
-        var session = existing ?? new QuantitySession(target, _sheet);
+        if (target is null || _sheet is null || _details is null) return QueueQuantityResult.Rejected;
+        var session = existing ?? new QuantitySession(target, _sheet, _details);
         if (session.Edits.Count >= 10000)
         {
             SetStatus("Очередь КС-2 заполнена. Завершите сверку.", true);
@@ -87,13 +90,7 @@ public partial class ActsEditorView
         }
         var order = step == 0 ? Array.Empty<long>() : VisiblePositionOrder();
         var raw = editor.Text;
-        if (existing is null)
-        {
-            _quantitySession = session;
-            _inSave = true;
-            session.Owner = Window.GetWindow(this);
-            if (session.Owner is not null) session.Owner.Closing += QuantityQueueClosing;
-        }
+        if (existing is null) BeginQuantitySession(session);
         session.Edits.Add(new(row.PositionId, input.Quantity, input.Formula, allowOver, raw, row.Name));
         if (existing is null) _ = DrainQuantityQueueAsync(session);
         try
@@ -147,12 +144,25 @@ public partial class ActsEditorView
                 vm.OverLeft = projected.OverLeft;
             }
         }
+        UpdateSelectionQty();
+        ScheduleQuantityTotals(session);
+    }
+
+    private void BeginQuantitySession(QuantitySession session)
+    {
+        _quantitySession = session;
+        _inSave = true;
+        session.Owner = Window.GetWindow(this);
+        if (session.Owner is not null) session.Owner.Closing += QuantityQueueClosing;
+    }
+
+    private void ScheduleQuantityTotals(QuantitySession session)
+    {
         // Keep the cell update synchronous, but never scan/project the whole
         // act or recalculate section totals on the keyboard commit path.
         TotalValue.Text = "Сверка…";
         TotalTaxLine.Text = "Сохранение изменений в SQL Server";
         TotLine.Text = "Итоги на сверке…";
-        UpdateSelectionQty();
         if (!session.TotalsPending) _ = UpdateQuantityTotalsAsync(session);
     }
 
@@ -170,7 +180,7 @@ public partial class ActsEditorView
                 // the edit session. Only detached data reaches the worker.
                 var version = session.Edits.Count;
                 var snapshot = session.Preview.Snapshot();
-                var details = _details;
+                var details = session.PreviewDetails;
                 var positional = _isPosSmr;
                 var roundRows = _roundRows;
                 var (sections, materials) = await Task.Run(() =>
@@ -248,11 +258,25 @@ public partial class ActsEditorView
                 if (session.Confirmed < session.Edits.Count)
                 {
                     var edit = session.Edits[session.Confirmed];
+                    var revision = _revision;
+                    if (edit.Charge is { } charge)
+                    {
+                        unknown = true;
+                        var chargeSaved = await RunActWriteAsync(() =>
+                            SaveQueuedCharge(session.Target, revision, charge, edit.Qty));
+                        unknown = false;
+                        if (!chargeSaved.Saved) throw new InvalidOperationException(chargeSaved.Error ?? "Запись суммы отклонена.");
+                        session.Confirmed++;
+                        if (!QuantityTargetCurrent(session))
+                            throw new InvalidOperationException("Контекст акта изменился после записи.");
+                        _revision = chargeSaved.Revision;
+                        continue;
+                    }
                     var following = session.Edits.Skip(session.Confirmed + 1)
+                        .TakeWhile(next => next.Charge is null)
                         .Take(SqlServerActs.QuantityWriteBatchLimit - 1)
                         .Select(next => new SqlServerActs.ActQuantityEdit(next.PositionId, next.Qty, next.Formula, next.AllowOver))
                         .ToArray();
-                    var revision = _revision;
                     unknown = true;
                     var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
                         session.Target.ConnectionString, session.Target.ActId, edit.PositionId, edit.Qty,
@@ -267,7 +291,7 @@ public partial class ActsEditorView
                 }
                 // Do not publish a readback over a live editor or modal confirmation.
                 await Task.Delay(180);
-                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null ||
+                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null || ChargeEditorActive() ||
                     System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource) is IEditableCollectionView { IsEditingItem: true })
                     continue;
                 if (session.PresentationFailure is { } finalPresentationFailure)
@@ -282,7 +306,7 @@ public partial class ActsEditorView
                 if (!await RefreshChangedRowsAsync(session.Edits[^1].PositionId, preview, () =>
                 {
                     if (!QuantityTargetCurrent(session) || session.Edits.Count != confirmedCount ||
-                        session.Planning || session.PresentationFailure is not null || _qtyEditor is not null ||
+                        session.Planning || session.PresentationFailure is not null || _qtyEditor is not null || ChargeEditorActive() ||
                         System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource) is IEditableCollectionView { IsEditingItem: true })
                         return false;
                     session.Reconciling = true;
@@ -291,7 +315,8 @@ public partial class ActsEditorView
                 }))
                     throw new InvalidOperationException("Не удалось сверить акт после записи.");
                 if (!publishing) continue;
-                SetStatus($"КС-2 сохранена · {session.Confirmed} правок");
+                SetStatus(session.ChargeWarning ?? $"КС-2 сохранена · {session.Confirmed} правок",
+                    session.ChargeWarning is not null);
                 break;
             }
         }
@@ -304,6 +329,7 @@ public partial class ActsEditorView
                 // Capture an active, not-yet-committed editor too.
                 if (_qtyEditor is { } active && ActGrid.CurrentCell.Item is KsRowVm row)
                     session.Edits.Add(new(row.PositionId, 0m, "", false, active.Text, row.Name));
+                CaptureActiveChargeForRecovery(session);
                 ActGrid.CancelEdit(DataGridEditingUnit.Cell);
                 ActGrid.CancelEdit(DataGridEditingUnit.Row);
                 DetachQuantityEditor();
@@ -373,7 +399,7 @@ public partial class ActsEditorView
             failure + "\nСравните с серверными данными перед повторным вводом.\n" +
             (unknown ? "Последний отправленный пакет мог быть применён сервером.\n" : "") +
             string.Join("\n", session.Edits.Skip(session.Confirmed)
-                .Select(e => $"{e.PositionId} · {e.Label}: {e.Input}"));
+                .Select(e => e.Charge is null ? $"{e.PositionId} · {e.Label}: {e.Input}" : $"{e.Label}: {e.Input}"));
         var dialog = new Window
         {
             Title = "КС-2 — неподтверждённый ввод", Width = 700, Height = 400,
