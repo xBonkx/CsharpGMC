@@ -37,6 +37,14 @@ internal static class KsProgressExcelVerification
         XlsxExport.Header(report, 2, new[] { "Ячейка", "Столбец", "В программе", "В Excel", "Причина" });
         var red = XLColor.FromHtml("#FECACA");
         var darkRed = XLColor.FromHtml("#991B1B");
+        var notice = sheet.Range(4, 1, 4, 11 + acts.Count);
+        notice.Merge();
+        notice.Style.Fill.BackgroundColor = red;
+        sheet.Cell(4, 1).Value = $"Внимание: расхождений — {issues.Count}. Подробности на листе «Контроль».";
+        sheet.Cell(4, 1).Style.Font.FontColor = darkRed;
+        sheet.Cell(4, 1).Style.Font.Bold = true;
+        sheet.Cell(4, 1).Style.Alignment.WrapText = true;
+        sheet.Row(4).Height = 30;
         for (int i = 0; i < issues.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -81,7 +89,7 @@ internal static class KsProgressExcelVerification
         {
             var field = cell.Address.RowNumber < 5 ? "Шапка / структура" :
                 sheet.Cell(5, cell.Address.ColumnNumber).GetString();
-            issues.Add(new Issue(cell.Address.ToString(), field, expected, actual, detail));
+            issues.Add(new Issue(cell.Address.ColumnLetter + cell.Address.RowNumber, field, expected, actual, detail));
         }
         if (acts.Count != summary.Acts.Count ||
             !acts.ToHashSet().SetEquals(summary.Acts))
@@ -167,13 +175,19 @@ internal static class KsProgressExcelVerification
         {
             var actualRow = sheet.LastRowUsed()?.RowNumber() ?? 0;
             var actualColumn = sheet.LastColumnUsed()?.ColumnNumber() ?? 0;
-            Add(sheet.Cell(Math.Max(1, actualRow), Math.Max(1, actualColumn)),
-                $"{row} × {headers.Length}", $"{actualRow} × {actualColumn}", "Не совпадают границы таблицы.");
+            var extra = sheet.CellsUsed().Where(c => c.Address.RowNumber > row ||
+                c.Address.ColumnNumber > headers.Length).ToArray();
+            foreach (var cell in extra)
+                Add(cell, "(пусто)", cell.Value.ToString(), "Лишняя ячейка вне границ сводной.");
+            if (extra.Length == 0)
+                Add(sheet.Cell(row, 2), $"{row} × {headers.Length}",
+                    $"{actualRow} × {actualColumn}", "Не совпадают границы таблицы.");
         }
         return issues;
 
         void Number(IXLCell cell, decimal expected, int decimals, bool formula = false)
         {
+            var cached = cell.CachedValue;
             var actual = cell.Value;
             if (cell.HasFormula != formula)
             {
@@ -182,8 +196,8 @@ internal static class KsProgressExcelVerification
                 return;
             }
             // Compare both the saved result and reopened value at source precision.
-            if (formula && !Matches(cell.CachedValue, expected, decimals))
-                Add(cell, expected.ToString(), cell.CachedValue.ToString(), "Не совпадает сохранённый результат формулы.");
+            if (formula && !Matches(cached, expected, decimals))
+                Add(cell, expected.ToString(), cached.ToString(), "Не совпадает сохранённый результат формулы.");
             else if (!Matches(actual, expected, decimals))
                 Add(cell, expected.ToString(), actual.ToString(), "Не совпадает числовое значение.");
         }
