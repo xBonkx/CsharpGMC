@@ -44,5 +44,15 @@ public sealed class StyledMessageBoxSourceTests
         Assert.Contains("destructive ? \"Удалить\" : \"Да\"", dialog);
         Assert.Contains("destructive ? \"Отмена\" : \"Нет\"", dialog);
         Assert.Contains("DangerButton", dialog);
+
+        // Dissolving a KS-3 is not deletion, but it changes stored membership.
+        var groups = Source("AllContractActsWindow.xaml.cs");
+        var dissolve = groups.IndexOf("private async void DissolveSelectedGroup(", StringComparison.Ordinal);
+        Assert.True(dissolve >= 0);
+        var promptStart = groups.IndexOf("MessageBox.Show(", dissolve, StringComparison.Ordinal);
+        var groupWrite = groups.IndexOf("SqlServerKsExplicitGroups.Dissolve(", promptStart, StringComparison.Ordinal);
+        Assert.True(promptStart > dissolve && groupWrite > promptStart);
+        Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes", groups[promptStart..groupWrite]);
+        Assert.Contains("!ReferenceEquals(scope, _scope)", groups[promptStart..groupWrite]);
     }
 }

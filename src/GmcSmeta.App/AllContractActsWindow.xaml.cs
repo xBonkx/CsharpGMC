@@ -463,7 +463,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
         var ids = group.Acts.Select(a => a.Id).ToArray();
         if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
-                "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes ||
+                "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
             !ReferenceEquals(scope, _scope) || !CanUseTree || _selectedGroupKey != group.Key) return;
         try
         {
