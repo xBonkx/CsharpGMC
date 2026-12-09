@@ -364,6 +364,8 @@ public static partial class SqlServerDatabase
         }
         if (expectedContractId.HasValue && contractId != expectedContractId.Value)
             return SaveResult.Fail("Позиция не принадлежит этому договору.", currentRev);
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", currentRev);
         if (locked && field != "purchase_price")
             return SaveResult.Fail("Документ подписан; менять цены и количество нельзя.", currentRev);
 
