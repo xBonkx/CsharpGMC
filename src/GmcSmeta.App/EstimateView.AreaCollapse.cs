@@ -20,22 +20,29 @@ public partial class EstimateView
     private void CollapseAreaWhole_Click(object sender, RoutedEventArgs e) =>
         TransformArea(whole: true);
 
+    private void CollapseAreaRectSystem_Click(object sender, RoutedEventArgs e) =>
+        TransformArea(whole: false, rectangularOnly: true);
+
+    private void CollapseAreaRectWhole_Click(object sender, RoutedEventArgs e) =>
+        TransformArea(whole: true, rectangularOnly: true);
+
     private void ExpandAreaAll_Click(object sender, RoutedEventArgs e) =>
         ExpandArea(null);
 
-    private void TransformArea(bool whole)
+    private void TransformArea(bool whole, bool rectangularOnly = false)
     {
         if (!CanTransformArea) return;
         var revision = _serverRevision;
         var subject = whole ? "на всё КП" : "по системам";
+        var scope = rectangularOnly ? "только прямоугольные воздуховоды, фасонку и изоляцию" : "воздуховоды, фасонку и изоляцию";
         if (MessageBox.Show(Window.GetWindow(this),
-            $"Свернуть воздуховоды, фасонку и изоляцию в м² {subject}?\n\n" +
+            $"Свернуть {scope} в м² {subject}?\n\n" +
             "Исходные позиции сохранятся вложенными строками. " +
             "Позиции с актами, закупками, движениями или комплектующими будут пропущены. " +
             "При ошибке SQL отменит все изменения.",
             "Сворачивание в м²", MessageBoxButton.YesNo, MessageBoxImage.Warning,
             MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (revision == _serverRevision) _ = ExecuteAreaTransformAsync(whole, null, false, revision);
+        if (revision == _serverRevision) _ = ExecuteAreaTransformAsync(whole, null, false, revision, rectangularOnly);
     }
 
     private void ExpandArea(long? only)
@@ -51,7 +58,7 @@ public partial class EstimateView
         if (revision == _serverRevision) _ = ExecuteAreaTransformAsync(false, only, true, revision);
     }
 
-    private async Task ExecuteAreaTransformAsync(bool whole, long? only, bool expand, string revision)
+    private async Task ExecuteAreaTransformAsync(bool whole, long? only, bool expand, string revision, bool rectangularOnly = false)
     {
         if (!CanTransformArea || revision != _serverRevision || _estimate is not { } snapshot) return;
         _reloadTimer.Stop();
@@ -67,7 +74,7 @@ public partial class EstimateView
                 throw new InvalidOperationException("Смета изменилась после подтверждения.");
             var result = await Task.Run(() => expand
                 ? SqlServerDatabase.ExpandArea(_sqlConnectionString, _contractId, only, revision)
-                : SqlServerDatabase.CollapseArea(_sqlConnectionString, _contractId, whole, revision));
+                : SqlServerDatabase.CollapseArea(_sqlConnectionString, _contractId, whole, revision, rectangularOnly));
             if (!result.Saved)
             {
                 _saveError = "м²: " + result.Error;

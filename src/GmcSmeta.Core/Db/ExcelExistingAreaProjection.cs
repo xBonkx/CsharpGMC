@@ -24,7 +24,7 @@ internal sealed class ExcelExistingAreaProjection
         _originalSystems = systems.Where(s => s.Value != Area.AllSystems)
             .GroupBy(s => ExcelExistingUpdatePlan.Normalize(s.Value))
             .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Key);
-        if (mode == "all" && systems.Values.Count(s =>
+        if (Area.IsWholeCollapseMode(mode) && systems.Values.Count(s =>
                 ExcelExistingUpdatePlan.Normalize(s) == ExcelExistingUpdatePlan.Normalize(Area.AllSystems)) > 1)
             throw new InvalidOperationException("Найдено несколько общих разделов м².");
         var summaries = raw.Where(r => AreaCollapsePlan.ExistingKey(r.ExtraJson).Length > 0).ToArray();
@@ -39,21 +39,22 @@ internal sealed class ExcelExistingAreaProjection
         {
             if (summary.ParentId is not null ||
                 ExcelExistingUpdatePlan.Normalize(summary.Unit, true) != "м2" ||
-                (mode == "all" && systems.GetValueOrDefault(summary.SystemId) != Area.AllSystems))
+                (Area.IsWholeCollapseMode(mode) && systems.GetValueOrDefault(summary.SystemId) != Area.AllSystems))
                 throw new InvalidOperationException("Некорректная сводная строка м².");
             var children = childrenByParent[summary.Id].OrderBy(r => r.Id).ToArray();
             if (children.Length == 0)
                 throw new InvalidOperationException("Сводная строка м² не содержит исходных деталей.");
             var key = AreaCollapsePlan.ExistingKey(summary.ExtraJson);
             var blocked = Protected(summary) || children.Any(r => Protected(r) || r.HasChildren ||
-                Area.Material(r.Name, r.Unit)?.Key != key || r.SystemId != summary.SystemId);
+                Area.Material(r.Name, r.Unit)?.Key != key || r.SystemId != summary.SystemId ||
+                (Area.IsRectangularCollapseMode(mode) && Area.KeepSeparateInRectangularMode(r.Name, r.Unit)));
             if (!TryArea(children, null, out var area) || area != summary.Quantity)
                 blocked = true;
             foreach (var child in children)
             {
                 var origin = AreaCollapsePlan.OriginalLocation(child.ExtraJson);
                 if (origin is null || !systems.TryGetValue(origin.Value.System, out var path) ||
-                    (mode == "sys" && origin.Value.System != summary.SystemId))
+                    (!Area.IsWholeCollapseMode(mode) && origin.Value.System != summary.SystemId))
                     throw new InvalidOperationException("Не найден исходный раздел детали свёртки м².");
                 if (!uniquePaths.Contains(ExcelExistingUpdatePlan.Normalize(path))) blocked = true;
             }
@@ -76,7 +77,7 @@ internal sealed class ExcelExistingAreaProjection
             mapped.TryGetValue(r.Id, out var child) ? child : r with
             { HasDependencies = r.HasDependencies || r.HasChildren || r.ParentId is not null }).ToArray();
         _groupTargets = _groups.Values.GroupBy(g =>
-            (mode == "all" ? 0L : g.Summary.SystemId, AreaCollapsePlan.ExistingKey(g.Summary.ExtraJson)))
+            (Area.IsWholeCollapseMode(mode) ? 0L : g.Summary.SystemId, AreaCollapsePlan.ExistingKey(g.Summary.ExtraJson)))
             .ToDictionary(g => g.Key, g => g.ToArray());
         InsertionSystems = mode == "" ? unique : unique.Where(s =>
             _originalSystems.ContainsKey(ExcelExistingUpdatePlan.Normalize(s))).ToArray();
@@ -98,6 +99,8 @@ internal sealed class ExcelExistingAreaProjection
         if (_mode == "") return null;
         if (!_originalSystems.TryGetValue(ExcelExistingUpdatePlan.Normalize(source.SectionPath), out var home))
             throw new InvalidOperationException("Исходный раздел отсутствует или неоднозначен.");
+        if (Area.IsRectangularCollapseMode(_mode) &&
+            Area.KeepSeparateInRectangularMode(source.Name, source.Unit)) return null;
         var material = Area.Material(source.Name, source.Unit);
         if (material is null)
         {
@@ -112,7 +115,7 @@ internal sealed class ExcelExistingAreaProjection
         var area = Convert.ToDecimal(p * (double)source.Quantity);
         if (area < 0 || area > NumberText.MaxNumber)
             throw new InvalidOperationException("Площадь новой детали вне допустимого диапазона.");
-        var groups = _groupTargets.GetValueOrDefault((_mode == "all" ? 0L : home, material.Value.Key));
+        var groups = _groupTargets.GetValueOrDefault((Area.IsWholeCollapseMode(_mode) ? 0L : home, material.Value.Key));
         if (groups is { Length: > 1 } || groups is { Length: 1 } && groups[0].Protected)
             throw new InvalidOperationException("Группа м² неоднозначна или защищена закупками, формулами либо документами.");
         if (groups is null && area == 0)

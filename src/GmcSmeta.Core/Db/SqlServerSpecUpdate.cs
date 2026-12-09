@@ -389,7 +389,7 @@ public static class SqlServerSpecUpdate
             blocker="Документ связан с этапами. Обновляй его через управление этапами.";
         else if (SqlFlag.Read(r, 8))
             blocker="У документа есть подписанные КС-2: обновление требует отдельной приёмки.";
-        else if (Text(r,3) is "sys" or "all")
+        else if (Text(r,3) != "")
             blocker="Для КП со свёрткой м² обновление спецификации ещё не разрешено.";
         else if (Text(r,6) == "systems")
             blocker="Для СМР по системам требуется отдельная сверка перед обновлением.";

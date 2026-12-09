@@ -82,7 +82,7 @@ public sealed class EstimateDocumentActionsSourceTests
     public void ModalChangesNeverUseARevisionReadAfterConfirmation()
     {
         var area = Source("EstimateView.AreaCollapse.cs");
-        Assert.Contains("ExecuteAreaTransformAsync(whole, null, false, revision)", area);
+        Assert.Contains("ExecuteAreaTransformAsync(whole, null, false, revision, rectangularOnly)", area);
         Assert.Contains("revision != _serverRevision", area);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("baselineRevision != _serverRevision", cells);

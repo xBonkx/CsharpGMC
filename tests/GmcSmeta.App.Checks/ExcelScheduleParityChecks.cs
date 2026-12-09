@@ -64,7 +64,7 @@ internal static class ExcelScheduleParityChecks
                 var options = Field<WrapPanel>(preview, "_documentOptions");
                 var mode = Field<ComboBox>(preview, "_m2Mode");
                 Check(options.Visibility == Visibility.Collapsed, "KP shows irrelevant annex/legal fields");
-                Check(mode.Items.Count == 3 && mode.SelectedIndex == 0, "Area choices/default differ from Python");
+                Check(mode.Items.Count == 5 && mode.SelectedIndex == 0, "Area choices/default differ from Python");
                 Check(preview.Choices.Count == 1 && preview.Choices[0].M2Mode == "", "Valid schedule is not selected by default");
                 var button = Field<Button>(preview, "_confirm");
                 void Import() => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -89,6 +89,10 @@ internal static class ExcelScheduleParityChecks
                 Check(preview.Choices[0].M2Mode == "sys", "Per-system option not applied");
                 mode.SelectedIndex = 2;
                 Check(preview.Choices[0].M2Mode == "all", "Whole-KP option not applied");
+                mode.SelectedIndex = 3;
+                Check(preview.Choices[0].M2Mode == "sys_rect", "Rectangular per-system option not applied");
+                mode.SelectedIndex = 4;
+                Check(preview.Choices[0].M2Mode == "all_rect", "Rectangular whole-KP option not applied");
                 preview.UpdateLayout();
                 var bitmap = new RenderTargetBitmap((int)preview.ActualWidth, (int)preview.ActualHeight, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(preview);

@@ -50,7 +50,7 @@ public static partial class SqlServerExcelExistingUpdate
         moves.Columns.Add("extra", typeof(string));
         var summaries = new List<(long Id, ExcelExistingDbRow? Before)>();
 
-        foreach (var group in targets.GroupBy(x => (System: mode == "all" ? 0L : x.Target.Home, x.Target.Key)))
+        foreach (var group in targets.GroupBy(x => (System: Area.IsWholeCollapseMode(mode) ? 0L : x.Target.Home, x.Target.Key)))
         {
             token.ThrowIfCancellationRequested();
             var first = group.First().Target;
@@ -66,9 +66,9 @@ public static partial class SqlServerExcelExistingUpdate
             }
             else
             {
-                if (mode == "all" && allSystem == 0)
+                if (Area.IsWholeCollapseMode(mode) && allSystem == 0)
                     allSystem = SqlServerDatabase.FindOrCreateAreaSystem(conn, tx, plan.ContractId);
-                destination = mode == "all" ? allSystem : first.Home;
+                destination = Area.IsWholeCollapseMode(mode) ? allSystem : first.Home;
                 if (area <= 0 || area > NumberText.MaxNumber)
                     throw new InvalidOperationException("Новая группа м² должна иметь положительную допустимую площадь.");
                 var amount = group.Sum(x => x.Source.Quantity * x.Source.Price);

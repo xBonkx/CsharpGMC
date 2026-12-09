@@ -53,7 +53,7 @@ public static class SqlServerExcelImport
         if (Path.GetFileName(fileName).Length > 500) throw new ArgumentException("Длинное имя файла.");
         foreach (var c in choices)
         {
-            if (c.M2Mode is not ("" or "sys" or "all")) throw new ArgumentException("Неизвестный режим м².");
+            if (!Area.IsCollapseMode(c.M2Mode)) throw new ArgumentException("Неизвестный режим м².");
             if (c.Block.PositionCount == 0) throw new ArgumentException("Пустой блок нельзя импортировать.");
             SqlServerWorkspace.ValidateContract(
                 new SqlServerWorkspace.NewContractData(c.Kind, c.Number, c.Date, c.Name, c.CompanyId, c.BaseContractId));
@@ -323,13 +323,9 @@ public static class SqlServerExcelImport
             var choice = choices[index];
             if (choice.M2Mode.Length == 0) continue;
             var collapsed = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, created[index],
-                choice.M2Mode == "all", expectedRevision, objectId, choice.Name);
+                Area.IsWholeCollapseMode(choice.M2Mode), expectedRevision, objectId, choice.Name,
+                Area.IsRectangularCollapseMode(choice.M2Mode));
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
-            // Remember the rule even when this revision has no eligible rows.
-            using var mode = new SqlCommand("UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id", conn, tx);
-            mode.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = choice.M2Mode;
-            mode.Parameters.Add("@id", SqlDbType.BigInt).Value = created[index];
-            mode.ExecuteNonQuery();
         }
         cancellationToken.ThrowIfCancellationRequested();
         SqlServerWorkspace.BumpRevision(conn, tx);

@@ -87,6 +87,10 @@ public partial class EstimateView
             () => ordinary && Write(false));
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
             () => ordinary && Write(false));
+        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers",
+            () => ordinary && Write(false));
+        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers",
+            () => ordinary && Write(false));
         Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => ordinary && Write(false));
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);

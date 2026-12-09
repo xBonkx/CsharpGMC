@@ -11,6 +11,36 @@ public sealed class AreaCollapsePlanTests
         new(id, system, "П1", name, unit, qty, 100m, 60m,
             null, (int)id, extra, outside, children, dependencies);
 
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public void RectangularOnlyExcludesRoundMixedAndUnknownButKeepsOriginalGrouping(bool whole, int groups)
+    {
+        var rows = new[]
+        {
+            P(1, 1, "Воздуховод 200x100 b=0.5"),
+            P(2, 1, "Воздуховод Ø160 b=0.5"),
+            P(3, 1, "Отвод 200x100 90° b=0.5", "шт"),
+            P(4, 1, "Отвод Ø160 90° b=0.5", "шт"),
+            P(5, 1, "Переход 200x100 Ø160 b=0.5", "шт"),
+            P(6, 2, "Воздуховод 200x100 b=0.5"),
+            P(7, 1, "Воздуховод без сечения", "м2")
+        };
+        var plan = AreaCollapsePlan.Build(rows, whole, rectangularOnly: true);
+        Assert.Equal(groups, plan.Groups.Count);
+        Assert.Equal(new long[] { 1, 3, 6 }, plan.Groups.SelectMany(g => g.Rows).Select(r => r.Id).OrderBy(id => id).ToArray());
+        Assert.Equal(7, AreaCollapsePlan.Build(rows, whole).Rows);
+    }
+
+    [Theory]
+    [InlineData("Теплоизоляция 20 мм", "м2")]
+    [InlineData("Огнезащита EI60", "м2")]
+    public void RectangularModePreservesInsulationAndFireProtection(string name, string unit)
+    {
+        Assert.False(Area.KeepSeparateInRectangularMode(name, unit));
+        Assert.Single(AreaCollapsePlan.Build(new[] { P(1, 1, name, unit) }, false, true).Groups);
+    }
+
     [Fact]
     public void PerSystemGroupingKeepsSeparateSystems()
     {

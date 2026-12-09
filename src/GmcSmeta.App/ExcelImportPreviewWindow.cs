@@ -220,7 +220,9 @@ internal sealed class ExcelImportPreviewWindow : Window
         foreach (var mode in new[] {
             new AreaMode("", "как в файле — строками"),
             new AreaMode("sys", "свернуть в м² — по каждой системе"),
-            new AreaMode("all", "свернуть в м² — одной группой на всё КП") }) _m2Mode.Items.Add(mode);
+            new AreaMode("all", "свернуть в м² — одной группой на всё КП"),
+            new AreaMode("sys_rect", "только прямоугольные в м² — по системам"),
+            new AreaMode("all_rect", "только прямоугольные в м² — на всё КП") }) _m2Mode.Items.Add(mode);
         _m2Mode.SelectedIndex = 0;
         _m2Mode.ToolTip = "Площадь рассчитывается как в Python. Исходные строки сохраняются внутри сводной строки м²; правило запоминается в КП.";
         areaOptions.Children.Add(_m2Mode);

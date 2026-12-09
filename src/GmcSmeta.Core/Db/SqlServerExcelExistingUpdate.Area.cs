@@ -11,9 +11,9 @@ public static partial class SqlServerExcelExistingUpdate
     private static string ReadSpecificationAreaMode(System.Data.Common.DbDataReader reader, int ordinal)
     {
         var mode = reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
-        if (mode is not ("" or "sys" or "all"))
+        if (!Area.IsCollapseMode(mode))
             throw new InvalidOperationException("Неизвестный режим свёртки м².");
-        return mode;
+        return mode!;
     }
 
     private static ExcelExistingAreaProjection ReadSpecificationRows(

@@ -34,7 +34,7 @@ public static class AreaCollapsePlan
         public int Rows => Groups.Sum(x => x.Rows.Count);
     }
 
-    public static Result Build(IReadOnlyCollection<Position> all, bool whole)
+    public static Result Build(IReadOnlyCollection<Position> all, bool whole, bool rectangularOnly = false)
     {
         ArgumentNullException.ThrowIfNull(all);
         if (all.Count > MaxPositions)
@@ -48,6 +48,7 @@ public static class AreaCollapsePlan
                 throw new InvalidOperationException("Некорректные ID позиций КП.");
             if (row.Outside || Area.IsSummary(row.ExtraJson) ||
                 row.SystemName == Area.AllSystems) continue;
+            if (rectangularOnly && Area.KeepSeparateInRectangularMode(row.Name, row.Unit)) continue;
             var material = Area.Material(row.Name, row.Unit);
             if (material is null)
             {

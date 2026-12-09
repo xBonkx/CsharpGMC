@@ -73,6 +73,27 @@ public static class Area
         return found.OrderBy(x => x.At).Select(x => x.Section).ToList();
     }
 
+    // Persisted in the existing 8-character contracts.m2_mode column.
+    public static bool IsCollapseMode(string? mode) =>
+        mode is "" or "sys" or "all" or "sys_rect" or "all_rect";
+
+    public static bool IsWholeCollapseMode(string mode) => mode is "all" or "all_rect";
+    public static bool IsRectangularCollapseMode(string mode) => mode is "sys_rect" or "all_rect";
+    public static string CollapseMode(bool whole, bool rectangularOnly) =>
+        rectangularOnly ? (whole ? "all_rect" : "sys_rect") : (whole ? "all" : "sys");
+
+    // Insulation and fire protection keep their existing rules. Only metal
+    // duct/fitting rows with unambiguously rectangular sections are eligible.
+    public static bool KeepSeparateInRectangularMode(string? name, string? unit)
+    {
+        if (!IsDuctFamily(name)) return false;
+        var material = Material(name, unit);
+        if (material is { } m && !m.Key.StartsWith("steel:", StringComparison.Ordinal))
+            return false;
+        var sections = Sections(name);
+        return sections.Count == 0 || sections.Any(s => s.Kind != "rect" || s.A <= 0 || s.B <= 0);
+    }
+
     private static double Num(string text) =>
         double.Parse(text.Replace(',', '.'), CultureInfo.InvariantCulture);
 

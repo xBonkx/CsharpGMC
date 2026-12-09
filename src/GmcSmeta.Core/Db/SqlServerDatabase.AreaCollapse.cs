@@ -16,12 +16,14 @@ public static partial class SqlServerDatabase
     public sealed record AreaTransformResult(bool Saved, int Rows, int Groups,
         int Skipped, int NoArea, string? Error, string Revision)
     {
+        public bool ModeChanged { get; init; }
+
         public static AreaTransformResult Fail(string message, string revision) =>
             new(false, 0, 0, 0, 0, message, revision);
     }
 
     public static AreaTransformResult CollapseArea(string connectionString,
-        long contractId, bool wholeContract, string expectedRevision)
+        long contractId, bool wholeContract, string expectedRevision, bool rectangularOnly = false)
     {
         if (contractId <= 0)
             return AreaTransformResult.Fail("Не выбран документ для сворачивания м².", expectedRevision);
@@ -39,9 +41,9 @@ public static partial class SqlServerDatabase
         var (objectId, title, reject) = AreaGuard(conn, tx, contractId);
         if (reject is not null) return AreaTransformResult.Fail(reject, revision);
 
-        var result = CollapseAreaInTransaction(conn, tx, contractId, wholeContract, revision, objectId, title);
+        var result = CollapseAreaInTransaction(conn, tx, contractId, wholeContract, revision, objectId, title, rectangularOnly);
         if (!result.Saved) return result;
-        var next = result.Rows == 0 ? revision : BumpPositionRevision(conn, tx);
+        var next = result.Rows == 0 && !result.ModeChanged ? revision : BumpPositionRevision(conn, tx);
         tx.Commit();
         return result with { Revision = next };
     }
@@ -49,17 +51,28 @@ public static partial class SqlServerDatabase
     // Shared by normal collapse and initial Excel import: the caller owns the
     // transaction and revision. Import must never commit a half-created KP.
     internal static AreaTransformResult CollapseAreaInTransaction(SqlConnection conn, SqlTransaction tx,
-        long contractId, bool wholeContract, string revision, long objectId, string title)
+        long contractId, bool wholeContract, string revision, long objectId, string title,
+        bool rectangularOnly = false)
     {
         var rows = ReadCollapsePositions(conn, tx, contractId);
-        var plan = AreaCollapsePlan.Build(rows, wholeContract);
-        if (plan.Groups.Count == 0)
+        var modeName = Area.CollapseMode(wholeContract, rectangularOnly);
+        var summaries = ExistingAreaSummaries(conn, tx, contractId);
+        using (var readMode = new SqlCommand(
+            "SELECT m2_mode FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
         {
-            return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision);
+            readMode.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+            var oldMode = readMode.ExecuteScalar() as string;
+            if (!Area.IsCollapseMode(oldMode) || (summaries.Count != 0 && oldMode != modeName))
+                return AreaTransformResult.Fail(
+                    "Для смены режима сначала разверните существующие строки м².", revision);
         }
+        var plan = AreaCollapsePlan.Build(rows, wholeContract, rectangularOnly);
+        var modeChanged = SetAreaMode(conn, tx, contractId, modeName);
+        if (plan.Groups.Count == 0)
+            return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision)
+                { ModeChanged = modeChanged };
 
         var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId) : 0;
-        var summaries = ExistingAreaSummaries(conn, tx, contractId);
         var groupsChanged = 0;
         var rowsChanged = 0;
         foreach (var group in plan.Groups)
@@ -124,19 +137,21 @@ public static partial class SqlServerDatabase
             groupsChanged++;
         }
 
-        using (var mode = new SqlCommand(
-            "UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id", conn, tx))
-        {
-            mode.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = wholeContract ? "all" : "sys";
-            mode.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            if (mode.ExecuteNonQuery() != 1)
-                throw new DBConcurrencyException("Исходный договор исчез.");
-        }
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: свёрнуто в м² — {rowsChanged} строк в {groupsChanged} групп" +
-            (wholeContract ? " (на всё КП)" : " (по системам)"));
+            (wholeContract ? " (на всё КП)" : " (по системам)") +
+            (rectangularOnly ? " — только прямоугольные" : ""));
         return new AreaTransformResult(true, rowsChanged, groupsChanged,
-            plan.Excluded, plan.NoArea, null, revision);
+            plan.Excluded, plan.NoArea, null, revision) { ModeChanged = modeChanged };
+    }
+
+    private static bool SetAreaMode(SqlConnection conn, SqlTransaction tx, long contractId, string value)
+    {
+        using var mode = new SqlCommand(
+            "UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id AND m2_mode<>@mode", conn, tx);
+        mode.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = value;
+        mode.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        return mode.ExecuteNonQuery() != 0;
     }
 
     public static AreaTransformResult ExpandArea(string connectionString,
@@ -191,8 +206,11 @@ public static partial class SqlServerDatabase
             return AreaTransformResult.Fail("Выбранная строка не является сводной м².", revision);
         if (summaries.Count == 0)
         {
+            var changed = SetAreaMode(conn, tx, contractId, "");
+            var nextRevision = changed ? BumpPositionRevision(conn, tx) : revision;
             tx.Commit();
-            return new AreaTransformResult(true, 0, 0, 0, 0, null, revision);
+            return new AreaTransformResult(true, 0, 0, 0, 0, null, nextRevision)
+                { ModeChanged = changed };
         }
 
         var originSystems = new HashSet<long>();
