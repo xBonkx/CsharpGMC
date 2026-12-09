@@ -1,8 +1,12 @@
+using System.Collections;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GmcSmeta.App;
@@ -35,6 +39,9 @@ internal static class ShipmentDesignChecks
         AuditSearch(pane, fixture, output, writeEvidence);
         AuditSteps(pane, fixture, output, writeEvidence);
         AuditCards(pane, fixture, output, writeEvidence);
+        AuditFilters(pane, fixture, output, writeEvidence);
+        AuditTable(pane, fixture, output, writeEvidence);
+        AuditLargeTable(pane, fixture);
 
         Console.WriteLine("PASS SHIP-VIS-01: 190-DIP adaptive icon search (shared 34-DIP style, no local height) " +
             "with GlyphSearch loupe, 'Найти…' placeholder, 26-DIP IconOnlyX clear and the original " +
@@ -45,6 +52,12 @@ internal static class ShipmentDesignChecks
         Console.WriteLine("PASS SHIP-VIS-03: shipment cards keep title/date wrap and full tooltip/accessible " +
             "name, warning colour for a missing recipient, original Ok/Warn pill colours, count declension, " +
             "selection background; 96/120/144 DPI evidence.");
+        Console.WriteLine("PASS SHIP-VIS-04: 3:4:4 filter segments reuse the shared Segment style without a " +
+            "GroupName, keep the draft filter while a fixed shipment forces «В ведомости», and preserve " +
+            "search, document selection, scroll offset and cell selection.");
+        Console.WriteLine("PASS SHIP-VIS-05: shipment table keeps eight aligned columns, 27-DIP font-bound " +
+            "rows, green/blue quantity palette with #B45309 warning and QtyHint, muted «всё», and the " +
+            "position-count totals; 2500-row scroll/selection and 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("SHIP-VIS evidence: " + output);
     }
 
@@ -301,6 +314,426 @@ internal static class ShipmentDesignChecks
             ColorOf(card.BorderBrush) == Color.FromRgb(0x25, 0x63, 0xEB),
             "SHIP-VIS-03: the selected card lost its #E8F0FE/#2563EB chrome.");
         if (writeEvidence) Render(pane, Path.Combine(output, "ship-vis-03-cards.png"));
+    }
+
+    private static void AuditFilters(ShipmentsPane pane, Fixture fixture, string output, bool writeEvidence)
+    {
+        var track = (Border)pane.FindName("RowFilter");
+        var host = (Grid)track.Child;
+        var radios = new[]
+        {
+            (RadioButton)pane.FindName("RowFilterAll"),
+            (RadioButton)pane.FindName("RowFilterStock"),
+            (RadioButton)pane.FindName("RowFilterList"),
+        };
+        Require(Math.Abs(track.MinWidth - 330) <= Tolerance,
+            $"SHIP-VIS-04: the filter track is {track.MinWidth:0.#} DIP wide, expected 330.");
+        var widths = host.ColumnDefinitions.Select(column => column.Width.Value).ToArray();
+        Require(widths.SequenceEqual(new[] { 3d, 4d, 4d }),
+            $"SHIP-VIS-04: segment widths are [{string.Join(':', widths)}], expected 3:4:4.");
+        var captions = new[] { "Все строки", "Можно выдать", "В ведомости" };
+        for (var i = 0; i < radios.Length; i++)
+        {
+            var radio = radios[i];
+            Require(radio.Content as string == captions[i],
+                $"SHIP-VIS-04: segment {i} caption is '{radio.Content}'.");
+            Require(ReferenceEquals(radio.Style, pane.FindResource("Segment")),
+                $"SHIP-VIS-04: segment {i} lost the shared Segment style.");
+            Require(ReferenceEquals(radio.Parent, host),
+                "SHIP-VIS-04: the segments no longer share one logical group parent.");
+            Require(string.IsNullOrEmpty(radio.GroupName),
+                "SHIP-VIS-04: a window-wide GroupName would break the independent segment group.");
+            Require(radio.ToolTip is string tip && tip.Length > 0,
+                $"SHIP-VIS-04: segment {i} lost its tooltip.");
+        }
+        Require(!track.IsEnabled, "SHIP-VIS-04: the filter must be disabled without a shipment.");
+
+        var draft = new SqlServerShipments.ShipmentInfo(101, "12", new DateTime(2026, 12, 9),
+            "Иванов", "Петров", Fixed: false, Lines: 3, Note: "");
+        var documents = new[]
+        {
+            new SqlServerShipments.ShipmentDocument(0, "Все документы объекта"),
+            new SqlServerShipments.ShipmentDocument(1, "Договор 1"),
+            new SqlServerShipments.ShipmentDocument(2, "Договор 2"),
+        };
+        var bundle = AttachRows(pane, fixture, draft, FilterRows(), documents, editable: true);
+        var documentFilter = (ComboBox)pane.FindName("DocumentFilter");
+        var search = (TextBox)pane.FindName("RowSearch");
+
+        Require(track.IsEnabled, "SHIP-VIS-04: the filter must enable for an editable shipment.");
+        Require(radios[0].IsChecked == true, "SHIP-VIS-04: «Все строки» must be the initial segment.");
+        Require(bundle.Visible.Length == 6, $"SHIP-VIS-04: all-rows shows {bundle.Visible.Length}, expected 6.");
+        Require(documentFilter.Visibility == Visibility.Visible,
+            "SHIP-VIS-04: the document filter must show for two documents.");
+
+        Click(radios[1], fixture);
+        Require(radios[1].IsChecked == true && radios[0].IsChecked == false && radios[2].IsChecked == false,
+            "SHIP-VIS-04: the three segments must stay mutually exclusive.");
+        Require(bundle.Requested(pane) == 1, "SHIP-VIS-04: the stock segment was not remembered.");
+        Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 2, 5, 6 }),
+            $"SHIP-VIS-04: stock filter shows [{string.Join(',', bundle.Visible.Select(row => row.PositionId))}].");
+
+        Click(radios[2], fixture);
+        Require(bundle.Requested(pane) == 2, "SHIP-VIS-04: the shipment segment was not remembered.");
+        Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 5 }),
+            $"SHIP-VIS-04: shipment filter shows [{string.Join(',', bundle.Visible.Select(row => row.PositionId))}].");
+
+        // Search and document selection survive every segment change.
+        Click(radios[0], fixture);
+        documentFilter.SelectedIndex = 1;
+        fixture.Flush();
+        Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 2, 3, 4, 5 }),
+            "SHIP-VIS-04: the document filter did not narrow all rows to contract 1.");
+        search.Text = "Труба";
+        fixture.Flush();
+        Click(radios[1], fixture);
+        Require(search.Text == "Труба", "SHIP-VIS-04: a segment change cleared the search text.");
+        Require(documentFilter.SelectedIndex == 1,
+            "SHIP-VIS-04: a segment change reset the document selection.");
+        Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 2, 5 }),
+            "SHIP-VIS-04: search/document/filter must intersect, not replace each other.");
+        search.Clear();
+        documentFilter.SelectedIndex = 0;
+        fixture.Flush();
+        Click(radios[0], fixture);
+
+        // A fixed shipment forces «В ведомости» without overwriting the draft filter.
+        bundle = AttachRows(pane, fixture, draft, FilterRows(), documents, editable: true);
+        Click(radios[0], fixture);
+        ReplaceCurrent(pane, fixture, draft with { Fixed = true });
+        Invoke(pane, "SyncShipmentFilter", true, false);
+        bundle.View.Refresh();
+        fixture.Flush();
+        Require(bundle.Requested(pane) == 0,
+            "SHIP-VIS-04: the fixed shipment overwrote the draft filter instead of preserving it.");
+        Require(radios[2].IsChecked == true && radios[0].IsChecked == false,
+            "SHIP-VIS-04: a fixed shipment must force the «В ведомости» segment.");
+        Require(!track.IsEnabled, "SHIP-VIS-04: a fixed shipment must lock the segment track.");
+        Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 5 }),
+            "SHIP-VIS-04: the forced fixed filter must show only shipment rows.");
+
+        // Returning to the draft restores the user's requested filter.
+        ReplaceCurrent(pane, fixture, draft);
+        Invoke(pane, "SyncShipmentFilter", true, true);
+        bundle.View.Refresh();
+        fixture.Flush();
+        Require(bundle.Requested(pane) == 0 && radios[0].IsChecked == true && track.IsEnabled,
+            "SHIP-VIS-04: the draft filter was not restored after the fixed shipment.");
+        Require(bundle.Visible.Length == 6, "SHIP-VIS-04: restoring the draft filter must show all rows.");
+
+        if (writeEvidence) Render(pane, Path.Combine(output, "ship-vis-04-filters.png"));
+    }
+
+    private static void AuditTable(ShipmentsPane pane, Fixture fixture, string output, bool writeEvidence)
+    {
+        var draft = new SqlServerShipments.ShipmentInfo(101, "12", new DateTime(2026, 12, 9),
+            "Иванов", "Петров", Fixed: false, Lines: 3, Note: "");
+        var documents = new[] { new SqlServerShipments.ShipmentDocument(0, "Все документы объекта") };
+        var rows = FilterRows();
+        AttachRows(pane, fixture, draft, rows, documents, editable: true);
+        var grid = (DataGrid)pane.FindName("LinesGrid");
+
+        Require(Math.Abs(grid.MinRowHeight - 27) <= Tolerance && grid.AlternationCount == 0,
+            $"SHIP-VIS-05: row height/alternation are {grid.MinRowHeight:0.#}/{grid.AlternationCount}.");
+        Require(grid.SelectionMode == DataGridSelectionMode.Extended &&
+            grid.SelectionUnit == DataGridSelectionUnit.Cell,
+            "SHIP-VIS-05: shipment selection must stay extended by cell.");
+        Require(grid.EnableRowVirtualization && grid.EnableColumnVirtualization &&
+            VirtualizingPanel.GetIsVirtualizing(grid) &&
+            VirtualizingPanel.GetVirtualizationMode(grid) == VirtualizationMode.Recycling,
+            "SHIP-VIS-05: shipment grid virtualization/recycling changed.");
+        Require(grid.Columns.Count == 8, $"SHIP-VIS-05: table has {grid.Columns.Count} columns, expected 8.");
+        Require(grid.Columns.All(column => column.MinWidth >= 48),
+            "SHIP-VIS-05: a column dropped below the 48-DIP minimum.");
+        var nameColumn = grid.Columns[1];
+        Require(nameColumn.Width.IsStar && Math.Abs(nameColumn.MinWidth - 240) <= Tolerance,
+            "SHIP-VIS-05: the name column must stay star-sized with a 240-DIP minimum.");
+        var columns = grid.Columns.ToDictionary(column => (string)column.Header);
+        Require(columns["Выдать сейчас ✎"].HeaderStyle is { } nowHeader &&
+            ReferenceEquals(nowHeader, pane.FindResource("ShipmentNowHeader")),
+            "SHIP-VIS-05: the editable quantity header style changed.");
+        Require(ReferenceEquals(columns["Выдать сейчас ✎"].CellStyle, pane.FindResource("ShipmentNowCell")) &&
+            ReferenceEquals(((DataGridTextColumn)columns["Останется выдать"]).ElementStyle,
+                pane.FindResource("ShipmentLeftText")),
+            "SHIP-VIS-05: the quantity/left styles changed.");
+
+        var realized = Descendants(grid).OfType<DataGridRow>().ToArray();
+        var first = realized.Single(row => ReferenceEquals(row.Item, rows[0]));
+        var second = realized.Single(row => ReferenceEquals(row.Item, rows[1]));
+        var done = realized.Single(row => ReferenceEquals(row.Item, rows[3]));
+        Require(ColorOf(first.Background) == Color.FromRgb(0xEC, 0xFD, 0xF3),
+            $"SHIP-VIS-05: shipped row colour is {ColorOf(first.Background)}, expected #ECFDF3.");
+
+        var firstQty = QtyCell(first, columns);
+        var secondQty = QtyCell(second, columns);
+        Require(ColorOf(firstQty.Background) == Color.FromRgb(0xEC, 0xFD, 0xF3) &&
+            ColorOf(secondQty.Background) == Color.FromRgb(0xEE, 0xF4, 0xFF),
+            "SHIP-VIS-05: the green/blue quantity-cell palette changed.");
+        var firstText = Descendants(firstQty).OfType<TextBlock>().Single(text => text.Text == rows[0].Qty);
+        Require(firstText.TextAlignment == TextAlignment.Right && firstText.FontWeight == FontWeights.Bold,
+            "SHIP-VIS-05: shipped quantity must stay right-aligned and bold.");
+        Require(Equals(firstText.ToolTip, rows[0].QtyHint),
+            $"SHIP-VIS-05: quantity tooltip is '{firstText.ToolTip}'.");
+        var secondText = Descendants(secondQty).OfType<TextBlock>().Single(text => text.Text == rows[1].Qty);
+        Require(secondText.ToolTip is string overrunHint && overrunHint.Contains("больше", StringComparison.Ordinal),
+            "SHIP-VIS-05: the stock-overrun quantity hint was lost.");
+        var firstAlert = Descendants(firstQty).OfType<Viewbox>().Single();
+        var secondAlert = Descendants(secondQty).OfType<Viewbox>().Single();
+        Require(firstAlert.Visibility == Visibility.Collapsed && secondAlert.Visibility == Visibility.Visible,
+            "SHIP-VIS-05: the stock-overrun alert must show only for the overrun row.");
+        Require(Math.Abs(secondAlert.Width - 14) <= Tolerance && Math.Abs(secondAlert.Height - 14) <= Tolerance &&
+            ColorOf(Descendants(secondAlert).OfType<System.Windows.Shapes.Path>().Single().Stroke) == Warn,
+            "SHIP-VIS-05: the stock-overrun alert must stay 14 DIP and #B45309.");
+
+        var leftCell = Descendants(done).OfType<DataGridCell>()
+            .Single(cell => ReferenceEquals(cell.Column, columns["Останется выдать"]));
+        var leftText = Descendants(leftCell).OfType<TextBlock>().Single(text => text.Text == "всё");
+        Require(ColorOf(leftText.Foreground) == ColorOf((SolidColorBrush)pane.FindResource("UiMutedTextBrush")),
+            "SHIP-VIS-05: a fully issued «всё» must stay muted.");
+
+        var groupHeaders = Descendants(grid).OfType<Expander>()
+            .Select(expander => (Group: (expander.DataContext as CollectionViewGroup)?.Name as ShipmentSystemGroup,
+                Panel: expander.Header as DockPanel))
+            .Where(pair => pair.Group is not null && pair.Panel is not null)
+            .ToArray();
+        var regular = groupHeaders.Single(pair => pair.Group!.ContractId == 1 && pair.Group.SystemId == 1);
+        var subsystem = groupHeaders.Single(pair => pair.Group!.ContractId == 2 && pair.Group.SystemId == 3);
+        Require(ColorOf(regular.Panel!.Background) == Color.FromRgb(0xF1, 0xF4, 0xF9) &&
+            ColorOf(subsystem.Panel!.Background) == Color.FromRgb(0xE8, 0xF5, 0xFC),
+            "SHIP-VIS-05: the group header palette changed.");
+
+        var linesTile = (TextBlock)pane.FindName("LinesTile");
+        var overTile = (TextBlock)pane.FindName("OverTile");
+        var totalTile = (TextBlock)pane.FindName("TotalTile");
+        var warning = (TextBlock)pane.FindName("StockWarningText");
+        Require(linesTile.Text == ShipmentCardText.PositionCount(rows.Length),
+            $"SHIP-VIS-05: line tile is '{linesTile.Text}'.");
+        Require(overTile.Text == "1 позиция", $"SHIP-VIS-05: over tile is '{overTile.Text}'.");
+        Require(warning.Visibility == Visibility.Visible &&
+            warning.Text == "⚠ 1 позиция: выдаём больше, чем есть на складе",
+            $"SHIP-VIS-05: stock warning is '{warning.Text}'.");
+        Require(ColorOf(warning.Foreground) == Warn && warning.FontWeight == FontWeights.SemiBold,
+            "SHIP-VIS-05: the stock warning must stay #B45309 SemiBold.");
+        Require(totalTile.Text == "выдано 40% · осталось 3 позиции",
+            $"SHIP-VIS-05: total tile is '{totalTile.Text}'.");
+        Require(Equals(totalTile.ToolTip, "Выдано полностью 2 из 5 позиций всех документов объекта"),
+            $"SHIP-VIS-05: total tile tooltip is '{totalTile.ToolTip}'.");
+
+        var qtyColumn = columns["Выдать сейчас ✎"];
+        grid.CurrentCell = new DataGridCellInfo(rows[0], qtyColumn);
+        var editing = grid.BeginEdit();
+        fixture.Flush();
+        var editCell = QtyCell(first, columns);
+        var editor = Descendants(editCell).OfType<TextBox>().SingleOrDefault();
+        Require(editing && editCell.IsEditing && editor is not null,
+            "SHIP-VIS-05: the quantity cell did not enter edit mode.");
+        Require(editor!.TextAlignment == TextAlignment.Right,
+            "SHIP-VIS-05: the quantity editor must stay right-aligned.");
+        Require(ColorOf(editCell.Background) == Colors.White,
+            $"SHIP-VIS-05: the editing cell is {ColorOf(editCell.Background)}, expected white.");
+        Require(Descendants(editCell).OfType<Viewbox>().Single().Visibility == Visibility.Collapsed,
+            "SHIP-VIS-05: the stock alert must hide while editing.");
+        grid.CancelEdit();
+        fixture.Flush();
+
+        grid.SelectedCells.Add(new DataGridCellInfo(rows[0], qtyColumn));
+        fixture.Flush();
+        var selectedCell = QtyCell(first, columns);
+        Require(grid.SelectedCells.Any(cell => ReferenceEquals(cell.Item, rows[0])),
+            "SHIP-VIS-05: the selected cell no longer references its row.");
+        Require(ColorOf(selectedCell.Background) == ColorOf((SolidColorBrush)pane.FindResource("GridSelectionBrush")),
+            $"SHIP-VIS-05: selected quantity cell is {ColorOf(selectedCell.Background)}, expected the selection brush.");
+
+        if (writeEvidence) Render(pane, Path.Combine(output, "ship-vis-05-grid.png"));
+    }
+
+    private static void AuditLargeTable(ShipmentsPane pane, Fixture fixture)
+    {
+        const int count = 2500;
+        var draft = new SqlServerShipments.ShipmentInfo(202, "13", new DateTime(2026, 12, 9),
+            "Иванов", "Петров", Fixed: false, Lines: count, Note: "");
+        var rows = Enumerable.Range(1, count).Select(i => new ShipmentPreviewRow
+        {
+            ContractId = 1,
+            SystemId = (i - 1) / 250 + 1,
+            SystemLabel = "Система " + ((i - 1) / 250 + 1),
+            PositionId = i,
+            Name = "Материал " + i,
+            Unit = "шт",
+            Qty = i % 2 == 0 ? "1" : "",
+            ByEstimate = "10",
+            StockText = "1",
+            LeftText = "1",
+            InShipment = i % 2 == 0,
+            CanChange = true,
+            Stock = 1,
+            Remaining = 1,
+            Suggested = 1,
+            Planned = true,
+            FullyIssued = i % 2 == 0,
+        }).ToArray();
+        var bundle = AttachRows(pane, fixture, draft, rows,
+            new[] { new SqlServerShipments.ShipmentDocument(0, "Все документы объекта") }, editable: true);
+        var grid = (DataGrid)pane.FindName("LinesGrid");
+        var radios = new[] { (RadioButton)pane.FindName("RowFilterAll"), (RadioButton)pane.FindName("RowFilterStock"),
+            (RadioButton)pane.FindName("RowFilterList") };
+        Require(bundle.Visible.Length == count, $"SHIP-VIS-05: large table shows {bundle.Visible.Length} rows.");
+        var scroll = grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer
+            ?? Descendants(grid).OfType<ScrollViewer>().First();
+        scroll.ScrollToVerticalOffset(1000);
+        fixture.Flush();
+        Require(scroll.VerticalOffset > 0, "SHIP-VIS-05: the 2500-row table did not scroll.");
+        var target = rows[501]; // PositionId 502 is shipped and stays visible.
+        var column = grid.Columns[1];
+        grid.CurrentCell = new DataGridCellInfo(target, column);
+        grid.SelectedCells.Add(new DataGridCellInfo(target, column));
+        fixture.Flush();
+        var offset = scroll.VerticalOffset;
+        Click(radios[2], fixture);
+        Require(bundle.Visible.Length == count / 2,
+            $"SHIP-VIS-05: the shipment segment shows {bundle.Visible.Length}, expected {count / 2}.");
+        Require(grid.SelectedCells.Any(cell => ReferenceEquals(cell.Item, target)),
+            "SHIP-VIS-05: filtering lost the selected 2500-row cell.");
+        Require(scroll.VerticalOffset > 0 && Math.Abs(scroll.VerticalOffset - offset) <= 2,
+            $"SHIP-VIS-05: filtering moved the scroll from {offset:0.#} to {scroll.VerticalOffset:0.#}.");
+        var realized = Descendants(grid).OfType<DataGridRow>().Count();
+        Require(realized > 0 && realized < 200,
+            $"SHIP-VIS-05: recycling realized {realized} rows, expected fewer than 200.");
+    }
+
+    private static ShipmentPreviewRow[] FilterRows() => new[]
+    {
+        Row(1, 1, 1, "Труба 1", "2", "5", "2", InShipment: true, stock: 5, remaining: 3,
+            planned: true, fullyIssued: false, overrun: false),
+        Row(2, 1, 1, "Труба 2", "", "5", "2", InShipment: false, stock: 5, remaining: 2,
+            planned: true, fullyIssued: false, overrun: true),
+        Row(3, 1, 1, "Труба 3", "", "", "2", InShipment: false, stock: 0, remaining: 2,
+            planned: true, fullyIssued: false, overrun: false),
+        Row(4, 1, 1, "Уголок 4", "", "2", "всё", InShipment: false, stock: 2, remaining: 0,
+            planned: true, fullyIssued: true, overrun: false),
+        Row(5, 1, 2, "Труба 5", "1", "", "всё", InShipment: true, stock: 0, remaining: 0,
+            planned: true, fullyIssued: true, overrun: false),
+        Row(6, 2, 3, "Труба 6", "", "1", "1", InShipment: false, stock: 1, remaining: 1,
+            planned: false, fullyIssued: false, overrun: false, subsystem: true),
+    };
+
+    private static ShipmentPreviewRow Row(long id, long contract, long system, string name, string qty,
+        string stockText, string leftText, bool InShipment, decimal stock, decimal remaining,
+        bool planned, bool fullyIssued, bool overrun, bool subsystem = false) => new()
+    {
+        ContractId = contract,
+        SystemId = system,
+        SystemLabel = "Система " + system,
+        PositionId = id,
+        Name = name,
+        Unit = "м",
+        Qty = qty,
+        ByEstimate = "10",
+        IssuedTotal = InShipment ? "8" : "",
+        StockText = stockText,
+        LeftText = leftText,
+        InShipment = InShipment,
+        CanChange = true,
+        Stock = stock,
+        Remaining = remaining,
+        Suggested = remaining,
+        RecordedQty = InShipment ? 2 : 0,
+        StockOverrun = overrun,
+        Planned = planned,
+        FullyIssued = fullyIssued,
+        IsSubsystem = subsystem,
+    };
+
+    private static DataGridCell QtyCell(DataGridRow row, IReadOnlyDictionary<string, DataGridColumn> columns) =>
+        Descendants(row).OfType<DataGridCell>().Single(cell =>
+            ReferenceEquals(cell.Column, columns["Выдать сейчас ✎"]));
+
+    private static RowBundle AttachRows(ShipmentsPane pane, Fixture fixture,
+        SqlServerShipments.ShipmentInfo info, IReadOnlyList<ShipmentPreviewRow> rows,
+        IReadOnlyList<SqlServerShipments.ShipmentDocument> documents, bool editable)
+    {
+        var collection = new ObservableCollection<ShipmentPreviewRow>(rows);
+        var building = Field(pane, "_building");
+        building.SetValue(pane, true);
+        try
+        {
+            Field(pane, "_rows").SetValue(pane, collection);
+            Field(pane, "_snapshotCanWrite").SetValue(pane, editable);
+            Field(pane, "_revision").SetValue(pane, "synthetic");
+            Field(pane, "_shipmentId").SetValue(pane, info.Id);
+            var combo = (ListBox)pane.FindName("ShipmentCombo");
+            combo.ItemsSource = new ArrayList { MakeShipmentItem(info) };
+            combo.SelectedIndex = 0;
+            var documentFilter = (ComboBox)pane.FindName("DocumentFilter");
+            documentFilter.ItemsSource = documents.ToList();
+            documentFilter.SelectedIndex = 0;
+            documentFilter.Visibility = editable && documents.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { building.SetValue(pane, false); }
+        var view = new ListCollectionView(collection);
+        view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ShipmentPreviewRow.SystemGroup)));
+        var rowVisible = pane.GetType().GetMethod("RowVisible", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("SHIP-VIS: row predicate was renamed.");
+        view.Filter = item => (bool)rowVisible.Invoke(pane, new[] { item })!;
+        ((DataGrid)pane.FindName("LinesGrid")).ItemsSource = view;
+        Invoke(pane, "SyncShipmentFilter", true, editable);
+        Invoke(pane, "UpdateSummary", rows.Count, null);
+        fixture.Flush();
+        return new RowBundle(view, Field(pane, "_requestedRowFilter"));
+    }
+
+    private static object MakeShipmentItem(SqlServerShipments.ShipmentInfo info)
+    {
+        var type = typeof(ShipmentsPane).GetNestedType("ShipmentItem", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("SHIP-VIS: shipment item was renamed.");
+        return Activator.CreateInstance(type,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object[] { info.Id, info }, null)!;
+    }
+
+    private static void ReplaceCurrent(ShipmentsPane pane, Fixture fixture, SqlServerShipments.ShipmentInfo info)
+    {
+        var building = Field(pane, "_building");
+        building.SetValue(pane, true);
+        try
+        {
+            var combo = (ListBox)pane.FindName("ShipmentCombo");
+            combo.ItemsSource = new ArrayList { MakeShipmentItem(info) };
+            combo.SelectedIndex = 0;
+        }
+        finally { building.SetValue(pane, false); }
+        fixture.Flush();
+    }
+
+    private static void Click(RadioButton radio, Fixture fixture)
+    {
+        radio.IsChecked = true;
+        radio.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        fixture.Flush();
+    }
+
+    private static FieldInfo Field(ShipmentsPane pane, string name) =>
+        pane.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException($"SHIP-VIS: field {name} was renamed.");
+
+    private static object? Invoke(ShipmentsPane pane, string name, params object?[] arguments) =>
+        (pane.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"SHIP-VIS: method {name} was renamed."))
+        .Invoke(pane, arguments);
+
+    private sealed class RowBundle
+    {
+        private readonly FieldInfo _requested;
+
+        internal RowBundle(ListCollectionView view, FieldInfo requested)
+        {
+            View = view;
+            _requested = requested;
+        }
+
+        internal ListCollectionView View { get; }
+        internal ShipmentPreviewRow[] Visible => View.Cast<ShipmentPreviewRow>().ToArray();
+        internal int Requested(ShipmentsPane pane) => (int)_requested.GetValue(pane)!;
     }
 
     private static void AssertCard(ListBoxItem container, Card card, ShipmentsPane pane)
