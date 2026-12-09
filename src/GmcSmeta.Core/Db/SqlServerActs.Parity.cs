@@ -138,21 +138,26 @@ public static partial class SqlServerActs
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ изменять нельзя.",rev);
         var explicitGroups = SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId);
+        // Reuse the same revision-checked group planner for date changes in an
+        // existing explicit group; preserve the KS-3 date, members and deductions.
+        if (edit.GroupTransfer is null && explicitGroups.Contains(actId))
+        {
+            using var original = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id AND [date]=@date", conn, tx);
+            original.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
+            original.Parameters.Add("@date", SqlDbType.Date).Value = edit.Date;
+            if (SqlInteger.RequireInt64(original.ExecuteScalar()) != 1)
+            {
+                var group = explicitGroups.Groups.Single(g => g.Members.Any(m => m.ActId == actId));
+                edit = edit with { GroupTransfer = new Ks3Transfer(group.Number, group.Number, false) };
+            }
+        }
         SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan = null;
         if (edit.GroupTransfer is not null)
         {
             try { groupPlan = SqlServerKsExplicitGroups.PrepareDraftTransfer(conn, tx, contractId, actId, edit); }
             catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         }
-        else if (explicitGroups.Contains(actId))
-        {
-            using var original = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id AND [date]=@date", conn, tx);
-            original.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
-            original.Parameters.Add("@date", SqlDbType.Date).Value = edit.Date;
-            if (SqlInteger.RequireInt64(original.ExecuteScalar()) != 1)
-                return SqlServerDatabase.SaveResult.Fail("Дата КС-2 входит в сохранённую КС-3. Измените сначала группу.", rev);
-        }
-        else if (explicitGroups.Reserves(KsWorkspaceProjection.GroupKey(edit.Number)))
+        else if (!explicitGroups.Contains(actId) && explicitGroups.Reserves(KsWorkspaceProjection.GroupKey(edit.Number)))
             return SqlServerDatabase.SaveResult.Fail("Номер занят сохранённой КС-3.", rev);
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
