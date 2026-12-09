@@ -1095,11 +1095,14 @@ public partial class MainWindow : Window
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2");
             AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived);
-            AddObjectCommand("Список людей на допуск…", obj =>
-                OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
-            AddObjectCommand("Приказы об ответственных…", obj =>
-                OpenObjectTool(obj, "Приказы", (connection, current) =>
-                    new OrdersWindow(connection, current.Id)), "File");
+            if (menuMode == NavigationMode.Contracts)
+            {
+                AddObjectCommand("Список людей на допуск…", obj =>
+                    OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
+                AddObjectCommand("Приказы об ответственных…", obj =>
+                    OpenObjectTool(obj, "Приказы", (connection, current) =>
+                        new OrdersWindow(connection, current.Id)), "File");
+            }
             menu.Items.Add(new Separator());
             AppendEmptyFolderMove(menu, selected, action =>
             {
