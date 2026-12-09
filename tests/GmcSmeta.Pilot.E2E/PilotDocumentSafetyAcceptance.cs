@@ -77,6 +77,46 @@ internal static class PilotDocumentSafetyAcceptance
         using (var c = p.Conn()) existingStage = SqlServerStages.StagesOf(c, p.SmallContract).First(s => !s.Rest).Id;
         var main = New(p, p.ObjectId, "main");
         var ds = New(p, p.ObjectId, "dop", main);
+        var kp = New(p, p.ObjectId, "kp");
+        var section = SqlServerDatabase.AddSection(cs, kp, "Archive fixture", false, null, p.Revision());
+        PilotRunner.Check(section.Saved && section.SystemId.HasValue, "Archive section");
+        var added = SqlServerDatabase.AddPosition(cs, kp, section.SystemId!.Value, null, null, p.Revision());
+        PilotRunner.Check(added.Saved && added.PositionId.HasValue, "Archive position");
+        var pos = added.PositionId!.Value;
+        PilotRunner.Check(SqlServerDatabase.SaveCell(cs, pos, "qty", "3", p.Revision(), kp).Saved, "Archive qty");
+        PilotRunner.Check(SqlServerDatabase.SaveCell(cs, pos, "price", "45.50", p.Revision(), kp).Saved, "Archive price");
+        string Data()
+        {
+            using var c = p.Conn();
+            return string.Join("|", new[] { "objects", "contracts", "systems", "positions", "procurement", "acts" }
+                .Select(t => PilotRunner.Text(c, "SELECT * FROM dbo.[" + t + "] FOR JSON PATH, INCLUDE_NULL_VALUES")));
+        }
+        var originalData = Data();
+        var originalRevision = p.Revision();
+        PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, true, originalRevision), "Archive one KP");
+        PilotRunner.Check(Data() == originalData, "Archive must not change any original rows");
+        using (var c = p.Conn())
+        {
+            var obj = Workspace.Objects(c).Single(o => o.Id == p.ObjectId);
+            var docs = Workspace.ReadObjectDocumentMetadata(c, checked((int)p.ObjectId));
+            PilotRunner.Check(!obj.Archived && docs.Single(d => d.Id == kp).IsKpArchived, "Only KP archived");
+            PilotRunner.Check(!docs.Single(d => d.Id == main).IsKpArchived &&
+                !docs.Single(d => d.Id == ds).IsKpArchived, "Contract and DS stay active");
+        }
+        Reject(p, () => SqlServerWorkspace.SetKpArchived(cs, kp, false, originalRevision), "stale archive revision");
+        Reject(p, () => SqlServerWorkspace.SetKpArchived(cs, main, true, p.Revision()), "cannot archive contract individually");
+        Reject(p, () => SqlServerWorkspace.SetKpArchived(cs, p.SmallContract, true, p.Revision()), "cannot hide KP with stages");
+        Reject(p, () => SqlServerWorkspace.UpdateContract(cs, kp, Props(p, kp) with { Name = "Bad" }, p.Revision()), "archived KP header");
+        PilotRunner.Check(!SqlServerDatabase.SaveCell(cs, pos, "qty", "8", p.Revision(), kp).Saved,
+            "Archived KP cell cannot change");
+        PilotRunner.Check(Data() == originalData, "Archived KP data preserved");
+        var archivedState = State(p);
+        PilotRunner.Check(!SqlServerWorkspace.SetKpArchived(cs, kp, true, p.Revision()) && State(p) == archivedState,
+            "Repeated KP archive is no-op");
+        PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, false, p.Revision()), "Restore KP");
+        PilotRunner.Check(Data() == originalData, "Restore must not change any original rows");
+        using (var c = p.Conn())
+            PilotRunner.Check(!Workspace.ReadDocumentMetadata(c, checked((int)kp))!.IsKpArchived, "Restored marker removed");
         Reject(p, () => SqlServerStages.CreateStage(cs, main, p.Revision()), "main stage");
         Reject(p, () => SqlServerStages.CreateStage(cs, ds, p.Revision()), "DS stage");
         SqlServerWorkspace.SetObjectArchived(cs, p.ObjectId, true, p.Revision());
