@@ -109,11 +109,11 @@ internal static class PilotExcelScheduleParity
     {
         var block = new ExcelImportBlock { Sheet = "Спецификация", Title = "QA mixed", VolumesOnly = true };
         var section = new ExcelImportSection { Name = "П1" };
-        if (!roundOnly)
-            section.Positions.Add(new ExcelImportPosition { Name = "Воздуховод 200x100 b=0.5",
-                Unit = "м", Quantity = 5, SourceRow = 10 });
         section.Positions.Add(new ExcelImportPosition { Name = "Воздуховод Ø160 b=0.5",
             Unit = "м", Quantity = 4, SourceRow = 11 });
+        if (!roundOnly)
+            section.Positions.Add(new ExcelImportPosition { Name = "Воздуховод 200x100 b=0.5",
+                Unit = "м", Quantity = 5, SourceRow = 12 });
         block.Sections.Add(section);
         var saved = SqlServerExcelImport.Import(p.PilotConnection, null, "QA rect " + mode + roundOnly,
             "mixed.xlsx", [new(block, "kp", "", "", "QA mixed") { M2Mode = mode }], p.Revision());
@@ -129,6 +129,17 @@ internal static class PilotExcelScheduleParity
         if (!roundOnly)
             PilotRunner.Check(snapshot.Rows.Single(r => r.Name == "Воздуховод 200x100 b=0.5").AreaMember,
                 "Initial rectangular duct should be grouped");
+
+        // A priced, supplier-assigned circular row must remain editable
+        // through a quantity-only reconciliation, with all rates intact.
+        var supplier = PilotRunner.Long(conn,
+            "INSERT dbo.suppliers(name,note) OUTPUT inserted.id VALUES(@name,N'')",
+            ("@name", "QA circular " + mode + roundOnly));
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET price=321,purchase_price=123,work_price=45,note=N'QA manual note' WHERE id=@id; " +
+            "INSERT dbo.procurement(position_id,supplier_id,source,stage) VALUES(@id,@supplier,N'buy',N'plan')",
+            ("@id", round.Id), ("@supplier", supplier));
+        snapshot = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);
+        round = snapshot.Rows.Single(r => r.Id == round.Id);
 
         var file = Path.GetTempFileName();
         try
@@ -169,6 +180,38 @@ internal static class PilotExcelScheduleParity
                 "Circular roots and rectangular detail remain separate after update");
             PilotRunner.Check(Plan().Differences.Where(d => d.Source is not null)
                 .All(d => d.Existing is not null && !d.SafeToApply), "Mixed update must not duplicate rows");
+            PilotRunner.Check(PilotRunner.Long(conn,
+                "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.procurement q ON q.position_id=p.id " +
+                "WHERE p.id=@id AND p.qty=6 AND p.price=321 AND p.purchase_price=123 AND p.work_price=45 " +
+                "AND p.note=N'QA manual note' AND q.supplier_id=@supplier",
+                ("@id", round.Id), ("@supplier", supplier)) == 1, "Circular prices, note and supplier preserved");
+
+            var newRectOrigin = AreaCollapsePlan.OriginalLocation(newRect.ExtraJson);
+            var newRoundOrder = PilotRunner.Long(conn, "SELECT [order] FROM dbo.positions WHERE id=@id",
+                ("@id", newRound.Id));
+            PilotRunner.Check(newRectOrigin is not null && newRectOrigin.Value.Order < newRoundOrder,
+                "New circular and rectangular source rows retain distinct sequential orders");
+            if (!roundOnly)
+            {
+                var oldRect = after.Rows.Single(r => r.Name == "Воздуховод 200x100 b=0.5");
+                var oldOrigin = AreaCollapsePlan.OriginalLocation(oldRect.ExtraJson);
+                PilotRunner.Check(oldOrigin is not null && newRectOrigin!.Value.Order > oldOrigin.Value.Order,
+                    "New details follow previously collapsed original orders");
+            }
+
+            var copy = SqlServerWorkspace.CopyContract(p.PilotConnection, id,
+                new SqlServerWorkspace.NewContractData("kp", "", "", "QA copy mixed rectangular", null, null),
+                p.Revision());
+            PilotRunner.Check(Convert.ToString(PilotRunner.Scalar(conn,
+                "SELECT m2_mode FROM dbo.contracts WHERE id=@id", ("@id", copy))) == mode,
+                "Copy preserves rectangular collapse policy");
+            var copied = SqlServerExcelExistingUpdate.Read(p.PilotConnection, copy);
+            var copiedRound = copied.Rows.Single(r => r.Name == circular.Name);
+            var copiedRect = copied.Rows.Single(r => r.Name == rectangular.Name);
+            PilotRunner.Check(copiedRound.Id != newRound.Id && copiedRound.ParentId is null &&
+                copiedRect.Id != newRect.Id && copiedRect.AreaMember && copiedRect.SectionPath == "П1" &&
+                copiedRect.ParentId != newRect.ParentId, "Copy preserves shape policy and remaps original IDs");
+
             var changed = SqlServerDatabase.CollapseArea(p.PilotConnection, id,
                 Area.IsWholeCollapseMode(mode), p.Revision());
             PilotRunner.Check(!changed.Saved, "Changing an existing collapse policy requires expansion");
@@ -179,6 +222,12 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(final.Rows.All(r => r.ParentId is null) &&
                 final.Rows.Single(r => r.Id == round.Id).Quantity == 6,
                 "Original rows survive expansion");
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT [order] FROM dbo.positions WHERE id=@id",
+                ("@id", newRect.Id)) < PilotRunner.Long(conn, "SELECT [order] FROM dbo.positions WHERE id=@id",
+                ("@id", newRound.Id)), "Expanded rows retain source order");
+            PilotRunner.Check(Convert.ToString(PilotRunner.Scalar(conn,
+                "SELECT m2_mode FROM dbo.contracts WHERE id=@id", ("@id", id))) == "",
+                "Full expansion resets collapse policy");
         }
         finally { File.Delete(file); }
     }

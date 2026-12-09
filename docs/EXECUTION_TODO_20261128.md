@@ -1,3 +1,5 @@
+10.12.2026 — KP-AREA-RECT-01: SQL Pilot дополнен проверками реальных цен/СМР, поставщика круглой строки, порядка и независимой копии обоих новых режимов. Тестовые сценарии написаны, не запускались; задача PARTIAL. [#87](https://github.com/xBonkx/CsharpGMC/issues/87).
+
 10.12.2026 — KP-AREA-RECT-01.01 PARTIAL: повторный аудит классификации, порядка all_rect, отказа смены режима; .02 ждёт фактических Windows/xUnit/SQL Pilot. [#87](https://github.com/xBonkx/CsharpGMC/issues/87).
 
 10.12.2026 — KP-AREA-RECT-01.01 (C, P1) PARTIAL: новый режим sys_rect/all_rect, общий отбор, меню, импорт и актуализация; .02 (T/A) NOT STARTED — сборка, xUnit, WPF, SQL Pilot смешанных КП, повторной актуализации и развёртки. [Задача](https://github.com/xBonkx/CsharpGMC/issues/87). Вне исторического среза.
