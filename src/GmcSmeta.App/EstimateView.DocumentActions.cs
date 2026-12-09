@@ -69,7 +69,6 @@ public partial class EstimateView
         }
 
         Group("Документ");
-        Add("Обновить из SQL Server", RefreshNow_Click, "Refresh", Current);
         Add("Свойства: номер, дата, организация, НДС…", EditTitle_Click, "Edit", () => ordinary && Write(false), ordinary);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
@@ -97,9 +96,6 @@ public partial class EstimateView
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
             () => ordinary && Write(false));
         Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => ordinary && Write(false));
-        Group("Объект");
-        Add("Список людей на допуск…", ShowPeople_Click, "Users", () => Write(true));
-        Add("Приказы об ответственных…", ShowOrders_Click, "File", () => Write(true));
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
