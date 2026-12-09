@@ -40,6 +40,8 @@ public sealed class EstimateHeaderMutationSourceTests
     {
         var code = Source("GmcSmeta.App", "EstimateView.DocumentActions.cs");
         Assert.Contains("snapshot.Locked ? \"Снять блокировку сметы\"", code);
+        Assert.Contains("!_doc.StageRest && (!_isKp || snapshot.Locked)", code);
+        Assert.Contains("if (_isKp && toLock) return;", Source("GmcSmeta.App", "EstimateView.Header.cs"));
         Assert.Contains("var kp = ordinary && _isKp", code);
         Assert.Contains("var annex = ordinary && _doc.Kind == \"main\"", code);
         Assert.Contains("DeleteContract_Click, \"Trash\", () => ordinary && Write(false)", code);
