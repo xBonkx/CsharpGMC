@@ -99,13 +99,15 @@ internal static class SummaryExcelChecks
             using var output = new System.IO.MemoryStream();
             var count = KsProgressExcelVerification.SaveAndVerify(damaged, output, summary, totals, acts,
                 CancellationToken.None);
-            Require(count >= addresses.Length, "Audit failed to detect: " + label);
+            Require(count > 0, "Audit failed to detect: " + label);
             output.Position = 0;
             using var annotated = new XLWorkbook(output);
             Require(annotated.Worksheets.Count == 2, "Audit sheet missing: " + label);
             var report = annotated.Worksheet("Контроль");
             Require(annotated.Worksheet(1).Cell("A4").GetString().Contains("расхождений"),
                 "Discrepant export must show a visible warning.");
+            Require(count >= addresses.Length, "Audit missed a dependent cell: " + label +
+                "; actual entries: " + string.Join(", ", report.Column(1).CellsUsed().Select(c => c.GetString())));
             foreach (var address in addresses)
             {
                 Require(annotated.Worksheet(1).Cell(address).Style.Fill.BackgroundColor ==
