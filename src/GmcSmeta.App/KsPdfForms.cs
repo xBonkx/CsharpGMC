@@ -87,7 +87,9 @@ public static class KsPdfForms
         {
             pdf.NewPage();
             if (continued) return;
-            pdf.Text("Унифицированная форма № КС-2  •  ОКУД 0322005",0,pdf.Y,750,12,true);
+            pdf.Text("Унифицированная форма № КС-2  •  ОКУД " + KsPrintedRequisites.Ks2Okud +
+                (KsCustomerForms.Resolve(p)==KsCustomerForms.Form.R4 ? KsPrintedRequisites.R4OkpoCaption : ""),
+                0,pdf.Y,750,12,true);
             pdf.Y+=17;
             pdf.Text("Заказчик: "+Customer(r),0,pdf.Y,750,16);
             pdf.Y+=16;
@@ -188,7 +190,9 @@ public static class KsPdfForms
         var r=p.Requisites;
         var legal=KsLegalRequisites.ForSummary(p);
         pdf.NewPage();
-        pdf.Text("Унифицированная форма № КС-3  •  ОКУД 0322001",0,pdf.Y,750,13,true);
+        pdf.Text("Унифицированная форма № КС-3  •  ОКУД " + KsPrintedRequisites.Ks3Okud +
+            (KsCustomerForms.Resolve(p)==KsCustomerForms.Form.R4 ? KsPrintedRequisites.R4OkpoCaption : ""),
+            0,pdf.Y,750,13,true);
         pdf.Y+=20;
         pdf.Text("Заказчик: "+Customer(r),0,pdf.Y,750,18);
         pdf.Y+=19;
