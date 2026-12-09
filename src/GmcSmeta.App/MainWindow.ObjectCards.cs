@@ -190,7 +190,7 @@ public partial class MainWindow
         // The final tile is the real Python "Новое КП" action. Financial
         // totals and document count intentionally use documents.Cards only.
         var items = ObjectCardLayout.AppendNewContract(
-            documents.Cards, SqlWritesEnabled && !o.Archived,
+            documents.Cards, SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
             mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ");
         if (resetScroll) _objectTotalsUserVisible = null;
         PresentObjectCardItems(items, resetScroll ? 0 : _objectCardPage, resetScroll);
@@ -217,7 +217,7 @@ public partial class MainWindow
         var name = truncated ? o.Name[..105].TrimEnd(' ', ',', '.') + "…" : o.Name;
         ObjectTitle.Text = name + (o.Archived ? "   (архив" + (o.ArchivedOn.Length >= 4 ? " " + o.ArchivedOn[..4] : "") + ")" : "");
         var singleAgreement = mode != NavigationMode.Kp && !string.IsNullOrWhiteSpace(agreementHeading);
-        ObjectCrumb.Text = mode == NavigationMode.Kp ? "КП" : singleAgreement ? "Договор" : "Группа документов";
+        ObjectCrumb.Text = mode == NavigationMode.Archive ? "Архив" : mode == NavigationMode.Kp ? "КП" : singleAgreement ? "Договор" : "Группа документов";
         ObjectTotalCaption.Text = mode == NavigationMode.Kp ? "Итого по КП" : singleAgreement ? "Итого по договору" : "Итого по группе";
         ObjectDocumentsCaption.Text = mode == NavigationMode.Kp ? "КОММЕРЧЕСКИЕ ПРЕДЛОЖЕНИЯ" :
             mode == NavigationMode.Archive ? "ДОКУМЕНТЫ" : "ПРИЛОЖЕНИЯ И ДС";
@@ -228,11 +228,11 @@ public partial class MainWindow
         ObjectTitle.ToolTip = truncated ? o.Name : "Двойной щелчок — переименовать объект";
         ObjectNewKpButton.Visibility = ObjectPropertiesButton.Visibility =
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
-        ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived;
+        ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectPropertiesButton.Content = mode == NavigationMode.Kp ? "Свойства" : "Реквизиты";
-        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived;
-        ObjectMoreButton.IsEnabled = SqlWritesEnabled;
-        ObjectRenameButton.IsEnabled = SqlWritesEnabled && !o.Archived;
+        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        ObjectMoreButton.IsEnabled = SqlWritesEnabled && (mode != NavigationMode.Archive || o.Archived);
+        ObjectRenameButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectTitle.TextWrapping = TextWrapping.Wrap;
         var parts = new[] { agreementHeading ?? "", o.Customer.Length > 0 ? "заказчик: " + o.Customer : "", o.Address,
             o.Folder.Length > 0 ? "папка: " + o.Folder : "" }.Where(p => p.Length > 0).ToList();
