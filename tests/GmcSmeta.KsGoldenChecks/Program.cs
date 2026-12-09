@@ -73,6 +73,7 @@ internal static partial class Program
         Check("DNS: optional DS rows survive XLSX roundtrip", () => CheckOptionalSupplementRows("dns"));
         Check("R4: tagged original form, portrait KS3 and short signatories", CheckR4Form);
         Check("DNS: XLSX formulas preserve half-kopeck round_rows", CheckDnsRoundRows);
+        Check("DNS: cumulative formulas, prior years and XLSX roundtrip", CheckDnsCumulativeFormulas);
         Check("R4: positional SMR is printed as work rows", CheckR4PositionSmr);
         Check("Dneprovsky: external customer KS/PDF template must fail closed",
             CheckDneprovsky);
@@ -383,6 +384,43 @@ internal static partial class Program
             (decimal)summary.Cell(form == "dns" ? "G32" : "G29").GetDouble(),
             "Multi-DS group gross");
         Roundtrip(book, form + "_MULTI_DS.xlsx", writeArtifact: true);
+    }
+
+    private static void CheckDnsCumulativeFormulas()
+    {
+        var original=Fixture("dns",2);
+        var g=original.Report;
+        var history=new[]
+        {
+            new KsPreviousGroup("2", new DateTime(g.Date.Year-1,12,20),100m,20m,120m),
+            new KsPreviousGroup("3", new DateTime(g.Date.Year,10,20),200m,40m,240m)
+        };
+        var package=original with
+        {
+            Report=g with { Previous=history, SinceStartNet=g.PeriodNet+300m, YearNet=g.PeriodNet+200m }
+        };
+        using var book=KsCustomerForms.Create(package);
+        var summary=book.Worksheets.Last();
+        Assert(summary.Cell("D29").FormulaA1.Length>0 && summary.Cell("F29").FormulaA1.Length>0,
+            "DNS cumulative cells must contain formulas");
+        Assert(summary.Cell("D28").FormulaA1.Length>0 && summary.Cell("F28").FormulaA1.Length>0,
+            "DNS cumulative totals must follow the same formulas");
+        Assert(summary.Cell("J27").GetDouble()==g.Date.Year-1 &&
+            summary.Cell("K27").GetDouble()==g.Date.Year, "Prior act years must be visible");
+        MoneyEquals(g.PeriodNet+300m,(decimal)summary.Cell("D29").GetDouble(),"DNS inception net");
+        MoneyEquals(g.PeriodNet+200m,(decimal)summary.Cell("F29").GetDouble(),"DNS current year net");
+        summary.Cell("J29").Value=150;
+        MoneyEquals(g.PeriodNet+350m,(decimal)summary.Cell("D29").GetDouble(),"DNS prior year edit");
+        MoneyEquals(g.PeriodNet+200m,(decimal)summary.Cell("F29").GetDouble(),"Prior year must not affect year net");
+        summary.Cell("K29").Value=250;
+        MoneyEquals(g.PeriodNet+400m,(decimal)summary.Cell("D29").GetDouble(),"DNS current year edit");
+        MoneyEquals(g.PeriodNet+250m,(decimal)summary.Cell("F29").GetDouble(),"DNS current year edit");
+        Roundtrip(book,"dns_CUMULATIVE.xlsx",writeArtifact:true,verifyReopened: reopened =>
+        {
+            var ws=reopened.Worksheets.Last();
+            MoneyEquals(g.PeriodNet+400m,(decimal)ws.Cell("D29").GetDouble(),"Reopened inception formula");
+            MoneyEquals(g.PeriodNet+250m,(decimal)ws.Cell("F29").GetDouble(),"Reopened current year formula");
+        });
     }
 
     private static void CheckOpening(string form)
