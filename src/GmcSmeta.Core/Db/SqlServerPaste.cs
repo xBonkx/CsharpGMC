@@ -346,7 +346,7 @@ public static partial class SqlServerDatabase
     {
         decimal oldQty, oldPrice;
         decimal? oldPurchase;
-        string oldName, oldUnit, oldNote, oldFormulas, oldExtra;
+        string oldName, oldUnit, oldNote, oldFormulas;
         bool locked;
         long systemId;
         string systemName, contractTitle;
@@ -368,7 +368,6 @@ public static partial class SqlServerDatabase
             oldUnit = r.IsDBNull(4) ? "" : r.GetString(4);
             oldNote = r.IsDBNull(5) ? "" : r.GetString(5);
             oldFormulas = r.IsDBNull(6) ? "" : r.GetString(6);
-            oldExtra = r.IsDBNull(7) ? "" : r.GetString(7);
             locked = !r.IsDBNull(8) && Convert.ToBoolean(r.GetValue(8), CultureInfo.InvariantCulture);
             systemId = Convert.ToInt64(r.GetValue(9), CultureInfo.InvariantCulture);
             systemName = r.IsDBNull(10) ? "" : r.GetString(10);
@@ -423,23 +422,12 @@ public static partial class SqlServerDatabase
             }
         }
 
-        // «Из спецификации» пометка больше не относится при смене названия.
-        string? newExtra = null;
-        if (changes.Any(c => c.Field == "name") && oldExtra.Length > 0)
-        {
-            try
-            {
-                var extra = JsonNode.Parse(oldExtra) as JsonObject;
-                if (extra is not null && extra.Remove("src"))
-                    newExtra = extra.Count > 0 ? extra.ToJsonString() : "";
-            }
-            catch (JsonException) { /* испорченный extra_json не трогаем */ }
-        }
+        // A clipboard replacement is a manual edit of this existing ID.
+        // Never erase its original or last confirmed source identity.
 
         var set = new List<string>();
         foreach (var (field, after, _, column) in changes) set.Add($"[{column}]=@{field}");
         if (changes.Any(c => c.Field is "name" or "unit")) set.Add("catalog_item_id=@catalog");
-        if (newExtra is not null) set.Add("extra_json=@extra");
         if (changes.Any(c => c.Field is "qty" or "price" or "purchase_price")) set.Add("formulas=@formulas");
         using (var update = new SqlCommand(
             $"UPDATE dbo.positions SET {string.Join(", ", set)} WHERE id=@id", conn, tx))
@@ -449,7 +437,6 @@ public static partial class SqlServerDatabase
                     after is decimal d ? (object)(double)d : after);
             update.Parameters.AddWithValue("@catalog",
                 catalogId is null ? DBNull.Value : (object)catalogId.Value);
-            update.Parameters.AddWithValue("@extra", (object?)newExtra ?? DBNull.Value);
             update.Parameters.AddWithValue("@formulas", formulas.ToJsonString());
             update.Parameters.AddWithValue("@id", u.PositionId);
             if (update.ExecuteNonQuery() != 1)

@@ -87,6 +87,14 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void ClipboardNameReplacementCannotEraseOriginalSourceIdentity()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerPaste.cs"));
+        Assert.DoesNotContain("Remove(\"src\")", sql);
+        Assert.DoesNotContain("extra_json=@extra", sql);
+    }
+
+    [Fact]
     public void ExistingPositionsUpdateOnlyQuantityAndProcurementRemainsProtected()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));

@@ -25,6 +25,13 @@ public static class ExcelSourceIdentity
         catch (InvalidOperationException) { return false; }
     }
 
+    public static string? FirstName(string? extra)
+    {
+        try { return Value(Object(extra), "src"); }
+        catch (JsonException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     public static string MatchName(string? extra, string visible)
     {
         try

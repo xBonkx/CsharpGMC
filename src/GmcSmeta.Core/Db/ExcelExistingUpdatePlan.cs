@@ -46,7 +46,15 @@ public sealed class ExcelExistingDifference
                 ? ExcelExistingAction.AddPosition : ExcelExistingAction.ApplyQuantity
             : ExcelExistingAction.Skip;
     }
-    public string DisplayName => Source?.Name ?? Existing?.Name ?? "";
+    public string DisplayName
+    {
+        get
+        {
+            if (Source is null) return Existing?.Name ?? "";
+            if (Existing is null || Source.Name == Existing.Name) return Source.Name;
+            return "Excel: " + Source.Name + "\nКП: " + Existing.Name;
+        }
+    }
     public string DisplayIdentity => "Excel row " + (Source?.SourceRow.ToString(CultureInfo.InvariantCulture) ?? "—") +
         " / stable " + (Source?.StableId?.ToString(CultureInfo.InvariantCulture) ?? "—") +
         " → SQL " + (Existing?.Id.ToString(CultureInfo.InvariantCulture) ?? "—");
@@ -288,9 +296,16 @@ public sealed class ExcelExistingUpdatePlan
                 throw new InvalidOperationException("Нельзя менять соответствие занятой позиции, раздел, единицу или геометрию свёртки.");
         }
         var reservedIds = mappings.Values.ToHashSet();
-        var nearNames = new HashSet<string>(existing.Select(r =>
-            Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) + "\u001f" +
-            Normalize(originalNames[r.Id])), StringComparer.Ordinal);
+        // A visible manual name or historical first name is evidence of a
+        // possible duplicate, but never a second automatic matching key.
+        var nearNames = new HashSet<string>(existing.SelectMany(r =>
+            new[] { originalNames[r.Id], r.Name, ExcelSourceIdentity.FirstName(r.ExtraJson) ?? "" }
+                .Where(n => n.Length > 0)
+                .Select(n => Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) + "\u001f" + Normalize(n))),
+            StringComparer.Ordinal);
+        var duplicateStableIds = incoming.Where(r => r.StableId is not null)
+            .GroupBy(r => r.StableId!.Value).Where(g => g.Count() > 1)
+            .Select(g => g.Key).ToHashSet();
         var nearNumbers = new HashSet<string>(existing.Where(r => !string.IsNullOrWhiteSpace(r.Number))
             .Select(r => Normalize(r.SectionPath) + "\u001f" + Normalize(r.ParentName) +
                 "\u001f" + Normalize(r.Number) + "\u001f" + Normalize(r.Unit, true)), StringComparer.Ordinal);
@@ -326,7 +341,9 @@ public sealed class ExcelExistingUpdatePlan
             }
             else if (source.StableId is long stableId)
             {
-                if (!byId.TryGetValue(stableId, out row))
+                if (duplicateStableIds.Contains(stableId))
+                    issue = "Один ID указан в нескольких строках Excel. Требуется явное сопоставление 1:1.";
+                else if (!byId.TryGetValue(stableId, out row))
                     issue = "Указанный устойчивый ID отсутствует в выбранном договоре.";
                 else if (Key(row.SectionPath, row.ParentName, originalNames[row.Id], row.Unit) != key)
                     issue = "Устойчивый ID указывает на строку с другой системой, родителем, именем или единицей.";
@@ -381,7 +398,10 @@ public sealed class ExcelExistingUpdatePlan
             var quantityChanged = row.Quantity != source.Quantity;
             var rememberRename = mappings.ContainsKey(source.Ordinal) &&
                 Normalize(originalNames[row.Id]) != Normalize(source.Name);
-            var selectedChange = quantityChanged || rememberRename;
+            var confirmLegacySource = mappings.ContainsKey(source.Ordinal) &&
+                incomingGroups[key] == 1 && candidates.Length <= 1 &&
+                ExcelSourceIdentity.FirstName(row.ExtraJson) is null;
+            var selectedChange = quantityChanged || rememberRename || confirmLegacySource;
             var priceChanged = row.Price != source.Price ||
                 row.PurchasePrice != source.PurchasePrice || row.WorkPrice != source.WorkPrice;
             var noteChanged = !string.Equals(row.Note, source.Note, StringComparison.Ordinal);
@@ -395,7 +415,7 @@ public sealed class ExcelExistingUpdatePlan
                 : hasBaseline
                     ? "Исходный объём соответствует зафиксированному значению Excel."
                     : "Исходный объём не подтверждён: возможно ручное изменение. Только индивидуальное подтверждение; массовый выбор запрещён.";
-            if (rememberRename) warning += " Новое исходное имя будет запомнено после применения; маркировка КП не изменится.";
+            if (rememberRename || confirmLegacySource) warning += " Подтверждённое исходное имя будет запомнено после применения; маркировка КП не изменится.";
             if (row.AreaMember) warning += " Исходная деталь свёртки м²: пересчитается площадь сводной строки без изменения её расценок и поставщика.";
             if (priceChanged) warning += " Цены Excel отличаются; сохранены ручные цены сметы.";
             if (noteChanged) warning += " Примечание отличается; исходное примечание сохранено.";
@@ -405,7 +425,7 @@ public sealed class ExcelExistingUpdatePlan
                     : priceChanged || noteChanged ? ExcelExistingChangeKind.Conflict : ExcelExistingChangeKind.Unchanged,
                 Source = source, Existing = row,
                 SafeToApply = selectedChange && !restricted,
-                SafeForBulk = quantityChanged && !rememberRename && !restricted && hasBaseline,
+                SafeForBulk = quantityChanged && !rememberRename && !confirmLegacySource && !restricted && hasBaseline,
                 Explanation = warning
             });
         }

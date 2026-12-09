@@ -28,7 +28,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         public override string ToString() =>
             "SQL ID " + Row.Id + " | " + Row.SectionPath +
             " | родитель: " + (Row.ParentName.Length == 0 ? "—" : Row.ParentName) +
-            " | " + Row.Name + " / " + Row.Unit +
+            " | КП: " + Row.Name + " / " + Row.Unit +
+            " | источник: " + ExcelSourceIdentity.MatchName(Row.ExtraJson, Row.Name) +
+            " | первая марка: " + (ExcelSourceIdentity.FirstName(Row.ExtraJson) ?? "не сохранена") +
             " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price;
     }
 

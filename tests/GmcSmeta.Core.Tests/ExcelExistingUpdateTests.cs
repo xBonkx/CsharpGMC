@@ -107,6 +107,35 @@ public sealed class ExcelExistingUpdateTests
     }
 
     [Fact]
+    public void DuplicateStableIdBlocksEveryAutomaticClaim()
+    {
+        var p = Build(new[] { Old() }, new[] { Incoming(1, id: 1), Incoming(2, id: 1) });
+        Assert.All(p.Differences.Where(d => d.Source is not null), d =>
+        {
+            Assert.Equal(ExcelExistingChangeKind.Ambiguous, d.Kind);
+            Assert.False(d.SafeToApply);
+        });
+    }
+
+    [Fact]
+    public void HistoricalAndVisibleNamesAreWarningsNotAutomaticAliases()
+    {
+        var extra = ExcelSourceIdentity.Applied(
+            ExcelSourceIdentity.Initial("{}", "Первая марка", 2), "Последняя марка", 2);
+        var old = Old(name: "Ручная марка") with { ExtraJson = extra };
+        var current = Incoming(name: "Последняя марка");
+        foreach (var name in new[] { "Первая марка", "Ручная марка" })
+        {
+            var other = Incoming(2, name) with { Number = "2" };
+            var plan = Build(new[] { old }, new[] { current, other });
+            var diff = Assert.Single(plan.Differences.Where(d => d.Source?.Ordinal == 2));
+            Assert.Equal(ExcelExistingChangeKind.Conflict, diff.Kind);
+            Assert.False(diff.SafeToApply);
+            Assert.Empty(plan.MappingCandidates(2));
+        }
+    }
+
+    [Fact]
     public void MissingFromExcelIsInformationalNeverDeleted()
     {
         var p = Build(new[] { Old(), Old(2, "Решётка") }, new[] { Incoming() });

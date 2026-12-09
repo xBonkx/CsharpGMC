@@ -303,7 +303,11 @@ internal static class PilotSpecificationSupplierAcceptance
         var contract = saved.ContractIds.Single();
         var initial = SqlServerExcelExistingUpdate.Read(cs, contract).Rows.Single();
         using var conn = p.Conn();
-        PilotRunner.Execute(conn, "UPDATE dbo.positions SET name=N'Марка коллеги',price=5400,purchase_price=3000,work_price=400 WHERE id=@id; " +
+        var renamed = SqlServerDatabase.ReplaceRows(cs, contract,
+            [new SqlServerDatabase.ReplaceUpdate(initial.Id, "Марка коллеги", null, null, 5400, 3000)],
+            Array.Empty<long>(), Array.Empty<SqlServerDatabase.CopiedRow>(), p.Revision());
+        PilotRunner.Check(renamed.Saved, "Manual clipboard replacement");
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET work_price=400 WHERE id=@id; " +
             "INSERT dbo.procurement(position_id,supplier_id,source,stage) VALUES(@id,@supplier,N'buy',N'plan')",
             ("@id", initial.Id), ("@supplier", supplier));
         var file = Path.GetTempFileName();
@@ -311,6 +315,9 @@ internal static class PilotSpecificationSupplierAcceptance
         {
             File.WriteAllText(file, "QA source rename with same quantity");
             var snapshot = SqlServerExcelExistingUpdate.Read(cs, contract);
+            PilotRunner.Check(ExcelSourceIdentity.FirstName(snapshot.Rows.Single().ExtraJson) == "Клапан КВК-160" &&
+                ExcelSourceIdentity.MatchName(snapshot.Rows.Single().ExtraJson, "") == "Клапан КВК-160",
+                "Clipboard replacement preserves first and latest source names");
             var incoming = new ExcelExistingSourceRow(1, null, "П1", "", "", "Клапан новая марка", "шт",
                 10, 0, null, null, "", 3, null);
             ExcelExistingUpdatePlan Plan(ExcelExistingSourceRow source)
