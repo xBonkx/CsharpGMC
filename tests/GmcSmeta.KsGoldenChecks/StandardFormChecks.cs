@@ -47,8 +47,8 @@ internal static partial class Program
         Assert(act.PageSetup.PageOrientation == XLPageOrientation.Landscape, "KS2 landscape");
         Assert(summary.PageSetup.PageOrientation == XLPageOrientation.Portrait, "KS3 portrait");
         Assert(act.PageSetup.PagesWide == 1 && act.PageSetup.PagesTall == 0 &&
-            summary.PageSetup.PagesWide == 1 && summary.PageSetup.PagesTall == 0,
-            "The amount column must never spill onto a separate horizontal page");
+            summary.PageSetup.PagesWide == 1 && summary.PageSetup.PagesTall == 1,
+            "KS2 may span pages vertically; KS3 must fit exactly one page");
         Assert(Math.Abs(summary.Column(2).Width + 0.710625 - 24.7109375) < 0.02,
             "Original KS3 column width: " + summary.Column(2).Width);
         Assert(summary.PageSetup.PrintAreas.Single().RangeAddress.LastAddress.ColumnNumber == 9,
