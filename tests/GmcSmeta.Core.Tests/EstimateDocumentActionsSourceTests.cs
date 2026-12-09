@@ -25,6 +25,23 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void DocumentActionsDoNotDuplicateRefreshOrContractCardTools()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.DoesNotContain("RefreshNow_Click", menu);
+        Assert.DoesNotContain("ShowPeople_Click", menu);
+        Assert.DoesNotContain("ShowOrders_Click", menu);
+        Assert.DoesNotContain("Group(\"Объект\")", menu);
+        var tree = Source("MainWindow.xaml.cs").Replace("\r\n", "\n");
+        Assert.Contains("if (menuMode == NavigationMode.Contracts)\n            {\n                AddObjectCommand(\"Список людей на допуск…\"", tree);
+        Assert.Contains("ObjectDocumentTools.Visibility = mode == NavigationMode.Contracts ? Visibility.Visible : Visibility.Collapsed", Source("MainWindow.ObjectCards.cs"));
+        var card = Source("MainWindow.xaml");
+        Assert.Contains("Click=\"ObjectAccess_Click\"", card);
+        Assert.Contains("Click=\"ObjectOrders_Click\"", card);
+        Assert.Contains("estimate.RequestRefresh()", Source("MainWindow.Navigation.cs"));
+    }
+
+    [Fact]
     public void ComputedStageRestCanBeCopiedWithoutEnablingSourceEdits()
     {
         var tree = Source("MainWindow.xaml.cs");
