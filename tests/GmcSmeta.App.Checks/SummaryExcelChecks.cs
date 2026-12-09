@@ -99,8 +99,46 @@ internal static class SummaryExcelChecks
             "Number, name and unit widths must not grow with report title.");
         Require(sheet.Range("A1:M1").IsMerged() && sheet.Range("A3:M3").IsMerged(),
             "Report headings span the table.");
-        Require(sheet.Cell("B7").Style.Alignment.WrapText && sheet.Row(5).Height >= 36,
-            "Names wrap and column headers have room for two lines.");
+        Require(sheet.Cell("G5").GetString() == "КС № 1" && sheet.Cell("H5").GetString() == "КС № 2",
+            "Act headings explicitly identify KS numbers.");
+        Require(sheet.Cell("B7").Style.Alignment.WrapText && sheet.Row(5).Height == 30 &&
+            sheet.Row(7).Height >= 15 && sheet.Row(7).Height < 20,
+            "Compact rows preserve wrapping and two-line headers.");
+        foreach (var address in new[] { "A5", "B6", "B7", "H7", "B8", "B10", "M12" })
+        {
+            var border = sheet.Cell(address).Style.Border;
+            Require(border.TopBorder == XLBorderStyleValues.Thin &&
+                border.BottomBorder == XLBorderStyleValues.Thin &&
+                border.LeftBorder == XLBorderStyleValues.Thin &&
+                border.RightBorder == XLBorderStyleValues.Thin, "Missing table grid: " + address);
+        }
+        foreach (var address in new[] { "F7", "F8", "F10", "J10", "L10", "J11", "L11" })
+            Require(sheet.Cell(address).HasFormula, "Expected formula: " + address);
+        Require(sheet.Cell("F7").GetDouble() == 50 && sheet.Cell("F8").GetDouble() == 40 &&
+            sheet.Cell("J11").GetDouble() == 0 && sheet.Cell("L11").GetDouble() == 0,
+            "Formula values match original amounts.");
+        Require(!sheet.Cell("J7").HasFormula && !sheet.Cell("G12").HasFormula &&
+            sheet.Cell("G12").GetDouble() == 50 && sheet.Cell("H12").GetDouble() == 20,
+            "Historical money and actual gross act amounts remain authoritative.");
+        sheet.Cell("D7").Value = 6;
+        Require(sheet.Cell("F7").GetDouble() == 60 && sheet.Cell("F10").GetDouble() == 100,
+            "Editing estimate quantity recalculates amount and material total.");
+        sheet.Cell("D7").Value = 5;
+        sheet.Cell("G11").Value = 10;
+        Require(sheet.Cell("J11").GetDouble() == 10 && sheet.Cell("L11").GetDouble() == -10,
+            "SMR totals and remaining balance recalculate.");
+        sheet.Cell("G11").Value = 0;
+        using (var empty = KsProgressWorkbook.Create(
+                   new GmcSmeta.Core.Db.SqlServerActs.SummaryData(Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>(),
+                       Array.Empty<(GmcSmeta.Core.Db.SqlServerActs.SummarySystem, bool)>(),
+                       Array.Empty<GmcSmeta.Core.Db.SqlServerActs.SummaryRow>()),
+                   totals, Array.Empty<GmcSmeta.Core.Db.SqlServerActs.ActInfo>(), "Пустая", new DateTime(2026, 11, 28)))
+        {
+            var emptySheet = empty.Worksheet(1);
+            foreach (var address in new[] { "F6", "H6", "J6", "H7", "J7" })
+                Require(emptySheet.Cell(address).HasFormula && emptySheet.Cell(address).GetDouble() == 0,
+                    "Empty report formulas must not reference themselves: " + address);
+        }
         var longName = string.Join(" ", Enumerable.Repeat("Вентилятор центробежный канальный с шумоглушителем", 8));
         var manyRows = Enumerable.Range(1, 220).Select(i =>
             new GmcSmeta.Core.Db.SqlServerActs.SummaryRow(i, 1, i.ToString(), i == 220 ? longName : "Позиция", "компл",
