@@ -1387,6 +1387,7 @@ public partial class ActsEditorView : UserControl
         if (!StyledMessageBox.ConfirmDelete(Window.GetWindow(this), "Удаление КС-2",
                 $"Удалить КС-2 № {current.Number} от {current.Date:dd.MM.yyyy}?\n\n" +
                 "Объёмы вернутся в остаток. Позиции вне сметы без других ссылок будут удалены.\n\n" +
+                "Если акт входит в черновую КС-3, он будет исключён из её состава. Остальные акты сохранятся.\n\n" +
                 "Восстановление акта не предусмотрено."))
             return;
         try
@@ -1395,14 +1396,18 @@ public partial class ActsEditorView : UserControl
             if (!ReferenceEquals(sheet, _sheet) || !Equals(Current, current) || _contractLocked || current.Signed)
                 throw new InvalidOperationException("Снимок акта изменился. Повторите команду.");
             var saved = await RunActWriteAsync(() => SqlServerActs.Delete(
-                target.ConnectionString, target.ActId, target.Revision, target.ContractId));
+                target.ConnectionString, target.ActId, target.Revision, target.ContractId, removeFromDraftGroup: true));
             if (_actId != target.ActId || _contractId != target.ContractId ||
                 _connectionString != target.ConnectionString || !IsLoaded) return;
             if (!saved.Saved)
             {
-                SetStatus("Ошибка удаления: " + saved.Error, true);
+                var reason = saved.Error ?? "Сервер отклонил удаление.";
                 _revision = "";
-                Reload();
+                await ReloadAsync(target.ActId, reuseList: false, requiredReadback: true);
+                SetStatus("Ошибка удаления: " + reason, true);
+                if (IsLoaded && IsVisible)
+                    MessageBox.Show(Window.GetWindow(this), reason, "Не удалось удалить КС-2",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             _revision = saved.Revision;
@@ -1416,8 +1421,12 @@ public partial class ActsEditorView : UserControl
                 _connectionString == target.ConnectionString)
             {
                 _revision = "";
-                SetStatus("Удаление не подтверждено: " + ex.Message + ". Не повторяйте до сверки.", true);
-                if (IsLoaded) Reload();
+                var reason = "Удаление не подтверждено: " + ex.Message + ". Проверьте список актов перед повтором.";
+                if (IsLoaded) await ReloadAsync(null, reuseList: false, requiredReadback: true);
+                SetStatus(reason, true);
+                if (IsLoaded && IsVisible)
+                    MessageBox.Show(Window.GetWindow(this), reason, "Удаление КС-2",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
     }

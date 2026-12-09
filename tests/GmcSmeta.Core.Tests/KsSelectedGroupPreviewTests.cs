@@ -69,6 +69,28 @@ public sealed class KsSelectedGroupPreviewTests
     }
 
     [Fact]
+    public void DeleteDraftKeepsOtherMembersAndRejectsSignedOrDeductedGroups()
+    {
+        var source = Scope();
+        var ids = new long[] { 109, 110, 111 };
+        var ledger = KsExplicitGroups.Empty.Merge(source, ids, "9");
+        var grouped = ledger.Apply(source);
+        var next = ledger.RemoveDraft(grouped, 110, 1);
+        Assert.Equal(new long[] { 109, 111 }, Assert.Single(next.Groups).Members.Select(m => m.ActId));
+        var after = next.Apply(source with { Acts = source.Acts.Where(a => a.Id != 110).ToArray() });
+        Assert.Equal(5855954.40m, KsGroupReport.Calculate(after, "9").PeriodGross);
+        var singleton = next.RemoveDraft(after, 109, 3);
+        Assert.Equal("9", Assert.Single(singleton.Groups).Number);
+        Assert.Equal(111L, Assert.Single(Assert.Single(singleton.Groups).Members).ActId);
+        var last = singleton.Apply(source with { Acts = source.Acts.Where(a => a.Id != 110 && a.Id != 109).ToArray() });
+        Assert.Empty(singleton.RemoveDraft(last, 111, 2).Groups);
+        var signed = grouped with { Acts = grouped.Acts.Select(a => a.Id == 109 ? a with { Signed = true } : a).ToArray() };
+        Assert.Throws<InvalidOperationException>(() => ledger.RemoveDraft(signed, 110, 1));
+        var deducted = ledger.WithDeductions(grouped, "9", ids, new Ks3Deductions(1m, 0m));
+        Assert.Throws<InvalidOperationException>(() => deducted.RemoveDraft(deducted.Apply(source), 110, 1));
+    }
+
+    [Fact]
     public void TransferOneActAtATimeAndRenameSingletonWithoutChangingKs2()
     {
         var source = Scope();

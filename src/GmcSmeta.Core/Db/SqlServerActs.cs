@@ -357,7 +357,7 @@ public static partial class SqlServerActs
 
     /// <summary>Удалить акт (acts.delete_act): подписанный нельзя.</summary>
     public static SqlServerDatabase.SaveResult Delete(string connectionString, long actId,
-        string expectedRevision, long? expectedContractId = null)
+        string expectedRevision, long? expectedContractId = null, bool removeFromDraftGroup = false)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -387,8 +387,14 @@ public static partial class SqlServerActs
             return SqlServerDatabase.SaveResult.Fail("Акт не принадлежит выбранному договору.", rev);
         if (signed || locked)
             return SqlServerDatabase.SaveResult.Fail("Подписанный акт или недоступный документ удалять нельзя.", rev);
+        SqlServerKsExplicitGroups.DraftDeletionPlan? deletion = null;
         if (SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId).Contains(actId))
-            return SqlServerDatabase.SaveResult.Fail("Акт входит в сохранённую КС-3. Удаление запрещено до разъединения.", rev);
+        {
+            if (!removeFromDraftGroup)
+                return SqlServerDatabase.SaveResult.Fail("Акт входит в сохранённую КС-3. Требуется подтверждение удаления из группы.", rev);
+            try { deletion = SqlServerKsExplicitGroups.PrepareDraftDeletion(conn, tx, contractId, actId); }
+            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        }
         if (!ActLinesMatchContract(conn, tx, actId, contractId))
             return SqlServerDatabase.SaveResult.Fail("В акте есть чужие, дочерние или повторяющиеся позиции. Изменение запрещено.", rev);
 
@@ -416,6 +422,8 @@ public static partial class SqlServerActs
         Execute(conn, tx, "DELETE FROM dbo.act_lines WHERE act_id=@id", actId);
         foreach (var extra in extras) CleanupOrphanExtra(conn,tx,extra);
         Execute(conn, tx, "DELETE FROM dbo.acts WHERE id=@id", actId);
+        if (deletion is not null)
+            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);

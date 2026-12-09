@@ -191,6 +191,29 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         return result;
     }
 
+    /// <summary>Remove exactly one draft from its persisted group. A surviving
+    /// singleton keeps its explicit group number/date. Never change signed
+    /// membership or silently discard deductions.</summary>
+    public KsExplicitGroups RemoveDraft(SqlServerKsContractScope.Scope source, long actId, long contractId)
+    {
+        var group = Groups.SingleOrDefault(g => g.Members.Any(m => m.ActId == actId && m.ContractId == contractId))
+            ?? throw new InvalidOperationException("Сохранённая привязка КС-2 не найдена.");
+        var members = group.Members.Select(m => m.ActId).ToHashSet();
+        var acts = source.Acts.Where(a => members.Contains(a.Id)).ToArray();
+        if (acts.Length != members.Count || acts.Any(a => a.Signed))
+            throw new InvalidOperationException("Нельзя удалить акт из КС-3, содержащей подписанные акты.");
+        if (group.Deductions is { IsEmpty: false })
+            throw new InvalidOperationException("Сначала обнулите удержания этой КС-3.");
+        var remaining = group.Members.Where(m => m.ActId != actId).ToArray();
+        var ledger = Groups.Where(g => g != group).ToList();
+        if (remaining.Length != 0) ledger.Add(group with { Members = remaining });
+        var result = new KsExplicitGroups(1, ledger.ToArray());
+        var unassigned = source with { Acts = source.Acts.Where(a => a.Id != actId).Select(a => a with
+            { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() };
+        RequireSignedHistoryUnchanged(source, result.Apply(unassigned));
+        return result;
+    }
+
     public KsExplicitGroups Dissolve(SqlServerKsContractScope.Scope source, IReadOnlyCollection<long> ids, string number)
     {
         var group = Groups.SingleOrDefault(g => g.Number == number)

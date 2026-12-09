@@ -259,6 +259,63 @@ public static class SqlServerKsExplicitGroups
         }
     }
 
+    internal sealed record DraftDeletionPlan(long AgreementId, SqlServerKsContractScope.Scope Before,
+        KsExplicitGroups Proposed);
+
+    internal static DraftDeletionPlan PrepareDraftDeletion(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId)
+    {
+        if (AgreementId(conn, tx, contractId) is not long agreementId)
+            throw new InvalidOperationException("Нет действующего юридического договора.");
+        var scope = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
+            ?? throw new InvalidOperationException("Нет юридической привязки.");
+        KsLegalScopePolicy.RequireOverview(scope, ownership);
+        var group = scope.ExplicitGroups.Groups.SingleOrDefault(g =>
+            g.Members.Any(m => m.ActId == actId && m.ContractId == contractId))
+            ?? throw new InvalidOperationException("Состав КС-3 изменился.");
+        var selected = scope.Acts.Where(a => group.Members.Any(m => m.ActId == a.Id)).ToArray();
+        if (ValidateMembers(conn, tx, agreementId, selected) is { } error)
+            throw new InvalidOperationException(error);
+        return new DraftDeletionPlan(agreementId, scope, scope.ExplicitGroups.RemoveDraft(scope, actId, contractId));
+    }
+
+    internal static void PersistDraftDeletion(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId, DraftDeletionPlan plan)
+    {
+        WriteLedger(conn, tx, plan.AgreementId, plan.Proposed);
+        var order = ReadActOrder(conn, tx, plan.AgreementId);
+        var changed = false;
+        foreach (var key in order.Keys.ToArray())
+        {
+            if (order[key] is not { } ids || !ids.Contains(actId)) continue;
+            var remaining = ids.Where(id => id != actId).ToArray();
+            if (remaining.Length < 2) order.Remove(key);
+            else order[key] = remaining;
+            changed = true;
+        }
+        if (changed)
+        {
+            using var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key", conn, tx);
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OrderKey(plan.AgreementId);
+            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(order);
+            write.ExecuteNonQuery();
+        }
+        var optional = ReadOptionalDeductionsActIds(conn, tx, plan.AgreementId);
+        if (optional.Remove(actId))
+        {
+            using var write = new SqlCommand("UPDATE dbo.meta SET [value]=@value WHERE [key]=@key", conn, tx);
+            write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = OptionalDeductionsKey(plan.AgreementId);
+            write.Parameters.Add("@value", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(optional.OrderBy(id => id).ToArray());
+            write.ExecuteNonQuery();
+        }
+        var after = SqlServerKsContractScope.Read(conn, contractId, rehearsalSchema: 31, transaction: tx);
+        if (after.Acts.Any(a => a.Id == actId) ||
+            !plan.Before.Acts.Where(a => a.Id != actId).Select(a => a.Id).ToHashSet().SetEquals(after.Acts.Select(a => a.Id)))
+            throw new InvalidOperationException("Состав актов после удаления не подтверждён.");
+        KsExplicitGroups.RequireSignedHistoryUnchanged(plan.Before, after);
+    }
+
     internal sealed record DraftTransferPlan(long AgreementId, SqlServerKsContractScope.Scope Before,
         KsExplicitGroups Proposed);
 

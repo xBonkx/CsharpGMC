@@ -182,11 +182,18 @@ internal static class AgreementAcceptance
         if(stale.Saved||Revision()!=merged.Revision)throw new Exception("Stale group write was accepted.");
         var blocked=SqlServerActs.Delete(connection,memberIds[0],Revision(),ds);
         if(blocked.Saved||Revision()!=merged.Revision)throw new Exception("Grouped KS-2 deletion was accepted.");
-        var separated=SqlServerKsExplicitGroups.Dissolve(connection,ds,memberIds,"9",Revision());
+        var removed=SqlServerActs.Delete(connection,memberIds[0],Revision(),ds,removeFromDraftGroup:true);
+        if(!removed.Saved)throw new Exception("Confirmed grouped KS-2 deletion failed: "+removed.Error);
+        var remainingScope=SqlServerKsContractScope.ReadOverview(connection,document);
+        var remainingIds=memberIds.Skip(1).ToArray();
+        if(remainingScope.Acts.Any(a=>a.Id==memberIds[0])||
+            !KsGroupReport.Calculate(remainingScope,"9").Acts.Select(a=>a.Id).ToHashSet().SetEquals(remainingIds))
+            throw new Exception("Confirmed deletion changed unrelated membership.");
+        var separated=SqlServerKsExplicitGroups.Dissolve(connection,document,remainingIds,"9",Revision());
         var finalScope=SqlServerKsContractScope.ReadOverview(connection,document);
         if(!separated.Saved||finalScope.Acts.Any(a=>a.ExplicitKs3Group is not null)||
-            KsWorkspaceProjection.Build(finalScope.Acts).Count!=3)
+            KsWorkspaceProjection.Build(finalScope.Acts).Count!=2)
             throw new Exception("Dissolve failed to restore legacy groups.");
-        Console.WriteLine("PASS persistent KS-3: three annex/DS acts, fresh read, original numbers/money, stale revision, delete guard and dissolve.");
+        Console.WriteLine("PASS persistent KS-3: three annex/DS acts, fresh read, original numbers/money, stale revision, guarded confirmed deletion and dissolve.");
     }
 }
