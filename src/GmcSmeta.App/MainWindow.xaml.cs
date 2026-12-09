@@ -1139,6 +1139,9 @@ public partial class MainWindow : Window
             }
             var activeWrite = SqlWritesEnabled && parent is { Archived: false };
             var contractWorkspace = activeWrite && (doc.Kind is "main" or "dop") && !doc.IsStage && !doc.StageRest;
+            // Ordinary KP editor already exposes these tools in its document actions.
+            // Keep tree lifecycle commands, exports and file access; preserve special stage routes.
+            var compactKp = doc.Kind == "kp" && !doc.IsStage && !doc.StageRest;
             if (doc.Kind == "kp")
             {
                 var editable = activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest;
@@ -1149,12 +1152,12 @@ public partial class MainWindow : Window
                     activeWrite);
                 copy.Click += (_, _) => RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
                 menu.Items.Add(copy);
-                var rates = ContextMenuIcons.Create("Скопировать расценки…", "Copy", editable);
-                rates.Click += (_, _) => RunDocumentWrite(() => TransferRates(doc));
-                menu.Items.Add(rates);
-                var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite);
-                stages.Click += (_, _) => RunDocumentWrite(() => OpenStages(doc));
-                menu.Items.Add(stages);
+                if (!compactKp)
+                {
+                    var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite);
+                    stages.Click += (_, _) => RunDocumentWrite(() => OpenStages(doc));
+                    menu.Items.Add(stages);
+                }
             }
             else if (doc.Kind == "main")
             {
@@ -1189,32 +1192,40 @@ public partial class MainWindow : Window
             AddKpExport("Позиционная смета — Excel", pdf: false, positional: true);
             AddKpExport("Позиционная смета — PDF", pdf: true, positional: true);
             menu.Items.Add(exportKp);
-            var compare = ContextMenuIcons.Create("Сравнить с другим документом…", "List");
-            compare.Click += (_, _) => RunDocumentCommand(() => OpenCompare(doc));
-            menu.Items.Add(compare);
-            var documentHistory = ContextMenuIcons.Create("История изменений…", "History");
-            documentHistory.Click += (_, _) => RunDocumentCommand(() => OpenHistory(doc.Id));
-            menu.Items.Add(documentHistory);
-            menu.Items.Add(new Separator());
-            var procurement = ContextMenuIcons.Create("Закупки (контроль оборудования)…", "List", contractWorkspace);
-            procurement.Click += (_, _) => RunDocumentWrite(() => OpenProcurement(doc));
-            menu.Items.Add(procurement);
-            var shipping = ContextMenuIcons.Create("Выдача на объект…", "Upload", contractWorkspace);
-            shipping.Click += (_, _) => RunDocumentWrite(() => OpenShipments(doc));
-            menu.Items.Add(shipping);
-            var acts = ContextMenuIcons.Create("КС-2 (акты)…", "File", contractWorkspace);
-            acts.Click += (_, _) => RunDocumentWrite(() => OpenActs(doc));
-            menu.Items.Add(acts);
+            if (!compactKp)
+            {
+                var compare = ContextMenuIcons.Create("Сравнить с другим документом…", "List");
+                compare.Click += (_, _) => RunDocumentCommand(() => OpenCompare(doc));
+                menu.Items.Add(compare);
+                var documentHistory = ContextMenuIcons.Create("История изменений…", "History");
+                documentHistory.Click += (_, _) => RunDocumentCommand(() => OpenHistory(doc.Id));
+                menu.Items.Add(documentHistory);
+            }
+            if (contractWorkspace)
+            {
+                menu.Items.Add(new Separator());
+                var procurement = ContextMenuIcons.Create("Закупки (контроль оборудования)…", "List", contractWorkspace);
+                procurement.Click += (_, _) => RunDocumentWrite(() => OpenProcurement(doc));
+                menu.Items.Add(procurement);
+                var shipping = ContextMenuIcons.Create("Выдача на объект…", "Upload", contractWorkspace);
+                shipping.Click += (_, _) => RunDocumentWrite(() => OpenShipments(doc));
+                menu.Items.Add(shipping);
+                var acts = ContextMenuIcons.Create("КС-2 (акты)…", "File", contractWorkspace);
+                acts.Click += (_, _) => RunDocumentWrite(() => OpenActs(doc));
+                menu.Items.Add(acts);
+            }
             menu.Items.Add(new Separator());
             AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
             var link = ContextMenuIcons.Create("Создать ссылку .gmcs…", "FilePlus");
             link.Click += (_, _) => RunDocumentCommand(() => CreateGmcsLink(doc));
             menu.Items.Add(link);
-            // C# also exposes properties directly from the navigation tree.
-            var props = ContextMenuIcons.Create("Свойства документа…", "Edit",
-                activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest);
-            props.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc));
-            menu.Items.Add(props);
+            if (!compactKp)
+            {
+                var props = ContextMenuIcons.Create("Свойства документа…", "Edit",
+                    activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest);
+                props.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc));
+                menu.Items.Add(props);
+            }
             menu.Items.Add(new Separator());
             var delete = ContextMenuIcons.Create(
                 doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
