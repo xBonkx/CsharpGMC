@@ -84,35 +84,46 @@ internal static class SummaryExcelChecks
             90m, 0m, 90m, 90m, 0m, 2);
         using var book = KsProgressWorkbook.Create(summary, totals, acts, "Объект", new DateTime(2026,11,28));
         using var bytes = new System.IO.MemoryStream();
-        KsProgressExcelVerification.SaveAndVerify(book, bytes, summary, totals, acts, CancellationToken.None);
+        Require(KsProgressExcelVerification.SaveAndVerify(book, bytes, summary, totals, acts, CancellationToken.None) == 0,
+            "Clean export must have no audit issues.");
         bytes.Position = 0;
         using var reopened = new XLWorkbook(bytes);
         var sheet = reopened.Worksheet(1);
-        // The guard must reject a single kopeck, a source-precision quantity,
-        // missing formulas, and swapped act columns, not just wrong grand totals.
-        void MustReject(Action<IXLWorksheet> corrupt, string label)
+        Require(reopened.Worksheets.Count == 1, "Clean export must not contain a control sheet.");
+        // The audit marks each damaged cell in the saved file and retains the actual data.
+        void MustMark(Action<IXLWorksheet> corrupt, string label, params string[] addresses)
         {
             using var source = new System.IO.MemoryStream(bytes.ToArray());
             using var damaged = new XLWorkbook(source);
             corrupt(damaged.Worksheet(1));
             using var output = new System.IO.MemoryStream();
-            try
+            var count = KsProgressExcelVerification.SaveAndVerify(damaged, output, summary, totals, acts,
+                CancellationToken.None);
+            Require(count >= addresses.Length, "Audit failed to detect: " + label);
+            output.Position = 0;
+            using var annotated = new XLWorkbook(output);
+            Require(annotated.Worksheets.Count == 2, "Audit sheet missing: " + label);
+            var report = annotated.Worksheet("Контроль");
+            foreach (var address in addresses)
             {
-                KsProgressExcelVerification.SaveAndVerify(damaged, output, summary, totals, acts,
-                    CancellationToken.None);
+                Require(annotated.Worksheet(1).Cell(address).Style.Fill.BackgroundColor ==
+                    XLColor.FromHtml("#FECACA"), "Missing red cell: " + address);
+                Require(report.Column(1).CellsUsed().Any(c => c.GetString() == address),
+                    "Missing audit entry: " + address);
             }
-            catch (System.IO.InvalidDataException) { return; }
-            throw new Exception("Verification accepted corrupted XLSX: " + label);
+            if (label == "one kopeck")
+                Require(Math.Abs(annotated.Worksheet(1).Cell("J7").GetDouble() - 50.01) < 0.000001,
+                    "Audit must not repair or hide the original erroneous value.");
         }
-        MustReject(ws => ws.Cell("J7").Value = 50.01, "one kopeck");
-        MustReject(ws => ws.Cell("D7").Value = 5.000001, "one millionth of quantity");
-        MustReject(ws => ws.Cell("K7").Value = 0, "missing remainder formula");
-        MustReject(ws => ws.Cell("K8").FormulaA1 = "D8-I8+0.001", "wrong remainder formula");
-        MustReject(ws => { ws.Cell("G7").Clear(XLClearOptions.Contents); ws.Cell("H7").Value = 5; },
-            "quantity assigned to wrong act despite identical total");
-        MustReject(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer");
-        MustReject(ws => ws.Cell("A13").Value = "Extra position", "extra row");
-        MustReject(ws => ws.Cell("A3").Value = "Wrong financial overview", "overview totals");
+        MustMark(ws => ws.Cell("J7").Value = 50.01, "one kopeck", "J7", "J10");
+        MustMark(ws => ws.Cell("D7").Value = 5.000001, "one millionth of quantity", "D7", "K7");
+        MustMark(ws => ws.Cell("K7").Value = 0, "missing remainder formula", "K7");
+        MustMark(ws => ws.Cell("K8").FormulaA1 = "D8-I8+0.001", "wrong remainder formula", "K8");
+        MustMark(ws => { ws.Cell("G7").Clear(XLClearOptions.Contents); ws.Cell("H7").Value = 5; },
+            "quantity assigned to wrong act despite identical total", "G7", "H7");
+        MustMark(ws => ws.Cell("L10").FormulaA1 = "31", "wrong material footer", "L10");
+        MustMark(ws => ws.Cell("A13").Value = "Extra position", "extra row", "M13");
+        MustMark(ws => ws.Cell("A3").Value = "Wrong financial overview", "overview totals", "A3");
         Require(sheet.Cell("A1").GetString() == "Объект — сводная по выполнению", "Captured title.");
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
         Require(sheet.Cell("G7").GetDouble() == 5 && sheet.Cell("H7").IsEmpty(), "Sparse act columns.");
@@ -120,7 +131,7 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("B9").GetString() == "Пустая", "Empty header retained.");
         Require(sheet.Cell("F10").GetDouble() == 90 && sheet.Cell("J10").GetDouble() == 60 &&
             sheet.Cell("L10").GetDouble() == 30, "Summary totals.");
-        Require(sheet.Column(1).Width == 8 && sheet.Column(2).Width == 72 && sheet.Column(3).Width == 10,
+        Require(sheet.Column(1).Width == 6 && sheet.Column(2).Width == 50 && sheet.Column(3).Width == 7,
             "Number, name and unit widths must not grow with report title.");
         Require(sheet.Range("A1:M1").IsMerged() && sheet.Range("A3:M3").IsMerged(),
             "Report headings span the table.");
@@ -238,7 +249,7 @@ internal static class SummaryExcelChecks
             layoutBytes.Position = 0;
             using var savedLayout = new XLWorkbook(layoutBytes);
             var layout = savedLayout.Worksheet(1);
-            Require(layout.Column(1).Width == 8 && layout.Column(2).Width == 72,
+            Require(layout.Column(1).Width == 6 && layout.Column(2).Width == 50,
                 "Long report title and names must not expand the table.");
             Require(layout.Cell("B226").GetString() == longName && layout.Row(226).Height > 60,
                 "Long name is intact and has enough wrapped lines.");
