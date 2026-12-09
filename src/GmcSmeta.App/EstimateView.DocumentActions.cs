@@ -22,8 +22,6 @@ public partial class EstimateView
 
         var revision = _serverRevision;
         var document = _doc;
-        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        var primary = EstimateGrid.SelectedItem;
         var stageMode = _inlineStagesOn;
         bool Current() => !_detached && IsLoaded && IsEnabled &&
             ReferenceEquals(snapshot, _estimate) && revision == _serverRevision &&
@@ -32,15 +30,9 @@ public partial class EstimateView
         bool Settled() => Current() && CanTransferDocument && !_serverConflict &&
             !string.IsNullOrWhiteSpace(revision) && revision == _publishedEstimateRevision;
         bool Write(bool allowLocked) => Current() && CanChangeHeader(snapshot, revision, allowLocked);
-        bool SelectionCurrent() => ReferenceEquals(primary, EstimateGrid.SelectedItem) &&
-            EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
-                .SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
-            selection.All(row => !row.IsVirtual && _rows.Contains(row));
         var ordinary = !_doc.IsStage && !_doc.StageRest;
         var kp = ordinary && _isKp;
         var annex = ordinary && _doc.Kind == "main";
-        var workRows = selection.Any(row => !row.IsSystem && !row.IsVirtual &&
-            row.Id > 0 && row.Source.ParentPositionId is null);
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
 
         void Group(string name)
@@ -85,8 +77,6 @@ public partial class EstimateView
         Group("Цены");
         Add("Скопировать расценки", TransferRates_Click, "Download", () => Write(false), kp);
         Add("Скидка на всю смету…", Discount_Click, "Download", () => ordinary && Write(false));
-        Add("Цена работы для выделенных строк…", SetWork_Click, "Edit",
-            () => ordinary && Write(false) && snapshot.SmrMode == "pos" && workRows && SelectionCurrent());
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
         Group("Изменения проекта (спецификация)");
         Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
