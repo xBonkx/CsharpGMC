@@ -58,7 +58,7 @@ public sealed class KsMutationRouteInventoryTests
     {
         var source = Source("EstimateView.Cells.cs");
         var start = source.IndexOf("private async void Discount_Click", StringComparison.Ordinal);
-        var end = source.IndexOf("private void Sort_Click", start, StringComparison.Ordinal);
+        var end = source.IndexOf("private async void ToSections_Click", start, StringComparison.Ordinal);
         var method = source[start..end];
         Assert.Contains("var targetConnection=_sqlConnectionString", method);
         Assert.Contains("var targetContract=_contractId", method);
