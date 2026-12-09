@@ -11,6 +11,8 @@ namespace GmcSmeta.App;
 internal static class KsProgressWorkbook
 {
     // Explicit currency symbol, independent of the workstation currency locale.
+    internal const int HeaderRow = 4;
+    internal const int FirstDataRow = HeaderRow + 1;
     private const string MoneyFormat = "#,##0.00 \"₽\"";
 
     internal static XLWorkbook Create(SqlServerActs.SummaryData summary, ContractTotals totals,
@@ -26,11 +28,11 @@ internal static class KsProgressWorkbook
             headers.AddRange(new[] { "Сдано всего", "Сдано, руб.", "Остаток", "Остаток, руб.", "Выдано на объект" });
             sheet.Cell(1, 1).Value = title + " — сводная по выполнению";
             sheet.Cell(1, 1).Style.Font.Bold = true;
-            sheet.Cell(1, 1).Style.Font.FontSize = 14;
+            sheet.Cell(1, 1).Style.Font.FontSize = 12;
             sheet.Cell(2, 1).Value = $"на {date:dd.MM.yyyy}";
             sheet.Cell(3, 1).Value = ProgressCaption(totals, acts);
-            XlsxExport.Header(sheet, 5, headers);
-            int index = 6;
+            XlsxExport.Header(sheet, HeaderRow, headers);
+            int index = FirstDataRow;
             var actColumns = acts.Select((act, i) => (act.Id, Column: 7 + i))
                 .ToDictionary(a => a.Id, a => a.Column);
             foreach (var row in VisibleSummaryRows(summary))
@@ -97,9 +99,9 @@ internal static class KsProgressWorkbook
             sheet.Cell(index, 2).Value = "ИТОГО материалы";
             foreach (var column in new[] { 6, 8 + acts.Count, 10 + acts.Count })
             {
-                var letter = sheet.Cell(6, column).Address.ColumnLetter;
-                sheet.Cell(index, column).FormulaA1 = index > 6
-                    ? $"SUM({letter}6:{letter}{index - 1})" : "0";
+                var letter = sheet.Cell(FirstDataRow, column).Address.ColumnLetter;
+                sheet.Cell(index, column).FormulaA1 = index > FirstDataRow
+                    ? $"SUM({letter}{FirstDataRow}:{letter}{index - 1})" : "0";
             }
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
             sheet.Range(index, 6, index, 6).Style.NumberFormat.Format = MoneyFormat;
@@ -133,7 +135,7 @@ internal static class KsProgressWorkbook
                 sheet.Cell(index, 7 + i).Style.NumberFormat.Format = MoneyFormat;
             }
             sheet.Range(index, 2, index, headers.Count).Style.Font.Bold = true;
-            sheet.SheetView.FreezeRows(5);
+            sheet.SheetView.FreezeRows(HeaderRow);
             sheet.SheetView.FreezeColumns(2);
 
             token.ThrowIfCancellationRequested();
@@ -179,12 +181,15 @@ internal static class KsProgressWorkbook
         for (var row = 1; row <= 3; row++)
         {
             sheet.Range(row, 1, row, lastColumn).Merge();
-            sheet.Cell(row, 1).Style.Alignment.WrapText = true;
+            var cell = sheet.Cell(row, 1);
+            cell.Style.Alignment.WrapText = false;
+            cell.Style.Alignment.ShrinkToFit = true;
+            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            cell.Style.Font.FontSize = row == 1 ? 12 : 10;
         }
-        sheet.Row(1).Height = 32;
+        sheet.Row(1).Height = 18;
         sheet.Row(2).Height = 15;
-        sheet.Row(3).Height = 32;
-        sheet.Row(4).Height = 4;
+        sheet.Row(3).Height = 15;
         sheet.Column(1).Width = 6;
         sheet.Column(2).Width = 50;
         sheet.Column(3).Width = 7;
@@ -195,22 +200,23 @@ internal static class KsProgressWorkbook
             // Fit values, not the long captions; headers are allowed to wrap.
             // Footer money in the act columns is included in the measurement.
             var minWidth = column == 6 || column == lastColumn ? 11 : 8;
-            sheet.Column(column).AdjustToContents(6, lastRow, minWidth, 28);
+            sheet.Column(column).AdjustToContents(FirstDataRow, lastRow, minWidth, 28);
         }
-        var table = sheet.Range(5, 1, lastRow, lastColumn);
+        var table = sheet.Range(HeaderRow, 1, lastRow, lastColumn);
         table.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
         // Explicit cell borders remain visible on filled section and completed rows.
         table.Style.Border.InsideBorder = XLBorderStyleValues.Thin;
         table.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
         table.Style.Border.InsideBorderColor = XLColor.FromHtml("#CBD5E1");
         table.Style.Border.OutsideBorderColor = XLColor.FromHtml("#CBD5E1");
-        sheet.Range(6, 2, lastRow, 2).Style.Alignment.WrapText = true;
-        sheet.Row(5).Height = 30;
+        sheet.Range(FirstDataRow, 2, lastRow, 2).Style.Alignment.WrapText = true;
+        sheet.Range(HeaderRow, 1, HeaderRow, lastColumn).Style.Font.FontSize = 10;
+        sheet.Row(HeaderRow).Height = 28;
         // ClosedXML auto-height does not measure soft wraps. Measure the same font
         // explicitly, keeping the cell value intact and allowing for word boundaries.
         var engine = ClosedXML.Graphics.DefaultGraphicEngine.Instance.Value;
         var available = sheet.Column(2).Width * engine.GetMaxDigitWidth(sheet.Style.Font, 96) - 12;
-        for (var row = 6; row <= lastRow; row++)
+        for (var row = FirstDataRow; row <= lastRow; row++)
         {
             token.ThrowIfCancellationRequested();
             var cell = sheet.Cell(row, 2);
