@@ -117,6 +117,7 @@ internal static class SummaryExcelChecks
                 Require(Math.Abs(annotated.Worksheet(1).Cell("J7").GetDouble() - 50.01) < 0.000001,
                     "Audit must not repair or hide the original erroneous value.");
         }
+        MustMark(ws => ws.Cell("A7").Value = "1", "position number stored as text", "A7");
         MustMark(ws => ws.Cell("J7").Value = 50.01, "one kopeck", "J7", "J10");
         MustMark(ws => ws.Cell("D7").Value = 5.000001, "one millionth of quantity", "D7", "K7");
         MustMark(ws => ws.Cell("K7").Value = 0, "missing remainder formula", "K7");
@@ -130,6 +131,24 @@ internal static class SummaryExcelChecks
         Require(sheet.Cell("A2").GetString() == "на 28.11.2026", "Captured date.");
         Require(sheet.Cell("G7").GetDouble() == 5 && sheet.Cell("H7").IsEmpty(), "Sparse act columns.");
         Require(sheet.Cell("H8").GetDouble() == 1 && sheet.Cell("G8").IsEmpty(), "Second act.");
+        Require(sheet.Cell("A7").DataType == XLDataType.Number && sheet.Cell("A7").GetDouble() == 1 &&
+            sheet.Cell("A8").DataType == XLDataType.Number && sheet.Cell("A8").GetDouble() == 2,
+            "Plain position numbers are numeric after saving.");
+        var literalPositions = new[] { positions[0] with { NumText = "8.1.2" },
+            positions[1] with { NumText = "002" } };
+        var literalSummary = new GmcSmeta.Core.Db.SqlServerActs.SummaryData(acts, systems, literalPositions);
+        using (var literalBook = KsProgressWorkbook.Create(literalSummary, totals, acts, "Нумерация", new DateTime(2026, 11, 28)))
+        {
+            using var literalBytes = new System.IO.MemoryStream();
+            Require(KsProgressExcelVerification.SaveAndVerify(literalBook, literalBytes, literalSummary, totals,
+                acts, CancellationToken.None) == 0, "Literal numbering passes the audit.");
+            literalBytes.Position = 0;
+            using var literalSaved = new XLWorkbook(literalBytes);
+            var ws = literalSaved.Worksheet(1);
+            Require(ws.Cell("A7").DataType == XLDataType.Text && ws.Cell("A7").GetString() == "8.1.2" &&
+                ws.Cell("A8").DataType == XLDataType.Text && ws.Cell("A8").GetString() == "002",
+                "Hierarchy and leading zeros are not destroyed.");
+        }
         Require(sheet.Cell("B9").GetString() == "Пустая", "Empty header retained.");
         Require(sheet.Cell("F10").GetDouble() == 90 && sheet.Cell("J10").GetDouble() == 60 &&
             sheet.Cell("L10").GetDouble() == 30, "Summary totals.");
