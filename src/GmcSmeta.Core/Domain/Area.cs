@@ -90,8 +90,20 @@ public static class Area
         var material = Material(name, unit);
         if (material is { } m && !m.Key.StartsWith("steel:", StringComparison.Ordinal))
             return false;
+        // A diameter x length (e.g. "круглый 160x1000") is not a
+        // rectangular section. Also recognize diameter spellings that the
+        // legacy geometric parser does not support, without changing it.
+        var text = Low(name);
+        if (RoundSec.IsMatch(text) || Regex.IsMatch(text,
+            @"\b(?:кругл\w*|спиральн\w*|диаметр\w*)\b|(?:∅|\b(?:dn|ду)\s*[:=]?)\s*\d",
+            RegexOptions.CultureInvariant))
+            return true;
         var sections = Sections(name);
-        return sections.Count == 0 || sections.Any(s => s.Kind != "rect" || s.A <= 0 || s.B <= 0);
+        if (sections.Count == 0 || sections.Any(s => s.Kind != "rect" || s.A <= 0 || s.B <= 0))
+            return true;
+        // A transition with only one known rectangular end might have an
+        // unmarked round end ("200x100–160"). Never guess its shape.
+        return text.Contains("переход", StringComparison.Ordinal) && sections.Count < 2;
     }
 
     private static double Num(string text) =>

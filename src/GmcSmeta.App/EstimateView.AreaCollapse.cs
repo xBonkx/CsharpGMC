@@ -11,7 +11,7 @@ public partial class EstimateView
     private readonly HashSet<int> _expandedAreaSummaries = new();
 
     private bool CanTransformArea =>
-        _estimate is { } snapshot && !_doc.IsStage &&
+        _estimate is { } snapshot && _isKp && !_doc.IsStage && !_doc.StageRest &&
         CanChangeHeader(snapshot, _serverRevision, false);
 
     private void CollapseAreaSystem_Click(object sender, RoutedEventArgs e) =>
@@ -34,10 +34,13 @@ public partial class EstimateView
         if (!CanTransformArea) return;
         var revision = _serverRevision;
         var subject = whole ? "на всё КП" : "по системам";
-        var scope = rectangularOnly ? "только прямоугольные воздуховоды, фасонку и изоляцию" : "воздуховоды, фасонку и изоляцию";
+        var scope = rectangularOnly ? "прямоугольные воздуховоды и фасонку" : "воздуховоды, фасонку и изоляцию";
+        var policy = rectangularOnly
+            ? "Круглые и смешанные детали останутся отдельными строками. Изоляция и огнезащита — по прежним правилам. "
+            : "";
         if (MessageBox.Show(Window.GetWindow(this),
             $"Свернуть {scope} в м² {subject}?\n\n" +
-            "Исходные позиции сохранятся вложенными строками. " +
+            policy + "Исходные позиции сохранятся вложенными строками. " +
             "Позиции с актами, закупками, движениями или комплектующими будут пропущены. " +
             "При ошибке SQL отменит все изменения.",
             "Сворачивание в м²", MessageBoxButton.YesNo, MessageBoxImage.Warning,
@@ -77,8 +80,16 @@ public partial class EstimateView
                 : SqlServerDatabase.CollapseArea(_sqlConnectionString, _contractId, whole, revision, rectangularOnly));
             if (!result.Saved)
             {
-                _saveError = "м²: " + result.Error;
-                _serverConflict = true;
+                // A rejected mode switch is a normal validation error,
+                // not an unconfirmed save or a concurrent modification.
+                if (result.Revision == revision)
+                    SetStatus("м²: " + result.Error, true);
+                else
+                {
+                    _saveError = "м²: " + result.Error;
+                    _serverConflict = true;
+                    SetStatus(_saveError, true);
+                }
                 return;
             }
             _serverRevision = result.Revision;

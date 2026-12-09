@@ -258,7 +258,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL,
                 old_source_row INT NULL);
               CREATE TABLE #excel_new(
-                idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, [key] NVARCHAR(600) NOT NULL,
+                idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) NOT NULL,
                 num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL,
                 name NVARCHAR(2000) NOT NULL,
                 unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
@@ -372,9 +372,19 @@ public static partial class SqlServerExcelExistingUpdate
                     if (!sectionMap.TryAdd(key, SqlInteger.ReadInt64(r, 0))) sectionMap[key] = -1;
                 }
             }
+            // In a whole-KP collapse the physical source section may
+            // have lost its highest order values to another section.
+            // Append all new source rows after the saved original orders,
+            // including ordinary circular rows that will never be moved.
+            var minOrders = new Dictionary<long, int>();
+            if (additionProjection is not null)
+                foreach (var row in additionProjection.Rows)
+                    if (AreaCollapsePlan.OriginalLocation(row.ExtraJson) is { } location)
+                        minOrders[location.System] = Math.Max(minOrders.GetValueOrDefault(location.System),
+                            checked(location.Order + 1));
             var table = new DataTable();
             foreach (var (name, type) in new (string, Type)[] {
-                ("idx",typeof(int)),("sy",typeof(long)),("key",typeof(string)),
+                ("idx",typeof(int)),("sy",typeof(long)),("min_order",typeof(int)),("key",typeof(string)),
                 ("num",typeof(string)),("basis",typeof(string)),
                 ("name",typeof(string)),("unit",typeof(string)),
                 ("qty",typeof(double)),("price",typeof(double)),
@@ -400,7 +410,7 @@ public static partial class SqlServerExcelExistingUpdate
                 extra["excel_source_sha256"] = plan.FileSha256;
                 extra["excel_imported_qty"] = source.Quantity.ToString(CultureInfo.InvariantCulture);
                 var extraText = JsonSerializer.Serialize(extra);
-                table.Rows.Add(source.Ordinal, sy, key, source.Number, source.Basis, source.Name,
+                table.Rows.Add(source.Ordinal, sy, minOrders.GetValueOrDefault(sy), key, source.Number, source.Basis, source.Name,
                     source.Unit, (double)source.Quantity, (double)source.Price,
                     source.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
                     source.WorkPrice is decimal work ? (double)work : DBNull.Value,
@@ -430,11 +440,12 @@ public static partial class SqlServerExcelExistingUpdate
                 @"MERGE dbo.positions AS target
                   USING (
                     SELECT n.*,c.id AS catalog_id,
-                      COALESCE((SELECT MAX(p.[order])+1
-                         FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-                         WHERE p.system_id=n.sy),0) +
+                      CASE WHEN ord.physical_order>n.min_order THEN ord.physical_order ELSE n.min_order END +
                       ROW_NUMBER() OVER(PARTITION BY n.sy ORDER BY n.idx)-1 AS new_order
                     FROM #excel_new n JOIN dbo.catalog_items c ON c.[key]=n.[key]
+                    CROSS APPLY (SELECT COALESCE(MAX(p.[order])+1,0) AS physical_order
+                         FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                         WHERE p.system_id=n.sy) ord
                   ) AS source ON 1=0
                   WHEN NOT MATCHED THEN INSERT
                     (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,

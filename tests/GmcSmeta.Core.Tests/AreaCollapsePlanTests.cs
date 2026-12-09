@@ -33,6 +33,29 @@ public sealed class AreaCollapsePlanTests
     }
 
     [Theory]
+    [InlineData("Воздуховод круглый 160x1000", "м")]
+    [InlineData("Воздуховод спирально-навивной 160x1000", "м")]
+    [InlineData("Воздуховод ∅160x1000", "м")]
+    [InlineData("Переход 200x100 DN160", "шт")]
+    [InlineData("Переход 200x100 ДУ160", "шт")]
+    [InlineData("Переход 200x100–160", "шт")]
+    public void AmbiguousOrCircularDimensionsAreNotRectangular(string name, string unit)
+    {
+        Assert.True(Area.KeepSeparateInRectangularMode(name, unit));
+        Assert.Empty(AreaCollapsePlan.Build(new[] { P(1, 1, name, unit) }, true, true).Groups);
+    }
+
+    [Theory]
+    [InlineData("Воздуховод 200x100", "м")]
+    [InlineData("Переход 400x200–200x100", "шт")]
+    [InlineData("Тройник 200x100", "шт")]
+    public void ClearlyRectangularPartsRemainEligible(string name, string unit)
+    {
+        Assert.False(Area.KeepSeparateInRectangularMode(name, unit));
+        Assert.Single(AreaCollapsePlan.Build(new[] { P(1, 1, name, unit) }, true, true).Groups);
+    }
+
+    [Theory]
     [InlineData("Теплоизоляция 20 мм", "м2")]
     [InlineData("Огнезащита EI60", "м2")]
     public void RectangularModePreservesInsulationAndFireProtection(string name, string unit)

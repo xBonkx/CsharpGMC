@@ -30,16 +30,6 @@ public static partial class SqlServerExcelExistingUpdate
         if (inserted.Count != adds.Count)
             throw new DBConcurrencyException("Не подтверждены новые исходные позиции Excel.");
 
-        // Preserve the saved original order even when all of the old rows are
-        // physically located in the single synthetic whole-contract section.
-        var lastHomeOrder = new Dictionary<long, int>();
-        foreach (var row in projection.Rows)
-        {
-            var origin = AreaCollapsePlan.OriginalLocation(row.ExtraJson);
-            if (origin is { } location)
-                lastHomeOrder[location.System] = Math.Max(lastHomeOrder.GetValueOrDefault(location.System, -1), location.Order);
-        }
-
         long allSystem = 0;
         var evidence = prior.ToDictionary(r => r.Id);
         var moves = new DataTable();
@@ -84,8 +74,9 @@ public static partial class SqlServerExcelExistingUpdate
             {
                 if (!inserted.TryGetValue(item.Source.Ordinal, out var row) || row.Home != item.Target.Home)
                     throw new DBConcurrencyException("Исходный раздел новой детали изменился.");
-                var order = Math.Max(row.Order, checked(lastHomeOrder.GetValueOrDefault(row.Home, -1) + 1));
-                lastHomeOrder[row.Home] = order;
+                // The insertion already assigned a unique source order
+                // after both physical and saved original positions.
+                var order = row.Order;
                 var extra = AreaCollapsePlan.CollapsedMetadata(row.Extra, row.Home, order);
                 moves.Rows.Add(row.Id, row.Home, destination, parent, extra);
             }

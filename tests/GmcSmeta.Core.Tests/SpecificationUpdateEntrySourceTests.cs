@@ -72,6 +72,9 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("ResolveAddition(ExcelExistingSourceRow source)", projection);
         Assert.Contains("groups[0].Protected", projection);
         Assert.Contains("AttachNewAreaRows(conn, tx", sql);
+        Assert.Contains("checked(location.Order + 1)", sql);
+        Assert.Contains("minOrders.GetValueOrDefault(sy)", sql);
+        Assert.Contains("ord.physical_order>n.min_order", sql);
         var adds = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.AreaAdditions.cs"));
         Assert.Contains("JOIN #excel_new_ids n ON n.id=p.id", adds);
         Assert.Contains("AreaCollapsePlan.CollapsedMetadata(row.Extra, row.Home, order)", adds);

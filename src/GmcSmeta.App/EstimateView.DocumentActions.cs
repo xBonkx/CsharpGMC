@@ -83,15 +83,11 @@ public partial class EstimateView
         Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
             () => Current() && CanOpenSpecificationUpdate(), kp);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
-        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
-            () => ordinary && Write(false));
-        Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
-            () => ordinary && Write(false));
-        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers",
-            () => ordinary && Write(false));
-        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers",
-            () => ordinary && Write(false));
-        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => ordinary && Write(false));
+        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers", () => Write(false), kp);
+        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => Write(false), kp);
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
