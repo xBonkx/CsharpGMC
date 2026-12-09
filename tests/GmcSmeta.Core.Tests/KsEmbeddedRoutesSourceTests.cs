@@ -184,11 +184,16 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("Content = \"+\"", dialog);
         Assert.Contains("picker.SelectedItem = created", dialog);
         Assert.Contains("PlanDraftTransfer(scope, details.Id, edit)", dialog);
+        Assert.Contains("selected.Key != origin || naturalGroupChanged || savedGroupDateChanged", dialog);
         Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign(", dialog);
         var editor = Source("ActsEditorView.xaml.cs");
         Assert.Contains("scope.Revision != target.Revision", editor);
         Assert.Contains("await SavePropsAsync(target, accepted.Edit, accepted.Message)", editor);
         var sql = Source("../GmcSmeta.Core/Db/SqlServerActs.Parity.cs");
+        Assert.Contains("new Ks3Transfer(group.Number, group.Number, false)", sql);
+        Assert.Contains("await ReloadAsync(target.ActId, reuseList: false)", editor);
+        Assert.Contains("actual.Date.Date != edit.Date.Date", editor);
+        Assert.Contains("ReportFailure(\"Не сохранено: \" + saved.Error)", editor);
         var plan = sql.IndexOf("PrepareDraftTransfer(conn, tx", StringComparison.Ordinal);
         var header = sql.IndexOf("UPDATE dbo.acts SET", plan, StringComparison.Ordinal);
         var group = sql.IndexOf("PersistDraftTransfer(conn, tx", header, StringComparison.Ordinal);
