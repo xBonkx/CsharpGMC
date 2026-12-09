@@ -115,8 +115,10 @@ public sealed class NavigationAndCardsDtoTests : IDisposable
         foreach (var mode in new[] { NavigationMode.Contracts, NavigationMode.Kp, NavigationMode.Archive })
         {
             var page = Workspace.ReadObjectDocuments(_conn, obj, documents, mode);
-            var docs = documents.Where(d => d.ObjectId == obj.Id && (mode == NavigationMode.Archive ||
-                (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop"))).ToList();
+            var docs = documents.Where(d => d.ObjectId == obj.Id &&
+                (mode == NavigationMode.Archive ? obj.Archived || d.IsKpArchived :
+                    !obj.Archived && !d.IsKpArchived &&
+                    (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop"))).ToList();
             Assert.Equal(docs.Count, page.Cards.Count);
             foreach (var card in page.Cards)
             {
@@ -130,7 +132,7 @@ public sealed class NavigationAndCardsDtoTests : IDisposable
                 Assert.Equal(full.Company, card.Estimate.Company);
             }
             // Итоги страницы — сумма только по CountedDocumentIds, как в Python.
-            var counted = Workspace.CountedDocumentIds(documents.Where(d => d.ObjectId == obj.Id).ToList(), mode);
+            var counted = Workspace.CountedDocumentIds(docs, mode);
             var countedCards = page.Cards.Where(c => counted.Contains(c.Id)).ToList();
             Assert.Equal(countedCards.Sum(c => c.Total), page.Total);
             Assert.Equal(countedCards.Sum(c => c.Estimate.Statistics.Materials), page.Materials);
