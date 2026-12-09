@@ -33,6 +33,8 @@ public sealed record DocRow(
     decimal Total,
     int Positions)
 {
+    public string KpArchivedOn { get; init; } = "";
+    public bool IsKpArchived => Kind == "kp" && KpArchivedOn.Length > 0;
     public int? StageOf { get; init; }
     public int StageNo { get; init; }
     public bool StageRest { get; init; }
@@ -152,7 +154,7 @@ public static class Workspace
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(null, contractId, LegalMetadataEnabled(conn, token));
+        cmd.CommandText = DocumentQuery(null, contractId, LegalMetadataEnabled(conn, token), conn is Microsoft.Data.SqlClient.SqlConnection);
         var parameter = cmd.CreateParameter();
         parameter.ParameterName = "@contract";
         parameter.DbType = System.Data.DbType.Int32;
@@ -166,13 +168,19 @@ public static class Workspace
     private static bool LegalMetadataEnabled(DbConnection conn, CancellationToken token = default) =>
         conn is Microsoft.Data.SqlClient.SqlConnection sql && SqlServerAgreements.Enabled(sql, token: token);
 
-    private static string DocumentQuery(int? objectId, int? contractId = null, bool legal = false)
+    private static string DocumentQuery(int? objectId, int? contractId = null, bool legal = false, bool sqlServer = false)
     {
+        var archive = sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
+            "N'gmc_kp_archived:' + CONVERT(nvarchar(32),c.id))" : "";
         if (legal)
             return "SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id," +
-                "c.agreement_id,a.id,a.number,a.agreement_date,a.company_id,c.annex_number " +
+                "c.agreement_id,a.id,a.number,a.agreement_date,a.company_id,c.annex_number" + archive + " " +
                 "FROM dbo.contracts c LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " +
                 (contractId.HasValue ? "WHERE c.id=@contract " : objectId.HasValue ? "WHERE c.object_id=@object " : "") +
+                "ORDER BY c.object_id,c.[order],c.id";
+        if (sqlServer)
+            return "SELECT c.id,c.object_id,c.kind,c.number,c.[date],c.name,c.locked,c.stage_of,c.stage_no,c.stage_rest,c.kp_phase,c.base_contract_id,c.[order],c.company_id" + archive +
+                " FROM dbo.contracts c " + (contractId.HasValue ? "WHERE c.id=@contract " : objectId.HasValue ? "WHERE c.object_id=@object " : "") +
                 "ORDER BY c.object_id,c.[order],c.id";
         return "SELECT id, object_id, kind, number, [date], name, locked, stage_of, stage_no, stage_rest, kp_phase, base_contract_id, \"order\", company_id FROM contracts " +
             (contractId.HasValue ? "WHERE id=@contract " : objectId.HasValue ? "WHERE object_id=@object " : "") +
@@ -183,7 +191,7 @@ public static class Workspace
     {
         var totals = includeTotals ? Totals.ReadAll(conn).ToDictionary(t => t.Id) : null;
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(objectId, legal: LegalMetadataEnabled(conn));
+        cmd.CommandText = DocumentQuery(objectId, legal: LegalMetadataEnabled(conn), sqlServer: conn is Microsoft.Data.SqlClient.SqlConnection);
         if (objectId is int scopeId) AddObjectParameter(cmd, scopeId);
         using var reader = cmd.ExecuteReader();
         return ReadDocumentRows(reader, totals);
@@ -222,7 +230,8 @@ public static class Workspace
                 BaseContractId = reader.IsDBNull(11) ? null : SqlInteger.ReadInt32(reader, 11),
                 Order = reader.IsDBNull(12) ? 0 : SqlInteger.ReadInt32(reader, 12),
                 CompanyId = reader.IsDBNull(13) ? null : SqlInteger.ReadInt64(reader, 13),
-                LegalIdentity = reader.FieldCount == 20
+                KpArchivedOn = reader.FieldCount is 15 or 21 ? Str(reader, reader.FieldCount - 1) : "",
+                LegalIdentity = reader.FieldCount >= 20
                     ? new DocumentLegalIdentity(
                         reader.IsDBNull(14) ? null : SqlInteger.ReadInt64(reader, 14),
                         !reader.IsDBNull(15), Str(reader, 16), Str(reader, 17),
@@ -269,7 +278,7 @@ public static class Workspace
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
         cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
-            DocumentQuery(objectId, legal: LegalMetadataEnabled(conn, token));
+            DocumentQuery(objectId, legal: LegalMetadataEnabled(conn, token), sqlServer: true);
         if (objectId is int id) AddObjectParameter(cmd, id);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -320,9 +329,8 @@ public static class Workspace
     {
         token.ThrowIfCancellationRequested();
         var all = allDocuments.Where(d => d.ObjectId == obj.Id).ToList();
-        var docs = all.Where(d => mode == NavigationMode.Archive ||
-            (mode == NavigationMode.Kp ? d.Kind == "kp" : d.Kind is "main" or "dop")).ToList();
-        var counted = CountedDocumentIds(all, mode);
+        var docs = Navigation.VisibleDocuments(obj, all, mode).ToList();
+        var counted = CountedDocumentIds(docs, mode);
         IReadOnlyDictionary<int, ContractFinance> finances;
         IReadOnlyDictionary<int, EstimateCardData>? estimates = null;
         Dictionary<string, string> tags;
@@ -377,14 +385,14 @@ public static class Workspace
         {
             Finance = ContractFinance.Sum(totals.Select(c => c.Finance)),
             AgreementHeading = heading,
-            ShowProgress = mode != NavigationMode.Kp && all.Any(d => d.Kind is "main" or "dop")
+            ShowProgress = mode != NavigationMode.Kp && docs.Any(d => d.Kind is "main" or "dop")
         };
     }
 
     public static HashSet<int> CountedDocumentIds(IReadOnlyList<DocRow> documents, NavigationMode mode)
     {
         if (mode == NavigationMode.Kp)
-            return documents.Where(d => d.Kind == "kp" && d.StageOf is null).OrderBy(d => d.Order).ThenBy(d => d.Id)
+            return documents.Where(d => d.Kind == "kp" && !d.IsKpArchived && d.StageOf is null).OrderBy(d => d.Order).ThenBy(d => d.Id)
                 .TakeLast(1).Select(d => d.Id).ToHashSet();
         var contracts = documents.Where(d => d.Kind is "main" or "dop").ToList();
         return (contracts.Count > 0 ? contracts : documents.OrderBy(d => d.Order).ThenBy(d => d.Id).TakeLast(1))
