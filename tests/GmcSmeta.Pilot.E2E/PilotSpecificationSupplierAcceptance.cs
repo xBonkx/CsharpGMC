@@ -305,7 +305,7 @@ internal static class PilotSpecificationSupplierAcceptance
         using var conn = p.Conn();
         var renamed = SqlServerDatabase.ReplaceRows(cs, contract,
             [new SqlServerDatabase.ReplaceUpdate(initial.Id, "Марка коллеги", null, null, 5400, 3000)],
-            Array.Empty<long>(), Array.Empty<SqlServerDatabase.CopiedRow>(), p.Revision());
+            Array.Empty<long>(), Array.Empty<CopiedRow>(), p.Revision());
         PilotRunner.Check(renamed.Saved, "Manual clipboard replacement");
         PilotRunner.Execute(conn, "UPDATE dbo.positions SET work_price=400 WHERE id=@id; " +
             "INSERT dbo.procurement(position_id,supplier_id,source,stage) VALUES(@id,@supplier,N'buy',N'plan')",
