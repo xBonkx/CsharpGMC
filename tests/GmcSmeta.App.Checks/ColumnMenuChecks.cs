@@ -43,6 +43,17 @@ internal static class ColumnMenuChecks
             Click(restored, true);
             Require(reopened.Columns[1].Visibility == Visibility.Visible, "Showing column did not work.");
             Require(CreateGrid("first").Columns[1].Visibility == Visibility.Visible, "Show state did not persist.");
+            // An already opened menu cannot change a disabled table, including
+            // when a stale click is raised programmatically.
+            var disabledMenu = Menu(reopened);
+            var disabledCost = Item(disabledMenu, "Закупка");
+            reopened.IsEnabled = false;
+            Click(disabledCost, false);
+            Require(reopened.Columns[1].Visibility == Visibility.Visible && disabledCost.IsChecked,
+                "Disabled grid accepted a stale visibility command.");
+            reopened.IsEnabled = true;
+            Require(CreateGrid("first").Columns[1].Visibility == Visibility.Visible,
+                "Disabled grid changed persisted visibility.");
             // Show-all must not expose the mode-controlled column.
             Click(Item(restoredMenu, "Закупка"), false);
             Item(restoredMenu, "Показать все столбцы").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

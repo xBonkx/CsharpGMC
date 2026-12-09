@@ -10,20 +10,14 @@ public sealed class ColumnMenuCoverageTests
     [Fact]
     public void EveryDeclaredDataGridHasUniqueProfileOrExplicitSpecialRoute()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var app = AppResourceSource.AppDirectory();
         XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         XNamespace local = "clr-namespace:GmcSmeta.App";
         var profiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var specials = new HashSet<string>(StringComparer.Ordinal);
         var missing = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
-                     .Where(f => !Path.GetRelativePath(app, f).Split(Path.DirectorySeparatorChar)
-                         .Any(p => p is "obj" or "bin")))
+        foreach (var file in AppResourceSource.EnumerateSources(app, "*.xaml"))
         {
             foreach (var grid in XDocument.Load(file).Descendants(presentation + "DataGrid"))
             {
@@ -76,6 +70,8 @@ public sealed class ColumnMenuCoverageTests
         Assert.Contains("entry.Column.Width = entry.Width;", code);
         Assert.Contains("ApplyOrder(latest.Order);", code);
         Assert.Contains("generation == _profileGeneration", code);
+        Assert.Contains("grid.IsEnabled &&", code);
+        Assert.Contains("private bool Ready() => !_applying && CanChange(grid) && SameColumns();", code);
         Assert.Contains("_entries.Where(x => !x.Excluded)", code);
         Assert.Contains("if (!protectedColumn && canSet(item.IsChecked))", code);
         Assert.Contains("visible => Current() && (visible || CanHide(entry.Column))", code);
@@ -118,11 +114,7 @@ public sealed class ColumnMenuCoverageTests
     [Fact]
     public void ProgrammaticallyCreatedTablesHaveExplicitColumnLayoutRoutes()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "App.xaml")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var app = AppResourceSource.AppDirectory();
         // One registry owns direct constructors, factory consumers and menu routes.
         // Keep both discovery patterns: the wider direct pattern catches qualified
         // constructors; the route pattern also recognizes typed factory consumers.
@@ -155,9 +147,7 @@ public sealed class ColumnMenuCoverageTests
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         var found = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
-                     .Where(f => !Path.GetRelativePath(app, f).Split(Path.DirectorySeparatorChar)
-                         .Any(p => p is "obj" or "bin")))
+        foreach (var file in AppResourceSource.EnumerateSources(app, "*.cs"))
         {
             var code = File.ReadAllText(file);
             var d = direct.Matches(code).Count;

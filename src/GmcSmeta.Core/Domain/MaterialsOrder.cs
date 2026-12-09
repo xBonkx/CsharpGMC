@@ -73,7 +73,10 @@ public sealed class MaterialsOrder
         IReadOnlyList<(string Name, string Hex)> colors)
     {
         var cu = p.UnitCost;
-        var mk = cu is decimal unit && p.Price != 0m && unit != 0m ? (p.Price / unit - 1m) * 100m : (decimal?)null;
+        // Markup is only a key for markup sorting. Other modes must not
+        // divide prices or compute a potentially very large percentage.
+        var mk = sort == "markup" && cu is decimal unit && p.Price != 0m && unit != 0m
+            ? (p.Price / unit - 1m) * 100m : (decimal?)null;
         return sort switch
         {
             "name" => new MatSortKey(0, 0m, 0m, p.Name, origIdx),
@@ -81,13 +84,10 @@ public sealed class MaterialsOrder
             "cost_down" => new MatSortKey(cu is null ? 1 : 0, -(cu ?? 0m), 0m, p.Name, origIdx),
             "costsum" => new MatSortKey(cu is null ? 1 : 0, -(cu ?? 0m) * p.Qty, 0m, "", origIdx),
             "markup" => new MatSortKey(mk is null ? 1 : 0, mk ?? 0m, 0m, "", origIdx),
-            "color" => new MatSortKey(0, MatColorRank(p.CostColor, colors), 0m, "", origIdx),
+            "color" => new MatSortKey(0, RowColorPalette.Rank(p.CostColor, colors), 0m, "", origIdx),
             _ => new MatSortKey(0, 0m, 0m, "", origIdx),
         };
     }
-
-    private static decimal MatColorRank(string color, IReadOnlyList<(string Name, string Hex)> colors) =>
-        RowColorPalette.Rank(color, colors);
 
     /// <summary>Keep edited rows at their original sort rank until an explicit
     /// view choice or document/mode change; new rows receive new keys.</summary>
@@ -102,11 +102,14 @@ public sealed class MaterialsOrder
         }
         if (sort == "kp" && mode == "kp")
             return top.ToList();
-        var indexed = top.Select((p, i) => (P: p, Idx: i)).ToList();
-        var keys = new Dictionary<long, MatSortKey>();
-        foreach (var (p, idx) in indexed)
-            keys[p.Id] = _materialsFrozenKeys.TryGetValue(p.Id, out var frozen)
-                ? frozen : _materialsFrozenKeys[p.Id] = MaterialsSortKey(p, idx, sort, colors);
-        return indexed.OrderBy(x => keys[x.P.Id]).Select(x => x.P).ToList();
+        // LINQ caches the key once per row during OrderBy. The persistent
+        // snapshot is sufficient; avoid a second dictionary and indexed list.
+        for (var i = 0; i < top.Count; i++)
+        {
+            var p = top[i];
+            if (!_materialsFrozenKeys.ContainsKey(p.Id))
+                _materialsFrozenKeys.Add(p.Id, MaterialsSortKey(p, i, sort, colors));
+        }
+        return top.OrderBy(p => _materialsFrozenKeys[p.Id]).ToList();
     }
 }

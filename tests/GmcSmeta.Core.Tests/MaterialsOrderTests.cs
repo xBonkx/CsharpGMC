@@ -56,6 +56,23 @@ public sealed class MaterialsOrderTests
         Assert.Equal(expected, Ids(order.Order(7, "kp", sort, rows, Colors)));
     }
 
+    [Theory]
+    [InlineData("name")]
+    [InlineData("cost_up")]
+    [InlineData("cost_down")]
+    [InlineData("costsum")]
+    [InlineData("color")]
+    public void UnrelatedSortDoesNotCalculateOversizedMarkup(string sort)
+    {
+        var rows = new[] { Row(1, "A", 0.0000000000000000000000000001m, price: 100m),
+            Row(2, "B", 10m) };
+        var order = new MaterialsOrder();
+        var sorted = order.Order(7, "group", sort, rows, Colors);
+        Assert.Equal(2, sorted.Count);
+        Assert.Equal(new long[] { 1, 2 }, sorted.Select(r => r.Id).OrderBy(id => id));
+        Assert.Equal(100m, rows[0].Price);
+    }
+
     [Fact]
     public void ColorRankUsesPaletteOrderAndUnknownColorLast()
     {
