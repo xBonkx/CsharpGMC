@@ -65,7 +65,7 @@
             </Border.Style>
             <StackPanel Orientation="Horizontal">
                 <ToggleButton x:Name="SummaryMissingToggle" Checked="SummaryMissing_Changed" Unchecked="SummaryMissing_Changed"
-                              MinHeight="0" Padding="10,0,3,0" BorderThickness="0" Cursor="Hand"
+                              MinHeight="0" Padding="10,5,3,5" BorderThickness="0" Cursor="Hand"
                               AutomationProperties.Name="Фильтр позиций без цен"
                               ToolTip="Показать только позиции с выбранными пропусками цен">
                     <ToggleButton.Style>
@@ -92,7 +92,7 @@
                         <TextBlock x:Name="SummaryMissingText" Text="Без цен" VerticalAlignment="Center"/>
                     </StackPanel>
                 </ToggleButton>
-                <Button x:Name="SummaryMissingArrow" Width="24" MinWidth="24" MinHeight="32" Padding="0"
+                <Button x:Name="SummaryMissingArrow" Width="24" MinWidth="24" MinHeight="32" Padding="0" BorderThickness="0"
                         Content="Варианты фильтра" AutomationProperties.Name="Выбрать пропуски цен"
                         Click="SummaryMissingMenu_Click" ToolTip="Какие пропуски цен искать">
                     <Button.Style>
@@ -101,7 +101,7 @@
                             <Setter Property="Template">
                                 <Setter.Value><ControlTemplate TargetType="Button">
                                     <Border x:Name="Hit" Background="Transparent" CornerRadius="0,6,6,0">
-                                        <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="12" Height="12"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronDown}" Stroke="{TemplateBinding Foreground}"/></Canvas></Viewbox>
+                                        <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="9" Height="9"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronDown}" Stroke="{TemplateBinding Foreground}"/></Canvas></Viewbox>
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="Background" Value="#10000000"/></Trigger>

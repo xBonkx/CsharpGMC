@@ -332,6 +332,13 @@ internal static class Program
                 finally { summaryFilterApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--summary-missing-check")
+            {
+                var summaryMissingApp = CreateApplication();
+                try { SummaryMissingChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { summaryMissingApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--shipment-design-check")
             {
                 var shipmentDesignApp = CreateApplication();
@@ -681,6 +688,7 @@ internal static class Program
         ProcurementFilterChecks.Run(null, writeEvidence: false);
         SummaryToolbarChecks.Run(null, writeEvidence: false);
         SummaryFilterChecks.Run(null, writeEvidence: false);
+        SummaryMissingChecks.Run(null, writeEvidence: false);
         ShipmentDesignChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
