@@ -1001,10 +1001,13 @@ public partial class MainWindow : Window
             ToggleSidebar();
             e.Handled = true; return;
         }
-        if (e.Key == Key.F2 && Keyboard.Modifiers == ModifierKeys.None)
+        if (e.Key == Key.F2 && Keyboard.Modifiers == ModifierKeys.None &&
+            FocusedNavigationNode() is { Tag: ObjectRow target } node)
         {
-            RenameSelectedObject();
             e.Handled = true;
+            if (!e.IsRepeat && _objectNodes.TryGetValue(target.Id, out var currentNode) &&
+                ReferenceEquals(currentNode, node))
+                RenameObject(target);
         }
     }
 
@@ -1017,11 +1020,11 @@ public partial class MainWindow : Window
         return _selectedObject;
     }
 
-    /// <summary>F2 / «Переименовать» — Python редактирует имя прямо в списке, здесь короткий запрос.</summary>
-    private void RenameSelectedObject()
-    {
-        RenameObject(CommandObject());
-    }
+    // A selected tree node can remain selected while a different editor owns focus.
+    private TreeViewItem? FocusedNavigationNode() =>
+        NavigationTree.IsKeyboardFocusWithin &&
+        Keyboard.FocusedElement is TreeViewItem node &&
+        ReferenceEquals(NavigationTree.SelectedItem, node) ? node : null;
 
     private void RenameObject(ObjectRow? target)
     {
@@ -1048,10 +1051,15 @@ public partial class MainWindow : Window
             return;
         }
         // ПКМ по пустой области не должен использовать ранее выбранный объект.
-        // При клавиатурном вызове целью остаётся выбранный узел.
-        TreeViewItem? target = e.CursorLeft < 0 && e.CursorTop < 0
-            ? NavigationTree.SelectedItem as TreeViewItem
-            : NavigationNodeUnderMouse();
+        // Клавиатурный вызов требует фактического фокуса на выбранном узле.
+        var keyboard = e.CursorLeft < 0 && e.CursorTop < 0;
+        TreeViewItem? target = keyboard ? FocusedNavigationNode() : NavigationNodeUnderMouse();
+        if (keyboard && target is null)
+        {
+            NavigationTree.ContextMenu = null;
+            e.Handled = true;
+            return;
+        }
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;
@@ -1251,8 +1259,8 @@ public partial class MainWindow : Window
             }
         }
 
-        menu.PlacementTarget = NavigationTree;
-        menu.Placement = e.CursorLeft < 0 && e.CursorTop < 0
+        menu.PlacementTarget = keyboard ? target! : NavigationTree;
+        menu.Placement = keyboard
             ? System.Windows.Controls.Primitives.PlacementMode.Bottom
             : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
         e.Handled = true;

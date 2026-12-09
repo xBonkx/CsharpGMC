@@ -15,7 +15,8 @@ public sealed class ContextNavigationAndClearSourceTests
     public void NavigationTargetsHeaderNotExpandedChildrenOrOldSelection()
     {
         var main = Source("MainWindow.xaml.cs");
-        Assert.Contains("NavigationTree.SelectedItem as TreeViewItem", main);
+        Assert.Contains("TreeViewItem? target = keyboard ? FocusedNavigationNode() : NavigationNodeUnderMouse();", main);
+        Assert.Contains("if (keyboard && target is null)", main);
         Assert.Contains("Border { Name: \"HeaderBorder\", TemplatedParent: TreeViewItem item }", main);
         Assert.Contains("if (node is TreeViewItem) return null;", main);
         Assert.Contains("x:Name=\"HeaderBorder\"", Source("MainWindow.xaml"));
@@ -25,6 +26,25 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.Contains("RunDocumentWrite(() => DeleteSqlServerContractFlow(doc))", main);
         Assert.Contains("AddDocumentFileMenu(menu, doc, ValidDocumentTarget)", main);
         Assert.Contains("menuTarget?.Invoke() != false", main);
+    }
+
+    [Fact]
+    public void NavigationKeyboardRequiresFocusedSelectedNodeAndDoesNotStealEditorF2()
+    {
+        var main = Source("MainWindow.xaml.cs");
+        var start = main.IndexOf("private void Window_PreviewKeyDown", StringComparison.Ordinal);
+        var end = main.IndexOf("private ObjectRow? CommandObject()", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var route = main[start..end];
+        Assert.Contains("FocusedNavigationNode() is { Tag: ObjectRow target } node", route);
+        Assert.Contains("!e.IsRepeat && _objectNodes.TryGetValue(target.Id, out var currentNode)", route);
+        Assert.Contains("ReferenceEquals(currentNode, node)", route);
+        Assert.Contains("RenameObject(target);", route);
+        Assert.DoesNotContain("RenameSelectedObject", route);
+        Assert.Contains("NavigationTree.IsKeyboardFocusWithin", main);
+        Assert.Contains("Keyboard.FocusedElement is TreeViewItem node", main);
+        Assert.Contains("ReferenceEquals(NavigationTree.SelectedItem, node) ? node : null", main);
+        Assert.Contains("menu.PlacementTarget = keyboard ? target! : NavigationTree;", main);
     }
 
     [Theory]
