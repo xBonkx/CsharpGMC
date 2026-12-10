@@ -165,7 +165,8 @@ public partial class EstimateView
         if (MaterialsView is null && _visibleEstimateMode != "materials") return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         var expected = _serverRevision;
-        var ownRevision = _materialsData is not null ? _materialsRevision : "";
+        var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
+            _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         _materialsLoading = true;
         _materialsRevision = "";
         var version = ++_materialsLoadVersion;
@@ -181,14 +182,16 @@ public partial class EstimateView
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
-                    return (data: (CostMaterialsData?)null, revision);
+                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.MaterialsData(conn, _contractId, token);
+                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
+                    ?? throw new InvalidOperationException("Не прочитан исходный снимок материалов.");
                 if (string.IsNullOrWhiteSpace(revision) ||
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения материалов. Повторите обновление.");
                 token.ThrowIfCancellationRequested();
-                return (data: (CostMaterialsData?)data, revision);
+                return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline);
             }, token);
             if (token.IsCancellationRequested || version != _materialsLoadVersion ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
@@ -201,6 +204,8 @@ public partial class EstimateView
             }
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
+            _materialsCellBaseline = snapshot.baseline;
+            _materialsCellBaselineRevision = snapshot.revision;
             MaterialsPrepareCache();
             MaterialsRebuild(preserveRows: true);
             _materialsRevision = snapshot.revision;
