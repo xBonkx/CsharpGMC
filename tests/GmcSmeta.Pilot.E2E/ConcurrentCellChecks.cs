@@ -72,27 +72,27 @@ internal static class ConcurrentCellChecks
             {
                 var cardObject = checked((int)SqlServerWorkspace.CreateObject(cs,
                     new ObjectProperties("F61 agreement card"), Rev()));
-                var first = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, 0);
-                if (first.LegalEnabled)
+                var agreement = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, 0);
+                if (agreement.LegalEnabled)
                 {
                     var newLegal = new SqlServerAgreements.Values(0, cardObject, "F61 card", "", null,
-                        "", "", "", "", "", "", first.Print);
-                    var savedId = SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties,
-                        first.Print, first.Revision, newLegal, first);
-                    first = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, savedId);
+                        "", "", "", "", "", "", agreement.Print);
+                    var savedId = SqlServerWorkspace.SaveAgreementCard(cs, cardObject, agreement.Properties,
+                        agreement.Print, agreement.Revision, newLegal, agreement);
+                    agreement = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, savedId);
                 }
-                var submitted = first.Print with { SiteFull = "F61 original site" };
-                var legal = first.SelectedLegal is { } chosen ? chosen with { Print = submitted } : null;
+                var submitted = agreement.Print with { SiteFull = "F61 original site" };
+                var legal = agreement.SelectedLegal is { } chosen ? chosen with { Print = submitted } : null;
                 Saved(Save(otherId, "note", "before independent agreement card edit", Rev(), contract: other));
-                SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties, submitted,
-                    first.Revision, legal, first);
-                var after = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, first.SelectedLegal?.Id);
+                SqlServerWorkspace.SaveAgreementCard(cs, cardObject, agreement.Properties, submitted,
+                    agreement.Revision, legal, agreement);
+                var after = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, agreement.SelectedLegal?.Id);
                 Require(after.Print.SiteFull == submitted.SiteFull, "F61 card accepts unrelated revision");
                 var unchanged = Rev(); var rejected = false;
                 try
                 {
-                    SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties, first.Print,
-                        first.Revision, first.SelectedLegal, first);
+                    SqlServerWorkspace.SaveAgreementCard(cs, cardObject, agreement.Properties, agreement.Print,
+                        agreement.Revision, agreement.SelectedLegal, agreement);
                 }
                 catch (DBConcurrencyException) { rejected = true; }
                 Require(rejected && Rev() == unchanged, "F61 stale card cannot overwrite shared site");
@@ -200,6 +200,10 @@ internal static class ConcurrentCellChecks
                 {
                     using var disableSnapshot = new SqlCommand($"ALTER DATABASE [{database}] SET ALLOW_SNAPSHOT_ISOLATION OFF", master);
                     disableSnapshot.ExecuteNonQuery();
+                    // BeginTransaction(Snapshot) leaves the session isolation level on
+                    // the pooled connection. This fixture turns snapshot isolation off
+                    // again, so discard pooled sessions instead of reusing one.
+                    SqlConnection.ClearAllPools();
                 }
             }
 
@@ -1003,13 +1007,13 @@ internal static class ConcurrentCellChecks
             Saved(Save(ksPos, "price", "101", head, contract: ksDoc));
             var supplier = SqlServerCostOperations.SetSupplierBatch(cs, foreignDoc, [foreignPos],
                 "Synthetic supplier F61", head, includeComponents: true, documentBaseline: materialsBase);
-            var supplierReceipt = supplier.WriteReceipt!;
-            Saved(supplierReceipt);
-            Require(supplierReceipt.CellBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
+            var supplierGoodsReceipt = supplier.WriteReceipt!;
+            Saved(supplierGoodsReceipt);
+            Require(supplierGoodsReceipt.CellBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
                 "Supplier receipt must acknowledge actual own state");
-            Saved(Save(ksPos, "price", "102", supplierReceipt.Revision, contract: ksDoc));
+            Saved(Save(ksPos, "price", "102", supplierGoodsReceipt.Revision, contract: ksDoc));
             var purchase = SqlServerCostSummary.SaveSummaryCells(cs, foreignDoc, [(foreignPos, "77")],
-                "purchase_price", supplierReceipt.Revision, purchaseBaseline: supplierReceipt.CellBaseline);
+                "purchase_price", supplierGoodsReceipt.Revision, purchaseBaseline: supplierGoodsReceipt.CellBaseline);
             Saved(purchase);
             Require(purchase.CellBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
                 "Own purchase must preserve exact confirmed snapshot");

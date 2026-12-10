@@ -192,7 +192,8 @@ internal sealed class PilotRunner
     {
         using var cmd = new SqlCommand(sql, conn);
         foreach (var item in values) cmd.Parameters.AddWithValue(item.Key, item.Value);
-        return cmd.ExecuteScalar();
+        try { return cmd.ExecuteScalar(); }
+        catch (SqlException) { Console.WriteLine("SQL FAILURE IN: " + sql); throw; }
     }
     internal static long Long(SqlConnection conn, string sql,
         params (string Key, object Value)[] values) =>
@@ -208,7 +209,8 @@ internal sealed class PilotRunner
     {
         using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 120 };
         foreach (var item in values) cmd.Parameters.AddWithValue(item.Key, item.Value);
-        cmd.ExecuteNonQuery();
+        try { cmd.ExecuteNonQuery(); }
+        catch (SqlException) { Console.WriteLine("SQL FAILURE IN: " + sql); throw; }
     }
 
     internal void RecordWriteEvidence(string operation, int iteration, string status, string phase,

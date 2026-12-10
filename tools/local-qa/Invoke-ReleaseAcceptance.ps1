@@ -47,12 +47,18 @@ Invoke-Gate 'Isolated SQL acceptance' {
 $pilotProject = 'tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj'
 Run-Dotnet @('build',$pilotProject,'-c','Release','--nologo')
 
-$localDbCommand = Get-Command SqlLocalDB.exe -ErrorAction SilentlyContinue
-$localDb = if ($localDbCommand) { $localDbCommand.Source } else {
-    $candidate = Get-ChildItem "$env:ProgramFiles\Microsoft SQL Server\*\Tools\Binn\SqlLocalDB.exe" -ErrorAction SilentlyContinue |
-        Sort-Object FullName -Descending | Select-Object -First 1
-    if ($candidate) { $candidate.FullName }
-}
+$localDbCandidates = @(
+    # PATH may resolve an old SQL Server 2012/2014 LocalDB, which lacks
+    # DROP TRIGGER IF EXISTS and FOR JSON ... INCLUDE_NULL_VALUES. Release
+    # acceptance must use the newest installed LocalDB engine instead.
+    @(Get-ChildItem "$env:ProgramFiles\Microsoft SQL Server\*\Tools\Binn\SqlLocalDB.exe" -ErrorAction SilentlyContinue |
+        ForEach-Object FullName)
+    (Get-Command SqlLocalDB.exe -ErrorAction SilentlyContinue).Source
+) | Where-Object { $_ } | Sort-Object {
+    $folder = Split-Path (Split-Path (Split-Path $_ -Parent) -Parent) -Leaf
+    if ($folder -match '^\d+$') { [int]$folder } else { 0 }
+} -Descending
+$localDb = $localDbCandidates | Select-Object -First 1
 if (!$localDb) { throw 'SQL Server LocalDB is not installed; refusing untested release' }
 $instance = 'GmcRelease' + ($Version -replace '\.','') + '_' + [guid]::NewGuid().ToString('N').Substring(0,8)
 $created = $false

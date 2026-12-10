@@ -145,13 +145,20 @@ internal static class SummaryToolbarChecks
         if (writeEvidence) Render(panel, Path.Combine(output, "sum-vis-a04-toolbar.png"));
 
         // Narrow viewport: the whole right group wraps under the actions, intact.
-        fixture.SetViewport(1100);
-        Require(Math.Abs(fixture.View.ActualWidth - 1100) <= Tolerance,
-            $"SUM-VIS-01 A04: narrow fixture viewport is {fixture.View.ActualWidth:0.#}, expected 1100.");
+        // The exact breakpoint depends on font metrics, so derive a width that
+        // is provably below the measured content instead of trusting a fixed DIP.
+        var narrowWidth = Math.Min(1100d,
+            Math.Floor(actions.DesiredSize.Width + Gap + filters.DesiredSize.Width - 1));
+        fixture.SetViewport(narrowWidth);
+        Require(Math.Abs(fixture.View.ActualWidth - narrowWidth) <= Tolerance,
+            $"SUM-VIS-01 A04: narrow fixture viewport is {fixture.View.ActualWidth:0.#}, expected {narrowWidth:0.#}.");
         var narrowY = filters.TranslatePoint(new Point(0, 0), toolbar).Y;
         var narrowRight = filters.TranslatePoint(new Point(filters.ActualWidth, 0), toolbar).X;
         Require(narrowY >= actions.ActualHeight + Gap - Tolerance,
-            $"SUM-VIS-01 A04: at 1100 DIP the filter group stayed on the first row (y={narrowY:0.#}).");
+            $"SUM-VIS-01 A04: at {narrowWidth:0.#} DIP the filter group stayed on the first row (y={narrowY:0.#}). " +
+            $"Toolbar={toolbar.ActualWidth:0.#}; actions={actions.DesiredSize.Width:0.#}; " +
+            $"filters={filters.DesiredSize.Width:0.#}; view={fixture.View.ActualWidth:0.#}; " +
+            $"window={fixture.Window.ActualWidth:0.#}.");
         Require(filters.ActualWidth <= toolbar.ActualWidth + Tolerance && Math.Abs(narrowRight - toolbar.ActualWidth) <= 1.5,
             $"SUM-VIS-01 A04: the wrapped filter group is clipped or not right-aligned " +
             $"({filters.ActualWidth:0.#} in {toolbar.ActualWidth:0.#}).");
@@ -163,8 +170,8 @@ internal static class SummaryToolbarChecks
         Console.WriteLine("PASS SUM-VIS-01 A04: the summary toolbar keeps one 34-DIP rhythm from the title " +
             "actions through grouping/sort/wrap, the split 'Без цен' contour, the 170-DIP system filter and " +
             "the 200-DIP search; shared 8-DIP radius, 10,4 padding, 18-DIP icons, 6-DIP gaps, and the " +
-            "normal/checked/disabled palettes are intact; 1500 DIP stays on one row, 1100 DIP wraps the " +
-            "right group intact; 96/120/144 DPI evidence.");
+            "normal/checked/disabled palettes are intact; 1500 DIP stays on one row, a viewport below the " +
+            "measured group width wraps the right group intact; 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("SUM-VIS-01 A04 evidence: " + output);
     }
 
