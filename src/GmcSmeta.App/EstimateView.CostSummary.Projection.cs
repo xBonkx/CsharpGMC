@@ -197,13 +197,13 @@ public partial class EstimateView
             {
                 token.ThrowIfCancellationRequested();
                 var sorted = SortRecs(items, input.Sort);
-                var amounts = AccumulateSummaryGroup(sorted);
+                var groupAmounts = AccumulateSummaryGroup(sorted);
                 var collapsed = supplierKey is not null ? input.CollapsedSuppliers.Contains(supplierKey) :
                     sysId != 0 && input.CollapsedSystems.Contains(sysId);
-                built.Add(SummaryRowFromGroup(sysId, supplierKey, title, sorted, amounts, collapsed));
+                built.Add(SummaryRowFromGroup(sysId, supplierKey, title, sorted, groupAmounts, collapsed));
                 // Сворачивание скрывает только детали, не исключает систему из итогов.
-                totMCost += amounts.MaterialCost; totMSell += amounts.MaterialSell;
-                totWCost += amounts.WorkCost; totWSell += amounts.WorkSell;
+                totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
+                totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
                 if (collapsed)
                     continue;
                 foreach (var r in sorted)
