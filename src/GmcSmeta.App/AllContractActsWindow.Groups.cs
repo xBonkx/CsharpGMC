@@ -227,7 +227,7 @@ public partial class AllContractActsWindow
         {
             OverviewStatus.Text = "Сохраняю порядок КС-2…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.SaveActOrder(
-                _connectionString, _contractId, payload.From, ids, revision));
+                _connectionString, _contractId, payload.From, ids, revision, scope));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             RememberGroupMutationResult(scope, payload.From, ids);
         }
@@ -357,7 +357,7 @@ public partial class AllContractActsWindow
             }
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Reassign(
-                _connectionString, _contractId, ids, from, to, rename, revision, date));
+                _connectionString, _contractId, ids, from, to, rename, revision, date, scope));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _markedIds.ExceptWith(ids);
             RememberGroupMutationResult(scope, to, ids);
