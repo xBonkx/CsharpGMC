@@ -447,6 +447,46 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT COUNT(*) FROM dbo.acts WHERE id={newAct}") == 0,
                 "Act deletion must survive another estimate");
             Console.WriteLine("PASS KS2 creation/sign/unsign/deletion / independent estimate / stale agreement guard");
+            // Undo history must keep more than one own edit even when another
+            // estimate changes before each write/readback and after Ctrl+Z.
+            var undoDoc = Create("F61 undo chain");
+            var undoSystem = SqlServerDatabase.AddSection(cs, undoDoc, "Undo rows", false, null, Rev()).SystemId!.Value;
+            var undoRow = SqlServerDatabase.AddPosition(cs, undoDoc, undoSystem, null, null, Rev()).PositionId!.Value;
+            Saved(Save(undoRow, "qty", "2", Rev(), contract: undoDoc));
+            Saved(Save(undoRow, "price", "10", Rev(), contract: undoDoc));
+            var undoBase = Baseline(undoDoc);
+            var undoManager = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, undoDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing));
+            undoManager.Checkpoint(undoDoc);
+            head = Rev();
+            Saved(Save(otherId, "price", "801", head, contract: other));
+            var undoFirst = Save(undoRow, "qty", "3", head, undoBase, undoDoc);
+            Saved(undoFirst);
+            undoManager.RecordChange(undoDoc, undoFirst.CellBefore!, undoFirst.CellAfter!);
+            Saved(Save(otherId, "price", "802", undoFirst.Revision, contract: other));
+            Require(undoManager.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc)), "Foreign readback cleared Undo");
+            var undoSecond = Save(undoRow, "price", "20", undoFirst.Revision, undoFirst.CellBaseline, undoDoc);
+            Saved(undoSecond);
+            undoManager.RecordChange(undoDoc, undoSecond.CellBefore!, undoSecond.CellAfter!);
+            Saved(Save(otherId, "price", "803", undoSecond.Revision, contract: other));
+            Require(undoManager.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc)), "Second foreign readback cleared Undo");
+            Require(undoManager.DoUndo(undoDoc, out var firstUndoRev) == UndoManager.ApplyStatus.Applied, "Undo second step");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}") == 30, "Undo price");
+            Saved(Save(otherId, "price", "804", firstUndoRev!, contract: other));
+            Require(undoManager.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc)), "Foreign revision cleared Redo");
+            Require(undoManager.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied, "Undo first step");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}") == 20, "Undo quantity");
+            Require(undoManager.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied, "Redo first step");
+            Require(undoManager.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied, "Redo second step");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}") == 60 &&
+                Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={otherId}") == 804,
+                "Undo/Redo changed the independent estimate");
+            Saved(Save(undoRow, "price", "25", Rev(), contract: undoDoc));
+            Require(!undoManager.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc)) &&
+                undoManager.DoUndo(undoDoc) == UndoManager.ApplyStatus.Nothing &&
+                Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={undoRow}") == 25,
+                "Undo must not roll back a colleague's local document change");
+            Console.WriteLine("PASS multi-step Undo/Redo / independent revision / local history invalidation");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
