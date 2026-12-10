@@ -113,6 +113,8 @@ public static partial class SqlServerActs
         if (merged && originalGroupScope is not null)
         {
             var currentScope = SqlServerKsContractScope.Read(conn, originalGroupScope.SelectedDocumentId, transaction: tx);
+            var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, currentScope, transaction: tx);
+            if (ownership is not null) KsLegalScopePolicy.RequireOverview(currentScope, ownership);
             if (!SqlServerKsContractScope.MatchesGroupWrite(originalGroupScope, currentScope))
                 return SqlServerDatabase.SaveResult.Fail("Изменились КС именно этого договора. Обновите список.", rev);
         }
