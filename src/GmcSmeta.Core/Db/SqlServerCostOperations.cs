@@ -13,7 +13,20 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 public static partial class SqlServerCostOperations
 {
-    public sealed record BatchResult(int Changed, int Skipped, string Revision);
+    public sealed record BatchResult(int Changed, int Skipped, string Revision)
+    {
+        public SqlServerDatabase.SaveResult? WriteReceipt { get; init; }
+    }
+
+    private static (string Revision, CellWriteBaseline? Before) LockDocumentRevision(
+        SqlConnection conn, SqlTransaction tx, int contractId, string expectedRevision, CellWriteBaseline? baseline)
+    {
+        if (baseline is null) return (LockRevision(conn, tx, expectedRevision), null);
+        var revision = SqlServerDatabase.LockRevision(conn, tx)
+            ?? throw new DBConcurrencyException("Отсутствует meta.rev.");
+        return (revision, SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId,
+            expectedRevision, revision, baseline));
+    }
 
     /// <summary>Python round(value, 2): midpoint-to-even, not AwayFromZero.</summary>
     public static decimal PriceFromMarkup(decimal cost, decimal percent, bool wholeRubles = false)
@@ -336,7 +349,8 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
     }
 
     public static BatchResult SetCostFormatting(string connectionString, int contractId,
-        IReadOnlyList<long> ids, string field, string value, string expectedRevision)
+        IReadOnlyList<long> ids, string field, string value, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (field is not ("cost_color" or "cost_note"))
             throw new ArgumentException("Разрешены только цвет и внутренние пометки.", nameof(field));
@@ -346,7 +360,7 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
         if (ids.Count == 0) return new BatchResult(0, 0, expectedRevision);
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        var rev = LockRevision(conn, tx, expectedRevision);
+        var (rev, before) = LockDocumentRevision(conn, tx, contractId, expectedRevision, documentBaseline);
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         var sources = Sources(conn, tx, contractId, ids, includeComponents: true);
         if (ids.Any(id => id <= 0) || sources.Count != ids.Distinct().Count())
@@ -366,7 +380,8 @@ WHERE sy.contract_id=@id AND p.purchase_price IS NULL
             Log(conn, tx, contractId, "contract", contractId, "update",
                 field + ": " + changed.ToString(CultureInfo.InvariantCulture) + " строк");
         var next = changed > 0 ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, next, before);
         tx.Commit();
-        return new BatchResult(changed, ids.Distinct().Count() - sources.Count, next);
+        return new BatchResult(changed, ids.Distinct().Count() - sources.Count, next) { WriteReceipt = receipt };
     }
 }
