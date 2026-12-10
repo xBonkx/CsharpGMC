@@ -42,7 +42,7 @@ public partial class ContractActsWorkspace
         try
         {
             await EmbeddedEditor.CreateWorkspaceActAsync(connectionString, checked((int)target.Document.Id),
-                target.Document.Label, target.Scope.Revision!, StillCurrent);
+                target.Document.Label, target.Scope.Revision!, StillCurrent, target.Scope);
         }
         finally
         {
