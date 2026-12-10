@@ -27,6 +27,30 @@ public sealed class CellWriteBaseline
 
     internal static bool Supports(string field) => Cells.Contains(field);
 
+    public static bool SupportsQueueContinuation(string field) =>
+        field is "note" or "purchase_price" or "qty" or "price" or "work_price";
+
+    // Separate from the narrow receipt projection: the expanded numeric paths
+    // still require full readback and a live SQL dependency check.
+    internal bool CanContinueQueue(long id, string field)
+    {
+        if (!SupportsQueueContinuation(field) || Snapshot.Rows("contract").Count != 1 ||
+            Snapshot.Rows("contract")[0].GetValueOrDefault("stage_of") is not null ||
+            Snapshot.Rows("stage_context").Count != 0 ||
+            Position(Snapshot, id) is not { } row) return false;
+        if (field is "note" or "purchase_price") return true;
+        // Only ordinary top-level leaf positions. Missing keys cannot prove
+        // that a quantity has no area parent or a price no linked source.
+        if (!row.TryGetValue("parent_id", out var parent) || parent is not null ||
+            !row.TryGetValue("stage_src", out var source) || source is not null ||
+            Snapshot.Rows("positions").Any(p =>
+                p.GetValueOrDefault("parent_id") is { } raw &&
+                Convert.ToInt64(raw, CultureInfo.InvariantCulture) == id)) return false;
+        return !Snapshot.Rows("act_lines").Any(line =>
+            line.GetValueOrDefault("position_id") is { } raw &&
+            Convert.ToInt64(raw, CultureInfo.InvariantCulture) == id);
+    }
+
     /// <summary>Strict comparison of this document and its related context,
     /// independent of the database-wide revision. Used by commands whose
     /// dependencies are wider than a single editable cell.</summary>
@@ -142,7 +166,7 @@ public sealed class CellWriteBaseline
         {
             // A cell mismatch alone is insufficient: reject continuation if
             // the document, scope, identity or dependent data changed as well.
-            isolated = CanProjectReceipt(field) && now.CanProjectReceipt(field) &&
+            isolated = CanContinueQueue(id, field) && now.CanContinueQueue(id, field) &&
                 Context == now.Context && SameDependencies(Snapshot, now.Snapshot) &&
                 Cell(before, "name") == Cell(current, "name") &&
                 Cell(before, "unit") == Cell(current, "unit") &&

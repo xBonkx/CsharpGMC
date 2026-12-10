@@ -242,8 +242,10 @@ public static partial class SqlServerDatabase
     /// <summary>Save a single cell, including text and catalog bookkeeping, in one SQL transaction.</summary>
     public static SaveResult SaveCell(string connectionString, long positionId, string field,
                                       string input, string expectedRevision, long? expectedContractId = null,
-                                      CellWriteBaseline? baseline = null)
+                                      CellWriteBaseline? baseline = null, bool afterIsolatedConflict = false)
     {
+        if (afterIsolatedConflict && (baseline is null || !CellWriteBaseline.SupportsQueueContinuation(field)))
+            return SaveResult.Fail("Нет исходных данных для продолжения очереди.", expectedRevision);
         if (positionId <= 0 || expectedContractId is <= 0)
             return SaveResult.Fail("Некорректная позиция или договор.", expectedRevision);
         if (field is "area_manual" or "basis")
@@ -268,7 +270,7 @@ public static partial class SqlServerDatabase
         if (baseline is not null && CellWriteBaseline.Supports(field))
         {
             var conflict = CheckCellBaseline(conn, tx, baseline, positionId, expectedContractId,
-                field, input, currentRev, out before);
+                field, input, currentRev, out before, afterIsolatedConflict);
             if (conflict is not null) return conflict;
         }
         else if (merged)

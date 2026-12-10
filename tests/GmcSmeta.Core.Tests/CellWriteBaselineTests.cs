@@ -274,4 +274,41 @@ public sealed class CellWriteBaselineTests
         Assert.NotNull(before.Conflict(stage, 11, "note", "mine", out isolated));
         Assert.False(isolated);
     }
+
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("price")]
+    [InlineData("work_price")]
+    public void NumericQueueCandidateRequiresOrdinaryUnlinkedLeaf(string field)
+    {
+        CellWriteBaseline Numeric(double value)
+        {
+            var b = Baseline();
+            var row = b.Snapshot.Rows("positions")[0];
+            row[field] = value;
+            row["parent_id"] = null;
+            row["stage_src"] = null;
+            return b;
+        }
+        var original = Numeric(10);
+        var now = Numeric(20);
+        Assert.NotNull(original.Conflict(now, 11, field, "30", out var isolated));
+        Assert.True(isolated);
+
+        foreach (var key in new[] { "parent_id", "stage_src" })
+        {
+            var linked = Numeric(20);
+            linked.Snapshot.Rows("positions")[0][key] = 99L;
+            Assert.False(linked.CanContinueQueue(11, field));
+        }
+        var parent = Numeric(20);
+        parent.Snapshot.Rows("positions")[1]["parent_id"] = 11L;
+        Assert.False(parent.CanContinueQueue(11, field));
+
+        var tables = now.Snapshot.TableNames.ToDictionary(k => k, k => now.Snapshot.Rows(k).ToList());
+        tables["act_lines"] = [new() { ["position_id"] = 11L }];
+        var withAct = new CellWriteBaseline(new UndoSnapshot(1, tables), "same");
+        Assert.False(withAct.CanContinueQueue(11, field));
+        Assert.False(Baseline().CanContinueQueue(11, field)); // missing identity fields
+    }
 }

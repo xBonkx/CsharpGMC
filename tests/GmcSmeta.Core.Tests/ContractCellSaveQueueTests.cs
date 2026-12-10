@@ -276,7 +276,7 @@ public sealed class ContractCellSaveQueueTests
         var a = queue.Enqueue(Edit(1), gate.Reserve());
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var b = queue.Enqueue(new(1, "purchase_price", "10"), gate.Reserve());
-        var c = queue.Enqueue(Edit(2), gate.Reserve());
+        var c = queue.Enqueue(new(2, "qty", "12"), gate.Reserve());
         release.TrySetResult(true);
         var results = await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(results[0].Saved);
@@ -284,6 +284,7 @@ public sealed class ContractCellSaveQueueTests
         Assert.True(results[2].Saved);
         Assert.Equal(new long[] { 1, 2 }, attempted.Select(e => e.PositionId));
         Assert.True(attempted[1].AfterIsolatedConflict);
+        Assert.Equal("qty", attempted[1].Field);
         Assert.True(queue.Blocked);
         Assert.False((await queue.Enqueue(Edit(3), gate.Reserve())).Saved);
         await queue.WhenIdleAsync();
@@ -308,7 +309,7 @@ public sealed class ContractCellSaveQueueTests
         }, TimeSpan.Zero);
         var a = queue.Enqueue(Edit(1), gate.Reserve());
         using var structural = structuralGap ? gate.Reserve() : null;
-        var b = queue.Enqueue(new(2, structuralGap ? "note" : "qty", "10"), gate.Reserve());
+        var b = queue.Enqueue(new(2, structuralGap ? "note" : "name", "10"), gate.Reserve());
         var c = queue.Enqueue(Edit(3), gate.Reserve());
         release.TrySetResult(true);
         var results = await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(5));

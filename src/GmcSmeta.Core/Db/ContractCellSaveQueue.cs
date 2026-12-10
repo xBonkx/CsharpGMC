@@ -15,7 +15,9 @@ public sealed class ContractCellSaveQueue
     public readonly record struct Edit(long PositionId, string Field, string Input)
     {
         public bool AfterIsolatedConflict { get; internal init; }
-        internal bool IsIndependentDirect => Field is "note" or "purchase_price";
+        // A candidate only; the SQL writer must establish independence under
+        // its lock, especially for quantity and selling/work prices.
+        internal bool IsIndependentDirect => CellWriteBaseline.SupportsQueueContinuation(Field);
     }
 
     public readonly record struct Receipt(bool Saved, string Revision, string? Error, bool UnknownCommit = false)

@@ -133,6 +133,34 @@ internal static class ConcurrentCellChecks
             finally { Execute("DROP TRIGGER dbo.F61_receipt_test"); }
             Console.WriteLine("PASS single-row receipts / stale queued price / full readback fallback");
 
+            // Isolated numeric conflicts: preserve the first stale value and
+            // allow other queued leaf cells only under their original baseline.
+            var fifoDoc = Create("Independent FIFO numeric");
+            var fifoSystem = SqlServerDatabase.AddSection(cs, fifoDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var fifoFirst = SqlServerDatabase.AddPosition(cs, fifoDoc, fifoSystem, null, null, Rev()).PositionId!.Value;
+            var fifoSecond = SqlServerDatabase.AddPosition(cs, fifoDoc, fifoSystem, null, null, Rev()).PositionId!.Value;
+            var fifoThird = SqlServerDatabase.AddPosition(cs, fifoDoc, fifoSystem, null, null, Rev()).PositionId!.Value;
+            var fifoBase = Baseline(fifoDoc); var fifoRev = Rev();
+            Saved(Save(fifoFirst, "qty", "41", fifoRev, contract: fifoDoc));
+            var fifoConflict = Save(fifoFirst, "qty", "42", fifoRev, fifoBase, fifoDoc);
+            Refused(fifoConflict, "numeric FIFO initiating conflict");
+            Require(fifoConflict.IsolatedCellConflict, "Unlinked quantity must authorize continuation");
+            var fifoPrice = SqlServerDatabase.SaveCell(cs, fifoSecond, "price", "=5*6", fifoRev,
+                fifoDoc, fifoBase, afterIsolatedConflict: true);
+            Saved(fifoPrice);
+            var fifoWork = SqlServerDatabase.SaveCell(cs, fifoThird, "work_price", "17", fifoPrice.Revision,
+                fifoDoc, fifoPrice.CellBaseline, afterIsolatedConflict: true);
+            Saved(fifoWork);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={fifoFirst} AND qty=41) OR (id={fifoSecond} AND price=30) OR (id={fifoThird} AND work_price=17)") == 3,
+                "Numeric FIFO preserves colleague and both independent rows");
+            var child = SqlServerDatabase.AddPosition(cs, fifoDoc, fifoSystem, null, fifoSecond, Rev()).PositionId!.Value;
+            var childBase = Baseline(fifoDoc); var childRev = Rev();
+            var dependent = SqlServerDatabase.SaveCell(cs, child, "qty", "9", childRev,
+                fifoDoc, childBase, afterIsolatedConflict: true);
+            Refused(dependent, "numeric FIFO must stop for component");
+            Require(Rev() == childRev && !dependent.IsolatedCellConflict, "Dependent rejection is pre-write hard stop");
+            Console.WriteLine("PASS numeric FIFO scope / preserved colleague / dependent component stop");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

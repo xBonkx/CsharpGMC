@@ -105,9 +105,37 @@ public static partial class SqlServerDatabase
             ?? throw new DBConcurrencyException("Не прочитан результат изменения документа.");
     }
 
+    // All checks use the same serializable transaction as the proposed write.
+    // A snapshot alone cannot establish the absence of cross-document links or
+    // nonstandard schema side effects. Keep the original receipt optimization
+    // separate and fail closed on missing SQL metadata.
+    private static bool QueueCellScopeIsIndependent(SqlConnection conn, SqlTransaction tx,
+        CellWriteBaseline before, long positionId, string field)
+    {
+        if (!before.CanContinueQueue(positionId, field) ||
+            SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId) is null)
+            return false;
+        if (field is "note" or "purchase_price") return true;
+        using var guard = new SqlCommand("""
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.positions p
+                JOIN dbo.systems s ON s.id=p.system_id
+                JOIN dbo.contracts c ON c.id=s.contract_id
+                WHERE p.id=@position AND s.contract_id=@id AND c.stage_of IS NULL
+                  AND p.parent_id IS NULL AND p.stage_src IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+                  AND NOT EXISTS (SELECT 1 FROM dbo.contracts stage WHERE stage.stage_of=c.id)
+                  AND NOT EXISTS (SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+            ) THEN 1 ELSE 0 END
+            """, conn, tx);
+        guard.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        guard.Parameters.Add("@id", SqlDbType.BigInt).Value = before.ContractId;
+        return guard.ExecuteScalar() is int allowed && allowed == 1;
+    }
+
     private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
-        string revision, out CellWriteBaseline? now)
+        string revision, out CellWriteBaseline? now, bool afterIsolatedConflict = false)
     {
         now = null;
         if (contractId != baseline.ContractId)
@@ -115,7 +143,15 @@ public static partial class SqlServerDatabase
         now = ReadCellWriteBaseline(conn, tx, baseline.ContractId);
         var isolated = false;
         var problem = now is null ? "Документ удалён." : baseline.Conflict(now, positionId, field, input, out isolated);
-        // Only this pre-write CAS rejection may authorize a narrow FIFO continuation.
-        return problem is null ? null : SaveResult.Fail(problem, revision) with { IsolatedCellConflict = isolated };
+        // Check the live scope both for the first conflicting cell and for
+        // each later candidate before its writer can run.
+        if (isolated)
+            isolated = now is not null && QueueCellScopeIsIndependent(conn, tx, now, positionId, field);
+        if (problem is not null)
+            return SaveResult.Fail(problem, revision) with { IsolatedCellConflict = isolated };
+        if (afterIsolatedConflict && (now is null || !baseline.CanContinueQueue(positionId, field) ||
+            !QueueCellScopeIsIndependent(conn, tx, now, positionId, field)))
+            return SaveResult.Fail("Правка не отправлена: у строки есть зависимые операции. Требуется сверка.", revision);
+        return null;
     }
 }

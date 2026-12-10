@@ -54,7 +54,7 @@ public partial class EstimateView
         // Only the queue may authorize a contiguous, already submitted
         // direct edit after a proven conflict. Never bypass via a legacy writer
         // or fall back to a revision-only write.
-        if (edit.AfterIsolatedConflict && ((edit.Field is not ("note" or "purchase_price")) ||
+        if (edit.AfterIsolatedConflict && (!CellWriteBaseline.SupportsQueueContinuation(edit.Field) ||
             _cellWriteBaseline is null || _cellWriteBaselineRevision != _serverRevision))
             return ContractCellSaveQueue.Receipt.Reject("Нет исходного снимка для продолжения очереди.");
         if (_serverConflict && !edit.AfterIsolatedConflict)
@@ -63,7 +63,8 @@ public partial class EstimateView
         SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
         var result = SqlServerDatabase.SaveCell(
             _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision, _contractId,
-            _cellWriteBaselineRevision == _serverRevision ? _cellWriteBaseline : null);
+            _cellWriteBaselineRevision == _serverRevision ? _cellWriteBaseline : null,
+            afterIsolatedConflict: edit.AfterIsolatedConflict);
         if (!result.Saved)
         {
             _serverConflict = true; // publish before releasing any next reservation
