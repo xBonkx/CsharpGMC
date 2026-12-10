@@ -189,6 +189,9 @@ public static partial class SqlServerUndo
         if (now is null)
             return new UndoApplyResult(UndoApplyStatus.Failed, null, null);
         var patch = selective ? UndoCellPatch.TryCreate(expectedCurrent, target) : null;
+        if (selective && patch is null)
+            return new UndoApplyResult(UndoApplyStatus.Failed, null, now)
+                { Error = "Операция не поддерживает выборочную отмену." };
         var intended = patch is null ? target : patch.Project(now, expectedCurrent);
         if (intended is null || (patch is null && !now.Equals(expectedCurrent)))
             return new UndoApplyResult(UndoApplyStatus.Moved, null, now);
