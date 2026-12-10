@@ -1,3 +1,5 @@
+10.12.2026 — v1.35.14: solution build PASS (0 errors), xUnit 4509/4509 PASS; offline WPF stopped at SUM-VIS-01 A04 (wide toolbar row y=40). Test fixture now controls synthetic content viewport independently of host monitor cap and verifies actual 1500/1100 DIP, adds geometry diagnostics, production layout unchanged. Retry v1.35.15; outcome not confirmed. SQL and packaging not reached in prior attempt. BUG-F61 P0/PARTIAL.
+
 10.12.2026 — v1.35.13: Release build PASS, xUnit 4503 PASS / 6 FAIL / 4509, публикация не выполнена. Шесть source-guards сверены с актуальными stage/КС scoped writes, альтернативами FIFO и frozen-order; уточнены проверки исходных снимков/ветвления, без исключения тестов и изменения runtime. Запущен повторный выпуск v1.35.14; результат не подтверждён. BUG-F61 P0/PARTIAL.
 
 10.12.2026 — по прямой команде владельца начата подготовка v1.35.13 через GitHub Actions. Добавлены блокирующие проверки isolated SQL Pilot/двух WPF-клиентов BUG-F61, offline WPF/экспорта, пакета и обратного скачивания draft; публикация только после успеха. Результат ещё не подтверждён; BUG-F61 P0/PARTIAL. Рабочая БД не используется.

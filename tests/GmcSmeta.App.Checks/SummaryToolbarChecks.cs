@@ -133,17 +133,21 @@ internal static class SummaryToolbarChecks
             "SUM-VIS-01 A04: the idle 'Без цен' contour lost #FFF8EC/#EACD9C.");
 
         // Wide viewport: one row, right group flush with the table edge.
+        Require(Math.Abs(fixture.View.ActualWidth - 1500) <= Tolerance,
+            $"SUM-VIS-01 A04: wide fixture viewport is {fixture.View.ActualWidth:0.#}, expected 1500.");
         var wideY = filters.TranslatePoint(new Point(0, 0), toolbar).Y;
         var wideRight = filters.TranslatePoint(new Point(filters.ActualWidth, 0), toolbar).X;
         Require(wideY <= Tolerance + (Math.Max(actions.ActualHeight, filters.ActualHeight) - filters.ActualHeight) / 2 + Tolerance,
-            $"SUM-VIS-01 A04: at 1500 DIP the filter group starts at {wideY:0.#}, expected one row.");
+            $"SUM-VIS-01 A04: at 1500 DIP the filter group starts at {wideY:0.#}, expected one row. " +
+            $"Toolbar={toolbar.ActualWidth:0.#}; actions={actions.DesiredSize.Width:0.#}; filters={filters.DesiredSize.Width:0.#}; window={fixture.Window.ActualWidth:0.#}.");
         Require(Math.Abs(wideRight - toolbar.ActualWidth) <= 1.5,
             $"SUM-VIS-01 A04: right edge {wideRight:0.#} vs toolbar {toolbar.ActualWidth:0.#}.");
         if (writeEvidence) Render(panel, Path.Combine(output, "sum-vis-a04-toolbar.png"));
 
         // Narrow viewport: the whole right group wraps under the actions, intact.
-        fixture.Window.Width = 1100;
-        fixture.Flush();
+        fixture.SetViewport(1100);
+        Require(Math.Abs(fixture.View.ActualWidth - 1100) <= Tolerance,
+            $"SUM-VIS-01 A04: narrow fixture viewport is {fixture.View.ActualWidth:0.#}, expected 1100.");
         var narrowY = filters.TranslatePoint(new Point(0, 0), toolbar).Y;
         var narrowRight = filters.TranslatePoint(new Point(filters.ActualWidth, 0), toolbar).X;
         Require(narrowY >= actions.ActualHeight + Gap - Tolerance,
@@ -242,7 +246,15 @@ internal static class SummaryToolbarChecks
             var doc = new DocRow(1, 1, "main", "Договор", "Смета A04", "Смета A04",
                 "1", "09.12.2026", false, 0m, 0m, 0m, 0);
             _connection = new SqlConnection(connection);
-            View = new EstimateView(_connection, doc, connection);
+            // The real monitor cap may be much smaller than the synthetic
+            // viewport on a hosted Windows runner. Give the content its own
+            // explicit DIP width; only the outer test window may be clipped.
+            // Production WindowWorkArea and toolbar behavior are untouched.
+            View = new EstimateView(_connection, doc, connection)
+            {
+                Width = 1500,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
             var host = (Border)(View.FindName("SummaryPanel")
                 ?? throw new InvalidOperationException("SUM-VIS-01 A04: SummaryPanel is missing."));
             Panel = EstimateView.EnsureSummaryView(host, View);
@@ -262,6 +274,13 @@ internal static class SummaryToolbarChecks
         internal EstimateView View { get; }
         internal EstimateSummaryPanel Panel { get; }
         internal Window Window { get; }
+
+        internal void SetViewport(double width)
+        {
+            View.Width = width;
+            Window.Width = width;
+            Flush();
+        }
 
         internal void Flush()
         {
