@@ -109,11 +109,11 @@ public partial class ActsEditorView
         SetStatus("Сохранение КС-2… " + (session.Edits.Count - session.Confirmed) + " правок");
     }
 
-    // Read the latest charges after all earlier FIFO quantity writes. SaveDraft
-    // independently checks the exact revision and scope; a concurrent writer
-    // between this read and the write is rejected rather than overwritten.
+    // Read the latest charges after all earlier FIFO quantity writes. The
+    // server compares the original document baseline and applies only this
+    // charge under its transaction lock, preserving every other draft field.
     private static SqlServerDatabase.SaveResult SaveQueuedCharge(ActCommandTarget target,
-        string revision, ActChargeKind kind, decimal value)
+        string revision, ActChargeKind kind, decimal value, CellWriteBaseline? baseline)
     {
         var details = SqlServerActs.ReadDetails(target.ConnectionString, target.ActId);
         if (details.Id != target.ActId || details.ContractId != target.ContractId ||
@@ -125,7 +125,8 @@ public partial class ActsEditorView
         var edit = new SqlServerActs.ActDraftEdit(next.Number, next.Date, next.PeriodFrom,
             next.PeriodTo, next.Smr, next.Transport, next.Pnr, next.SmrBySystem,
             next.DsNo, next.DsDate, next.DsExtra);
-        return SqlServerActs.SaveDraft(target.ConnectionString, target.ActId, edit, revision, target.ContractId);
+        return SqlServerActs.SaveDraft(target.ConnectionString, target.ActId, edit, revision, target.ContractId,
+            baseline, changedCharge: kind.ToString());
     }
 
     private void CaptureActiveChargeForRecovery(QuantitySession session)
