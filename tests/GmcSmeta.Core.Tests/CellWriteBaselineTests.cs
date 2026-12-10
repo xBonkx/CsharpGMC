@@ -130,6 +130,17 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void StrictDocumentMatchIgnoresGlobalRevisionButProtectsKsDependencies()
+    {
+        var before = Baseline();
+        Assert.True(before.MatchesDocument(Baseline()));
+        Assert.False(before.MatchesDocument(Baseline(qty: 3)));
+        Assert.False(before.MatchesDocument(Baseline(locked: true)));
+        Assert.False(before.MatchesDocument(Baseline(context: "other")));
+        Assert.False(before.MatchesDocument(null));
+    }
+
+    [Fact]
     public void MalformedFormulaFailsClosed() =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
             Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));
