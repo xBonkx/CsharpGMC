@@ -268,9 +268,10 @@ public partial class ActsEditorView
                     var revision = _revision;
                     if (edit.Charge is { } charge)
                     {
+                        var chargeBaseline = ActBaselineAt(revision);
                         unknown = true;
                         var chargeSaved = await RunActWriteAsync(() =>
-                            SaveQueuedCharge(session.Target, revision, charge, edit.Qty));
+                            SaveQueuedCharge(session.Target, revision, charge, edit.Qty, chargeBaseline));
                         unknown = false;
                         if (!chargeSaved.Saved) throw new InvalidOperationException(chargeSaved.Error ?? "Запись суммы отклонена.");
                         session.Confirmed++;
