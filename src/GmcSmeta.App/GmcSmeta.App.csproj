@@ -29,7 +29,7 @@
     <EmbeddedResource Include="Assets\templates\pto\registry.xlsx" LogicalName="GmcSmeta.App.Templates.pto.registry.xlsx" />
     <EmbeddedResource Include="Assets\templates\orders\*.docx" LogicalName="GmcSmeta.App.OrderTemplates.%(Filename)%(Extension)" />
     <ProjectReference Include="..\GmcSmeta.Core\GmcSmeta.Core.csproj" />
-    <PackageReference Include="ClosedXML" Version="0.104.2" />
+    <PackageReference Include="ClosedXML" Version="0.105.0" />
     <PackageReference Include="ExcelDataReader" Version="3.7.0" />
     <PackageReference Include="PDFsharp-WPF" Version="6.2.4" />
   </ItemGroup>

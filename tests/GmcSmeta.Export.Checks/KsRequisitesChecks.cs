@@ -7,6 +7,21 @@ internal static class KsRequisitesChecks
 {
     internal static void Run(Func<string, string, int, SqlServerKsPrintData.Package> fixture)
     {
+        // Regression for the former legacy ROUND evaluator re-entering the
+        // workbook calculation via cell.Value for a dirty precedent.
+        using (var probe = new XLWorkbook())
+        {
+            var sheet = probe.AddWorksheet("Round dependencies");
+            sheet.Cell("A1").Value = 2.345;
+            sheet.Cell("A2").FormulaA1 = "A1*2";
+            sheet.Cell("A3").FormulaA1 = "ROUND(A2,2)";
+            sheet.Cell("A4").FormulaA1 = "ROUND(A3*0.2,2)";
+            Require(Math.Abs(sheet.Cell("A4").GetDouble() - .94) < .001,
+                "ROUND dependency chain did not calculate");
+            sheet.Cell("A1").Value = 5;
+            Require(Math.Abs(sheet.Cell("A4").GetDouble() - 2) < .001,
+                "ROUND dependency chain failed to recalculate after edit");
+        }
         foreach (var (form, name) in new[] { ("default", "Объект"), ("dns", "ДНС"), ("r4", "Р4") })
         {
             var p = fixture(form, name, 2);
