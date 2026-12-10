@@ -10,10 +10,12 @@ public partial class ProcurementPane
 {
     private sealed record QueuedBuyEdit(SqlServerProcurement.InlineChange Change, string Label);
     private sealed class BuyCellSession(string revision, int attachment, int generation, DateTime day,
-        List<ProcurementPreviewRow> rows)
+        List<ProcurementPreviewRow> rows, CellWriteBaseline? baseline)
     {
         public string BaseRevision { get; } = revision;
         public string WriteRevision { get; set; } = revision;
+        public CellWriteBaseline? WriteBaseline { get; set; } = baseline;
+        public CellWriteBaseline? CommittedBaseline { get; set; }
         public int Attachment { get; } = attachment;
         public int Generation { get; } = generation;
         public DateTime Day { get; } = day;
@@ -42,7 +44,8 @@ public partial class ProcurementPane
         var existing = _buyCellSession;
         if (!(CanStartOperation || CanEditQueuedBuyCells) || row.SnapshotRow is not { } raw ||
             !CurrentBuyingRow(row)) return false;
-        var session = existing ?? new BuyCellSession(_revision, _attachmentGeneration, _reloadGeneration, _snapshotDay, _allRows);
+        var session = existing ?? new BuyCellSession(_revision, _attachmentGeneration, _reloadGeneration, _snapshotDay, _allRows,
+            BuyBaselineAt(_revision));
         if (session.Edits.Count >= 10000)
         {
             SetStatus("Очередь заполнена. Завершите сверку закупок.");
@@ -127,14 +130,17 @@ public partial class ProcurementPane
                 {
                     var edit = session.Edits[session.Confirmed];
                     var revision = session.WriteRevision;
+                    var baseline = session.WriteBaseline;
                     unknown = true;
                     var saved = await Task.Run(() => SqlServerProcurement.SaveInlineChange(
-                        _connectionString, _contractId, edit.Change, revision));
+                        _connectionString, _contractId, edit.Change, revision, baseline));
                     unknown = false;
                     if (!saved.Saved)
                         throw new InvalidOperationException(saved.Error ?? "SQL отклонил правку.");
                     session.Confirmed++;
                     session.WriteRevision = saved.Revision;
+                    session.WriteBaseline = saved.CellBaseline;
+                    session.CommittedBaseline = saved.CommittedDocumentBaseline;
                     SetStatus("Фоновая запись…");
                     continue;
                 }
@@ -182,7 +188,8 @@ public partial class ProcurementPane
                 try
                 {
                     SetStatus("Сверка… можно продолжать ввод");
-                    published = await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication);
+                    published = await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication,
+                        session.CommittedBaseline);
                 }
                 catch (Exception)
                 {
