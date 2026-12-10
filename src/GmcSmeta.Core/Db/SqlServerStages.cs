@@ -80,12 +80,13 @@ public static partial class SqlServerStages
     /// Новый пустой этап полного КП (stages.create_stage): реквизиты и режим СМР из
     /// полного КП, суммы нулевые, номер — следующий; строки заходят установкой количеств.
     /// </summary>
-    public static long CreateStage(string connectionString, long fullId, string expectedRevision)
+    public static long CreateStage(string connectionString, long fullId, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
 
         string objectName, fullName, fullTitle, number, date, form, smrMode;
@@ -727,12 +728,13 @@ public static partial class SqlServerStages
 
     /// <summary>«Остаток» как документ (stages.create_rest): создаётся при первом обращении,
     /// количества всегда «полное КП − этапы», строка заблокирована для ручного ввода.</summary>
-    public static long CreateRest(string connectionString, long fullId, string expectedRevision)
+    public static long CreateRest(string connectionString, long fullId, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
 
         var restId = RestDoc(conn, tx, fullId);
@@ -760,12 +762,13 @@ public static partial class SqlServerStages
 
     /// <summary>Привести «Остаток» в соответствие (stages.sync_rest): количества = полное − этапы,
     /// имена/единицы/цены — как в полном КП. Возвращает число изменений.</summary>
-    public static int SyncRest(string connectionString, long fullId, string expectedRevision)
+    public static int SyncRest(string connectionString, long fullId, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableFull(conn, tx, fullId);
         var restId = RestDoc(conn, tx, fullId);
         var changed = 0;
@@ -793,6 +796,36 @@ public static partial class SqlServerStages
             throw new DBConcurrencyException("Исходный снимок относится к другому полному КП.");
         return SqlServerDatabase.RequireDocumentBaseline(conn, tx, baseline?.ContractId ?? 0,
             expectedRevision, currentRevision, baseline);
+    }
+
+    private static void CheckStageRevision(SqlConnection conn, SqlTransaction tx, long fullId,
+        string expectedRevision, CellWriteBaseline? baseline)
+    {
+        if (baseline is null)
+        {
+            SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+            return;
+        }
+        var rev = SqlServerDatabase.LockRevision(conn, tx)
+            ?? throw new DBConcurrencyException("Отсутствует meta.rev.");
+        _ = RequireStageDocumentBaseline(conn, tx, fullId, expectedRevision, rev, baseline);
+    }
+
+    /// <summary>Resolve the start of a coherent read fence for a stage dialog.</summary>
+    public static string CheckStageReadRevision(SqlConnection conn, long fullId,
+        string expectedRevision, CellWriteBaseline? baseline)
+    {
+        var head = SqlServerDatabase.Revision(conn);
+        if (string.IsNullOrWhiteSpace(head) || (baseline is not null && baseline.ContractId != fullId))
+            throw new DBConcurrencyException("Этапы изменились. Обновите смету.");
+        if (head != expectedRevision)
+        {
+            var current = baseline is null ? null :
+                SqlServerDatabase.ReadCellWriteBaseline(conn, null, baseline.ContractId);
+            if (baseline?.MatchesDocument(current) != true || SqlServerDatabase.Revision(conn) != head)
+                throw new DBConcurrencyException("Изменилось распределение этого КП. Обновите смету.");
+        }
+        return head;
     }
 
     /// <summary>Весь остаток — в этап (stages.put_rest).</summary>
@@ -852,12 +885,12 @@ public static partial class SqlServerStages
 
     /// <summary>Переименовать этап (stages.rename): «база — текст».</summary>
     public static void RenameStage(string connectionString, long fullId, long stageId,
-        string text, string expectedRevision)
+        string text, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Rename);
         var stageName = StageMutationPolicy.ComposeName(ContractName(conn, tx, fullId), text);
         if (stageName.Length > 255)
@@ -873,16 +906,19 @@ public static partial class SqlServerStages
 
     /// <summary>«Сумма по договору» этапа — для сверки; включает синхронизацию денег полного КП.</summary>
     public static void SetStageTarget(string connectionString, long stageId,
-        decimal? sum, string expectedRevision, long? expectedFullId = null)
+        decimal? sum, string expectedRevision, long? expectedFullId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, expectedFullId ?? (long?)documentBaseline?.ContractId ?? 0L,
+            expectedRevision, documentBaseline);
         if (sum is < 0m || sum > NumberText.MaxNumber)
             throw new ArgumentOutOfRangeException(nameof(sum), "Недопустимая сумма договора.");
         var fullId = ParentForStage(conn, tx, stageId);
-        if (expectedFullId is long expected && expected != fullId)
+        if ((expectedFullId is long expected && expected != fullId) ||
+            (documentBaseline is not null && documentBaseline.ContractId != fullId))
             throw new DBConcurrencyException("Этап не принадлежит выбранному полному КП.");
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         using (var update = new SqlCommand(
@@ -901,14 +937,16 @@ public static partial class SqlServerStages
     /// <summary>Удалить этап: копия в корзину, защита и перечитывание денег полного КП
     /// (delete_contract + sync_parent_money).</summary>
     public static void DeleteStage(string connectionString, long stageId, string expectedRevision,
-        long? expectedFullId = null)
+        long? expectedFullId = null, CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, expectedFullId ?? (long?)documentBaseline?.ContractId ?? 0L,
+            expectedRevision, documentBaseline);
         var fullId = ParentForStage(conn, tx, stageId);
-        if (expectedFullId is long expected && expected != fullId)
+        if ((expectedFullId is long expected && expected != fullId) ||
+            (documentBaseline is not null && documentBaseline.ContractId != fullId))
             throw new DBConcurrencyException("Этап не принадлежит выбранному полному КП.");
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
         RequireNoDependentDocuments(conn, tx, stageId);
