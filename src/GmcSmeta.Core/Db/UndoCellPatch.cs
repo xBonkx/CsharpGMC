@@ -81,7 +81,8 @@ internal sealed class UndoCellPatch
                 {
                     if (!old.TryGetValue(field, out var before) || !next.TryGetValue(field, out var after))
                     {
-                        if (old.ContainsKey(field) != next.ContainsKey(field)) return null;
+                        if (old.ContainsKey(field) != next.ContainsKey(field) ||
+                            Formula(oldFormulas, field) != Formula(newFormulas, field)) return null;
                         continue;
                     }
                     var beforeFormula = Formula(oldFormulas, field);
