@@ -124,8 +124,8 @@ public partial class EstimateView
                 var before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка записи.");
                 var after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка записи.");
                 cellBaseline = result.CellBaseline;
-                if (result.MergedConcurrentChanges || (historyHead is not null && !before.Equals(historyHead)))
-                    undo?.Forget(contract);
+                // The transaction's before snapshot, not meta.rev, determines
+                // whether older local Undo steps can be kept.
                 undo?.RecordChange(contract, before, after);
                 historyHead = after;
                 Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
