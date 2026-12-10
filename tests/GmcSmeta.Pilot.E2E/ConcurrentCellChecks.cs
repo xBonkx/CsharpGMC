@@ -220,6 +220,40 @@ internal static class ConcurrentCellChecks
                 "Undo preserves colleague procurement note");
             Console.WriteLine("PASS procurement inline FIFO / original baseline / local undo");
 
+            // Same row: supplier/source/stage/cost remain a dependency group.
+            // Other rows can continue with their original comparison evidence.
+            var buyCostBase = Baseline(buyQueueDoc); var buyCostRev = Rev();
+            SqlServerProcurement.InlineChange BuyCost(long row, decimal? cost) =>
+                SqlServerProcurement.InlineChange.Create(row, "cost_price", cost?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
+                    cost, null, "");
+            SqlServerProcurement.InlineChange BuyStage(long row, string stage) =>
+                SqlServerProcurement.InlineChange.Create(row, "stage", stage, null, null, "");
+            Saved(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyCost(buyQueueA, 45.6789m),
+                buyCostRev, buyCostBase));
+            var buyCostConflict = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyCost(buyQueueA, 90m), buyCostRev, buyCostBase);
+            Refused(buyCostConflict, "procurement exact cost conflict");
+            Require(buyCostConflict.IsolatedCellConflict, "Exact cost conflict is known before write");
+            var buyShop = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyStage(buyQueueB, "shop_queued"), buyCostRev, buyCostBase, afterIsolatedConflict: true);
+            Saved(buyShop);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND cost_price=45.6789 AND note=N'colleague') OR (position_id={buyQueueB} AND stage=N'shop_queued' AND source=N'shop' AND cost_price=12.34)") == 2,
+                "Independent stage/source receipt preserves exact costs and colleague note");
+            var staleGroup = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyCost(buyQueueB, 100m), buyCostRev, buyCostBase, afterIsolatedConflict: true);
+            Refused(staleGroup, "same-row stale stage/source/cost group");
+            Require(!staleGroup.IsolatedCellConflict, "Dependent group change is a hard stop");
+            var buyShopUndo = SqlServerUndo.Apply(cs, buyQueueDoc, buyShop.CellBefore!, buyShop.CellAfter!, true);
+            Require(buyShopUndo.Status == UndoApplyStatus.Applied, "Stage/source receipt supports Undo");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND cost_price=45.6789) OR (position_id={buyQueueB} AND source=N'buy' AND stage=N'' AND cost_price=12.34)") == 2,
+                "Local Undo restores own stage/source and keeps exact foreign cost");
+            var buyClear = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyCost(buyQueueB, null), Rev(), Baseline(buyQueueDoc));
+            Saved(buyClear);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE position_id={buyQueueB} AND cost_price IS NULL") == 1,
+                "Explicit clear remains SQL NULL");
+            Console.WriteLine("PASS procurement cost/stage dependency groups / precise values / Undo / clear");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

@@ -146,7 +146,7 @@ public partial class ProcurementPane
                     var revision = session.WriteRevision;
                     var baseline = session.WriteBaseline;
                     var afterConflict = session.IsolatedFailure is not null;
-                    var direct = edit.Change.Field is "note" or "due_date";
+                    var direct = CellWriteBaseline.SupportsProcurementInline(edit.Change.Field);
                     if (afterConflict && (!direct || baseline is null))
                         throw new InvalidOperationException("Связанные правки требуют сверки.");
                     if (afterConflict && session.ConflictedRows.Contains(edit.Change.PositionId))

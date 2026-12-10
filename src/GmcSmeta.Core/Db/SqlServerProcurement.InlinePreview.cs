@@ -47,8 +47,12 @@ public static partial class SqlServerProcurement
     {
         RequirePilotWrite(connection);
         if (contract <= 0 || edit.PositionId <= 0 ||
-            !CellWriteBaseline.SupportsProcurementInline(edit.Field) || edit.Stage is not null ||
-            (edit.Field == "due_date" && !edit.ClearDue && edit.Due is null))
+            !CellWriteBaseline.SupportsProcurementInline(edit.Field) ||
+            (edit.Field != "stage" && edit.Stage is not null) ||
+            (edit.Field == "stage" && edit.Stage is not ("" or "plan" or "ordered" or "shop_queued" or
+                "shop_work" or "invoice" or "paid" or "fact" or "skip")) ||
+            (edit.Field == "due_date" && !edit.ClearDue && edit.Due is null) ||
+            (edit.Field == "cost_price" && !edit.ClearCost && edit.Cost is null))
             return SqlServerDatabase.SaveResult.Fail("Некорректная ячейка закупки.", expectedRevision);
 
         using var conn = SqlServerDatabase.Open(connection);
@@ -82,18 +86,35 @@ public static partial class SqlServerProcurement
         if (error is not null)
             return SqlServerDatabase.SaveResult.Fail(error, revision) with { IsolatedCellConflict = isolated };
 
-        object? value = edit.Field == "note" ? edit.Input : edit.ClearDue ? null : edit.Due?.Date;
+        object? value = edit.Field switch
+        {
+            "note" => edit.Input,
+            "due_date" => edit.ClearDue ? null : edit.Due?.Date,
+            "cost_price" => edit.ClearCost ? null : (double?)edit.Cost,
+            "stage" => edit.Stage,
+            _ => throw new InvalidOperationException("Неизвестное поле закупки.")
+        };
         var expected = before.WithProcurementInline(edit.PositionId, edit.Field, value);
         var changed = !expected.MatchesDocument(before);
         if (changed)
         {
+            // Preserve legacy shop-source semantics without rewriting any
+            // unrelated column (especially the invoice's exact raw price).
+            var sourceUpdate = edit.Field == "stage"
+                ? ",source=CASE WHEN @value IN (N'shop_queued',N'shop_work') THEN N'shop' ELSE pr.source END"
+                : "";
             using var update = new SqlCommand(
-                $"UPDATE pr SET [{edit.Field}]=@value,updated_at=SYSDATETIME(),updated_by=@user " +
+                $"UPDATE pr SET [{edit.Field}]=@value{sourceUpdate},updated_at=SYSDATETIME(),updated_by=@user " +
                 "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "WHERE pr.position_id=@position AND sy.contract_id=@contract", conn, tx);
-            var param = edit.Field == "note" ? update.Parameters.Add("@value", SqlDbType.NVarChar, -1) :
-                update.Parameters.Add("@value", SqlDbType.Date);
+            var param = edit.Field switch
+            {
+                "note" => update.Parameters.Add("@value", SqlDbType.NVarChar, -1),
+                "stage" => update.Parameters.Add("@value", SqlDbType.NVarChar, 16),
+                "cost_price" => update.Parameters.Add("@value", SqlDbType.Float),
+                _ => update.Parameters.Add("@value", SqlDbType.Date)
+            };
             param.Value = value ?? DBNull.Value;
             update.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
             update.Parameters.Add("@position", SqlDbType.BigInt).Value = edit.PositionId;

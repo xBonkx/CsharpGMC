@@ -50,6 +50,7 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("if (!CheckpointCurrent())", queue);
         Assert.Contains("if (published) break;", queue);
         Assert.Contains("session.IsolatedFailure is not null", queue);
+        Assert.Contains("CellWriteBaseline.SupportsProcurementInline(edit.Change.Field)", queue);
         Assert.Contains("session.Rejected.Add(session.Processed++, error);", queue);
         Assert.Contains("session.ConflictedRows.Contains(edit.Change.PositionId)", queue);
         Assert.Contains("if (!session.ForceFullReadback)", queue);

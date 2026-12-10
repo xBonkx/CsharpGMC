@@ -294,7 +294,15 @@ public sealed class CellWriteBaseline
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
     }
 
-    internal static bool SupportsProcurementInline(string field) => field is "note" or "due_date";
+    public static bool SupportsProcurementInline(string field) =>
+        field is "note" or "due_date" or "cost_price" or "stage";
+
+    // Source is not itself an inline command; stage may change it atomically.
+    private static readonly string[] ProcurementInlineDependencies =
+        ["supplier_id", "source", "stage", "cost_price"];
+
+    private static bool ProcurementInlineVariable(string field) =>
+        SupportsProcurementInline(field) || field == "source";
 
     private Dictionary<string, object?>? ProcurementRow(long positionId)
     {
@@ -310,11 +318,16 @@ public sealed class CellWriteBaseline
         Snapshot.Rows("stage_context").Count == 0 &&
         Position(Snapshot, positionId) is not null &&
         ProcurementRow(positionId) is { } row && row.GetValueOrDefault("id") is not null &&
-        row.ContainsKey(field);
+        row.ContainsKey(field) &&
+        (field is not ("stage" or "cost_price") ||
+            (ProcurementInlineDependencies.All(row.ContainsKey) &&
+                row["stage"] is string && row["source"] is "shop" or "buy" &&
+                row["cost_price"] is null or double));
 
     // All non-whitelisted fields (including quantities, suppliers, movement
-    // history and procurement row creation/deletion) remain strict. Only
-    // existing note/due_date cells may vary independently.
+    // history and procurement row creation/deletion) remain strict.
+    // Stage/source/cost changes on OTHER rows may be independent, but the
+    // selected row must retain its original dependency group.
     private bool SameProcurementInlineScope(CellWriteBaseline now)
     {
         if (ContractId != now.ContractId || Context != now.Context ||
@@ -330,7 +343,7 @@ public sealed class CellWriteBaseline
                 var actual = right[i];
                 if (!old.Keys.ToHashSet().SetEquals(actual.Keys)) return false;
                 foreach (var pair in old)
-                    if (!(table == "procurement" && SupportsProcurementInline(pair.Key)) &&
+                    if (!(table == "procurement" && ProcurementInlineVariable(pair.Key)) &&
                         !SameDependencyValue(pair.Value, actual[pair.Key])) return false;
             }
         }
@@ -344,8 +357,21 @@ public sealed class CellWriteBaseline
         if (!CanCompareProcurementInline(positionId, field) ||
             !now.CanCompareProcurementInline(positionId, field) || !SameProcurementInlineScope(now))
             return "Изменились состав или связанные данные закупок. Требуется сверка.";
-        var old = ProcurementRow(positionId)![field];
-        var actual = now.ProcurementRow(positionId)![field];
+        var originalRow = ProcurementRow(positionId)!;
+        var currentRow = now.ProcurementRow(positionId)!;
+        // A change of supplier/source/stage/cost on the selected row must
+        // not be silently accepted by an edit entered against the old group.
+        // For status, source is also an output; require its original value.
+        foreach (var dependency in ProcurementInlineDependencies)
+            if (dependency != field &&
+                (originalRow.ContainsKey(dependency) != currentRow.ContainsKey(dependency) ||
+                 !SameDependencyValue(originalRow.GetValueOrDefault(dependency), currentRow.GetValueOrDefault(dependency))))
+                return "Изменились поставщик, этап, источник или цена этой строки закупки. Требуется сверка.";
+        if (field == "stage" &&
+            !SameDependencyValue(originalRow.GetValueOrDefault("due_date"), currentRow.GetValueOrDefault("due_date")))
+            return "Изменился срок поставки этой строки. Требуется сверка этапа.";
+        var old = originalRow[field];
+        var actual = currentRow[field];
         if (SameDependencyValue(old, actual)) return null;
         isolated = true;
         string DisplayValue(object? value) => value is DateTime date ? date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture) :
@@ -364,7 +390,10 @@ public sealed class CellWriteBaseline
         var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
         var rows = tables["procurement"];
         var index = rows.FindIndex(row => ReferenceEquals(row, original));
-        rows[index] = new Dictionary<string, object?>(original) { [field] = value };
+        var projected = new Dictionary<string, object?>(original) { [field] = value };
+        if (field == "stage" && value is "shop_queued" or "shop_work")
+            projected["source"] = "shop";
+        rows[index] = projected;
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
     }
 
