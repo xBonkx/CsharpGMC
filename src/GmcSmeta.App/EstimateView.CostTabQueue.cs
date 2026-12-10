@@ -77,8 +77,12 @@ public partial class EstimateView
         var sqlStarted = false;
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
-        var cellBaseline = mode == "materials" && _materialsCellBaselineRevision == revision
-            ? _materialsCellBaseline : null;
+        var cellBaseline = mode switch
+        {
+            "materials" when _materialsCellBaselineRevision == revision => _materialsCellBaseline,
+            "totals" when _totalsCellBaselineRevision == revision => _totalsCellBaseline,
+            _ => null
+        };
         var mergedSinceReadback = false;
         CellWriteBaseline? committedBaseline = null;
 
@@ -113,11 +117,11 @@ public partial class EstimateView
                     var scoped = await Task.Run(() => compare(connection, contract, revision, baseline));
                     var result = scoped.Result;
                     if (!result.Saved)
-                        throw new CostTabWriteRejected(result.Error ?? "Закуп не записан.");
+                        throw new CostTabWriteRejected(result.Error ?? "Правка не записана.");
                     acknowledged = true;
                     receipt = new CostTabReceipt(result.Revision, scoped.Message);
-                    before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка закупа.");
-                    after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка закупа.");
+                    before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка документа.");
+                    after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка документа.");
                     cellBaseline = result.CellBaseline;
                     committedBaseline = result.CommittedDocumentBaseline;
                     mergedReceipt = result.MergedConcurrentChanges;
@@ -174,8 +178,7 @@ public partial class EstimateView
                             (head != revisionBeforeReadback && receiptBaseline is null))
                             break;
                         var snapshot = read(conn, contract);
-                        var freshBaseline = mode == "materials"
-                            ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract) : null;
+                        var freshBaseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true)
                             break;
@@ -186,10 +189,18 @@ public partial class EstimateView
                 CheckContext();
                 // Do not bless changed values for edits entered while the read was
                 // in flight. Only an empty queue can accept a new original baseline.
-                if (mode == "materials" && queue.Count == 0)
+                if (queue.Count == 0)
                 {
-                    _materialsCellBaseline = observed.Baseline;
-                    _materialsCellBaselineRevision = observed.Revision;
+                    if (mode == "materials")
+                    {
+                        _materialsCellBaseline = observed.Baseline;
+                        _materialsCellBaselineRevision = observed.Revision;
+                    }
+                    else if (mode == "totals")
+                    {
+                        _totalsCellBaseline = observed.Baseline;
+                        _totalsCellBaselineRevision = observed.Revision;
+                    }
                     cellBaseline = observed.Baseline;
                     mergedSinceReadback = false;
                 }
