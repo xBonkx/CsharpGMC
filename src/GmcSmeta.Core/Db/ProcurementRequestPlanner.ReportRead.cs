@@ -35,7 +35,8 @@ public static partial class ProcurementRequestPlanner
     /// <summary>One guarded connection, one report data batch, revision fence
     /// on both sides. No write or reservation of the suggested request number.</summary>
     public static ReportSnapshot ReadReport(string connectionString, int contractId,
-        ReportKind kind, string? expectedRevision = null, CancellationToken token = default)
+        ReportKind kind, string? expectedRevision = null, CancellationToken token = default,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         token.ThrowIfCancellationRequested();
@@ -48,8 +49,17 @@ public static partial class ProcurementRequestPlanner
             : SqlServerDatabase.Revision(conn);
         var revision = Revision();
         if (string.IsNullOrWhiteSpace(revision) ||
-            expectedRevision is not null && revision != expectedRevision)
+            (documentBaseline is not null && documentBaseline.ContractId != contractId))
             throw new InvalidOperationException("Закупки изменились. Обновите таблицу.");
+        if (expectedRevision is not null && revision != expectedRevision)
+        {
+            // Report read is not a write authorization: accept a foreign
+            // revision only when the original document is still identical.
+            var current = documentBaseline is null ? null :
+                SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token);
+            if (documentBaseline?.MatchesDocument(current) != true || Revision() != revision)
+                throw new InvalidOperationException("Данные этой сметы изменились. Обновите закупки.");
+        }
 
         var day = DateTime.Today;
         DocumentInfo document;
