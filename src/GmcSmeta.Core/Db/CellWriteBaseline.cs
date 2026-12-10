@@ -84,9 +84,48 @@ public sealed class CellWriteBaseline
         return null;
     }
 
+    // Grouped material purchases have a fixed selection derived from names/units.
+    // Validate the shared context once and every target before the first write.
+    internal string? PurchaseConflict(CellWriteBaseline now,
+        IReadOnlyList<(long PositionId, string Input)> edits)
+    {
+        if (edits.Count == 0) return "Не выбраны позиции.";
+        var first = edits[0];
+        var problem = Conflict(now, first.PositionId, "purchase_price", first.Input);
+        if (problem is not null) return problem;
+        var originals = Snapshot.Rows("positions").ToDictionary(
+            row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+        var current = now.Snapshot.Rows("positions").ToDictionary(
+            row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+        foreach (var edit in edits)
+        {
+            if (!originals.TryGetValue(edit.PositionId, out var old) ||
+                !current.TryGetValue(edit.PositionId, out var actual))
+                return $"Позиция {edit.PositionId} удалена или перенесена. Группа не записана.";
+            if (Cell(old, "purchase_price") != Cell(actual, "purchase_price"))
+                return $"Позиция {edit.PositionId}: исходное «{Display(old, "purchase_price")}», " +
+                    $"на сервере «{Display(actual, "purchase_price")}», ваш ввод «{edit.Input}». Группа не записана.";
+            if (Cell(old, "name") != Cell(actual, "name") || Cell(old, "unit") != Cell(actual, "unit") ||
+                !Equals(old.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id")))
+                return "Изменилось наименование, единица или каталог позиции. Группа не записана.";
+        }
+        // A renamed row can enter or leave a displayed merged group. Do not
+        // apply an old group selection when its membership may have changed.
+        if (edits.Count > 1 && originals.Any(pair =>
+                !current.TryGetValue(pair.Key, out var actual) ||
+                Cell(pair.Value, "name") != Cell(actual, "name") ||
+                Cell(pair.Value, "unit") != Cell(actual, "unit") ||
+                !Equals(pair.Value.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id"))))
+            return "Мог измениться состав группы. Обновите материалы перед записью.";
+        return null;
+    }
+
     // Advance only our cell. Replacing the whole baseline by `after` would
     // silently bless a colleague's value for an already queued edit to that cell.
-    internal CellWriteBaseline Advance(CellWriteBaseline after, long id, string field)
+    internal CellWriteBaseline Advance(CellWriteBaseline after, long id, string field) =>
+        Advance(after, new HashSet<long> { id }, field);
+
+    internal CellWriteBaseline Advance(CellWriteBaseline after, IReadOnlySet<long> ids, string field)
     {
         var originals = Snapshot.Rows("positions").ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
@@ -95,7 +134,7 @@ public sealed class CellWriteBaseline
         foreach (var row in tables["positions"])
         {
             if (!originals.TryGetValue(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture), out var old)) continue;
-            var own = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture) == id;
+            var own = ids.Contains(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
             if (!own || field is not ("name" or "unit"))
                 row["catalog_item_id"] = old.GetValueOrDefault("catalog_item_id");
             var currentFormulas = string.IsNullOrWhiteSpace(Convert.ToString(row.GetValueOrDefault("formulas")))
