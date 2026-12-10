@@ -24,3 +24,7 @@
 2. Проверить новую сборку визуально, режимы СМР и pending preview после изменения количества/цен (поле DocumentTotals хранит последний подтверждённый итог до полного SQL-readback).
 3. Проверить запись итогового СМР, фильтры, дополнительные статьи, комплектующие и вне КП на изолированном тестовом КП.
 4. Полный прогон отложен до отдельно разрешённого релиза. Версия и RELEASE_VERSION не повышены; теги/публикация/замена установленной программы не выполнялись.
+
+## 10.12.2026 — SQL regression during release acceptance
+
+v1.35.21 reached the real isolated SQL Pilot. Its older cost-summary fixture still expected material sales to be zero for «Монтаж П1» and old position-based document total. Updated the fixture to preserve material sale 60, positional work sale 30, explicit independent document SMR 40. Assert material/SMR/transport, total cost 175, position sale 365, document sale 375, margin 200, equality to Totals lines, and preserve the original readback/cancellation/revision tests. Production calculation unchanged. Actual result pending v1.35.22; FIN-COLUMNS-01 remains PARTIAL until the remaining acceptance is verified.

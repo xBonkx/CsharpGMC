@@ -13,7 +13,10 @@ internal static class PilotCostSummaryCases
                 null, null), p.Revision());
         using var conn = p.Conn();
         p.RequireOwned(conn);
-        PilotRunner.Execute(conn, "UPDATE dbo.contracts SET transport_amount=25,transport_cost=NULL WHERE id=@id",
+        // Fix contract SMR independently of the position-level work_sell (30).
+        // Summary document totals must use the contract's SMR once, without
+        // classifying customer material price by the name of the position.
+        PilotRunner.Execute(conn, "UPDATE dbo.contracts SET transport_amount=25,transport_cost=NULL,smr_mode=N'sum',smr_amount=40 WHERE id=@id",
             ("@id", contract));
 
         long Section(string name, int order) => PilotRunner.Long(conn,
@@ -48,12 +51,16 @@ internal static class PilotCostSummaryCases
             data.Rows.Select(row => row.Id).SequenceEqual(new[] { material, zero, missing, work }),
             "Cost batch lost empty systems, position order or included children/extra twice");
         var first = data.Rows[0];
-        PilotRunner.Check(first.MCost == 121m && first.MSell == 200m && first.Kids &&
-            data.Rows[1].UCost == 0m && data.Rows[1].Fact && !data.Rows[1].NoCost &&
-            data.Rows[2].UCost is null && data.Rows[2].NoCost &&
-            data.Rows[3].Work && data.Rows[3].MSell == 0m &&
-            data.Rows[3].WCost == 15m && data.Rows[3].WSell == 30m,
-            "Component allocation, actual zero, missing price or work projection changed");
+        PilotRunner.Check(first.MCost == 121m && first.MSell == 200m && first.Kids && first.ComponentCost == 21m,
+            "Component allocation changed: " + first);
+        PilotRunner.Check(data.Rows[1].UCost == 0m && data.Rows[1].Fact && !data.Rows[1].NoCost &&
+            data.Rows[1].MCost == 0m && data.Rows[1].MSell == 20m,
+            "Actual zero must override the planned cost: " + data.Rows[1]);
+        PilotRunner.Check(data.Rows[2].UCost is null && data.Rows[2].NoCost && data.Rows[2].MSell == 30m,
+            "Missing purchase price projection changed: " + data.Rows[2]);
+        PilotRunner.Check(data.Rows[3].Work && data.Rows[3].MSell == 60m &&
+            data.Rows[3].WCost == 15m && data.Rows[3].WSell == 30m && data.Rows[3].NoCost,
+            "Financial columns must remain independent of the installation name: " + data.Rows[3]);
         // Compare independent scalar SQL and existing totals reader after the
         // batch has released its reader; the connection need not enable MARS.
         var expenses = PilotRunner.Double(conn,
@@ -66,9 +73,12 @@ internal static class PilotCostSummaryCases
             ("Куплено вне КП", 16m, 0m, "mat"),
             ("Транспорт", 0m, (decimal)transport, "trans")
         }) && data.Notes.SequenceEqual(new[] { "наш расход на транспорт не вписан" }) &&
+            data.SmrContract == 40m &&
             data.SmrContract == (Totals.ReadOne(conn, checked((int)contract))?.Smr ?? 0m) &&
-            data.TotalCost == 175m && data.TotalSell == 305m,
-            "Extra order, null transport, SMR or monetary totals changed");
+            data.TotalCost == 175m && data.TotalSell == 375m &&
+            data.Amounts == new CostSummaryAmounts(137m, 310m, 38m, 30m, 0m, 25m, 310m, 40m) &&
+            data.Amounts.PositionSell == 365m && data.Amounts.Margin == 200m,
+            "Extra order, null transport, independent SMR or monetary totals changed: " + data.Amounts);
         var contractId = checked((int)contract);
         using var readCancellation = new CancellationTokenSource();
         var cancellable = SqlServerCostSummary.Summary(conn, contractId, readCancellation.Token);
@@ -103,6 +113,13 @@ internal static class PilotCostSummaryCases
         catch (OperationCanceledException) { }
         PilotRunner.Check(SqlServerDatabase.Revision(conn) == before, "Cancelled materials read changed revision");
         var standaloneTotals = SqlServerCostTotals.Totals(conn, contractId, data);
+        PilotRunner.Check(standaloneTotals.Lines.Single(x => x.Key == "mat").Sell == 310m &&
+            standaloneTotals.Lines.Single(x => x.Key == "mat").Cost == 137m &&
+            standaloneTotals.Lines.Single(x => x.Key == "smr").Sell == 40m &&
+            standaloneTotals.Lines.Single(x => x.Key == "smr").Cost == 38m &&
+            standaloneTotals.Lines.Sum(x => x.Cost ?? 0m) == data.TotalCost &&
+            standaloneTotals.Lines.Sum(x => x.Sell ?? 0m) == data.TotalSell,
+            "Summary and Totals must match to the cent, with independent document SMR");
         var combined = SqlServerCostTotals.SummaryAndTotals(conn, contractId);
         using var combinedCancellation = new CancellationTokenSource();
         var cancellableCombined = SqlServerCostTotals.SummaryAndTotals(conn, contractId, combinedCancellation.Token);
