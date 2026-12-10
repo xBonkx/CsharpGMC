@@ -960,6 +960,37 @@ internal static class ConcurrentCellChecks
                 "Foreign order change must reject old structural undo");
             Console.WriteLine("PASS scoped move receipt and selective row/section order Undo/Redo");
 
+            // Delete queue chains only its own receipts; unrelated global
+            // revisions are harmless, same-document changes are not.
+            var deleteDoc = Create("F61 delete receipt");
+            var deleteSystem = SqlServerDatabase.AddSection(cs, deleteDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var deleteFirst = SqlServerDatabase.AddPosition(cs, deleteDoc, deleteSystem, null, null, Rev()).PositionId!.Value;
+            var deleteSecond = SqlServerDatabase.AddPosition(cs, deleteDoc, deleteSystem, deleteFirst, null, Rev()).PositionId!.Value;
+            var deleteBase = Baseline(deleteDoc); var deleteRev = Rev();
+            Saved(Save(foreignPos, "price", "906", deleteRev, contract: foreignDoc));
+            var deletion = SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteFirst], deleteRev, deleteBase);
+            Saved(deletion);
+            Require(deletion.MergedConcurrentChanges && deletion.CellBefore is not null &&
+                deletion.CellAfter is not null && deletion.CellBaseline!.MatchesDocument(Baseline(deleteDoc)),
+                "Deletion confirms its own scope despite unrelated revision");
+            Saved(Save(deleteSecond, "note", "colleague", Rev(), contract: deleteDoc));
+            Refused(SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteSecond],
+                deletion.Revision, deletion.CellBaseline), "Queued deletion cannot inherit colleague data");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={deleteSecond} AND note=N'colleague'") == 1,
+                "Stale deletion retains colleague row");
+            var deleteBeforeArchive = Baseline(deleteDoc);
+            Require(SqlServerWorkspace.SetKpArchived(cs, deleteDoc, true, Rev()), "Archive fixture");
+            Require(!deleteBeforeArchive.MatchesDocument(Baseline(deleteDoc)), "Separate KP archive participates in CAS");
+            Refused(SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteSecond], Rev(), Baseline(deleteDoc)),
+                "Archived KP deletion");
+            Require(SqlServerWorkspace.SetKpArchived(cs, deleteDoc, false, Rev()), "Unarchive fixture");
+            var confirmedDelete = SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteSecond], Rev(), Baseline(deleteDoc));
+            Saved(confirmedDelete);
+            Require(SqlServerWorkspace.SetKpArchived(cs, deleteDoc, true, Rev()), "Archive after deletion");
+            Require(SqlServerUndo.Apply(cs, deleteDoc, confirmedDelete.CellBefore!, confirmedDelete.CellAfter, true).Status
+                == UndoApplyStatus.Failed, "Archived KP Undo blocked");
+            Console.WriteLine("PASS scoped delete / stale group / separate archive / Undo guard");
+
             // Extra KS rows use the original act document across independent writes.
             var extraAct = SqlServerActs.Create(cs, ksDoc, Rev());
             var extraBase = Baseline(ksDoc); head = Rev();

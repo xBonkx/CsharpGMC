@@ -12,7 +12,8 @@ public static partial class SqlServerDatabase
     /// Position IDs are always verified against the contract under the revision/SQL locks.
     /// </summary>
     public static SaveResult DeletePositions(string connectionString, long contractId,
-        IReadOnlyCollection<long> positionIds, string expectedRevision)
+        IReadOnlyCollection<long> positionIds, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0 || positionIds is null || positionIds.Count == 0 ||
             positionIds.Any(id => id <= 0))
@@ -28,8 +29,17 @@ public static partial class SqlServerDatabase
         var revision = LockRevision(conn, tx);
         if (revision is null)
             return SaveResult.Fail("Нет meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Документ изменён другим сотрудником. Обнови смету.", revision);
+        CellWriteBaseline? before;
+        try
+        {
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                return SaveResult.Fail("Исходный снимок относится к другому договору.", revision);
+            before = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, documentBaseline);
+        }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, revision); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", revision);
 
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null)
@@ -70,6 +80,17 @@ public static partial class SqlServerDatabase
             build.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             build.ExecuteNonQuery();
         }
+
+        // A structural deletion cannot silently detach a linked stage or
+        // remove an incomplete cross-document/deeper component tree.
+        using (var links = new SqlCommand("""
+            SELECT TOP(1) p.id FROM dbo.positions p
+            WHERE (EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.parent_id)
+                    AND NOT EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.id))
+               OR EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.stage_src)
+            """, conn, tx))
+            if (links.ExecuteScalar() is not null)
+                return SaveResult.Fail("Удаление всей группы отменено: есть связанные этапы или вложенные позиции.", revision);
 
         var requested = new List<(long Id, string Name)>();
         using (var cmd = new SqlCommand(
@@ -158,7 +179,9 @@ public static partial class SqlServerDatabase
             LogPositionChange(conn, tx, row.Id, contractId, contract.Value.ObjectId, "delete",
                 $"{contract.Value.DocumentName} / {row.Name[..Math.Min(80, row.Name.Length)]} (пакетное удаление)");
         var updatedRevision = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, updatedRevision, before);
         tx.Commit();
-        return new SaveResult(true, null, updatedRevision);
+        return receipt;
     }
 }

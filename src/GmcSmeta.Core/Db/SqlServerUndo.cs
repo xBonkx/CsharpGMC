@@ -210,6 +210,9 @@ public static partial class SqlServerUndo
         var now = Snapshot(conn, tx, contractId);
         if (now is null)
             return new UndoApplyResult(UndoApplyStatus.Failed, null, null);
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return new UndoApplyResult(UndoApplyStatus.Failed, null, now)
+                { Error = "КП в архиве. Сначала верните его в работу." };
         var patch = selective ? UndoCellPatch.TryCreate(expectedCurrent, target) : null;
         if (selective && patch is null)
             return new UndoApplyResult(UndoApplyStatus.Failed, null, now)

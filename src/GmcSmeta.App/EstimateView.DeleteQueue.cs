@@ -105,7 +105,7 @@ public partial class EstimateView
         string? failure = null;
         try
         {
-            await _writeLock.WaitAsync();
+            await _writeLock.WaitWithoutBaselineAsync();
             acquired = true;
             while (session.Queue.TakeNext() is { } batch)
             {
@@ -120,10 +120,13 @@ public partial class EstimateView
                     session.Revision != _serverRevision || string.IsNullOrWhiteSpace(session.Revision))
                     throw new InvalidOperationException("Документ изменился. Оставшиеся удаления не отправлены.");
                 var revision = session.Revision;
+                var baseline = MoveWriteBaseline(revision);
+                if (baseline is null || baseline.ContractId != _contractId)
+                    throw new InvalidOperationException("Не подтверждён исходный снимок удаления. Обновите смету.");
                 attempted = true;
                 sent = true;
                 var result = await Task.Run(() => SqlServerDatabase.DeletePositions(
-                    _sqlConnectionString, _contractId, batch, revision));
+                    _sqlConnectionString, _contractId, batch, revision, baseline));
                 attempted = false; // a receipt was received; a negative one is definitive
                 if (!result.Saved)
                     throw new InvalidOperationException(result.Error ?? "SQL Server отклонил удаление.");
@@ -134,13 +137,19 @@ public partial class EstimateView
                 }
                 session.Queue.ConfirmActive();
                 active = null;
+                AcceptMoveReceipt(result);
                 session.Revision = _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
             }
         }
         catch (Exception ex)
         {
-            if (attempted) uncertain = active;
+            if (attempted)
+            {
+                uncertain = active;
+                // Keep confirmed earlier receipts, but the unknown write
+                // itself cannot be admitted into local Undo.
+            }
             var unsent = session.Queue.WaitingCount + (active is not null && !sent ? 1 : 0);
             var keep = session.Queue.Stop(attempted);
             _serverConflict = true;

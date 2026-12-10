@@ -74,7 +74,10 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
         Assert.True(queue.IndexOf("PublishDeletePreview(snapshot, session.Queue.PreviewIds)", StringComparison.Ordinal) <
             queue.IndexOf("await DrainPositionDeletesAsync(session, selected)", StringComparison.Ordinal));
         var drain = queue[queue.IndexOf("private async Task DrainPositionDeletesAsync", StringComparison.Ordinal)..];
-        Assert.True(drain.IndexOf("await _writeLock.WaitAsync()", StringComparison.Ordinal) <
+        Assert.Contains("var baseline = MoveWriteBaseline(revision)", drain);
+        Assert.Contains("batch, revision, baseline", drain);
+        Assert.Contains("AcceptMoveReceipt(result)", drain);
+        Assert.True(drain.IndexOf("await _writeLock.WaitWithoutBaselineAsync()", StringComparison.Ordinal) <
             drain.IndexOf("SqlServerDatabase.DeletePositions(", StringComparison.Ordinal));
         Assert.True(drain.IndexOf("if (!result.Saved)", StringComparison.Ordinal) <
             drain.IndexOf("session.Queue.ConfirmActive()", StringComparison.Ordinal));

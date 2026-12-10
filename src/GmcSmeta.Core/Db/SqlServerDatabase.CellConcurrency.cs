@@ -46,7 +46,10 @@ public static partial class SqlServerDatabase
                ORDER BY m.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT sl.*,sh.fixed FROM dbo.shipment_lines sl JOIN dbo.shipments sh ON sh.id=sl.shipment_id
                JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems s ON s.id=p.system_id
-               WHERE s.contract_id=@id ORDER BY sl.id FOR JSON PATH, INCLUDE_NULL_VALUES)
+               WHERE s.contract_id=@id ORDER BY sl.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT [key],[value] FROM dbo.meta
+               WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@id)
+               FOR JSON PATH, INCLUDE_NULL_VALUES)
             """;
         var snapshot = SqlServerUndo.SnapshotWithContext(conn, tx, contractId, sql, token, out var context);
         if (snapshot is null) return null;
