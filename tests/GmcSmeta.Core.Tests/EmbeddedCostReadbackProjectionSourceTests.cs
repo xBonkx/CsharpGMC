@@ -74,10 +74,21 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("PublishMaterialsRows(patchedCounts, preserveRows)", main);
         var sparse = Source("EstimateView.Materials.KpPatch.cs");
         Assert.Contains("matched.Count != plan.Changed.Count", sparse);
+        Assert.Contains("MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan)", sparse);
         Assert.Contains("plan.FinancialSystems.Count == 0", sparse);
         Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", sparse);
         Assert.Contains("row.ApplyPresentation(next)", sparse);
         Assert.Contains("RememberMaterialsKp(data, totals)", sparse);
         Assert.DoesNotContain("SqlServer", sparse);
+    }
+    [Fact]
+    public void SummaryFilterReusesOnlyThePublishedFinancialSnapshotAmounts()
+    {
+        var projection = Source("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("ReferenceEquals(cached.Data, data)", projection);
+        Assert.Contains("input.CachedAmounts ?? data.Amounts", projection);
+        var main = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("_summaryPublishedAmounts = (input.Data, result.Amounts)", main);
+        Assert.Contains("_summaryPublishedAmounts = null;", main);
     }
 }

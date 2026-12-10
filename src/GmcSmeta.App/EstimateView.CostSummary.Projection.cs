@@ -12,7 +12,7 @@ public partial class EstimateView
     private sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
-        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers);
+        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts? CachedAmounts = null);
     private sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
         decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts);
 
@@ -23,6 +23,7 @@ public partial class EstimateView
         SummaryProjection Result, CostMissingPriceIndex Missing);
 
     private PreparedSummaryProjection? _summaryPreparedProjection;
+    private (CostSummaryData Data, CostSummaryAmounts Amounts)? _summaryPublishedAmounts;
 
     private SummaryProjectionOptions CaptureSummaryProjectionOptions()
     {
@@ -42,7 +43,11 @@ public partial class EstimateView
 
     private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data) =>
         MakeSummaryProjectionInput(data, _summarySearchIndex ??= new CostSummarySearchIndex(data.Rows, _summaryLabels),
-            _summaryLabels, CaptureSummaryProjectionOptions());
+            _summaryLabels, CaptureSummaryProjectionOptions()) with
+        {
+            CachedAmounts = _summaryPublishedAmounts is { } cached && ReferenceEquals(cached.Data, data)
+                ? cached.Amounts : null,
+        };
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token)
@@ -243,7 +248,7 @@ public partial class EstimateView
 
         // One financial breakdown belongs to this exact captured snapshot.
         // Reuse it for both the total row and the Dispatcher-side tiles.
-        var amounts = data.Amounts;
+        var amounts = input.CachedAmounts ?? data.Amounts;
         // ИТОГО
         var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
         var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);

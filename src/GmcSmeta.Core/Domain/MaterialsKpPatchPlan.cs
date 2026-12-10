@@ -7,12 +7,17 @@ namespace GmcSmeta.Core.Domain;
 public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterialsPosition> Changed,
     IReadOnlySet<long> FinancialSystems)
 {
+    internal IReadOnlyList<CostMaterialsPosition>? PreviousPositions { get; init; }
+    internal IReadOnlyList<CostMaterialsPosition>? NextPositions { get; init; }
+    internal IReadOnlyList<(CostMaterialsPosition Before, CostMaterialsPosition After)> FinancialChanges { get; init; }
+        = Array.Empty<(CostMaterialsPosition, CostMaterialsPosition)>();
     public static MaterialsKpPatchPlan? TryCreate(CostMaterialsData previous, CostMaterialsData next, int maxChanged = 128)
     {
         if (!ReferenceEquals(previous.Systems, next.Systems) || previous.Positions.Count != next.Positions.Count)
             return null;
         var changed = new Dictionary<long, CostMaterialsPosition>();
         var financial = new HashSet<long>();
+        var changes = new List<(CostMaterialsPosition Before, CostMaterialsPosition After)>();
         for (var i = 0; i < previous.Positions.Count; i++)
         {
             var old = previous.Positions[i];
@@ -23,8 +28,16 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
             if (old == row) continue;
             if (changed.Count >= maxChanged || !changed.TryAdd(row.Id, row)) return null;
             if (old.Qty != row.Qty || old.Price != row.Price || old.UnitCost != row.UnitCost || old.Work != row.Work)
+            {
                 financial.Add(row.SystemId);
+                changes.Add((old, row));
+            }
         }
-        return new(changed, financial);
+        return new(changed, financial)
+        {
+            PreviousPositions = previous.Positions,
+            NextPositions = next.Positions,
+            FinancialChanges = changes,
+        };
     }
 }

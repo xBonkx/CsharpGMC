@@ -61,10 +61,10 @@ public partial class EstimateView
             patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent)));
         }
         if (matched.Count != plan.Changed.Count || headers.Count != plan.FinancialSystems.Count) return false;
-        // Never derive money by subtracting rounded UI values. Keep the same
-        // exact summation order for price/quantity changes; text-only edits reuse it.
-        var totals = plan.FinancialSystems.Count == 0
-            ? previousCounts : MaterialsTileTotals.CountBySystem(data.Positions);
+        // Use exact unrounded contributions, never rounded UI values. A delta
+        // is accepted only with the bounded decimal proof and exact source.
+        var totals = MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan) ??
+            (plan.FinancialSystems.Count == 0 ? previousCounts : MaterialsTileTotals.CountBySystem(data.Positions));
         foreach (var (id, name, isSub, _) in data.Systems)
             if (headers.TryGetValue(id, out var header))
                 patches.Add((header, MaterialsKpHeader(id, header.Num, _materialsLabels.GetValueOrDefault(id, name),

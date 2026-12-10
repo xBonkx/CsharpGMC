@@ -16,7 +16,11 @@ public static class MaterialsTileTotals
 
     public sealed record GroupedCounts(
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Total,
-        IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> BySystem);
+        IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> BySystem)
+    {
+        internal IEnumerable<CostMaterialsPosition>? Source { get; init; }
+        internal bool ExactDeltaSafe { get; init; }
+    }
 
     /// <summary>Calculate the overall and system-specific totals together, preserving
     /// row order, exact decimal contributions and the existing component/work rules.</summary>
@@ -24,15 +28,55 @@ public static class MaterialsTileTotals
     {
         var total = new Accumulator();
         var systems = new Dictionary<long, Accumulator>();
+        var exact = true;
+        var count = 0;
         foreach (var p in positions)
         {
             var contribution = Contribution(p);
+            if (exact) exact = ++count <= 100_000 && contribution.CanSumExactly;
             total.Add(contribution);
             systems.TryGetValue(p.SystemId, out var group);
             group.Add(contribution);
             systems[p.SystemId] = group;
         }
-        return new(total.Values, systems.ToDictionary(pair => pair.Key, pair => pair.Value.Values));
+        return new(total.Values, systems.ToDictionary(pair => pair.Key, pair => pair.Value.Values))
+        {
+            Source = positions,
+            ExactDeltaSafe = exact,
+        };
+    }
+
+    /// <summary>Apply a verified snapshot patch without recalculating other rows.
+    /// Each contributing amount must fit 8 fractional digits and +/- 10^12.
+    /// With at most 100,000 rows, even the sum of absolute contributions is
+    /// at most 10^17 (26 digits including scale), below decimal's 96-bit limit.
+    /// Subtracting the old contribution before adding the new one preserves
+    /// that bound at every step. Outside this conservative proof, return null
+    /// and let the caller retain the original ordered full summation.</summary>
+    public static GroupedCounts? TryApplyExactDelta(GroupedCounts previous, MaterialsKpPatchPlan plan)
+    {
+        if (plan.PreviousPositions is null || plan.NextPositions is null ||
+            !ReferenceEquals(previous.Source, plan.PreviousPositions)) return null;
+        if (plan.FinancialChanges.Count == 0)
+            return previous with { Source = plan.NextPositions };
+        if (!previous.ExactDeltaSafe) return null;
+
+        var total = Accumulator.FromValues(previous.Total);
+        var systems = previous.BySystem.ToDictionary(pair => pair.Key, pair => pair.Value);
+        foreach (var (before, after) in plan.FinancialChanges)
+        {
+            var old = Contribution(before);
+            var next = Contribution(after);
+            if (!old.CanSumExactly || !next.CanSumExactly ||
+                !systems.TryGetValue(after.SystemId, out var values)) return null;
+            var group = Accumulator.FromValues(values);
+            total.Subtract(old);
+            total.Add(next);
+            group.Subtract(old);
+            group.Add(next);
+            systems[after.SystemId] = group.Values;
+        }
+        return new(total.Values, systems) { Source = plan.NextPositions, ExactDeltaSafe = true };
     }
 
     private struct Accumulator
@@ -41,6 +85,24 @@ public static class MaterialsTileTotals
         public int Missing, NoPrice;
         public readonly (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Values =>
             (Rev, Cost, Cov, Missing, NoPrice);
+
+        private static bool FitsExactSum(decimal value) =>
+            value >= -1_000_000_000_000m && value <= 1_000_000_000_000m &&
+            decimal.Round(value, 8) == value;
+
+        public readonly bool CanSumExactly => FitsExactSum(Rev) && FitsExactSum(Cost) && FitsExactSum(Cov);
+
+        public static Accumulator FromValues((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) value) =>
+            new() { Rev = value.Rev, Cost = value.Cost, Cov = value.Cov, Missing = value.Missing, NoPrice = value.NoPrice };
+
+        public void Subtract(Accumulator value)
+        {
+            Rev -= value.Rev;
+            Cost -= value.Cost;
+            Cov -= value.Cov;
+            Missing -= value.Missing;
+            NoPrice -= value.NoPrice;
+        }
 
         public void Add(Accumulator value)
         {
