@@ -680,6 +680,43 @@ internal static class ConcurrentCellChecks
                 "Procurement dependency conflict overwrote colleague cost");
             Console.WriteLine("PASS selective procurement Undo/Redo / existing row / supplier-cost dependency / colleague fields");
 
+            var moveDoc = Create("F61 own order undo");
+            var moveSystem = SqlServerDatabase.AddSection(cs, moveDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var moveOtherSystem = SqlServerDatabase.AddSection(cs, moveDoc, "Other", false, null, Rev()).SystemId!.Value;
+            var moveFirst = SqlServerDatabase.AddPosition(cs, moveDoc, moveSystem, null, null, Rev()).PositionId!.Value;
+            var moveSecond = SqlServerDatabase.AddPosition(cs, moveDoc, moveSystem, moveFirst, null, Rev()).PositionId!.Value;
+            var moveUndo = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, moveDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing),
+                (cid, target, expected, undoing) => SqlServerUndo.ApplyLocal(cs, cid, target, expected, undoing));
+            var moveBase = Baseline(moveDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "905", head, contract: foreignDoc));
+            var ownMove = SqlServerDatabase.DragPositions(cs, moveDoc, [moveSecond], moveSystem, null, head, moveBase);
+            Saved(ownMove);
+            Require(ownMove.MergedConcurrentChanges && ownMove.CellBefore is not null && ownMove.CellAfter is not null,
+                "Independent estimate must not invalidate move receipt");
+            moveUndo.RecordChange(moveDoc, ownMove.CellBefore!, ownMove.CellAfter!);
+            var ownSectionMove = SqlServerDatabase.DragSystem(cs, moveDoc, moveOtherSystem, null,
+                ownMove.Revision, ownMove.CellBaseline);
+            Saved(ownSectionMove);
+            moveUndo.RecordChange(moveDoc, ownSectionMove.CellBefore!, ownSectionMove.CellAfter!);
+            Saved(Save(moveFirst, "price", "700", Rev(), contract: moveDoc));
+            moveUndo.ReconcilePublishedDocument(moveDoc, Baseline(moveDoc));
+            Require(moveUndo.DoUndo(moveDoc) == UndoManager.ApplyStatus.Applied &&
+                moveUndo.DoUndo(moveDoc) == UndoManager.ApplyStatus.Applied, "Selective section and row Undo");
+            Require(Scalar($"SELECT TOP(1) id FROM dbo.positions WHERE system_id={moveSystem} ORDER BY [order],id") == moveFirst &&
+                Scalar($"SELECT TOP(1) id FROM dbo.systems WHERE contract_id={moveDoc} ORDER BY [order],id") == moveSystem &&
+                Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={moveFirst}") == 700,
+                "Undo must restore only order");
+            Require(moveUndo.DoRedo(moveDoc) == UndoManager.ApplyStatus.Applied &&
+                moveUndo.DoRedo(moveDoc) == UndoManager.ApplyStatus.Applied, "Selective section and row Redo");
+            Require(Scalar($"SELECT TOP(1) id FROM dbo.positions WHERE system_id={moveSystem} ORDER BY [order],id") == moveSecond &&
+                Scalar($"SELECT TOP(1) id FROM dbo.systems WHERE contract_id={moveDoc} ORDER BY [order],id") == moveOtherSystem,
+                "Redo must restore own order");
+            Saved(SqlServerDatabase.DragSystem(cs, moveDoc, moveSystem, null, Rev()));
+            Require(moveUndo.DoUndo(moveDoc) == UndoManager.ApplyStatus.Moved,
+                "Foreign order change must reject old structural undo");
+            Console.WriteLine("PASS scoped move receipt and selective row/section order Undo/Redo");
+
             // Extra KS rows use the original act document across independent writes.
             var extraAct = SqlServerActs.Create(cs, ksDoc, Rev());
             var extraBase = Baseline(ksDoc); head = Rev();

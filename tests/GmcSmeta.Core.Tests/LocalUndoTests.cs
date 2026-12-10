@@ -255,6 +255,52 @@ public sealed class LocalUndoTests
         Assert.Null(UndoCellPatch.TryCreate(expected, direct));
     }
 
+    private static UndoSnapshot Ordered(int firstOrder, int secondOrder, double price,
+        int firstSystemOrder = 0, int secondSystemOrder = 1, long secondSystem = 11)
+    {
+        var snap = Snap(10, price);
+        var tables = snap.TableNames.ToDictionary(t => t, t => snap.Rows(t).ToList());
+        tables["systems"] = [
+            new() { ["id"] = 11L, ["contract_id"] = 1L, ["parent_id"] = null, ["order"] = firstSystemOrder },
+            new() { ["id"] = 12L, ["contract_id"] = 1L, ["parent_id"] = null, ["order"] = secondSystemOrder }];
+        var first = tables["positions"][0];
+        first["parent_id"] = null;
+        first["order"] = firstOrder;
+        tables["positions"].Add(new(first) { ["id"] = 3L, ["system_id"] = secondSystem, ["order"] = secondOrder });
+        return new UndoSnapshot(1, tables);
+    }
+
+    [Fact]
+    public void OwnPositionAndSectionOrderUndoPreservesColleaguePrice()
+    {
+        var before = Ordered(0, 1, 500);
+        var own = Ordered(1, 0, 500, 1, 0);
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Ordered(1, 0, 700, 1, 0);
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Ordered(0, 1, 700), server.State));
+        server.State = Ordered(0, 1, 800);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.True(UndoCellPatch.Equivalent(Ordered(1, 0, 800, 1, 0), server.State));
+        Assert.Equal(0, server.StrictCalls);
+    }
+
+    [Fact]
+    public void OrderUndoRejectsChangedTopologyAndMixedFinancialReceipt()
+    {
+        var expected = Ordered(1, 0, 500);
+        var target = Ordered(0, 1, 500);
+        var patch = UndoCellPatch.TryCreate(expected, target)!;
+        Assert.Equal(2, patch.OrderEdits.Count);
+        Assert.Null(patch.Project(Ordered(0, 1, 500), expected));
+        Assert.Null(patch.Project(Ordered(1, 0, 500, secondSystem: 12), expected));
+        Assert.Null(UndoCellPatch.TryCreate(expected, Ordered(0, 1, 700)));
+        Assert.Null(UndoCellPatch.TryCreate(expected, Ordered(0, 1, 500, secondSystem: 12)));
+    }
+
     [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {

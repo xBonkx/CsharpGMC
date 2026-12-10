@@ -281,7 +281,7 @@ public partial class EstimateView
                 allowCrossSystem: !_inlineStagesOn && !_doc.IsStage, out moneyPending) : null;
         await RunMovePreviewAsync(snapshot, revision, preview, moneyPending, targetSystem, caption,
             () => SqlServerDatabase.DragPositions(
-                _sqlConnectionString, _contractId, roots, targetSystem, after, revision),
+                _sqlConnectionString, _contractId, roots, targetSystem, after, revision, MoveWriteBaseline(revision)),
             allowFollowupSteps: allowFollowupSteps);
     }
 
@@ -299,8 +299,22 @@ public partial class EstimateView
             ? EstimateMovePreview.TryCreateComponentStep(snapshot, positionId, direction) : null;
         await RunMovePreviewAsync(snapshot, revision, preview, false, systemId,
             "Перемещение позиции", () => SqlServerDatabase.MovePosition(
-                _sqlConnectionString, _contractId, systemId, positionId, direction, revision),
+                _sqlConnectionString, _contractId, systemId, positionId, direction, revision, MoveWriteBaseline(revision)),
             allowFollowupSteps: row.IsSub);
+    }
+
+    private CellWriteBaseline? MoveWriteBaseline(string revision) =>
+        _cellWriteBaselineRevision == revision ? _cellWriteBaseline : null;
+
+    // Called on the dispatcher only after a successful SQL receipt, never
+    // manufacture history from a later readback that could contain a colleague's edit.
+    private void AcceptMoveReceipt(SqlServerDatabase.SaveResult receipt)
+    {
+        _cellWriteBaseline = receipt.CellBaseline;
+        _cellWriteBaselineRevision = receipt.Revision;
+        if (receipt.CellBefore is not null && receipt.CellAfter is not null)
+            _cellUndoReceipts.Enqueue(receipt);
+        _serverRevision = receipt.Revision;
     }
 
     private SqlServerDatabase.SaveResult WriteQueuedArrowStep(
@@ -308,14 +322,14 @@ public partial class EstimateView
     {
         EstimateMovePreview.PositionsArrowStep p => SqlServerDatabase.DragPositions(
             _sqlConnectionString, _contractId, p.Destination.Roots, p.Destination.SystemId,
-            p.Destination.AfterId, revision),
+            p.Destination.AfterId, revision, MoveWriteBaseline(revision)),
         EstimateMovePreview.ComponentArrowStep p => SqlServerDatabase.MovePosition(
-            _sqlConnectionString, _contractId, p.SystemId, p.PositionId, p.Direction, revision),
+            _sqlConnectionString, _contractId, p.SystemId, p.PositionId, p.Direction, revision, MoveWriteBaseline(revision)),
         EstimateMovePreview.SectionArrowStep { Destination: { ParentId: long parent } } p =>
             SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,
-                p.Destination.SectionId, parent, p.Destination.AfterId, revision),
+                p.Destination.SectionId, parent, p.Destination.AfterId, revision, MoveWriteBaseline(revision)),
         EstimateMovePreview.SectionArrowStep p => SqlServerDatabase.DragSystem(
-            _sqlConnectionString, _contractId, p.Destination.SectionId, p.Destination.AfterId, revision),
+            _sqlConnectionString, _contractId, p.Destination.SectionId, p.Destination.AfterId, revision, MoveWriteBaseline(revision)),
         _ => throw new InvalidOperationException("Неизвестный вид перемещения.")
     };
 
@@ -381,7 +395,7 @@ public partial class EstimateView
             }
             if (string.IsNullOrWhiteSpace(result.Revision))
                 throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
-            _serverRevision = result.Revision;
+            AcceptMoveReceipt(result);
             if (preview is null && revealSection is int reveal &&
                 EstimateGrid.SelectedItem is EditableEstimateRow { IsSystem: true } selected &&
                 selected.Source.SystemId == reveal)
@@ -390,7 +404,8 @@ public partial class EstimateView
             confirmedMoneyPending = moneyPending;
             confirmedExpanded = firstExpanded;
             // Do not release the gate between accepted steps. A foreign edit
-            // still conflicts at SQL meta.rev; never rebase an accepted move.
+            // in the same document still conflicts against the exact submitted
+            // baseline; independent documents do not invalidate our move.
             while (true)
             {
                 await WaitForMovePickerAsync();
@@ -440,7 +455,7 @@ public partial class EstimateView
                 }
                 if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил ревизию переноса.");
-                _serverRevision = receipt.Revision;
+                AcceptMoveReceipt(receipt);
                 confirmedPreview = pending.Step.Preview;
                 confirmedMoneyPending = pending.MoneyPending;
                 confirmedExpanded = pending.Expanded;

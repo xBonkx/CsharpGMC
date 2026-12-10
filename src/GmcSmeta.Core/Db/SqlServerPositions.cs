@@ -143,7 +143,7 @@ public static partial class SqlServerDatabase
 
     /// <summary>Move one root position with its components, or one component among its siblings.</summary>
     public static SaveResult MovePosition(string connectionString, long contractId, long systemId,
-        long positionId, int direction, string expectedRevision)
+        long positionId, int direction, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0 || systemId <= 0 || positionId <= 0 || direction is not (-1 or 1))
             return SaveResult.Fail("Некорректная команда перемещения.", expectedRevision);
@@ -152,8 +152,9 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx);
         if (revision is null) return SaveResult.Fail("Нет meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Документ изменён другим сотрудником. Обнови смету.", revision);
+        CellWriteBaseline before;
+        try { before = MoveDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, revision); }
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", revision);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанную смету менять нельзя.", revision);
@@ -170,8 +171,9 @@ public static partial class SqlServerDatabase
             var target = index + direction;
             if (target < 0 || target >= siblings.Count)
             {
+                var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
                 tx.Commit();
-                return new SaveResult(true, null, revision);
+                return unchanged;
             }
             (siblings[index], siblings[target]) = (siblings[target], siblings[index]);
             var next = 0;
@@ -186,8 +188,9 @@ public static partial class SqlServerDatabase
             var target = index + direction;
             if (target < 0 || target >= roots.Count)
             {
+                var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
                 tx.Commit();
-                return new SaveResult(true, null, revision);
+                return unchanged;
             }
             (roots[index], roots[target]) = (roots[target], roots[index]);
             var children = ordered.Where(p => p.ParentId is not null)
@@ -203,8 +206,9 @@ public static partial class SqlServerDatabase
         LogPositionChange(conn, tx, row.Id, contractId, contract.Value.ObjectId, "move",
             $"{row.Name[..Math.Min(60, row.Name.Length)]}: {(direction < 0 ? "вверх" : "вниз")}");
         var updated = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, updated, before);
         tx.Commit();
-        return new SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>

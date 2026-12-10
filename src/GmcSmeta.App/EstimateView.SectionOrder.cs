@@ -94,9 +94,9 @@ public partial class EstimateView
         await RunMovePreviewAsync(snapshot, revision, preview, moneyPending,
             targetParent ?? sectionId, caption, () => targetParent is long parent
                 ? SqlServerDatabase.DragSubsection(_sqlConnectionString, _contractId,
-                    sectionId, parent, after, revision)
+                    sectionId, parent, after, revision, MoveWriteBaseline(revision))
                 : SqlServerDatabase.DragSystem(_sqlConnectionString, _contractId,
-                    sectionId, after, revision), revealSection ? row.Source.SystemId : null,
+                    sectionId, after, revision, MoveWriteBaseline(revision)), revealSection ? row.Source.SystemId : null,
             allowFollowupSteps: allowFollowupSteps);
     }
 }

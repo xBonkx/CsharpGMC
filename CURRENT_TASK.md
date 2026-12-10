@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03: scoped move receipts + local order-only Undo/Redo for positions and systems; topology CAS, dispatcher FIFO and SQL guards retained. 2 unit + targeted SQL Pilot authored, not run; cross-system/reparent and row lifecycle remain strict. PARTIAL. No release/DDL/working DB.
+
 10.12.2026 — BUG-F61.02/.03: selective local Undo/Redo for existing procurement receipts; exact grouped CAS, no supplier dictionary writes or row lifecycle changes; 2 unit + SQL Pilot regression authored, not run. PARTIAL. No release/DDL/working DB.
 
 10.12.2026 — BUG-F61.02/.03 after v1.35.22: selective local Undo/Redo extended to work_cost/work_sell/cost_color/cost_note, exact NULL/value/identity CAS and existing transaction guards; 2 unit and SQL Pilot regression added, not run. No release/DDL/production DB. PARTIAL.

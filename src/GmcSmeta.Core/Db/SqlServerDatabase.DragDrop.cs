@@ -14,7 +14,7 @@ public static partial class SqlServerDatabase
 {
     public static SaveResult DragPositions(string connectionString, long contractId,
         IReadOnlyList<long> dragged, long targetSystemId,
-        long? afterPositionId, string expectedRevision)
+        long? afterPositionId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0 || targetSystemId <= 0 ||
             dragged is null || dragged.Count == 0 ||
@@ -30,8 +30,9 @@ public static partial class SqlServerDatabase
         var revision = LockRevision(conn, tx);
         if (revision is null)
             return SaveResult.Fail("В SQL Server отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(expectedRevision, revision, StringComparison.Ordinal))
-            return SaveResult.Fail("Смета обновлена другим сотрудником. Повтори перенос после обновления.", revision);
+        CellWriteBaseline before;
+        try { before = MoveDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, revision); }
 
         var contract = DragDocumentGuard(conn, tx, contractId, allowParentReorder: true);
         if (contract.Problem is not null)
@@ -44,8 +45,9 @@ public static partial class SqlServerDatabase
             return SaveResult.Fail("КП связано с этапами: разрешена перестановка только внутри одной системы.", revision);
         if (!plan.Changed)
         {
+            var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
             tx.Commit();
-            return new SaveResult(true, null, revision);
+            return unchanged;
         }
 
         // On a parent KP change order only, and only in the target system.
@@ -118,25 +120,26 @@ public static partial class SqlServerDatabase
                 $"Drag-and-drop: позиция → раздел {targetSystemId}, " +
                 (afterPositionId is long after ? $"после позиции {after}" : "в начало"));
         var next = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, next, before);
         tx.Commit();
-        return new SaveResult(true, null, next);
+        return receipt;
     }
 
     public static SaveResult DragSystem(string connectionString, long contractId,
-        long draggedSystemId, long? afterSystemId, string expectedRevision) =>
+        long draggedSystemId, long? afterSystemId, string expectedRevision, CellWriteBaseline? documentBaseline = null) =>
         DragSectionCore(connectionString, contractId, draggedSystemId, null,
-            afterSystemId, asSubsection: false, expectedRevision);
+            afterSystemId, asSubsection: false, expectedRevision, documentBaseline);
 
     public static SaveResult DragSubsection(string connectionString, long contractId,
         long draggedSectionId, long targetRootSystemId, long? afterSubsectionId,
-        string expectedRevision) =>
+        string expectedRevision, CellWriteBaseline? documentBaseline = null) =>
         DragSectionCore(connectionString, contractId, draggedSectionId,
             targetRootSystemId, afterSubsectionId, asSubsection: true,
-            expectedRevision);
+            expectedRevision, documentBaseline);
 
     private static SaveResult DragSectionCore(string connectionString, long contractId,
         long draggedId, long? parentId, long? afterId,
-        bool asSubsection, string expectedRevision)
+        bool asSubsection, string expectedRevision, CellWriteBaseline? documentBaseline)
     {
         if (contractId <= 0 || draggedId <= 0 ||
             afterId is <= 0 || asSubsection && parentId is not > 0 ||
@@ -150,8 +153,9 @@ public static partial class SqlServerDatabase
         var revision = LockRevision(conn, tx);
         if (revision is null)
             return SaveResult.Fail("В SQL Server отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(expectedRevision, revision, StringComparison.Ordinal))
-            return SaveResult.Fail("Смета изменена другим сотрудником. Обнови и повтори перенос.", revision);
+        CellWriteBaseline before;
+        try { before = MoveDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, revision); }
         var contract = DragDocumentGuard(conn, tx, contractId, allowParentReorder: true);
         if (contract.Problem is not null)
             return SaveResult.Fail(contract.Problem, revision);
@@ -164,8 +168,9 @@ public static partial class SqlServerDatabase
             return SaveResult.Fail("В КП с этапами подраздел можно переставлять только внутри своей системы.", revision);
         if (!plan.Changed)
         {
+            var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
             tx.Commit();
-            return new SaveResult(true, null, revision);
+            return unchanged;
         }
 
         // A subsection can change its top-level parent without changing any
@@ -240,8 +245,22 @@ public static partial class SqlServerDatabase
             log.ExecuteNonQuery();
         }
         var next = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, next, before);
         tx.Commit();
-        return new SaveResult(true, null, next);
+        return receipt;
+    }
+
+    private static CellWriteBaseline MoveDocumentBaseline(SqlConnection conn, SqlTransaction tx,
+        long contractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
+    {
+        if (contractId is <= 0 or > int.MaxValue)
+            throw new DBConcurrencyException("Недопустимый документ.");
+        // The submitted baseline proves the exact input scope. Without it
+        // legacy callers remain globally revision-checked, but still receive
+        // a real transaction receipt for the resulting own move.
+        return RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRevision, baseline)
+            ?? ReadCellWriteBaseline(conn, tx, (int)contractId)
+            ?? throw new DBConcurrencyException("Не прочитан исходный документ переноса.");
     }
 
     private static bool DragPilotDatabase(string connectionString)

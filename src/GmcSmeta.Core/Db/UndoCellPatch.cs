@@ -30,11 +30,12 @@ internal sealed partial class UndoCellPatch
     internal IReadOnlyList<TotalsEdit> TotalsEdits { get; }
     internal IReadOnlyList<ProcurementEdit> ProcurementEdits { get; }
     private UndoCellPatch(List<Edit> edits, List<TotalsEdit> totalsEdits,
-        List<ProcurementEdit> procurementEdits)
+        List<ProcurementEdit> procurementEdits, List<OrderEdit>? orderEdits = null)
     {
         Edits = edits;
         TotalsEdits = totalsEdits;
         ProcurementEdits = procurementEdits;
+        OrderEdits = orderEdits ?? [];
     }
 
     private static JsonObject Formulas(Dictionary<string, object?> row)
@@ -83,8 +84,11 @@ internal sealed partial class UndoCellPatch
             if (expected.ContractId != target.ContractId ||
                 expected.Rows("contract").Any(row => row.GetValueOrDefault("stage_of") is not null) ||
                 expected.Rows("stage_context").Count != 0 ||
-                !expected.TableNames.ToHashSet().SetEquals(target.TableNames) ||
-                expected.TableNames.Any(t => t is not ("positions" or "contract" or "procurement") && !SameRows(expected.Rows(t), target.Rows(t))))
+                !expected.TableNames.ToHashSet().SetEquals(target.TableNames))
+                return null;
+            if (TryOrderEdits(expected, target) is { Count: > 0 } order)
+                return new UndoCellPatch([], [], [], order);
+            if (expected.TableNames.Any(t => t is not ("positions" or "contract" or "procurement") && !SameRows(expected.Rows(t), target.Rows(t))))
                 return null;
             var oldContract = expected.Rows("contract");
             var newContract = target.Rows("contract");
@@ -192,7 +196,8 @@ internal sealed partial class UndoCellPatch
                     row["formulas"] = formulas.ToJsonString();
                 }
             }
-            if (!ProjectProcurement(current, expected, tables)) return null;
+            if (!ProjectProcurement(current, expected, tables) ||
+                !ProjectOrder(current, expected, tables)) return null;
             return new UndoSnapshot(current.ContractId, tables);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
