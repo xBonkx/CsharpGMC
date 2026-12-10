@@ -521,6 +521,63 @@ internal static class ConcurrentCellChecks
                 "Older action changed colleague price");
             Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND note=N'colleague note' AND JSON_VALUE(formulas,'$.price')=N'=40*2') THROW 51000,'Colleague value lost',1");
             Console.WriteLine("PASS selective local Undo/Redo / same estimate / formulas / same cell conflict / older action");
+            // Own financial article can be undone after another article or
+            // position price changes in the very same document.
+            var financeUndoDoc = Create("F61 own financial undo");
+            var financeUndo = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, financeUndoDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing),
+                (cid, target, expected, undoing) => SqlServerUndo.ApplyLocal(cs, cid, target, expected, undoing));
+            Saved(SqlServerCostTotals.SaveTotalsField(cs, financeUndoDoc, "transport_cost", 100m, Rev()));
+            var ownExpense = SqlServerCostTotals.SaveTotalsField(cs, financeUndoDoc, "transport_cost",
+                200m, Rev(), Baseline(financeUndoDoc));
+            Saved(ownExpense);
+            financeUndo.RecordChange(financeUndoDoc, ownExpense.CellBefore!, ownExpense.CellAfter!);
+            Saved(SqlServerCostTotals.SaveTotalsField(cs, financeUndoDoc, "pnr_cost", 777m, Rev()));
+            financeUndo.ReconcilePublishedDocument(financeUndoDoc, Baseline(financeUndoDoc));
+            Require(financeUndo.DoUndo(financeUndoDoc) == UndoManager.ApplyStatus.Applied, "Undo own transport");
+            Require(Scalar($"SELECT CONVERT(bigint,transport_cost) FROM dbo.contracts WHERE id={financeUndoDoc}") == 100 &&
+                Scalar($"SELECT CONVERT(bigint,pnr_cost) FROM dbo.contracts WHERE id={financeUndoDoc}") == 777,
+                "Undo must preserve colleague's PNR");
+            Saved(SqlServerCostTotals.SaveTotalsField(cs, financeUndoDoc, "pnr_cost", 888m, Rev()));
+            financeUndo.ReconcilePublishedDocument(financeUndoDoc, Baseline(financeUndoDoc));
+            Require(financeUndo.DoRedo(financeUndoDoc) == UndoManager.ApplyStatus.Applied, "Redo own transport");
+            Require(Scalar($"SELECT CONVERT(bigint,transport_cost) FROM dbo.contracts WHERE id={financeUndoDoc}") == 200 &&
+                Scalar($"SELECT CONVERT(bigint,pnr_cost) FROM dbo.contracts WHERE id={financeUndoDoc}") == 888,
+                "Redo must preserve newer PNR");
+            Saved(SqlServerCostTotals.SaveTotalsField(cs, financeUndoDoc, "transport_cost", 300m, Rev()));
+            Require(financeUndo.DoUndo(financeUndoDoc) == UndoManager.ApplyStatus.Moved &&
+                Scalar($"SELECT CONVERT(bigint,transport_cost) FROM dbo.contracts WHERE id={financeUndoDoc}") == 300,
+                "Undo same article conflict must preserve colleague's expense");
+            Console.WriteLine("PASS selective totals Undo/Redo / independent expense / same article conflict");
+
+            // Extra KS rows use the original act document across independent writes.
+            var extraAct = SqlServerActs.Create(cs, ksDoc, Rev());
+            var extraBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "901", head, contract: foreignDoc));
+            var extraPosition = SqlServerActs.AddExtraLine(cs, extraAct, ksSystem, "F61 extra", "шт",
+                2m, 100m, head, ksDoc, extraBase);
+            extraBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "902", head, contract: foreignDoc));
+            var editedExtra = SqlServerActs.UpdateExtraLine(cs, extraAct, extraPosition, "F61 extra edited", "шт",
+                125m, head, ksDoc, extraBase);
+            Require(editedExtra == extraPosition && Scalar($"SELECT CONVERT(bigint,price) FROM dbo.act_lines WHERE act_id={extraAct} AND position_id={extraPosition}") == 125,
+                "Independent estimate must not block extra edit");
+            extraBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "903", head, contract: foreignDoc));
+            var movedExtra = SqlServerActs.MoveExtraLine(cs, extraAct, extraPosition, -1, head,
+                expectedContractId: ksDoc, documentBaseline: extraBase);
+            Saved(movedExtra);
+            Require(Scalar($"SELECT [order] FROM dbo.positions WHERE id={extraPosition}") <
+                Scalar($"SELECT [order] FROM dbo.positions WHERE id={ksPos}"), "Extra move above main row");
+            extraBase = Baseline(ksDoc); head = Rev();
+            _ = SqlServerActs.UpdateExtraLine(cs, extraAct, extraPosition, "Colleague extra", "шт", 150m, head, ksDoc);
+            Refused(SqlServerActs.DeleteExtraLine(cs, extraAct, extraPosition, head, ksDoc, extraBase), "stale extra delete");
+            extraBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "904", head, contract: foreignDoc));
+            Saved(SqlServerActs.DeleteExtraLine(cs, extraAct, extraPosition, head, ksDoc, extraBase));
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.act_lines WHERE act_id={extraAct} AND position_id={extraPosition}") == 0,
+                "Extra deletion must survive independent estimate");
+            Console.WriteLine("PASS scoped KS extra add/edit/move/delete / stale local guard");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
