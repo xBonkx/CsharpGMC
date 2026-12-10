@@ -251,10 +251,11 @@ public partial class ProcurementPane
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.SetProc(
                 _connectionString, _contractId, new[] { row.PositionId }, null, null, null,
-                null, null, null, replacement, null, direct, revision, responsible: responsible));
+                null, null, null, replacement, null, direct, revision, responsible: responsible, documentBaseline: operation.WriteBaseline));
 
             if (!result.Saved) { SetStatus("Не сохранено: " + result.Error); await TryReloadAsync(preserveStatus: true); return; }
-            await RefreshCommittedBuyRowsAsync(new[] { row.PositionId }, result.Revision);
+            await RefreshCommittedBuyRowsAsync(new[] { row.PositionId }, result.Revision,
+                committedBaseline: result.CommittedDocumentBaseline);
             SetStatus("Данные позиции сохранены.");
         }
         catch (Exception ex)
