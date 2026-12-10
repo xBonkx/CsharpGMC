@@ -221,8 +221,11 @@ public static partial class SqlServerCostSummary
             }
         }
         using var conn = SqlServerDatabase.Open(connectionString);
+        using var revisionTrace = SqlRevisionTrace.Begin("cost_summary_cells");
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        revisionTrace?.LockRequested();
         var revision = SqlServerDatabase.LockRevision(conn, tx);
+        revisionTrace?.LockReturned();
         if (string.IsNullOrEmpty(revision))
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         var merged = revision != expectedRevision;
@@ -299,6 +302,7 @@ public static partial class SqlServerCostSummary
         if (before is null)
         {
             tx.Commit();
+            revisionTrace?.CommitConfirmed();
             return new SqlServerDatabase.SaveResult(true, null, committedRevision);
         }
         var after = changed ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId) : before;
@@ -311,6 +315,7 @@ public static partial class SqlServerCostSummary
             CellBaseline = advanced, CommittedDocumentBaseline = after, MergedConcurrentChanges = merged
         };
         tx.Commit();
+        revisionTrace?.CommitConfirmed();
         return receipt;
     }
 

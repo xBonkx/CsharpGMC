@@ -449,8 +449,11 @@ public static partial class SqlServerProcurement
         if (positionIds.Count > 2500)
             return SqlServerDatabase.SaveResult.Fail("За раз можно изменить не более 2500 позиций.", expectedRevision);
         using var conn = SqlServerDatabase.Open(connectionString);
+        using var revisionTrace = SqlRevisionTrace.Begin("procurement_setproc");
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        revisionTrace?.LockRequested();
         var rev = SqlServerDatabase.LockRevision(conn, tx);
+        revisionTrace?.LockReturned();
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
@@ -672,6 +675,7 @@ public static partial class SqlServerProcurement
         var updated = changedAny ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
+        revisionTrace?.CommitConfirmed();
         return receipt;
     }
 
