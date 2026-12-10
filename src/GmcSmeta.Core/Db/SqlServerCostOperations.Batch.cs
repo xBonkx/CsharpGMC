@@ -11,14 +11,16 @@ public static partial class SqlServerCostOperations
     /// Implemented in the cost module; procurement panels remain owned by P0 #1.
     /// </summary>
     public static BatchResult SetSupplierBatch(string connectionString, int contractId,
-        IReadOnlyList<long> positionIds, string name, string expectedRevision, bool includeComponents = false)
+        IReadOnlyList<long> positionIds, string name, string expectedRevision, bool includeComponents = false,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (name.Length > 255) throw new ArgumentException("Слишком длинное имя поставщика.");
         var ids = GmcSmeta.Core.Domain.SummaryCommandPolicy.SupplierSelection(positionIds);
         if (ids.Length == 0) return new BatchResult(0, 0, expectedRevision);
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        var rev = LockRevision(conn, tx, expectedRevision);
+        var (rev, before) = LockDocumentRevision(conn, tx, contractId, expectedRevision, documentBaseline);
+        var revisionBefore = rev;
         if (!SqlServerCostSummary.SummaryDocumentWritable(conn, tx, contractId, "supplier"))
             throw new InvalidOperationException("Документ архивирован, является расчётным остатком или не найден.");
         var sources = Sources(conn, tx, contractId, ids, includeComponents);
@@ -84,8 +86,9 @@ public static partial class SqlServerCostOperations
                 "Поставщик «" + supplierName + "» → " + changed + " поз.");
             rev = SqlServerDatabase.BumpPositionRevision(conn, tx);
         }
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, revisionBefore, rev, before);
         tx.Commit();
-        return new BatchResult(changed, 0, rev);
+        return new BatchResult(changed, 0, rev) { WriteReceipt = receipt };
     }
 
     /// <summary>
@@ -93,7 +96,8 @@ public static partial class SqlServerCostOperations
     /// contract, preserves invoice cost, synchronizes only unsigned KS prices.
     /// </summary>
     public static BatchResult ClearMaterialCells(string connectionString, int contractId,
-        IReadOnlyList<long> positionIds, string field, string expectedRevision)
+        IReadOnlyList<long> positionIds, string field, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (field is not ("price" or "purchase_price" or "cost_price" or "supplier" or "cost_note"))
             throw new ArgumentException("Недопустимое поле очистки.", nameof(field));
@@ -103,7 +107,8 @@ public static partial class SqlServerCostOperations
         if (ids.Length == 0) return new BatchResult(0, 0, expectedRevision);
         using var conn = OpenWrite(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        var rev = LockRevision(conn, tx, expectedRevision);
+        var (rev, before) = LockDocumentRevision(conn, tx, contractId, expectedRevision, documentBaseline);
+        var revisionBefore = rev;
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: true);
         var changed = 0;
         var skipped = 0;
@@ -196,8 +201,9 @@ public static partial class SqlServerCostOperations
                 "Очищено «" + field + "»: " + changed + " поз.");
             rev = SqlServerDatabase.BumpPositionRevision(conn, tx);
         }
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, revisionBefore, rev, before);
         tx.Commit();
-        return new BatchResult(changed, skipped, rev);
+        return new BatchResult(changed, skipped, rev) { WriteReceipt = receipt };
     }
 
 }
