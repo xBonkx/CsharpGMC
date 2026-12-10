@@ -8,12 +8,14 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record SummaryCellEdit(Func<CostSummaryData, CostSummaryData> Preview,
-        Func<string, Task<CostTabReceipt>> Write,
+        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> Write,
         TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery);
     private readonly Queue<SummaryCellEdit> _summaryCellQueue = new();
     private bool _summaryCellWorkerActive, _summaryProjectionScheduled, _summaryDocumentReadbackPending;
     private string? _summaryAfterSaveMode;
     private CostSummaryData? _summaryConfirmedData;
+    private CellWriteBaseline? _summaryCellBaseline;
+    private string _summaryCellBaselineRevision = "";
     private List<SummaryRow>? _summaryDeferredRows;
 
     private Task QueueSummaryCellAsync(string column, List<long> ids, string text, string revision)
@@ -21,16 +23,12 @@ public partial class EstimateView
         var targets = ids.ToList();
         return QueueSummaryEditAsync(revision,
             data => SqlServerCostSummary.PreviewCell(data, targets, column, text),
-            async expected =>
-            {
-                var result = await WriteSummaryCellSqlAsync(column, targets, text, expected);
-                return new CostTabReceipt(result.Revision);
-            }, targets.Count > 0 ? _cellRecovery.Begin(targets, column, text, "Сводная")
+            async (expected, baseline) => await WriteSummaryCellSqlAsync(column, targets, text, expected, baseline), targets.Count > 0 ? _cellRecovery.Begin(targets, column, text, "Сводная")
                 : _cellRecovery.BeginContract(_contractId, column, text, "Транспорт в сводной"));
     }
 
     private Task QueueSummaryEditAsync(string revision, Func<CostSummaryData, CostSummaryData> project,
-        Func<string, Task<CostTabReceipt>> write, CellEditRecoveryLedger.Attempt recovery)
+        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> write, CellEditRecoveryLedger.Attempt recovery)
     {
         if (!SummaryWriteReady || revision != _summaryRevision || _costSummaryData is null)
         {
@@ -96,6 +94,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var undo = MainWindow.Undo;
         var revision = _serverRevision;
+        var cellBaseline = _summaryCellBaselineRevision == revision ? _summaryCellBaseline : null;
         SummaryCellEdit? writing = null;
         var sqlStarted = false;
         var acknowledged = false;
@@ -112,18 +111,21 @@ public partial class EstimateView
                     throw new InvalidOperationException("Документ изменился до сохранения сводной.");
                 var edit = _summaryCellQueue.Peek();
                 writing = edit; sqlStarted = false; acknowledged = false;
-                var before = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
-                    ?? throw new InvalidOperationException("Сводная изменена другим сотрудником. Выполняется сверка.");
-                historyHead = before;
+                if (cellBaseline is null) throw new CostTabWriteRejected("Нет исходного снимка сводной. Обновите документ.");
                 sqlStarted = true;
-                var result = await edit.Write(revision);
+                var scoped = await edit.Write(revision, cellBaseline);
+                var result = scoped.Result;
+                if (!result.Saved) throw new CostTabWriteRejected(result.Error ?? "Правка отклонена.");
                 if (string.IsNullOrWhiteSpace(result.Revision)) throw new InvalidOperationException("Нет подтверждения записи.");
                 acknowledged = true;
                 _serverRevision = _summaryRevision = revision = result.Revision;
-                message = result.Message;
+                message = scoped.Message;
                 _summaryConfirmedData = edit.Preview(_summaryConfirmedData!);
-                var after = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
-                    ?? throw new InvalidOperationException("Запись выполнена, но состояние для отмены не подтверждено.");
+                var before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка записи.");
+                var after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка записи.");
+                cellBaseline = result.CellBaseline;
+                if (result.MergedConcurrentChanges || (historyHead is not null && !before.Equals(historyHead)))
+                    undo?.Forget(contract);
                 undo?.RecordChange(contract, before, after);
                 historyHead = after;
                 Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
@@ -135,19 +137,37 @@ public partial class EstimateView
                 // Reconcile in the worker without resetting ItemsSource. New input
                 // accepted during this read is overlaid on the confirmed result.
                 var expected = revision;
+                var committedBaseline = result.CommittedDocumentBaseline;
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
-                    string Rev() => SqlServerDatabase.RevisionAsync(conn, CancellationToken.None).GetAwaiter().GetResult();
-                    if (Rev() != expected) throw new InvalidOperationException("Сводная изменилась во время сверки.");
-                    var data = SqlServerCostSummary.Summary(conn, contract);
-                    if (Rev() != expected) throw new InvalidOperationException("Сводная изменилась во время сверки.");
-                    return data;
+                    for (var attempt = 0; attempt < 3; attempt++)
+                    {
+                        var head = SqlServerDatabase.Revision(conn);
+                        if (string.IsNullOrWhiteSpace(head) || (head != expected && committedBaseline is null)) break;
+                        var data = SqlServerCostSummary.Summary(conn, contract);
+                        var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
+                        if (head != SqlServerDatabase.Revision(conn)) continue;
+                        if (baseline is null || (head != expected && committedBaseline?.MatchesDocument(baseline) != true)) break;
+                        return (Data: data, Baseline: baseline, Revision: head);
+                    }
+                    throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
                 });
-                _summaryConfirmedData = observed;
+                if (_serverConflict || _detached || _contractId != contract || _sqlConnectionString != connection ||
+                    _serverRevision != revision || !ActiveEstimateWriter())
+                    throw new InvalidOperationException("Документ изменился во время сверки сводной.");
+                if (_summaryCellQueue.Count == 0)
+                {
+                    cellBaseline = observed.Baseline;
+                    _summaryCellBaseline = observed.Baseline;
+                    _summaryCellBaselineRevision = observed.Revision;
+                }
+                _serverRevision = _summaryRevision = revision = observed.Revision;
+                _summaryConfirmedData = observed.Data;
+                var projection = observed.Data;
                 foreach (var pending in _summaryCellQueue)
-                    observed = pending.Preview(observed);
-                _costSummaryData = observed;
+                    projection = pending.Preview(projection);
+                _costSummaryData = projection;
                 ScheduleSummaryProjection();
             }
             _materialsRevision = "";
@@ -162,7 +182,7 @@ public partial class EstimateView
             {
                 var committed = ReferenceEquals(pending, writing) && acknowledged;
                 if (!committed) _cellRecovery.RecordFailure(pending.Recovery,
-                    ReferenceEquals(pending, writing) && sqlStarted, ex.Message);
+                    ReferenceEquals(pending, writing) && sqlStarted && ex is not CostTabWriteRejected && ex is not System.Data.DBConcurrencyException, ex.Message);
                 pending.Completion.TrySetResult(committed);
             }
             _costSummaryData = _summaryConfirmedData;
