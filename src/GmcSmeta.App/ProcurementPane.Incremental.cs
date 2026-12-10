@@ -154,7 +154,7 @@ public partial class ProcurementPane
 
 
     private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
-        Func<bool>? permitPublication = null)
+        Func<bool>? permitPublication = null, CellWriteBaseline? committedBaseline = null)
     {
         if (!IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
             _snapshotDay != DateTime.Today ||
@@ -209,6 +209,10 @@ public partial class ProcurementPane
                 ApplyProcurementFilters();
             }
             _revision = revision;
+            // A sparse read at the exact acknowledged revision can retain only
+            // the evidence supplied by that transaction, never an older snapshot.
+            _buyWriteBaseline = committedBaseline?.ContractId == _contractId ? committedBaseline : null;
+            _buyWriteBaselineRevision = revision;
         }
         finally { _applyingBuySnapshot = false; }
         bindTiming?.Dispose();
@@ -218,7 +222,7 @@ public partial class ProcurementPane
     }
 
     private async Task RefreshCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
-        bool forceFull = false)
+        bool forceFull = false, CellWriteBaseline? committedBaseline = null)
     {
         if (!IsLoaded)
         {
@@ -228,7 +232,8 @@ public partial class ProcurementPane
         }
         try
         {
-            if (!forceFull && await TryPatchCommittedBuyRowsAsync(ids.Distinct().ToArray(), revision)) return;
+            if (!forceFull && await TryPatchCommittedBuyRowsAsync(ids.Distinct().ToArray(), revision,
+                committedBaseline: committedBaseline)) return;
         }
         catch (Exception)
         {
