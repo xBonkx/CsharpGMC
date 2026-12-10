@@ -14,7 +14,8 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerDatabase
 {
     public static SaveResult SaveSpecialCell(string connectionString, long positionId,
-        string field, string input, string expectedRevision, long? expectedContractId = null)
+        string field, string input, string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? baseline = null)
     {
         if (positionId <= 0 || expectedContractId is <= 0 || field is not ("area_manual" or "basis"))
             return SaveResult.Fail("Недопустимая позиция или специальное поле.", expectedRevision);
@@ -42,8 +43,15 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var current = LockRevision(conn, tx);
         if (current is null) return SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(current, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Смета изменена другим пользователем. Перечитай документ.", current);
+        CellWriteBaseline? documentBefore = null;
+        if (baseline is not null && expectedContractId != baseline.ContractId)
+            return SaveResult.Fail("Исходный снимок относится к другому договору.", current);
+        try
+        {
+            documentBefore = RequireDocumentBaseline(conn, tx, baseline?.ContractId ?? 0,
+                expectedRevision, current, baseline);
+        }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, current); }
 
         long contractId, objectId;
         string contractName, systemName, rowName, oldBasis, form, tagRules, extra;
@@ -94,8 +102,10 @@ public static partial class SqlServerDatabase
             !string.Equals(oldBasis, trimmed, StringComparison.Ordinal);
         if (!change)
         {
+            var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId),
+                expectedRevision, current, current, documentBefore);
             tx.Commit();
-            return new SaveResult(true, null, current);
+            return receipt;
         }
 
         using (var update = new SqlCommand(field == "basis"
@@ -124,8 +134,10 @@ public static partial class SqlServerDatabase
             $"{contractName} / {systemName} / {rowName}: {field}: «{before}» → «{after}»");
 
         var newRevision = BumpPositionRevision(conn, tx);
+        var saved = DocumentWriteReceipt(conn, tx, checked((int)contractId),
+            expectedRevision, current, newRevision, documentBefore);
         tx.Commit();
-        return new SaveResult(true, null, newRevision);
+        return saved;
     }
 
     private static bool BasisRule(string? json)
