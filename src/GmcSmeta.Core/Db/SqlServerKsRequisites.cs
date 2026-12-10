@@ -35,12 +35,23 @@ public static class SqlServerKsRequisites
 
     // Read-only, revision-checked default for the first KS-2 or a backdated act.
     public static (DateTime? Start, string Revision) ReadCreationStartSnapshot(
-        string connectionString, long contractId)
+        string connectionString, long contractId, string? expectedRevision = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         using var conn = SqlServerDatabase.Open(connectionString);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var before = SqlServerDatabase.Revision(conn);
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                throw new InvalidOperationException("Исходный снимок относится к другому договору.");
+            if (expectedRevision is not null && before != expectedRevision)
+            {
+                var current = documentBaseline is null ? null :
+                    SqlServerDatabase.ReadCellWriteBaseline(conn, null, documentBaseline.ContractId);
+                if (documentBaseline?.MatchesDocument(current) != true)
+                    throw new InvalidOperationException("Данные этого договора изменились. Обновите КС.");
+                if (before != SqlServerDatabase.Revision(conn)) continue;
+            }
             var legal = SqlServerAgreements.ForDocument(conn, contractId);
             var workStart = legal?.Print.WorksStart ?? Read(conn, contractId).WorksStart;
             DateTime? Parse(string? value) =>
@@ -48,7 +59,7 @@ public static class SqlServerKsRequisites
                     CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? parsed.Date : null;
             var start = Parse(workStart) ?? Parse(legal?.Date);
             if (!string.IsNullOrWhiteSpace(before) && before == SqlServerDatabase.Revision(conn))
-                return (start, before);
+                return (start, expectedRevision ?? before);
         }
         throw new InvalidOperationException("Реквизиты договора изменились. Обновите КС.");
     }
