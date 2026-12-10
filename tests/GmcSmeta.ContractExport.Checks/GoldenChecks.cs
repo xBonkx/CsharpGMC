@@ -21,6 +21,7 @@ internal static class GoldenChecks
 {
     internal static void Run(EstimateDocument source, DocRow header)
     {
+        CheckPdfCoordinateRows();
         CheckSystemTotals(source, header);
         var system = source.Rows.First(x => x.IsSystem);
         var item = source.Rows.First(x => !x.IsSystem && x.Name == "Радиатор")
@@ -294,9 +295,9 @@ internal static class GoldenChecks
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
-                // The default reading order groups separated numeric columns
-                // into independent text blocks. Preserve physical rows.
-                ArgumentList = { "-layout", "-enc", "UTF-8", temp, "-" },
+                // Use real glyph coordinates, not Poppler's inferred reading
+                // order, which can move totals into neighboring text lines.
+                ArgumentList = { "-bbox", "-enc", "UTF-8", temp, "-" },
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -311,11 +312,22 @@ internal static class GoldenChecks
             }
             Expect(process.ExitCode == 0,
                 "pdftotext failed: " + name + " " + error);
-            var compact = Compact(output);
+            var rows = PdfCoordinateRows(output);
+            var extracted = string.Join("\n", rows);
+            var compact = Compact(extracted);
             foreach (var expected in requiredText)
-                Expect(compact.Contains(Compact(expected), StringComparison.Ordinal),
-                    name + " PDF text missing: " + expected +
-                    "\nExtracted synthetic PDF text:\n" + output);
+            {
+                // For system totals verify the exact label and number on the
+                // SAME physical row, including the currency suffix. General
+                // text may span multiple lines (e.g. company requisites).
+                var isAmountRow = name.StartsWith("golden-systems", StringComparison.Ordinal) &&
+                    expected.Contains(": ", StringComparison.Ordinal);
+                var found = isAmountRow
+                    ? rows.Any(row => Compact(row).Contains(Compact(expected) + "₽", StringComparison.Ordinal))
+                    : compact.Contains(Compact(expected), StringComparison.Ordinal);
+                Expect(found, name + " PDF text missing or not on the same row: " + expected +
+                    "\nExtracted synthetic PDF rows:\n" + extracted);
+            }
             if (name != "golden-shipment.pdf")
             {
                 Expect(!compact.Contains("Подрядчик", StringComparison.Ordinal) &&
@@ -340,6 +352,56 @@ internal static class GoldenChecks
         {
             File.Delete(temp);
         }
+    }
+
+    private static string[] PdfCoordinateRows(string xml)
+    {
+        var document = XDocument.Parse(xml);
+        var rows = new List<string>();
+        double Coord(XElement word, string attribute) => double.Parse(
+            (string?)word.Attribute(attribute) ?? throw new InvalidDataException("Missing PDF coordinate: " + attribute),
+            CultureInfo.InvariantCulture);
+        foreach (var page in document.Descendants().Where(element => element.Name.LocalName == "page"))
+        {
+            // The body uses 12pt fonts and >=15.75pt row spacing. Fitted
+            // large numbers can have a smaller font; allow a few points of
+            // center difference, but never merge adjacent printed rows.
+            const double tolerance = 4;
+            var words = page.Descendants().Where(element => element.Name.LocalName == "word")
+                .Select(word => (Text: word.Value, X: Coord(word, "xMin"),
+                    Y: (Coord(word, "yMin") + Coord(word, "yMax")) / 2))
+                .OrderBy(word => word.Y).ToArray();
+            var index = 0;
+            while (index < words.Length)
+            {
+                var first = index++;
+                while (index < words.Length && words[index].Y - words[first].Y <= tolerance)
+                    index++;
+                rows.Add(string.Join(" ", words[first..index].OrderBy(word => word.X).Select(word => word.Text)));
+            }
+        }
+        Expect(rows.Count > 0, "PDF coordinate extraction produced no words");
+        return rows.ToArray();
+    }
+
+    private static void CheckPdfCoordinateRows()
+    {
+        const string scrambled = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body><doc><page>
+              <word xMin="500" yMin="111" yMax="121">150,00</word>
+              <word xMin="540" yMin="111" yMax="121">₽</word>
+              <word xMin="500" yMin="130" yMax="140">20,00</word>
+              <word xMin="540" yMin="130" yMax="140">₽</word>
+              <word xMin="350" yMin="110" yMax="122">МАТЕРИАЛ:</word>
+              <word xMin="350" yMin="129" yMax="141">СМР:</word>
+            </page><page>
+              <word xMin="350" yMin="110" yMax="122">ИТОГО:</word>
+              <word xMin="500" yMin="111" yMax="121">170,00</word>
+            </page></doc></body></html>
+            """;
+        Expect(PdfCoordinateRows(scrambled).SequenceEqual(new[]
+            { "МАТЕРИАЛ: 150,00 ₽", "СМР: 20,00 ₽", "ИТОГО: 170,00" }),
+            "PDF coordinate row grouping must retain amount associations, despite shuffled text order");
     }
 
     private static int Occurrences(string text, string term)
