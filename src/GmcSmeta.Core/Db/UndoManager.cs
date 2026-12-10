@@ -94,11 +94,12 @@ public sealed class UndoManager
     }
 
     /// <summary>Establish a verified pre-write checkpoint without recording a foreign change.</summary>
-    public void PrepareLocalCheckpoint(int contractId, UndoSnapshot snapshot)
+    public bool PrepareLocalCheckpoint(int contractId, UndoSnapshot snapshot)
     {
-        if (contractId <= 0 || snapshot.ContractId != contractId || _restoring) return;
+        if (contractId <= 0 || snapshot.ContractId != contractId || _restoring) return false;
         ReconcileSnapshot(contractId, snapshot);
         _current[contractId] = snapshot;
+        return true;
     }
 
     /// <summary>Validate a read-only refresh without turning a colleague's write into our own Undo step.</summary>
