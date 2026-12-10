@@ -128,13 +128,19 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
-    public void SupplierOnlyWriteDoesNotRewriteInvoiceCostAndRejectsAmbiguousNames()
+    public void ExistingBulkWritesUseOnlyExplicitChangedFieldsAndExactCost()
     {
         var source = Source("SqlServerProcurement.cs");
         Assert.Contains("SELECT TOP(2) id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK)", source);
         Assert.Contains("Несколько поставщиков с таким именем.", source);
-        Assert.Contains("var supplierOnly = supplier is not null", source);
-        Assert.Contains("? \"UPDATE dbo.procurement SET supplier_id=@supplier,source=@source,updated_at=SYSDATETIME(),updated_by=@user WHERE id=@id\"", source);
-        Assert.Contains("if (!supplierOnly)", source);
+        Assert.Contains("double? CostPrice", source);
+        Assert.Contains("r.IsDBNull(7) ? (double?)null : Convert.ToDouble", source);
+        Assert.Contains("same.CostPrice != updatedCost", source);
+        Assert.Contains("if ((costPrice is not null || clearCostPrice)", source);
+        Assert.Contains("Change(\"cost_price\", SqlDbType.Float, updatedCost", source);
+        Assert.Contains("if (fields.Count == 0) continue;", source);
+        Assert.Contains("new SqlBatchCommand(\"UPDATE dbo.procurement SET \" + assignments", source);
+        Assert.Contains("foreach (var field in fields) update.Parameters.Add(field.Parameter);", source);
+        Assert.DoesNotContain("SET supplier_id=@supplier, stage=@stage, order_ref=@order", source);
     }
 }

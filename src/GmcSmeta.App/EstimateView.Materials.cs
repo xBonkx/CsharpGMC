@@ -1290,15 +1290,22 @@ public partial class EstimateView
                     return;
                 }
                 RecordMaterialsWriteReceipt(snapshot.Revision, saved.Revision);
-                if (_serverRevision == saved.Revision) _materialsRevision = saved.Revision;
-                SetStatus($"Заявка сохранена; отмечено «Заказано»: {markedIds.Length} позиций.", false);
+                // The old displayed rows and baseline are not the receipt.
+                // Keep further edits blocked until a fresh fenced read.
+                _materialsRevision = "";
+                if (_serverRevision == saved.Revision)
+                    await LoadMaterialsAsync(force: true);
+                if (_materialsRevision != saved.Revision)
+                    RequestRefresh();
+                SetStatus($"Заявка сохранена; отмечено «Заказано»: {markedIds.Length} позиций." +
+                    (_materialsRevision == saved.Revision ? "" : " Требуется обновление данных."), false);
             }
             else
                 SetStatus("Заявка Excel сохранена без изменения статусов закупок.", false);
         }
         catch (Exception ex)
         {
-            SetStatus("Ошибка заявки: " + ex.Message, true);
+            SetStatus(_saveError ?? ("Ошибка заявки: " + ex.Message), true);
             await LoadMaterialsAsync(force: true);
         }
         finally

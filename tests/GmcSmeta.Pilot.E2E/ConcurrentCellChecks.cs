@@ -294,6 +294,32 @@ internal static class ConcurrentCellChecks
                 "Supplier Undo does not delete shared supplier or colleague assignment");
             Console.WriteLine("PASS procurement orders / implicit stage / exact supplier-only update / selective Undo");
 
+            // A bulk status/reference change must preserve every unedited
+            // raw cost, including a NULL, as well as a colleague's note.
+            var procBulkBase = Baseline(buyQueueDoc); var procBulkRev = Rev();
+            Saved(Save(otherId, "price", "781", procBulkRev, contract: other));
+            var procBulkOrder = SqlServerProcurement.SetProc(cs, buyQueueDoc, [buyQueueA, buyQueueB],
+                null, "ordered", "F61 bulk order", null, null, null, null, null, null,
+                procBulkRev, documentBaseline: procBulkBase);
+            Saved(procBulkOrder);
+            Require(procBulkOrder.CellBefore is not null && procBulkOrder.CellAfter is not null &&
+                procBulkOrder.MergedConcurrentChanges, "Bulk order has confirmed receipt across unrelated revision");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND cost_price=45.6789 AND note=N'later colleague') OR (position_id={buyQueueB} AND cost_price IS NULL AND supplier_id IS NOT NULL)") == 2,
+                "Bulk status/order never rewrites another field");
+            var procNoChangeRev = Rev();
+            var procBulkNoChange = SqlServerProcurement.SetProc(cs, buyQueueDoc, [buyQueueA, buyQueueB],
+                null, "ordered", "F61 bulk order", null, null, null, null, null, null,
+                procNoChangeRev, documentBaseline: Baseline(buyQueueDoc));
+            Saved(procBulkNoChange);
+            Require(procBulkNoChange.Revision == procNoChangeRev, "Unchanged bulk input does not bump revision");
+            var procPreciseCost = SqlServerProcurement.SetProc(cs, buyQueueDoc, [buyQueueA],
+                null, null, null, null, 45.68m, null, null, null, null,
+                Rev(), documentBaseline: Baseline(buyQueueDoc));
+            Saved(procPreciseCost);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE position_id={buyQueueA} AND cost_price=45.68") == 1,
+                "Explicit cost equal to rounded display still changes the raw value");
+            Console.WriteLine("PASS bulk procurement exact field updates / unrelated document / no-op / explicit precise cost");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

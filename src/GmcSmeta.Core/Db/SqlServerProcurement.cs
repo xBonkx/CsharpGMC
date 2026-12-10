@@ -428,7 +428,7 @@ public static partial class SqlServerProcurement
     /// примечание, «прямо на объект». Журнал procurement/update по каждой строке.
     /// </summary>
     private sealed record ExistingProcurement(long Id, long? SupplierId, string Stage,
-        string OrderRef, string InvoiceRef, decimal? CostPrice, DateTime? DueDate,
+        string OrderRef, string InvoiceRef, double? CostPrice, DateTime? DueDate,
         string Replacement, string Note, bool Direct, string Source, DateTime? PaidDate,
         string Responsible);
 
@@ -488,7 +488,7 @@ public static partial class SqlServerProcurement
                     SqlInteger.ReadInt64(r, 2),
                     r.IsDBNull(3) ? (long?)null : SqlInteger.ReadInt64(r, 3),
                     Text(4), Text(5), Text(6),
-                    r.IsDBNull(7) ? (decimal?)null : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture)),
+                    r.IsDBNull(7) ? (double?)null : Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture),
                     r.IsDBNull(8) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(8), CultureInfo.InvariantCulture),
                     Text(9), Text(10), !r.IsDBNull(11) && SqlFlag.Read(r, 11),
                     Text(12), r.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(r.GetValue(13), CultureInfo.InvariantCulture),
@@ -533,12 +533,8 @@ public static partial class SqlServerProcurement
         }
 
         var changedAny = false;
-        // Supplier-only commands need not rewrite any unrelated value.
-        // In particular ExistingProcurement.CostPrice is rounded for display.
-        var supplierOnly = supplier is not null && stage is null && orderRef is null && invoiceRef is null &&
-            costPrice is null && !clearCostPrice && dueDate is null && !clearDueDate &&
-            replacement is null && note is null && directToSite is null && paidDate is null &&
-            !clearPaidDate && explicitSource is null && responsible is null;
+        // Existing rows update only explicitly changed fields, including
+        // derived source. The raw stored cost is not a display-rounded value.
         // Keep individual statement/trigger semantics and audit order, but send
         // up to 64 position changes per network round trip. A failed command
         // or unexpected affected-row count rolls back the WHOLE transaction.
@@ -563,65 +559,62 @@ public static partial class SqlServerProcurement
             if (same is not null)
             {
                 procurementId = same.Id;
-                    if (supplier is not null && same.SupplierId != supplierId)
-                        changes.Add($"поставщик → {supplier.Trim()}");
-                    if (stage is not null && same.Stage != stage) changes.Add($"stage → {stage}");
-                    if (orderRef is not null && same.OrderRef != orderRef) changes.Add($"order_ref → {orderRef}");
-                    if (invoiceRef is not null && same.InvoiceRef != invoiceRef) changes.Add($"invoice_ref → {invoiceRef}");
-                    if ((costPrice is not null || clearCostPrice) &&
-                        same.CostPrice != CostPriceForUpdate(same.CostPrice, costPrice, clearCostPrice))
-                        changes.Add(clearCostPrice ? "cost_price → пусто" :
-                            $"cost_price → {costPrice!.Value.ToString(CultureInfo.InvariantCulture)}");
-                    if ((dueDate is not null || clearDueDate) &&
-                        same.DueDate != DueDateForUpdate(same.DueDate, dueDate, clearDueDate))
-                        changes.Add(clearDueDate ? "due_date → пусто" :
-                            $"due_date → {dueDate!.Value:dd.MM.yyyy}");
-                    if (replacement is not null && same.Replacement != replacement) changes.Add("replacement");
-                    if (responsible is not null && same.Responsible != responsible) changes.Add("responsible");
-                    if (note is not null && same.Note != note) changes.Add("note");
-                    if (directToSite is not null && same.Direct != directToSite)
-                        changes.Add($"direct_to_site → {directToSite.Value}");
-                    if (paidDate is not null && same.PaidDate?.Date != paidDate.Value.Date)
-                        changes.Add($"paid_date → {paidDate:dd.MM.yyyy}");
-                    if (clearPaidDate && same.PaidDate is not null) changes.Add("paid_date → пусто");
-                    var source = explicitSource ?? (stage is "shop_queued" or "shop_work" ? "shop" :
-                        supplier is not null && supplier.Trim().Length > 0
-                        ? (supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase) ? "shop" : "buy") : same.Source);
-                    if (same.Source != source)
-                        changes.Add($"source → {source}");
-                    if (changes.Count == 0) continue;
-                    var update = new SqlBatchCommand(supplierOnly
-                        ? "UPDATE dbo.procurement SET supplier_id=@supplier,source=@source,updated_at=SYSDATETIME(),updated_by=@user WHERE id=@id"
-                        : "UPDATE dbo.procurement SET supplier_id=@supplier, stage=@stage, order_ref=@order, " +
-                        "invoice_ref=@invoice, cost_price=@cost, due_date=@due, replacement=@repl, " +
-                        "note=@note, responsible=@responsible, direct_to_site=@direct, source=@source,paid_date=@paid,updated_at=SYSDATETIME(), " +
-                        "updated_by=@user WHERE id=@id");
-                    var updatedSupplierId = SupplierIdForUpdate(same.SupplierId, supplier, supplierId);
-                    update.Parameters.AddWithValue("@supplier",
-                        updatedSupplierId is null ? DBNull.Value : (object)updatedSupplierId.Value);
-                    if (!supplierOnly)
-                    {
-                        update.Parameters.AddWithValue("@stage", stage ?? same.Stage);
-                        update.Parameters.AddWithValue("@order", orderRef ?? same.OrderRef);
-                        update.Parameters.AddWithValue("@invoice", invoiceRef ?? same.InvoiceRef);
-                        var updatedCost = CostPriceForUpdate(same.CostPrice, costPrice, clearCostPrice);
-                        var updatedDue = DueDateForUpdate(same.DueDate, dueDate, clearDueDate);
-                        update.Parameters.AddWithValue("@cost",
-                            updatedCost is null ? DBNull.Value : (object)(double)updatedCost.Value);
-                        update.Parameters.AddWithValue("@due",
-                            updatedDue is null ? DBNull.Value : (object)updatedDue.Value);
-                        update.Parameters.AddWithValue("@repl", replacement ?? same.Replacement);
-                        update.Parameters.AddWithValue("@note", note ?? same.Note);
-                        update.Parameters.AddWithValue("@responsible", responsible ?? same.Responsible);
-                        update.Parameters.AddWithValue("@direct",
-                            directToSite is null ? (same.Direct ? 1 : 0) : (directToSite.Value ? 1 : 0));
-                        update.Parameters.AddWithValue("@paid", clearPaidDate ? DBNull.Value :
-                            paidDate is null ? (object?)same.PaidDate ?? DBNull.Value : paidDate.Value.Date);
-                    }
-                    update.Parameters.AddWithValue("@source", source);
-                    update.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-                    update.Parameters.AddWithValue("@id", procurementId.Value);
-                    pending.Add((update, true));
+                var fields = new List<(string Column, SqlParameter Parameter)>();
+                void Change(string column, SqlDbType type, object? value, string detail)
+                {
+                    fields.Add((column, new SqlParameter("@" + column, type) { Value = value ?? DBNull.Value }));
+                    changes.Add(detail);
+                }
+
+                if (supplier is not null && same.SupplierId != supplierId)
+                    Change("supplier_id", SqlDbType.BigInt, supplierId, $"поставщик → {supplier.Trim()}");
+                if (stage is not null && same.Stage != stage)
+                    Change("stage", SqlDbType.NVarChar, stage, $"stage → {stage}");
+                if (orderRef is not null && same.OrderRef != orderRef)
+                    Change("order_ref", SqlDbType.NVarChar, orderRef, $"order_ref → {orderRef}");
+                if (invoiceRef is not null && same.InvoiceRef != invoiceRef)
+                    Change("invoice_ref", SqlDbType.NVarChar, invoiceRef, $"invoice_ref → {invoiceRef}");
+
+                // Compare exact stored doubles; a value rounded for display
+                // would either miss a real edit or silently change an invoice.
+                var updatedCost = clearCostPrice ? (double?)null :
+                    costPrice is decimal enteredCost ? (double)enteredCost : same.CostPrice;
+                if ((costPrice is not null || clearCostPrice) && same.CostPrice != updatedCost)
+                    Change("cost_price", SqlDbType.Float, updatedCost, clearCostPrice ? "cost_price → пусто" :
+                        $"cost_price → {costPrice!.Value.ToString(CultureInfo.InvariantCulture)}");
+                var updatedDue = DueDateForUpdate(same.DueDate, dueDate?.Date, clearDueDate);
+                if ((dueDate is not null || clearDueDate) && same.DueDate != updatedDue)
+                    Change("due_date", SqlDbType.Date, updatedDue, clearDueDate ? "due_date → пусто" :
+                        $"due_date → {dueDate!.Value:dd.MM.yyyy}");
+                if (replacement is not null && same.Replacement != replacement)
+                    Change("replacement", SqlDbType.NVarChar, replacement, "replacement");
+                if (responsible is not null && same.Responsible != responsible)
+                    Change("responsible", SqlDbType.NVarChar, responsible, "responsible");
+                if (note is not null && same.Note != note)
+                    Change("note", SqlDbType.NVarChar, note, "note");
+                if (directToSite is not null && same.Direct != directToSite)
+                    Change("direct_to_site", SqlDbType.Bit, directToSite.Value, $"direct_to_site → {directToSite.Value}");
+                var updatedPaid = clearPaidDate ? (DateTime?)null : paidDate?.Date ?? same.PaidDate;
+                if ((paidDate is not null || clearPaidDate) && same.PaidDate != updatedPaid)
+                    Change("paid_date", SqlDbType.Date, updatedPaid, clearPaidDate ? "paid_date → пусто" :
+                        $"paid_date → {paidDate:dd.MM.yyyy}");
+                var source = explicitSource ?? (stage is "shop_queued" or "shop_work" ? "shop" :
+                    supplier is not null && supplier.Trim().Length > 0
+                    ? (supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase) ? "shop" : "buy") : same.Source);
+                if (same.Source != source)
+                    Change("source", SqlDbType.NVarChar, source, $"source → {source}");
+
+                if (fields.Count == 0) continue;
+                // Column names and parameter types originate only from the
+                // fixed calls above; user input is always a bound value.
+                var assignments = string.Join(",", fields.Select(field =>
+                    $"[{field.Column}]={field.Parameter.ParameterName}"));
+                var update = new SqlBatchCommand("UPDATE dbo.procurement SET " + assignments +
+                    ",updated_at=SYSDATETIME(),updated_by=@user WHERE id=@id");
+                foreach (var field in fields) update.Parameters.Add(field.Parameter);
+                update.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+                update.Parameters.Add("@id", SqlDbType.BigInt).Value = procurementId.Value;
+                pending.Add((update, true));
             }
             if (procurementId is null)
             {
@@ -639,8 +632,10 @@ public static partial class SqlServerProcurement
                 create.Parameters.AddWithValue("@stage", stage ?? "");
                 create.Parameters.AddWithValue("@order", orderRef ?? "");
                 create.Parameters.AddWithValue("@invoice", invoiceRef ?? "");
-                create.Parameters.AddWithValue("@cost", costPrice is null ? DBNull.Value : (object)(double)costPrice.Value);
-                create.Parameters.AddWithValue("@due", dueDate is null ? DBNull.Value : dueDate.Value);
+                create.Parameters.Add("@cost", SqlDbType.Float).Value =
+                    clearCostPrice || costPrice is null ? DBNull.Value : (object)(double)costPrice.Value;
+                create.Parameters.Add("@due", SqlDbType.Date).Value =
+                    clearDueDate || dueDate is null ? DBNull.Value : dueDate.Value.Date;
                 create.Parameters.AddWithValue("@repl", replacement ?? "");
                 create.Parameters.AddWithValue("@note", note ?? "");
                 create.Parameters.AddWithValue("@responsible", responsible ?? "");
@@ -648,7 +643,8 @@ public static partial class SqlServerProcurement
                 create.Parameters.AddWithValue("@source", explicitSource ?? (
                     stage is "shop_queued" or "shop_work" ||
                     supplier is not null && supplier.Trim().ToLowerInvariant().StartsWith("цех") ? "shop" : "buy"));
-                create.Parameters.AddWithValue("@paid", paidDate is null ? DBNull.Value : paidDate.Value.Date);
+                create.Parameters.Add("@paid", SqlDbType.Date).Value =
+                    clearPaidDate || paidDate is null ? DBNull.Value : paidDate.Value.Date;
                 create.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                 pending.Add((create, true));
                 changes.Add("создана запись закупки");

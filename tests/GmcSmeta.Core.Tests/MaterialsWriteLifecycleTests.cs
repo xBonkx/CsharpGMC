@@ -82,7 +82,15 @@ public sealed class MaterialsWriteLifecycleTests
         var write = request.IndexOf("SqlServerProcurement.SetProc(", StringComparison.Ordinal);
         Assert.True(dialog >= 0 && guard > dialog && write > guard);
         Assert.Contains("RecordMaterialsWriteReceipt(snapshot.Revision, saved.Revision)", request);
+        Assert.Contains("documentBaseline: baseline", request);
+        Assert.Contains("_materialsCellBaselineRevision == snapshot.Revision", request);
         Assert.Contains("Excel сохранён, но строки НЕ отмечены заказанными", request);
+        var receipt = request.IndexOf("RecordMaterialsWriteReceipt(snapshot.Revision, saved.Revision)", StringComparison.Ordinal);
+        Assert.True(request.IndexOf("await LoadMaterialsAsync(force: true)", receipt, StringComparison.Ordinal) > receipt);
+        Assert.DoesNotContain("_materialsRevision = saved.Revision", request);
+        var helper = Source("EstimateView.Materials.Undo.cs");
+        Assert.Contains("result.CellBefore is { } before && result.CellAfter is { } after", helper);
+        Assert.DoesNotContain("SqlServerUndo.ReadConsistent", helper);
     }
 
     private static string Source(string file = "EstimateView.Materials.cs")
