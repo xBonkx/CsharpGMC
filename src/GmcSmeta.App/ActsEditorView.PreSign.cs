@@ -11,19 +11,30 @@ public partial class ActsEditorView
     /// Revision is checked before and after loading to reject torn snapshots.
     /// </summary>
     private async Task<(KsPreSignAudit.Report Report, string Revision)> ReadPreSignAuditAsync(
-        long actId, int contractId)
+        long actId, int contractId, string expectedRevision, CellWriteBaseline? baseline)
     {
         var connectionString = _connectionString;
         return await Task.Run(() =>
         {
             using var conn = SqlServerDatabase.Open(connectionString);
             var before = SqlServerDatabase.Revision(conn);
+            if (string.IsNullOrWhiteSpace(before) || (baseline is not null && baseline.ContractId != contractId))
+                throw new InvalidOperationException("Не подтверждён исходный документ КС-2.");
+            if (before != expectedRevision)
+            {
+                var current = baseline is null ? null :
+                    SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId);
+                if (baseline?.MatchesDocument(current) != true || SqlServerDatabase.Revision(conn) != before)
+                    throw new InvalidOperationException("Данные этого договора изменились. Обновите КС-2.");
+            }
             var sheet = SqlServerActs.ActSheet(conn, actId, contractId);
             var after = SqlServerDatabase.Revision(conn);
             if (!string.Equals(before, after, StringComparison.Ordinal))
                 throw new InvalidOperationException(
                     "Акт изменился во время проверки. Повторите проверку после обновления.");
-            return (Report: KsPreSignAudit.Check(sheet.Positions), Revision: after);
+            // The original revision remains the command's evidence. The
+            // newer read head is accepted only after the document comparison.
+            return (Report: KsPreSignAudit.Check(sheet.Positions), Revision: expectedRevision);
         });
     }
 
@@ -41,7 +52,7 @@ public partial class ActsEditorView
         if (target is null) return;
         try
         {
-            var audit = await ReadPreSignAuditAsync(target.ActId, target.ContractId);
+            var audit = await ReadPreSignAuditAsync(target.ActId, target.ContractId, target.Revision, target.WriteBaseline);
             if (!IsCurrentActCommand(target)) return;
             if (audit.Revision != target.Revision)
                 throw new InvalidOperationException("Акт изменился. Обновите КС перед проверкой.");
