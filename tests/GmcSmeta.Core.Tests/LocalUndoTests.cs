@@ -369,4 +369,24 @@ public sealed class LocalUndoTests
         }
     }
 
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LegacyReadbackKeepsOnlyConfirmedLocalDelta(bool published)
+    {
+        var before = Snap(10, 500);
+        var own = Snap(20, 500);
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Snap(20, 700);
+        if (published) manager.CheckpointSnapshot(1, server.State);
+        else manager.Checkpoint(1);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Snap(10, 700), server.State));
+        Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+        Assert.Equal(0, server.StrictCalls);
+    }
+
 }

@@ -1268,13 +1268,21 @@ public partial class EstimateView
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: смета изменилась или заблокирована.", true);
                     return;
                 }
+                var baseline = _materialsCellBaselineRevision == snapshot.Revision
+                    ? _materialsCellBaseline : null;
+                if (baseline is null)
+                {
+                    SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: требуется сверка исходных данных.", true);
+                    await LoadMaterialsAsync(force: true);
+                    return;
+                }
                 _materialsRevision = "";
                 var markedIds = dialog.MarkedIds.ToArray();
                 var requestNumber = dialog.RequestNumber;
                 var saved = await RunMaterialsWriteWithUndoAsync(() => SqlServerProcurement.SetProc(
                     _sqlConnectionString, _contractId, markedIds, null, "ordered",
                     $"Заявка №{(string.IsNullOrWhiteSpace(requestNumber) ? "б/н" : requestNumber)}",
-                    null, null, null, null, null, null, snapshot.Revision), savedReceipt => savedReceipt.Saved ? savedReceipt.Revision : null);
+                    null, null, null, null, null, null, snapshot.Revision, documentBaseline: baseline));
                 if (!saved.Saved)
                 {
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: " + saved.Error, true);

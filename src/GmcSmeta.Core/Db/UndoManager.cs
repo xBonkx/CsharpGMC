@@ -1,13 +1,9 @@
 namespace GmcSmeta.Core.Db;
 
 /// <summary>
-/// Отмена/повтор (Ctrl+Z / Ctrl+Y) для всего, что сделано внутри одного документа —
-/// перенос smeta/undo.py. После каждой перезагрузки страницы документа берётся
-/// снимок; при первом отличии предыдущий уходит в стек отмены. Отмена пишет
-/// сохранённые строки обратно с их исходными id, поэтому ссылки (подпозиции,
-/// каталог) остаются верными. Ограничения как в Python: только память работающей
-/// программы (последние 30 шагов на документ); удаление документа или объекта
-/// не отменяется — оно спрашивает подтверждение.
+/// Локальная отмена/повтор подтверждённых изменений документа (до 30 шагов).
+/// Чтение и публикация снимка только сверяют историю; авторство правки
+/// подтверждается отдельно через RecordChange.
 /// </summary>
 public sealed class UndoManager
 {
@@ -112,7 +108,8 @@ public sealed class UndoManager
                     InvalidateRestore(contractId);
                 return;
             }
-            Remember(contractId, snapshot);
+            ReconcileSnapshot(contractId, snapshot);
+            _current[contractId] = snapshot;
         }
     }
 
@@ -221,17 +218,6 @@ public sealed class UndoManager
         Apply(contractId, _redo, _undo, false, out committedRevision);
 
     // ---------------------------------------------------------------- внутреннее
-
-    private void Remember(int contractId, UndoSnapshot snap)
-    {
-        if (_current.TryGetValue(contractId, out var prev))
-        {
-            if (prev.Equals(snap)) return;         // «вкладка актуальна» — ничего не менялось
-            Push(_undo, contractId, new Step(prev, snap, false));
-            _redo.Remove(contractId);              // новая правка отменяет историю повтора
-        }
-        _current[contractId] = snap;
-    }
 
     private static void Push(Dictionary<int, List<Step>> stacks, int contractId, Step step)
     {

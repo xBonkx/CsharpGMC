@@ -105,8 +105,8 @@ public partial class EstimateView : UserControl
     private string _visibleEstimateMode = "estimate";
     private EstimateDocument? _estimate;
     private int _pendingWrites;
-    // Set when a local write starts: the next accepted reload records the new
-    // undo checkpoint, while plain opens/background reloads skip the snapshot.
+    // Set when a local write starts: the next accepted reload reconciles the
+    // undo checkpoint. Only actual write receipts may create history.
     private int _undoCheckpointNeeded;
     private int? _focusAfterReload;
     private bool _editAfterReload;
@@ -1138,8 +1138,8 @@ public partial class EstimateView : UserControl
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
                 if (_cellSaveQueue.Blocked)
                     _cellSaveQueue.ResumeAfterReadback();
-                // Only publish a checkpoint after the reload gate accepted its
-                // revision, and only when a local write made the document dirty.
+                // A reload can reconcile a dirty checkpoint, but cannot prove
+                // authorship or create an Undo step.
                 if (!foreignRevision && !recordedCellReceipts)
                 {
                     if (loaded.Undo is not null)

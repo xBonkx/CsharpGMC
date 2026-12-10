@@ -20,6 +20,13 @@ public sealed class UndoManagerTests
 
         public FakeServer(int id) => State = Snap(id, "v0");
 
+        public void Commit(UndoManager manager, UndoSnapshot after)
+        {
+            var before = State!;
+            State = after;
+            manager.RecordChange(after.ContractId, before, after);
+        }
+
         public UndoManager Manager()
         {
             var state = this;
@@ -54,8 +61,7 @@ public sealed class UndoManagerTests
         var db = new FakeServer(1);
         var undo = db.Manager();
         undo.Checkpoint(1);                       // v0
-        db.State = Snap(1, "v1");
-        undo.Checkpoint(1);                       // v1 → v0 в стек
+        db.Commit(undo, Snap(1, "v1"));           // подтверждённая локальная правка
         Assert.True(undo.CanUndo(1));
         Assert.False(undo.CanRedo(1));
 
@@ -71,8 +77,7 @@ public sealed class UndoManagerTests
         var db = new FakeServer(1);
         var undo = db.Manager();
         undo.Checkpoint(1);
-        db.State = Snap(1, "v1");
-        undo.Checkpoint(1);
+        db.Commit(undo, Snap(1, "v1"));
         undo.DoUndo(1);
 
         Assert.Equal(UndoManager.ApplyStatus.Applied, undo.DoRedo(1));
@@ -80,8 +85,7 @@ public sealed class UndoManagerTests
         Assert.False(undo.CanRedo(1));
         Assert.True(undo.CanUndo(1));
 
-        db.State = Snap(1, "v2");
-        undo.Checkpoint(1);
+        db.Commit(undo, Snap(1, "v2"));
         Assert.False(undo.CanRedo(1));            // новая правка отменяет историю повтора
         Assert.True(undo.CanUndo(1));
     }
@@ -92,8 +96,7 @@ public sealed class UndoManagerTests
         var db = new FakeServer(1);
         var undo = db.Manager();
         undo.Checkpoint(1);
-        db.State = Snap(1, "v1");
-        undo.Checkpoint(1);
+        db.Commit(undo, Snap(1, "v1"));
         db.Forced = new UndoApplyResult(UndoApplyStatus.Moved, null, Snap(1, "colleague"));
 
         Assert.Equal(UndoManager.ApplyStatus.Moved, undo.DoUndo(1));
@@ -110,8 +113,7 @@ public sealed class UndoManagerTests
         var db = new FakeServer(1);
         var undo = db.Manager();
         undo.Checkpoint(1);
-        db.State = Snap(1, "v1");
-        undo.Checkpoint(1);
+        db.Commit(undo, Snap(1, "v1"));
         db.Forced = new UndoApplyResult(UndoApplyStatus.Failed, null, Snap(1, "v1"));
 
         Assert.Equal(UndoManager.ApplyStatus.Failed, undo.DoUndo(1));
@@ -135,8 +137,7 @@ public sealed class UndoManagerTests
         undo.Checkpoint(1);
         for (var i = 1; i <= 35; i++)
         {
-            db.State = Snap(1, "v" + i);
-            undo.Checkpoint(1);
+            db.Commit(undo, Snap(1, "v" + i));
         }
         for (var i = 0; i < UndoManager.MaxSteps; i++)
             Assert.Equal(UndoManager.ApplyStatus.Applied, undo.DoUndo(1));
@@ -150,8 +151,7 @@ public sealed class UndoManagerTests
         var db = new FakeServer(1);
         var undo = db.Manager();
         undo.Checkpoint(1);
-        db.State = Snap(1, "v1");
-        undo.Checkpoint(1);
+        db.Commit(undo, Snap(1, "v1"));
         undo.Forget(1);
         Assert.False(undo.CanUndo(1));
     }
@@ -179,7 +179,8 @@ public sealed class UndoManagerTests
             (_, target, _, _) => new UndoApplyResult(UndoApplyStatus.Applied, target, null));
         manager.CheckpointSnapshot(1, Snap(1, "before"));
         manager.CheckpointSnapshot(1, Snap(1, "after"));
-        Assert.True(manager.CanUndo(1));
+        Assert.False(manager.CanUndo(1));
+        Assert.True(manager.HasCheckpoint(1));
         Assert.Equal(0, calls);
     }
 
@@ -220,12 +221,12 @@ public sealed class UndoManagerTests
     }
 
     [Fact]
-    public void LazyBaseline_BeforeFirstEdit_EnablesUndoAfterReload()
+    public void LazyBaseline_RequiresConfirmedReceiptBeforeUndo()
     {
         var db = new FakeServer(1);
         var undo = db.Manager();
         Assert.True(undo.EnsureCheckpoint(1));      // снимок «до» первой правки
-        db.State = Snap(1, "v1");                   // правка прошла на сервере
+        db.Commit(undo, Snap(1, "v1"));
         undo.CheckpointSnapshot(1, db.State!);      // перезагрузка после правки
         Assert.True(undo.CanUndo(1));
         Assert.Equal(UndoManager.ApplyStatus.Applied, undo.DoUndo(1));
@@ -245,8 +246,7 @@ public sealed class UndoManagerTests
         var server = new FakeServer(1);
         var manager = server.Manager();
         manager.Checkpoint(1);
-        server.State = Snap(1, "new value");
-        manager.Checkpoint(1);
+        server.Commit(manager, Snap(1, "new value"));
         server.Forced = new UndoApplyResult(UndoApplyStatus.Indeterminate, null, null);
 
         Assert.Equal(UndoManager.ApplyStatus.Indeterminate, manager.DoUndo(1));
@@ -328,8 +328,7 @@ public sealed class UndoManagerTests
         var server = new FakeServer(1);
         var manager = server.Manager();
         manager.Checkpoint(1);
-        server.State = Snap(1, "v1");
-        manager.Checkpoint(1);
+        server.Commit(manager, Snap(1, "v1"));
         server.Forced = new UndoApplyResult(UndoApplyStatus.Applied, Snap(1, "v0"), null)
             { Revision = "undo-commit" };
         Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1, out var undoRevision));
@@ -423,4 +422,24 @@ public sealed class UndoManagerTests
         Assert.True(manager.CanUndo(2));
         Assert.True(manager.PrepareLocalCheckpoint(1, Snap(1, "fresh")));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnprovenReadbackNeverCreatesUndoEvenAfterLocalCheckpoint(bool published)
+    {
+        var db = new FakeServer(1);
+        var manager = db.Manager();
+        Assert.True(manager.EnsureCheckpoint(1));
+        db.Commit(manager, Snap(1, "own"));
+        db.State = Snap(1, "colleague");
+        if (published) manager.CheckpointSnapshot(1, db.State);
+        else manager.Checkpoint(1);
+        Assert.True(manager.HasCheckpoint(1));
+        Assert.False(manager.CanUndo(1));
+        Assert.False(manager.CanRedo(1));
+        Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+        Assert.Equal(0, db.ApplyCalls);
+    }
+
 }

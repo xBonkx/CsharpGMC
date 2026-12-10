@@ -5,9 +5,9 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // All material mutations share the document writer and exact revision-fenced
-    // snapshots. A supplier/price/markup change must become one undo step.
-    private async Task<T> RunMaterialsWriteWithUndoAsync<T>(Func<T> writer, Func<T, string?> revisionOf)
+    // Only the transaction's actual receipt proves the local write.
+    private async Task<SqlServerDatabase.SaveResult> RunMaterialsWriteWithUndoAsync(
+        Func<SqlServerDatabase.SaveResult> writer)
     {
         var expected = _serverRevision;
         var contract = _contractId;
@@ -26,28 +26,26 @@ public partial class EstimateView
             if (_detached || _serverConflict || _serverRevision != expected ||
                 _contractId != contract || !ActiveEstimateWriter())
                 throw new InvalidOperationException("Документ изменился до сохранения материалов.");
-            var before = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, expected))
-                ?? throw new InvalidOperationException("Не удалось подтвердить состояние до правки. Изменения не записаны.");
-            var result = await Task.Run(writer);
-            var revision = revisionOf(result);
-            if (!string.IsNullOrWhiteSpace(revision) && revision != expected)
+            SqlServerDatabase.SaveResult result;
+            try { result = await Task.Run(writer); }
+            catch
             {
-                UndoSnapshot? after = null;
-                try { after = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision)); }
-                catch { /* The write is committed; never report it as an uncommitted failure. */ }
-                if (after is not null && ReferenceEquals(undo, MainWindow.Undo))
-                {
-                    undo?.RecordChange(contract, before, after);
-                    Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
-                }
+                // SQL may have committed; never retry or synthesize history.
+                undo?.Forget(contract);
+                _serverConflict = true;
+                _saveAwaitingReadback = true;
+                _saveError = "Исход сохранения материалов неизвестен. Требуется сверка.";
+                RequestRefresh();
+                throw;
+            }
+            if (result.Saved && result.Revision != expected && undo is not null &&
+                ReferenceEquals(undo, MainWindow.Undo) && connection == _sqlConnectionString)
+            {
+                if (result.CellBefore is { } before && result.CellAfter is { } after)
+                    await Task.Run(() => undo.RecordChange(contract, before, after));
                 else
-                {
-                    undo?.Forget(contract);
-                    _serverConflict = true;
-                    _saveAwaitingReadback = true;
-                    _saveError = "Изменения сохранены, но снимок отмены не подтверждён. Выполняется обновление.";
-                    RequestRefresh();
-                }
+                    undo.Forget(contract);
+                Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
             }
             return result;
         }

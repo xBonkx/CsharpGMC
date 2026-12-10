@@ -325,3 +325,7 @@ P0/PARTIAL. Existing ordinary procurement order_ref joins the shared scoped FIFO
 ## 10.12.2026 — симметричная защита зависимостей при отмене этапа закупки
 
 10.12.2026 — BUG-F61.03 PARTIAL: selective procurement Undo/Redo now checks order/invoice/payment and delivery date when replay changes stage, and delivery date when replay changes order_ref. The existing stage/source/supplier/cost guard for order replay remains. Refuse linked conflicts before projecting any field; preserve independent colleague notes. Five unit cases exercise both directions and independent changes; authored, not run. SQL/WPF Pilot, other writers and performance acceptance remain open. No release/DDL/working DB.
+
+## 10.12.2026 — история отмены только по подтверждённым правкам
+
+10.12.2026 — BUG-F61.02/.03 PARTIAL: removed implicit Undo step creation from all Checkpoint/CheckpointSnapshot readbacks. Confirmed RecordChange is the only history admission path; read-only refresh prunes unproven strict history while retaining safe selective local deltas. Materials supplier-request mark now uses the original revision-fenced materials baseline and SetProc transaction receipt, not separate before/after reads. Missing baseline refuses mark (Excel remains); unknown SQL outcome stops/reconciles. Four new unit theory cases plus adapted receipt-driven legacy tests authored, not run; legacy writers without receipts intentionally cannot offer Undo until migrated. SQL/WPF acceptance and remaining writer audit open. No release/DDL/working DB.
