@@ -35,7 +35,10 @@ public sealed class DestructiveCommandScopeSourceTests
     {
         var ui = Source("GmcSmeta.App/ActsEditorView.xaml.cs");
         Assert.Contains("target.ConnectionString, target.ActId, target.Revision, target.ContractId", ui);
-        Assert.Contains("target.ConnectionString, actId, signed, expectedRevision, target.ContractId", ui);
+        Assert.Contains("target.ConnectionString, actId, signed, expectedRevision, target.ContractId, target.WriteBaseline", ui);
+        Assert.Contains("documentBaseline: target.WriteBaseline, originalScope: deletionScope", ui);
+        Assert.Contains("ReadOverviewForAct(target)", ui);
+        Assert.Contains("ReadPreSignAuditAsync(actId, target.ContractId, expectedRevision, target.WriteBaseline)", ui);
         Assert.Contains("!ReferenceEquals(sheet, _sheet) || !Equals(Current, current)", ui);
         Assert.Contains("if (!CurrentSigningTarget()) return;", ui);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable;", ui);
@@ -47,7 +50,10 @@ public sealed class DestructiveCommandScopeSourceTests
         var add = sql.IndexOf("public static long AddExtraLine(", toggle, StringComparison.Ordinal);
         Assert.True(delete >= 0 && setQty > delete && toggle >= 0 && add > toggle);
         Assert.Contains("if (expectedContractId is long expected && expected != contractId)", sql[delete..setQty]);
+        Assert.Contains("RequireLifecycleScope(conn, tx, originalScope.SelectedDocumentId, originalScope)", sql[delete..setQty]);
+        Assert.Contains("CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline)", sql[delete..setQty]);
         Assert.Contains("if (expectedContractId is long expected && expected != contractId)", sql[toggle..add]);
+        Assert.Contains("CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline)", sql[toggle..add]);
         Assert.Contains("WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", sql);
     }
 
