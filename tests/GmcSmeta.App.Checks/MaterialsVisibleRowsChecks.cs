@@ -39,6 +39,7 @@ internal static class MaterialsVisibleRowsChecks
         if (MaterialsVisibleRows.SameReferences(original, replacement))
             throw new Exception("Authoritative row replacement was skipped.");
         CheckNested();
+        CheckReuse();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
     }
 
@@ -76,6 +77,28 @@ internal static class MaterialsVisibleRowsChecks
         index.SetNestedExpanded(false);
         Equal(index.Filter("", false, false, null), supplier, group, section, area);
         Equal(index.Filter("", false, false, null, export: true), supplier, group, section, area, child);
+    }
+
+    private static void CheckReuse()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "Система" };
+        var row = new Row { Parent = header, SystemId = 1, Name = "Труба", NoCostFlag = true };
+        var rows = new[] { header, row };
+        var index = new MaterialsVisibleRows(rows);
+        var result = index.FilterCurrent("", true, false, null);
+        if (!ReferenceEquals(index, index.ReuseOrBuild(rows)) ||
+            !ReferenceEquals(result, index.FilterCurrent("", true, false, null)))
+            throw new Exception("Unchanged materials membership should reuse its index and filter.");
+        header.IsExpanded = false;
+        if (index.FilterCurrent("", true, false, null).Count != 1)
+            throw new Exception("Disclosure must invalidate the filter cache.");
+        header.IsExpanded = true;
+        // Real row reuse updates init-only fields through ApplyPresentation.
+        row.ApplyPresentation(new Row { Parent = header, SystemId = 1, Name = "Клапан", NoCostFlag = false });
+        var fresh = index.ReuseOrBuild(rows);
+        if (ReferenceEquals(index, fresh) || fresh.FilterCurrent("", true, false, null).Count != 0 ||
+            index.Filter("труба", true, false, null, expanded: [true, true]).Count != 2)
+            throw new Exception("Filter predicates must be immutable and changed membership must rebuild.");
     }
 
     // Previous two-pass implementation as an independent oracle for non-nested rows.

@@ -33,15 +33,34 @@ internal static class SummaryRowSequence
     internal static bool Patch(System.Collections.ObjectModel.ObservableCollection<Row> current,
         IReadOnlyList<Row> next, bool allowStructure = true)
     {
-        var old = current.GroupBy(Identity).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
-        var unique = next.GroupBy(Identity).Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet();
-        var target = next.Select(row => unique.Contains(Identity(row)) && old.TryGetValue(Identity(row), out var prior)
-            ? prior : row).ToArray();
-        var structural = current.Count != target.Length || target.Where((row, i) => i >= current.Count || !ReferenceEquals(current[i], row)).Any();
+        // Compute identity once per row (group keys sort and join member IDs).
+        // Null means ambiguous, including a third duplicate; never reuse it.
+        var old = new Dictionary<string, Row?>(current.Count, StringComparer.Ordinal);
+        foreach (var row in current)
+        {
+            var key = Identity(row);
+            if (!old.TryAdd(key, row)) old[key] = null;
+        }
+        var keys = new string[next.Count];
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        var duplicates = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < next.Count; i++)
+        {
+            var key = keys[i] = Identity(next[i]);
+            if (!unique.Add(key)) duplicates.Add(key);
+        }
+        var target = new Row[next.Count];
+        for (var i = 0; i < target.Length; i++)
+            target[i] = !duplicates.Contains(keys[i]) && old.TryGetValue(keys[i], out var prior) && prior is not null
+                ? prior : next[i];
+        var structural = current.Count != target.Length;
+        for (var i = 0; !structural && i < target.Length; i++)
+            structural = !ReferenceEquals(current[i], target[i]);
         for (var i = 0; i < next.Count; i++)
             if (!ReferenceEquals(target[i], next[i]) &&
                 (target[i] with { MemberIds = next[i].MemberIds }) != next[i]) target[i].ApplyPresentation(next[i]);
-        if (!allowStructure && structural) return true;
+        if (!structural) return false;
+        if (!allowStructure) return true;
         for (var i = 0; i < target.Length; i++)
         {
             if (i < current.Count && ReferenceEquals(current[i], target[i])) continue;

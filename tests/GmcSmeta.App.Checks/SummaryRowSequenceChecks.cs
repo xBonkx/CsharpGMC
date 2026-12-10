@@ -57,6 +57,18 @@ internal static class SummaryRowSequenceChecks
             ReferenceEquals(liveTargets["pos:1"], live[1]) &&
             !ReferenceEquals(liveTargets["pos:2"], replacement[0]),
             "Selection targets must be the live row instances, not the rebuilt projection.");
+        var duplicate = original[2] with { MemberIds = original[2].MemberIds.ToArray() };
+        var duplicateLive = new System.Collections.ObjectModel.ObservableCollection<Row>(
+            new[] { original[2], duplicate, duplicate with { Name = "Third" } });
+        var fresh = original[2] with { Name = "Fresh" };
+        Require(SummaryRowSequence.Patch(duplicateLive, new[] { fresh }),
+            "Ambiguous old identity must be replaced.");
+        Require(ReferenceEquals(duplicateLive[0], fresh), "A third duplicate must not revive an old key.");
+        var uniqueLive = new System.Collections.ObjectModel.ObservableCollection<Row>(new[] { original[2] });
+        var duplicateNext = new[] { fresh, fresh with { Name = "Duplicate" } };
+        Require(SummaryRowSequence.Patch(uniqueLive, duplicateNext) &&
+            ReferenceEquals(uniqueLive[0], duplicateNext[0]) && ReferenceEquals(uniqueLive[1], duplicateNext[1]),
+            "Ambiguous next identities must not share a live row.");
         Console.WriteLine("Summary row equivalence and exact restore candidates OK.");
     }
 

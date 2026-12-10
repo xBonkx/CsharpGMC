@@ -257,7 +257,7 @@ public partial class EstimateView
             ? MaterialsBuildKp(data)
             : MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
-        _materialsVisibleRows = new MaterialsVisibleRows(_materialsBuilt);
+        _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
         MaterialsFillSystemFilter();
@@ -513,7 +513,7 @@ public partial class EstimateView
         CancelMaterialsSearchProjection();
         _materialsSearchDebounce?.Stop();
         var options = CaptureMaterialsFilter();
-        PublishMaterialsFilter(_materialsVisibleRows.Filter(options.Query, options.NoCost, options.NoPrice, options.SystemId),
+        PublishMaterialsFilter(_materialsVisibleRows.FilterCurrent(options.Query, options.NoCost, options.NoPrice, options.SystemId),
             deferWhileEditing);
     }
 
