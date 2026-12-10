@@ -18,7 +18,10 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsOrder.Reset();", method);
         Assert.Contains("MaterialsRebuild(preserveRows: true);", method);
         var order = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsOrder.cs"));
-        Assert.Contains("_materialsFrozenKeys.TryGetValue(p.Id, out var frozen)", order);
+        Assert.Contains("if (!_materialsFrozenKeys.ContainsKey(p.Id))", order);
+        Assert.Contains("_materialsFrozenKeys.Add(p.Id, MaterialsSortKey(p, i, sort, colors))", order);
+        Assert.Contains("top.OrderBy(p => _materialsFrozenKeys[p.Id]).ToList()", order);
+        Assert.Contains("if (_materialsFrozenDoc != doc)", order);
         Assert.Contains("_materialsFrozenDoc = null;", order);
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
         Assert.Contains("data.Positions.ToLookup(p => p.SystemId)", code);

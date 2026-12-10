@@ -57,6 +57,13 @@ public sealed class ActClearDeletionScopeTests
         Assert.Contains("Распределение количеств и денег полного КП будет пересчитано.", source);
         Assert.Contains("При наличии зависимых документов удаление запрещено.", source);
         Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", source);
-        Assert.Contains("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId)", source);
+        Assert.Contains("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId, snapshot.WriteBaseline)", source);
+        var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
+        var start = sql.IndexOf("public static void DeleteStage(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var check = sql.IndexOf("CheckStageRevision(conn, tx", start, StringComparison.Ordinal);
+        var guard = sql.IndexOf("RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete)", start, StringComparison.Ordinal);
+        Assert.True(check > start && guard > check);
+        Assert.Contains("documentBaseline.ContractId != fullId", sql[start..guard]);
     }
 }

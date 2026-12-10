@@ -87,7 +87,11 @@ public sealed class ActMenuSourceTests
         Assert.Contains("ReferenceEquals(snapshot.Sheet, _sheet)", more);
         Assert.Contains("SequenceEqual(snapshot.Selection)", more);
         Assert.Contains("!SameSnapshot()", more);
-        Assert.Contains("SqlServerDatabase.Revision(conn) != target.Revision", more);
+        Assert.Contains("if (head != target.Revision)", more);
+        Assert.Contains("SqlServerDatabase.ReadCellWriteBaseline(conn, null, target.ContractId)", more);
+        Assert.Contains("baseline?.MatchesDocument(actual) != true || SqlServerDatabase.Revision(conn) != head", more);
+        Assert.Contains("if (SqlServerDatabase.Revision(conn) != head)", more);
+        Assert.Contains("target.Revision, target.ContractId, target.WriteBaseline", more);
         Assert.DoesNotContain("GetAwaiter().GetResult()", more);
         Assert.True(more.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal) <
             more.IndexOf("await RunActWriteAsync", StringComparison.Ordinal));

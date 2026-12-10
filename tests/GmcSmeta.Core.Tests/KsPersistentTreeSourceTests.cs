@@ -76,7 +76,10 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Contains("!stillCurrent() || !IsLoaded || !IsVisible", editor);
         Assert.Contains("_revision != expectedRevision", editor);
         Assert.Contains("await BindDocument(connectionString, contractId, title", editor);
-        Assert.Contains("RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision, period))", editor);
+        Assert.Contains("var baseline = ActBaselineAt(revision);", editor);
+        Assert.Contains("RunActWriteAsync(() => SqlServerActs.Create(connectionString, contractId, revision, period,", editor);
+        Assert.Contains("baseline, originalScope));", editor);
+        Assert.Contains("SqlServerKsContractScope.MatchesGroupWrite(originalScope, current)", editor);
         Assert.Contains("_exactOverviewActId = createdId;", editor);
         Assert.Contains("await ReloadAsync(createdId, reuseList: false, requiredReadback: true)", editor);
         Assert.DoesNotContain("SqlServerActs.Create(", workspace);

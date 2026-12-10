@@ -52,7 +52,20 @@ public sealed class MaterialsWriteLifecycleTests
         Assert.Contains("return new CostTabReceipt(result.Revision", clear);
         Assert.DoesNotContain("ReloadDocumentAsync()", clear);
         Assert.Contains("!CanContinueMaterialsWrite(revision)", clear);
-        Assert.Equal(1, clear.Split("SqlServerCostOperations.ClearMaterialCells(", StringSplitOptions.None).Length - 1);
+        // Two delegates are alternatives selected once by the shared FIFO,
+        // not a retry after a confirmed or uncertain SQL write.
+        Assert.Equal(2, clear.Split("SqlServerCostOperations.ClearMaterialCells(", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected);", clear);
+        Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected, baseline)", clear);
+        var fifo = Source("EstimateView.CostTabQueue.cs");
+        var scoped = fifo.IndexOf("if (edit.CompareAndSave is { } compare && cellBaseline is { } baseline)", StringComparison.Ordinal);
+        Assert.True(scoped >= 0);
+        var scopedCall = fifo.IndexOf("await Task.Run(() => compare(connection, contract, revision, baseline))", scoped, StringComparison.Ordinal);
+        var legacyBranch = fifo.IndexOf("else", scopedCall, StringComparison.Ordinal);
+        var legacyCall = fifo.IndexOf("await Task.Run(() => edit.Write(connection, contract, revision))", legacyBranch, StringComparison.Ordinal);
+        Assert.True(scopedCall > scoped && legacyBranch > scopedCall && legacyCall > legacyBranch);
+        Assert.Equal(1, fifo.Split("await Task.Run(() => compare(connection, contract, revision, baseline))", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, fifo.Split("await Task.Run(() => edit.Write(connection, contract, revision))", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]
@@ -72,12 +85,12 @@ public sealed class MaterialsWriteLifecycleTests
         Assert.Contains("Excel сохранён, но строки НЕ отмечены заказанными", request);
     }
 
-    private static string Source()
+    private static string Source(string file = "EstimateView.Materials.cs")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs")))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.cs"));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 }

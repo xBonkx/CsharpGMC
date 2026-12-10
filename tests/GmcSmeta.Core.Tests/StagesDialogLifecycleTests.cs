@@ -29,7 +29,14 @@ public sealed class StagesDialogLifecycleTests
         var commands = Source("GmcSmeta.App/EstimateView.InlineStages.Commands.cs");
         Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", commands);
         // Факт и rev сверяются внутри worker-записи на сервере.
-        Assert.Contains("SqlServerDatabase.Revision(conn) != revision", commands);
+        Assert.Contains("SqlServerStages.CheckStageReadRevision(conn, _contractId,", commands);
+        Assert.Contains("revision, snapshot.WriteBaseline", commands);
+        Assert.Contains("SqlServerDatabase.Revision(conn) != head", commands);
+        Assert.Contains("if (!InlineStageWriteContextCurrent(snapshot))", commands);
+        var stageSql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
+        Assert.Contains("baseline?.MatchesDocument(current) != true || SqlServerDatabase.Revision(conn) != head", stageSql);
+        Assert.Contains("RequireStageDocumentBaseline(conn, tx, fullId, expectedRevision, rev, baseline)", stageSql);
+        Assert.Contains("SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision)", stageSql);
         Assert.Contains("await Task.Run(write)", commands);
         Assert.Contains("_inlineStagesData = null", commands);
     }
