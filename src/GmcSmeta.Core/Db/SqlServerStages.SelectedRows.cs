@@ -12,7 +12,8 @@ public static partial class SqlServerStages
     /// </summary>
     public static (SqlServerDatabase.SaveResult Result, int Rows) ChangeSelectedStageRows(
         string connectionString, long fullId, long stageId,
-        IReadOnlyCollection<long> sourceIds, bool putRest, string expectedRevision)
+        IReadOnlyCollection<long> sourceIds, bool putRest, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         var ids = sourceIds.ToHashSet();
@@ -26,8 +27,9 @@ public static partial class SqlServerStages
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null)
             return (SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision), 0);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return (SqlServerDatabase.SaveResult.Fail("Данные изменились. Обнови окно этапов.", rev), 0);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = RequireStageDocumentBaseline(conn, tx, fullId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return (SqlServerDatabase.SaveResult.Fail(ex.Message, rev), 0); }
         if (StageWriteProblem(conn, tx, fullId, stageId) is { } problem)
             return (SqlServerDatabase.SaveResult.Fail(problem, rev), 0);
 
@@ -53,8 +55,10 @@ public static partial class SqlServerStages
 
         if (changed == 0)
         {
+            var noChange = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+                expectedRevision, rev, rev, documentBefore);
             tx.Commit();
-            return (new SqlServerDatabase.SaveResult(true, null, rev), 0);
+            return (noChange, 0);
         }
 
         RefreshMoney(conn, tx, fullId, stageId);
@@ -62,7 +66,9 @@ public static partial class SqlServerStages
         if (rest is long restId && restId != stageId)
             SyncRestCore(conn, tx, fullId, restId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+            expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return (new SqlServerDatabase.SaveResult(true, null, updated), changed);
+        return (receipt, changed);
     }
 }
