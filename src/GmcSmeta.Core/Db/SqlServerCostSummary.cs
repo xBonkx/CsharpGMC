@@ -175,10 +175,11 @@ public static partial class SqlServerCostSummary
     /// <summary>All selected cost cells commit together, or none do.</summary>
     public static SqlServerDatabase.SaveResult SaveSummaryCells(string connectionString,
         int contractId, IReadOnlyList<(long PositionId, string Input)> edits, string field,
-        string expectedRevision, CellWriteBaseline? purchaseBaseline = null)
+        string expectedRevision, CellWriteBaseline? purchaseBaseline = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
-        if (purchaseBaseline is not null && (field != "purchase_price" || purchaseBaseline.ContractId != contractId))
+        if (purchaseBaseline is not null && (field != "purchase_price" || purchaseBaseline.ContractId != contractId || documentBaseline is not null))
             return SqlServerDatabase.SaveResult.Fail("Исходный снимок закупа не соответствует операции.", expectedRevision);
         if (contractId <= 0 || edits is null || edits.Count == 0 || edits.Count > 10000 ||
             edits.Any(e => e.PositionId <= 0) ||
@@ -214,11 +215,16 @@ public static partial class SqlServerCostSummary
         if (string.IsNullOrEmpty(revision))
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         var merged = revision != expectedRevision;
-        if (merged && purchaseBaseline is null)
+        if (merged && purchaseBaseline is null && documentBaseline is null)
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови себестоимость.", revision);
         if (!SummaryDocumentWritable(conn, tx, contractId, field))
             return SqlServerDatabase.SaveResult.Fail("Документ подписан, архивирован, является остатком или недоступен.", revision);
         CellWriteBaseline? before = null;
+        if (documentBaseline is not null)
+        {
+            try { before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+            catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, revision); }
+        }
         if (purchaseBaseline is not null)
         {
             before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
@@ -275,12 +281,13 @@ public static partial class SqlServerCostSummary
         }
         var after = changed ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId) : before;
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
-        var advanced = purchaseBaseline!.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
+        var advanced = purchaseBaseline is null || purchaseBaseline.MatchesDocument(before)
+            ? after : purchaseBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, committedRevision)
         {
             CellBefore = before.Snapshot, CellAfter = after.Snapshot,
-            CellBaseline = advanced, MergedConcurrentChanges = merged
+            CellBaseline = advanced, CommittedDocumentBaseline = after, MergedConcurrentChanges = merged
         };
     }
 
