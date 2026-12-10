@@ -148,6 +148,41 @@ internal static class ConcurrentCellChecks
             using (var reopen = SqlServerDatabase.Open(cs))
                 Require(SqlServerDatabase.Revision(reopen) == Rev(), "Fresh connection receipt readback");
             Console.WriteLine("PASS lost acknowledgement after actual COMMIT / queue stop / fresh readback");
+            // Actual user scenario: a colleague edits a completely different
+            // estimate (even on the same object) while the KS editor remains open.
+            var ksDoc = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                new("main", "Independent KS", "10.12.2026", "Independent KS", null, null), Rev()));
+            var foreignDoc = Create("Foreign estimate for KS check");
+            var ksSystem = SqlServerDatabase.AddSection(cs, ksDoc, "KS rows", false, null, Rev()).SystemId!.Value;
+            var foreignSystem = SqlServerDatabase.AddSection(cs, foreignDoc, "Foreign rows", false, null, Rev()).SystemId!.Value;
+            var ksPos = SqlServerDatabase.AddPosition(cs, ksDoc, ksSystem, null, null, Rev()).PositionId!.Value;
+            var foreignPos = SqlServerDatabase.AddPosition(cs, foreignDoc, foreignSystem, null, null, Rev()).PositionId!.Value;
+            Saved(Save(ksPos, "qty", "10", Rev(), contract: ksDoc));
+            Saved(Save(ksPos, "price", "100", Rev(), contract: ksDoc));
+            var actId = SqlServerActs.Create(cs, ksDoc, Rev());
+            var ksBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "qty", "7", head, contract: foreignDoc));
+            Refused(SqlServerActs.SetQtyWithFormula(cs, actId, ksPos, 3m, "", head, expectedContractId: ksDoc),
+                "legacy KS global revision");
+            var ksSaved = SqlServerActs.SetQtyWithFormula(cs, actId, ksPos, 3m, "", head,
+                expectedContractId: ksDoc, documentBaseline: ksBase);
+            Saved(ksSaved);
+            Require(ksSaved.CellBaseline is not null && Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={actId} AND position_id={ksPos}") == 3,
+                "KS quantity must survive independent estimate edit");
+            head = ksSaved.Revision;
+            Saved(Save(foreignPos, "qty", "8", head, contract: foreignDoc));
+            var batchKs = SqlServerActs.SetQuantitiesBatch(cs, actId, [(ksPos, 4m)], head,
+                ksDoc, ksSaved.CellBaseline);
+            Saved(batchKs);
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={actId} AND position_id={ksPos}") == 4,
+                "KS FIFO/batch must preserve independent estimate");
+            head = batchKs.Revision;
+            Saved(Save(ksPos, "qty", "5", head, contract: ksDoc));
+            Refused(SqlServerActs.SetQtyWithFormula(cs, actId, ksPos, 6m, "", head,
+                expectedContractId: ksDoc, documentBaseline: batchKs.CellBaseline), "local KS quantity dependency");
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={actId} AND position_id={ksPos}") == 4,
+                "Local KS conflict must not alter act line");
+            Console.WriteLine("PASS KS quantities and batch across independent estimates / local dependency guard");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
