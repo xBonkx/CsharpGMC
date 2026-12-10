@@ -1509,7 +1509,7 @@ public partial class ActsEditorView : UserControl
             if (signed)
             {
                 // Audit fresh SQL data, not stale/optimistic WPF text.
-                var audit = await ReadPreSignAuditAsync(actId, target.ContractId);
+                var audit = await ReadPreSignAuditAsync(actId, target.ContractId, expectedRevision, target.WriteBaseline);
                 if (!CurrentSigningTarget()) return;
                 if (!string.Equals(audit.Revision, expectedRevision, StringComparison.Ordinal))
                 {
@@ -1527,7 +1527,7 @@ public partial class ActsEditorView : UserControl
 
             if (!CurrentSigningTarget()) return;
             var saved = await RunActWriteAsync(() => SqlServerActs.ToggleSigned(
-                target.ConnectionString, actId, signed, expectedRevision, target.ContractId));
+                target.ConnectionString, actId, signed, expectedRevision, target.ContractId, target.WriteBaseline));
             if (!SameAct() || !IsLoaded) return;
             if (!saved.Saved)
             {
