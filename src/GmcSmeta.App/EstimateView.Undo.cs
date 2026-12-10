@@ -124,7 +124,7 @@ public partial class EstimateView
                 break;
             case UndoManager.ApplyStatus.Moved:
                 _serverConflict = true;
-                _saveError = "Документ изменили коллеги — история отмен сброшена.";
+                _saveError = "Данные этой правки изменились на сервере. Действие не отменено, чужие изменения сохранены.";
                 SetStatus(_saveError, true);
                 break;
             case UndoManager.ApplyStatus.Failed:
