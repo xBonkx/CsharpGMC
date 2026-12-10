@@ -1588,7 +1588,7 @@ public partial class ActsEditorView : UserControl
                 _details.DsNo, _details.DsDate, _details.DsExtra);
             if (!IsCurrentActCommand(target) || _signed || _contractLocked) return;
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
+                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId, target.WriteBaseline));
             if (_connectionString != target.ConnectionString || _contractId != target.ContractId || _actId != target.ActId) return;
             if (!saved.Saved)
             {
@@ -1771,9 +1771,8 @@ public partial class ActsEditorView : UserControl
             if (_isContract)
             {
                 SetStatus("Загрузка списка КС-3…");
-                scope = await Task.Run(() => SqlServerKsContractScope.ReadOverview(
-                    target.ConnectionString, target.ContractId));
-                if (!IsCurrentActCommand(target) || !IsVisible || scope.Revision != target.Revision)
+                scope = await Task.Run(() => ReadOverviewForAct(target));
+                if (!IsCurrentActCommand(target) || !IsVisible)
                 {
                     SetStatus("Акт или данные изменились. Обновите КС и откройте свойства заново.", true);
                     return;
@@ -1781,7 +1780,7 @@ public partial class ActsEditorView : UserControl
             }
             var result = KsActPropertiesDialog.Show(this, details, _isContract && _dsPerAct, scope);
             if (result is { } accepted)
-                await SavePropsAsync(target, accepted.Edit, accepted.Message);
+                await SavePropsAsync(target, accepted.Edit, accepted.Message, scope);
         }
         catch (Exception ex)
         {
@@ -1790,7 +1789,8 @@ public partial class ActsEditorView : UserControl
         finally { _openingActProperties = false; }
     }
 
-    private async Task SavePropsAsync(ActCommandTarget target, SqlServerActs.ActDraftEdit edit, string message)
+    private async Task SavePropsAsync(ActCommandTarget target, SqlServerActs.ActDraftEdit edit, string message,
+        SqlServerKsContractScope.Scope? originalGroupScope)
     {
         if (!IsCurrentActCommand(target) || _signed || _contractLocked)
         {
@@ -1809,7 +1809,8 @@ public partial class ActsEditorView : UserControl
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SaveDraft(
-                target.ConnectionString, target.ActId, edit, target.Revision, target.ContractId));
+                target.ConnectionString, target.ActId, edit, originalGroupScope?.Revision ?? target.Revision,
+                target.ContractId, target.WriteBaseline, originalGroupScope));
             if (!SameAct()) return;
             if (!saved.Saved)
             {
