@@ -203,6 +203,7 @@ public partial class ProcurementPane
         _historyNeedsResume = false;
         var generation = _historyLoadToken;
         var revision = _revision;
+        var baseline = BuyBaselineAt(revision);
         var row = SelectedHistoryRow();
         MovementHistoryGrid.ItemsSource = null;
         MovementDeleteButton.IsEnabled = false;
@@ -224,10 +225,21 @@ public partial class ProcurementPane
             var rows = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
-                if (SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() != revision) return null;
+                var head = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                if (string.IsNullOrWhiteSpace(head)) return null;
+                if (head != revision)
+                {
+                    if (baseline is null) return null;
+                    var current = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                    if (!baseline.MatchesDocument(current) ||
+                        SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() != head)
+                        return null;
+                }
                 var history = SqlServerProcurement.MovementsForPosition(
                     conn, _contractId, row.PositionId, token);
-                return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() == revision ? history : null;
+                // Keep the original screen revision. The history is compatible
+                // only because the original document was verified unchanged.
+                return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() == head ? history : null;
             }, token);
             if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
