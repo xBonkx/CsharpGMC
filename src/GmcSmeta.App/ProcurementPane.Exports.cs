@@ -74,7 +74,8 @@ public partial class ProcurementPane
             var snapshot = await Task.Run(() =>
             {
                 var report = ProcurementRequestPlanner.ReadReport(_connectionString, _contractId,
-                    ProcurementRequestPlanner.ReportKind.Shop, operation.Revision);
+                    ProcurementRequestPlanner.ReportKind.Shop, operation.Revision,
+                    documentBaseline: operation.WriteBaseline);
                 var positions = ProcurementRequestPlanner.SelectShopRows(report.Rows, selectedIds);
                 var selectedOnly = positions.Any(p => selectedIds.Contains(p.PositionId));
                 return (info: report.Document, positions, selectedOnly);
