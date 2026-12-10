@@ -25,7 +25,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsFrozenDoc = null;", order);
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
         Assert.Contains("data.Positions.ToLookup(p => p.SystemId)", code);
-        Assert.Contains("_materialsTop.ToLookup(p => p.SystemId)", code);
+        Assert.Contains("top.ToLookup(p => p.SystemId)", code);
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", code);
         var grouped = File.ReadAllText(Path.Combine(app, "EstimateView.Groups.cs"));
         Assert.DoesNotContain("materialsGrid.ItemsSource", grouped);
@@ -70,6 +70,6 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);
         var projection = File.ReadAllText(Path.Combine(app, "MaterialsVisibleRows.cs"));
         Assert.Contains("eligible[e.Parent] = true", projection);
-        Assert.Contains("export ? parent.IsGroup && !parent.IsSystemHeader : !parent.IsExpanded", projection);
+        Assert.Contains("export ? parent.IsGroup && !parent.IsSystemHeader : !(expanded is null ? parent.Row.IsExpanded : expanded[e.Parent])", projection);
     }
 }

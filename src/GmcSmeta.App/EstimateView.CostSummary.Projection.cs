@@ -16,15 +16,63 @@ public partial class EstimateView
     private sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
         decimal WCost, decimal WSell, bool Filtered, int Shown);
 
-    private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data)
+    private sealed record SummaryProjectionOptions(string Search, string Mode, string Sort,
+        bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
+        HashSet<long> Systems, HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers);
+    private sealed record PreparedSummaryProjection(SummaryProjectionOptions Options, SummaryProjectionInput Input,
+        SummaryProjection Result, CostMissingPriceIndex Missing);
+
+    private PreparedSummaryProjection? _summaryPreparedProjection;
+
+    private SummaryProjectionOptions CaptureSummaryProjectionOptions()
     {
         var chosen = SummaryMissingSelected();
         var mask = chosen.Aggregate(CostMissingPrice.None, (value, key) => value | SummaryFlag(key));
-        return new(data, _summarySearchIndex ??= new CostSummarySearchIndex(data.Rows, _summaryLabels),
-            _summaryLabels, SummarySystemSelection.Expand(_summarySelectedSystems, data.SystemParents),
-            SummarySearch?.Text ?? "", _summaryMode, _summarySort, _summaryMissingOn, mask,
+        return new(SummarySearch?.Text ?? "", _summaryMode, _summarySort, _summaryMissingOn, mask,
             _summaryMissingOn ? new HashSet<string>(chosen) : new HashSet<string>(),
-            new HashSet<long>(_collapsedSummarySystems), new HashSet<string>(_collapsedSummarySuppliers, StringComparer.Ordinal));
+            new HashSet<long>(_summarySelectedSystems), new HashSet<long>(_collapsedSummarySystems),
+            new HashSet<string>(_collapsedSummarySuppliers, StringComparer.Ordinal));
+    }
+
+    private static SummaryProjectionInput MakeSummaryProjectionInput(CostSummaryData data,
+        CostSummarySearchIndex index, Dictionary<long, string> labels, SummaryProjectionOptions options) =>
+        new(data, index, labels, SummarySystemSelection.Expand(options.Systems, data.SystemParents),
+            options.Search, options.Mode, options.Sort, options.MissingOnly, options.MissingMask,
+            options.MarkKinds, options.CollapsedSystems, options.CollapsedSuppliers);
+
+    private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data) =>
+        MakeSummaryProjectionInput(data, _summarySearchIndex ??= new CostSummarySearchIndex(data.Rows, _summaryLabels),
+            _summaryLabels, CaptureSummaryProjectionOptions());
+
+    private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
+        SummaryProjectionOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        var missing = new CostMissingPriceIndex(data.Rows, token);
+        var index = new CostSummarySearchIndex(data.Rows, labels);
+        var input = MakeSummaryProjectionInput(data, index, labels, options);
+        return new(options, input, BuildSummaryProjection(input, token), missing);
+    }
+
+    private bool TryPublishPreparedSummary(CostSummaryData data, bool forceRebind)
+    {
+        var prepared = _summaryPreparedProjection;
+        _summaryPreparedProjection = null;
+        if (prepared is null || !ReferenceEquals(prepared.Input.Data, data)) return false;
+        var options = CaptureSummaryProjectionOptions();
+        var old = prepared.Options;
+        // Indices are financial-snapshot specific even if the user changed view.
+        _summarySearchIndex = prepared.Input.Index;
+        _summaryLabels = prepared.Input.Labels;
+        _summaryMissingIndex = prepared.Missing;
+        if (options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
+            options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||
+            !options.MarkKinds.SetEquals(old.MarkKinds) || !options.Systems.SetEquals(old.Systems) ||
+            !options.CollapsedSystems.SetEquals(old.CollapsedSystems) ||
+            !options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers)) return false;
+        PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind);
+        return true;
     }
 
     private void CancelSummarySearchProjection()

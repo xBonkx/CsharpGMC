@@ -244,6 +244,7 @@ public partial class EstimateView
         var token = cancellation.Token;
         try
         {
+            var options = CaptureSummaryProjectionOptions();
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
@@ -251,7 +252,8 @@ public partial class EstimateView
                 if (string.IsNullOrWhiteSpace(before)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (before != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, before, force))
                     return (Data: (CostSummaryData?)null, Revision: before, Missing: (CostMissingPriceIndex?)null,
-                        Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null);
+                        Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null,
+                        Prepared: (PreparedSummaryProjection?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, _contractId, token);
                 var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
@@ -260,13 +262,10 @@ public partial class EstimateView
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
                 token.ThrowIfCancellationRequested();
                 using var prepare = StartupTrace.Measure("embedded_summary_prepare");
-                var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
-                var missing = new CostMissingPriceIndex(data.Rows, token);
-                token.ThrowIfCancellationRequested();
-                var search = new CostSummarySearchIndex(data.Rows, labels);
-                token.ThrowIfCancellationRequested();
-                return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)missing,
-                    Labels: (Dictionary<long, string>?)labels, Search: (CostSummarySearchIndex?)search, Baseline: baseline);
+                var prepared = PrepareSummaryProjection(data, options, token);
+                return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
+                    Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
+                    Baseline: baseline, Prepared: (PreparedSummaryProjection?)prepared);
             }, token);
             if (token.IsCancellationRequested || version != _summaryLoadVersion || _detached ||
                 !ConfirmCostTabRevision(expected, snapshot.Revision)) return;
@@ -281,6 +280,7 @@ public partial class EstimateView
             _summaryCellBaseline = snapshot.Baseline;
             _summaryCellBaselineRevision = snapshot.Revision;
             _costSummaryData = snapshot.Data;
+            _summaryPreparedProjection = snapshot.Prepared;
             _summaryMissingIndex = snapshot.Missing!;
             _summaryLabels = snapshot.Labels!;
             _summarySearchIndex = snapshot.Search!;
@@ -361,6 +361,7 @@ public partial class EstimateView
         CancelSummarySearchProjection();
         _summarySearchDebounce?.Stop();
         if (_costSummaryData is not { } data || SummaryGrid is null) return;
+        if (TryPublishPreparedSummary(data, forceRebind)) return;
         var input = CaptureSummaryProjection(data);
         using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
         PublishSummaryProjection(input, BuildSummaryProjection(input, CancellationToken.None), forceRebind);

@@ -86,6 +86,12 @@ public partial class EstimateView
             _summaryProjectionScheduled = false;
             if (_detached || _costSummaryData is null) return;
             _summaryDeferredRows = null;
+            if (ReferenceEquals(_summaryPreparedProjection?.Input.Data, _costSummaryData))
+            {
+                SummaryRebuild();
+                return;
+            }
+            _summaryPreparedProjection = null;
             _summarySearchIndex = null;
             _summaryMissingIndex = new CostMissingPriceIndex(_costSummaryData.Rows);
             SummaryRebuild();
@@ -188,6 +194,7 @@ public partial class EstimateView
                 // accepted during this read is overlaid on the confirmed result.
                 var expected = revision;
                 var committedBaseline = result.CommittedDocumentBaseline;
+                var options = CaptureSummaryProjectionOptions();
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
@@ -201,7 +208,8 @@ public partial class EstimateView
                             : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (baseline is null || (head != expected && committedBaseline?.MatchesDocument(baseline) != true)) break;
-                        return (Data: data, Baseline: baseline, Revision: head);
+                        return (Data: data, Baseline: baseline, Revision: head,
+                            Prepared: PrepareSummaryProjection(data, options, CancellationToken.None));
                     }
                     throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
                 });
@@ -221,6 +229,7 @@ public partial class EstimateView
                 foreach (var pending in _summaryCellQueue)
                     projection = pending.Preview.Apply(projection);
                 _costSummaryData = projection;
+                _summaryPreparedProjection = _summaryCellQueue.Count == 0 ? observed.Prepared : null;
                 ScheduleSummaryProjection();
             }
             _materialsRevision = "";

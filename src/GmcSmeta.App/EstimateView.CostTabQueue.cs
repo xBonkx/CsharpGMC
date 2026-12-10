@@ -203,6 +203,7 @@ public partial class EstimateView
 
                 var revisionBeforeReadback = revision;
                 var receiptBaseline = committedBaseline;
+                var prepareKp = mode == "materials" && _materialsMode == "kp" && _materialsSort == "kp";
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
@@ -219,7 +220,9 @@ public partial class EstimateView
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (freshBaseline is null || (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true))
                             break;
-                        return (Data: snapshot, Baseline: freshBaseline, Revision: head);
+                        return (Data: snapshot, Baseline: freshBaseline, Revision: head,
+                            Prepared: prepareKp && snapshot is CostMaterialsData materials
+                                ? PrepareMaterialsKp(materials, CancellationToken.None) : null);
                     }
                     throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
                 });
@@ -247,6 +250,8 @@ public partial class EstimateView
                 setRevision(revision);
                 committedBaseline = observed.Baseline;
                 confirmed = observed.Data;
+                if (mode == "materials")
+                    _materialsPreparedKp = queue.Count == 0 ? observed.Prepared : null;
                 var projection = confirmed;
                 foreach (var pending in queue) projection = pending.Preview.Apply(projection);
                 publish(projection);

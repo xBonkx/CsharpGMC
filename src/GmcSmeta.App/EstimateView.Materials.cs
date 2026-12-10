@@ -97,6 +97,7 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ state
     private CostMaterialsData? _materialsData;
+    private MaterialsKpProjection? _materialsPreparedKp;
     private List<CostMaterialsPosition> _materialsTop = new();
     private Dictionary<long, CostMaterialsPosition> _materialsById = new();
     private List<MaterialsRow> _materialsBuilt = new();
@@ -178,13 +179,14 @@ public partial class EstimateView
         try
         {
             EnsureMaterialsView();
+            var prepareKp = _materialsMode == "kp" && _materialsSort == "kp";
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
-                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null);
+                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsKpProjection?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.MaterialsData(conn, _contractId, token);
                 var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
@@ -193,7 +195,8 @@ public partial class EstimateView
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения материалов. Повторите обновление.");
                 token.ThrowIfCancellationRequested();
-                return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline);
+                return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline,
+                    Prepared: prepareKp ? PrepareMaterialsKp(data, token) : null);
             }, token);
             if (token.IsCancellationRequested || version != _materialsLoadVersion ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
@@ -206,6 +209,7 @@ public partial class EstimateView
             }
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
+            _materialsPreparedKp = snapshot.Prepared;
             _materialsCellBaseline = snapshot.baseline;
             _materialsCellBaselineRevision = snapshot.revision;
             MaterialsPrepareCache();
@@ -234,6 +238,13 @@ public partial class EstimateView
     private void MaterialsPrepareCache()
     {
         var data = _materialsData!;
+        if (_materialsPreparedKp is { } prepared && ReferenceEquals(prepared.Data, data))
+        {
+            _materialsTop = prepared.Top;
+            _materialsById = prepared.ById;
+            return;
+        }
+        _materialsPreparedKp = null;
         var top = new List<CostMaterialsPosition>();
         // A reload replaces the snapshot; deleted rows must not remain rooted
         // or be found by a stale material/group lookup.
@@ -252,10 +263,18 @@ public partial class EstimateView
         var data = _materialsData;
         if (data is null || MaterialsGrid is null) return;
         using var timing = StartupTrace.Measure("embedded_materials_group_format_bind");
-        var counts = GmcSmeta.Core.Domain.MaterialsTileTotals.Count(data.Positions);
-        var built = _materialsMode == "kp" && _materialsSort == "kp"
-            ? MaterialsBuildKp(data)
-            : MaterialsBuildView(data);
+        var prepared = _materialsPreparedKp;
+        _materialsPreparedKp = null;
+        var isKp = _materialsMode == "kp" && _materialsSort == "kp";
+        if (!isKp || !ReferenceEquals(prepared?.Data, data)) prepared = null;
+        var counts = prepared?.Counts ?? MaterialsTileTotals.Count(data.Positions);
+        List<MaterialsRow> built;
+        if (isKp)
+        {
+            _materialsLabels = prepared?.Labels ?? MaterialsProjection.SystemLabels(data.Systems);
+            built = prepared?.Rows ?? MaterialsBuildKp(data, _materialsTop, _materialsLabels, CancellationToken.None);
+        }
+        else built = MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         MaterialsFillTiles(counts);
@@ -273,13 +292,13 @@ public partial class EstimateView
     private void MaterialsSystemLabel(long systemId, string value) =>
         _materialsLabels[systemId] = value;
 
-    private MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null)
+    private static MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null)
     {
         var values = MaterialsProjection.Position(p);
         var cu = values.UnitCost;
         var sub = p.ParentId is not null;
         var hasFact = p.Fact is not null;
-        var label = systemLabel ?? MaterialsSystemLabel(p.SystemId);
+        var label = systemLabel ?? "";
         var priceText = sub ? "" : MatMoney(p.Price);
         var amount = values.Amount;
         string costText, costSumText = "", markupText = "", markupRaw = "", marginText = "";
@@ -361,18 +380,41 @@ public partial class EstimateView
         };
     }
 
-    private List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data)
+    private sealed record MaterialsKpProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
+        Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
+        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows);
+
+    private static MaterialsKpProjection PrepareMaterialsKp(CostMaterialsData data, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var top = new List<CostMaterialsPosition>();
+        var byId = new Dictionary<long, CostMaterialsPosition>();
+        foreach (var p in data.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (p.ParentId is null) top.Add(p);
+            byId[p.Id] = p;
+        }
+        var labels = MaterialsProjection.SystemLabels(data.Systems);
+        var counts = MaterialsTileTotals.Count(data.Positions);
+        var rows = MaterialsBuildKp(data, top, labels, token);
+        token.ThrowIfCancellationRequested();
+        return new(data, top, byId, labels, counts, rows);
+    }
+
+    private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
+        List<CostMaterialsPosition> top, Dictionary<long, string> labels, CancellationToken token)
     {
         var rows = new List<MaterialsRow>();
-        MaterialsComputeSystemLabels();
-        var labels = _materialsLabels;
+        token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
             .GroupBy(p => p.ParentId!.Value).ToDictionary(g => g.Key, g => g.ToList());
         var bySystem = data.Positions.ToLookup(p => p.SystemId);
-        var topBySystem = _materialsTop.ToLookup(p => p.SystemId);
+        var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
         {
+            token.ThrowIfCancellationRequested();
             var members = topBySystem[id];
             var (sRev, sCost, sCov, _, _) = MaterialsTileTotals.Count(bySystem[id]);
             var header = new MaterialsRow
@@ -390,11 +432,15 @@ public partial class EstimateView
             if (name != "Без системы") num++;
             foreach (var p in members)
             {
+                token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
                 rows.Add(position);
                 if (children.TryGetValue(p.Id, out var kids))
                     foreach (var kid in kids)
-                        rows.Add(MaterialsPositionRow(kid, "", parent: position));
+                    {
+                        token.ThrowIfCancellationRequested();
+                        rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
+                    }
                 num++;
             }
         }
