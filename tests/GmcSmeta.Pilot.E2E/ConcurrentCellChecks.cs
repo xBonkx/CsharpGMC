@@ -183,6 +183,39 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={actId} AND position_id={ksPos}") == 4,
                 "Local KS conflict must not alter act line");
             Console.WriteLine("PASS KS quantities and batch across independent estimates / local dependency guard");
+            // Mixed edits in a single materials session must use their own
+            // confirmed state, even as the independent KS document is saved.
+            var materialsBase = Baseline(foreignDoc); head = Rev();
+            Saved(Save(ksPos, "price", "101", head, contract: ksDoc));
+            var supplier = SqlServerCostOperations.SetSupplierBatch(cs, foreignDoc, [foreignPos],
+                "Synthetic supplier F61", head, includeComponents: true, documentBaseline: materialsBase);
+            var supplierReceipt = supplier.WriteReceipt!;
+            Saved(supplierReceipt);
+            Require(supplierReceipt.CellBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
+                "Supplier receipt must acknowledge actual own state");
+            Saved(Save(ksPos, "price", "102", supplierReceipt.Revision, contract: ksDoc));
+            var purchase = SqlServerCostSummary.SaveSummaryCells(cs, foreignDoc, [(foreignPos, "77")],
+                "purchase_price", supplierReceipt.Revision, purchaseBaseline: supplierReceipt.CellBaseline);
+            Saved(purchase);
+            Require(purchase.CellBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
+                "Own purchase must preserve exact confirmed snapshot");
+            var fact = SqlServerProcurement.SetProc(cs, foreignDoc, [foreignPos], null, null, null, null, 80m,
+                null, null, null, null, purchase.Revision, documentBaseline: purchase.CellBaseline);
+            Saved(fact);
+            var note = SqlServerCostOperations.SetCostFormatting(cs, foreignDoc, [foreignPos], "cost_note",
+                "F61 checked", fact.Revision, fact.CellBaseline).WriteReceipt!;
+            Saved(note);
+            Require(note.CommittedDocumentBaseline?.MatchesDocument(Baseline(foreignDoc)) == true,
+                "Confirmed material readback evidence");
+            var special = SqlServerDatabase.SaveSpecialCell(cs, foreignPos, "area_manual", "2",
+                note.Revision, foreignDoc, note.CellBaseline);
+            Saved(special);
+            Saved(Save(foreignPos, "qty", "9", special.Revision, special.CellBaseline, foreignDoc));
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={foreignPos}") == 9 &&
+                Scalar($"SELECT CONVERT(bigint,purchase_price) FROM dbo.positions WHERE id={foreignPos}") == 77 &&
+                Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={foreignPos}") == 80,
+                "Mixed own and independent document writes lost a value");
+            Console.WriteLine("PASS mixed materials and special cells / own receipts / independent document");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
