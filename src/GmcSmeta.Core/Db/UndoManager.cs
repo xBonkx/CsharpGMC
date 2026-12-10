@@ -25,16 +25,20 @@ public sealed class UndoManager
     /// </summary>
     private readonly Func<int, UndoSnapshot, UndoSnapshot?, bool, UndoApplyResult> _applyDb;
 
+    private sealed record Step(UndoSnapshot Before, UndoSnapshot After, bool Selective);
+    private readonly Func<int, UndoSnapshot, UndoSnapshot?, bool, UndoApplyResult>? _applyLocalDb;
     private readonly Dictionary<int, UndoSnapshot> _current = new();
-    private readonly Dictionary<int, List<UndoSnapshot>> _undo = new();
-    private readonly Dictionary<int, List<UndoSnapshot>> _redo = new();
+    private readonly Dictionary<int, List<Step>> _undo = new();
+    private readonly Dictionary<int, List<Step>> _redo = new();
     private bool _restoring;
 
     public UndoManager(Func<int, UndoSnapshot?> snapshot,
-        Func<int, UndoSnapshot, UndoSnapshot?, bool, UndoApplyResult> applyDb)
+        Func<int, UndoSnapshot, UndoSnapshot?, bool, UndoApplyResult> applyDb,
+        Func<int, UndoSnapshot, UndoSnapshot?, bool, UndoApplyResult>? applyLocalDb = null)
     {
         _snapshot = snapshot;
         _applyDb = applyDb;
+        _applyLocalDb = applyLocalDb;
     }
 
     /// <summary>Вызывается после каждой (пере)загрузки страницы документа.</summary>
@@ -79,9 +83,14 @@ public sealed class UndoManager
         // A global revision change is not a history discontinuity. Only the
         // actual transaction's before snapshot may break the chain.
         if (!_current.TryGetValue(contractId, out var cur) || !cur.Equals(before))
-            Forget(contractId);
+            ReconcileSnapshot(contractId, before);
         _current[contractId] = before;
-        Remember(contractId, after);
+        if (before.Equals(after)) return;
+        var selective = _applyLocalDb is not null && UndoCellPatch.TryCreate(after, before) is not null &&
+            UndoCellPatch.TryCreate(before, after) is not null;
+        Push(_undo, contractId, new Step(before, after, selective));
+        _redo.Remove(contractId);
+        _current[contractId] = after;
     }
 
     /// <summary>Validate a read-only refresh without turning a colleague's write into our own Undo step.</summary>
@@ -93,8 +102,22 @@ public sealed class UndoManager
         if (observed is not null && observed.ContractId == contractId &&
             _current.TryGetValue(contractId, out var current) && current.Equals(observed))
             return true;
-        Forget(contractId);
+        if (_applyLocalDb is null || observed is null || observed.ContractId != contractId)
+            Forget(contractId);
+        else
+        {
+            // A foreign document change cannot become an Undo step. Retain
+            // confirmed independent deltas with their original expected values.
+            PruneSnapshotSteps(contractId);
+            _current[contractId] = observed;
+        }
         return false;
+    }
+
+    private void PruneSnapshotSteps(int contractId)
+    {
+        if (_undo.TryGetValue(contractId, out var undo)) undo.RemoveAll(step => !step.Selective);
+        if (_redo.TryGetValue(contractId, out var redo)) redo.RemoveAll(step => !step.Selective);
     }
 
     /// <summary>Кто-то другой изменил документ: наши шаги перезаписали бы его правки.</summary>
@@ -125,37 +148,51 @@ public sealed class UndoManager
         if (_current.TryGetValue(contractId, out var prev))
         {
             if (prev.Equals(snap)) return;         // «вкладка актуальна» — ничего не менялось
-            var stack = _undo.TryGetValue(contractId, out var list)
-                ? list : _undo[contractId] = new List<UndoSnapshot>();
-            stack.Add(prev);
-            if (stack.Count > MaxSteps) stack.RemoveAt(0);
+            Push(_undo, contractId, new Step(prev, snap, false));
             _redo.Remove(contractId);              // новая правка отменяет историю повтора
         }
         _current[contractId] = snap;
     }
 
-    private ApplyStatus Apply(int contractId, Dictionary<int, List<UndoSnapshot>> source,
-        Dictionary<int, List<UndoSnapshot>> target, bool undo, out string? committedRevision)
+    private static void Push(Dictionary<int, List<Step>> stacks, int contractId, Step step)
+    {
+        var stack = stacks.TryGetValue(contractId, out var list)
+            ? list : stacks[contractId] = new List<Step>();
+        stack.Add(step);
+        if (stack.Count > MaxSteps) stack.RemoveAt(0);
+    }
+
+    private ApplyStatus Apply(int contractId, Dictionary<int, List<Step>> source,
+        Dictionary<int, List<Step>> target, bool undo, out string? committedRevision)
     {
         committedRevision = null;
         if (!source.TryGetValue(contractId, out var stack) || stack.Count == 0)
             return ApplyStatus.Nothing;
-        _current.TryGetValue(contractId, out var expected);
+        var step = stack[^1];
+        var expected = undo ? step.After : step.Before;
+        var desired = undo ? step.Before : step.After;
         _restoring = true;
         try
         {
-            var result = _applyDb(contractId, stack[^1], expected, undo);
+            var apply = step.Selective ? _applyLocalDb! : _applyDb;
+            var result = apply(contractId, desired, expected, undo);
             switch (result.Status)
             {
                 case UndoApplyStatus.Moved:
-                    // Правки коллег: наши шаги откатили бы их работу.
-                    Forget(contractId);
-                    if (result.Now is not null) _current[contractId] = result.Now;
-                    return ApplyStatus.Moved;
                 case UndoApplyStatus.Failed:
-                    Forget(contractId);
-                    if (result.Now is not null) _current[contractId] = result.Now;
-                    return ApplyStatus.Failed;
+                    if (step.Selective && result.Now is not null)
+                    {
+                        // Reject only this conflicting action. Older independent
+                        // local actions remain eligible, with their own CAS.
+                        stack.RemoveAt(stack.Count - 1);
+                        ReconcileSnapshot(contractId, result.Now);
+                    }
+                    else
+                    {
+                        Forget(contractId);
+                        if (result.Now is not null) _current[contractId] = result.Now;
+                    }
+                    return result.Status == UndoApplyStatus.Moved ? ApplyStatus.Moved : ApplyStatus.Failed;
                 case UndoApplyStatus.Indeterminate:
                     // COMMIT may have succeeded, so never replay Undo/Redo blindly.
                     Forget(contractId);
@@ -164,12 +201,7 @@ public sealed class UndoManager
                     return ApplyStatus.Nothing;
             }
             stack.RemoveAt(stack.Count - 1);
-            if (expected is not null)
-            {
-                var redoStack = target.TryGetValue(contractId, out var list)
-                    ? list : target[contractId] = new List<UndoSnapshot>();
-                redoStack.Add(expected);
-            }
+            Push(target, contractId, step);
             _current[contractId] = result.Restored!;
             committedRevision = result.Revision;
             return ApplyStatus.Applied;
