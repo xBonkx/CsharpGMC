@@ -159,16 +159,8 @@ public static class SqlServerCostTotals
     public static SqlServerDatabase.SaveResult SaveTotalsField(string connectionString, int contractId,
         string field, decimal? value, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        if (!NumericFields.Contains(field))
-            return SqlServerDatabase.SaveResult.Fail("Эта статья не редактируется.", expectedRevision);
-        if (value < 0m)
-            return SqlServerDatabase.SaveResult.Fail("Отрицательные расходы или суммы недопустимы.", expectedRevision);
-        if (field == "smr_percent")
-        {
-            value ??= 0m;
-            if (value > NumberText.MaxNumber)
-                return SqlServerDatabase.SaveResult.Fail("Слишком большой процент СМР.", expectedRevision);
-        }
+        var problem = ValidateTotalsField(field, ref value);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, expectedRevision);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -177,7 +169,35 @@ public static class SqlServerCostTotals
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        var result = SaveTotalsFieldCore(conn, tx, contractId, field, value, rev);
+        if (!result.Saved) return result;
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
 
+    private static string? ValidateTotalsField(string field, ref decimal? value)
+    {
+        if (!NumericFields.Contains(field))
+            return "Эта статья не редактируется.";
+        if (value < 0m)
+            return "Отрицательные расходы или суммы недопустимы.";
+        if (field == "smr_percent")
+        {
+            value ??= 0m;
+            if (value > NumberText.MaxNumber)
+                return "Слишком большой процент СМР.";
+        }
+        return null;
+    }
+
+    // The caller owns the transaction and revision; used by local Undo as well.
+    internal static SqlServerDatabase.SaveResult SaveTotalsFieldCore(SqlConnection conn, SqlTransaction tx,
+        int contractId, string field, decimal? value, string rev)
+    {
+        var problem = ValidateTotalsField(field, ref value);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
         bool locked, fromStages = false;
         string smrMode = "sum", form = "";
         int? stageOf;
@@ -250,9 +270,6 @@ public static class SqlServerCostTotals
             log.Parameters.AddWithValue("@contract", contractId);
             log.ExecuteNonQuery();
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+        return new SqlServerDatabase.SaveResult(true, null, rev);
     }
 }
