@@ -591,7 +591,7 @@ public partial class StagesDialog : Window
         try
         {
             await Task.Run(() => SqlServerStages.CreateStage(
-                _connectionString, _fullId, revision));
+                _connectionString, _fullId, revision, StageBaselineAt(revision)));
             _revision = "";
             SetStatus("Этап создан. Количество строк — в таблице; цены — в открывшемся КП этапа.");
             await ReloadAsync();
@@ -611,7 +611,7 @@ public partial class StagesDialog : Window
         _quantityWriteBusy = true;
         try
         {
-            await Task.Run(() => SqlServerStages.CreateRest(_connectionString, _fullId, revision));
+            await Task.Run(() => SqlServerStages.CreateRest(_connectionString, _fullId, revision, StageBaselineAt(revision)));
             _revision = "";
             SetStatus("«Остаток» создан/обновлён: количества = полное КП − этапы.");
             await ReloadAsync();
@@ -651,10 +651,10 @@ public partial class StagesDialog : Window
             var stage = await Task.Run(() =>
             {
                 using var snapshotConnection = SqlServerDatabase.Open(_connectionString);
-                if (SqlServerDatabase.Revision(snapshotConnection) != revision)
-                    throw new InvalidOperationException("Этапы изменились. Обновите окно.");
+                var head = SqlServerStages.CheckStageReadRevision(snapshotConnection, _fullId,
+                    revision, StageBaselineAt(revision));
                 var data = SqlServerStages.ReadStageMoney(snapshotConnection, stageId);
-                if (SqlServerDatabase.Revision(snapshotConnection) != revision)
+                if (SqlServerDatabase.Revision(snapshotConnection) != head)
                     throw new InvalidOperationException("Данные этапа изменились при чтении.");
                 return data;
             });
@@ -665,7 +665,7 @@ public partial class StagesDialog : Window
                 !StageCommandCurrent(selectedStage, revision, ownsWrite: true)) return;
             var (smr, transport, target) = (dialog.Smr, dialog.Transport, dialog.ContractTarget);
             await Task.Run(() => SqlServerStages.SaveStageMoney(
-                _connectionString, _fullId, stageId, smr, transport, target, revision));
+                _connectionString, _fullId, stageId, smr, transport, target, revision, StageBaselineAt(revision)));
             SetStatus("СМР, транспорт и сумма по договору сохранены.");
             await ReloadAsync();
         }
@@ -688,11 +688,11 @@ public partial class StagesDialog : Window
             var data = await Task.Run(() =>
             {
                 using var snapshotConnection = SqlServerDatabase.Open(_connectionString);
-                if (SqlServerDatabase.Revision(snapshotConnection) != revision)
-                    throw new InvalidOperationException("Этапы изменились. Обновите окно.");
+                var head = SqlServerStages.CheckStageReadRevision(snapshotConnection, _fullId,
+                    revision, StageBaselineAt(revision));
                 var stage = SqlServerStages.ReadStageMoney(snapshotConnection, stageId);
                 var systems = SqlServerStages.ReadStageSystems(snapshotConnection, stageId);
-                if (SqlServerDatabase.Revision(snapshotConnection) != revision)
+                if (SqlServerDatabase.Revision(snapshotConnection) != head)
                     throw new InvalidOperationException("Данные этапа изменились при чтении.");
                 return (Stage: stage, Systems: systems);
             });
@@ -714,7 +714,7 @@ public partial class StagesDialog : Window
                 !StageCommandCurrent(selectedStage, revision, ownsWrite: true)) return;
             var amounts = dialog.Amounts;
             await Task.Run(() => SqlServerStages.SaveStageSystems(
-                _connectionString, _fullId, stageId, amounts, revision));
+                _connectionString, _fullId, stageId, amounts, revision, StageBaselineAt(revision)));
             SetStatus("СМР систем этапа сохранено.");
             await ReloadAsync();
         }
@@ -809,7 +809,7 @@ public partial class StagesDialog : Window
         {
             var name = dialog.Value;
             await Task.Run(() => SqlServerStages.RenameStage(
-                _connectionString, _fullId, stageId, name, revision));
+                _connectionString, _fullId, stageId, name, revision, StageBaselineAt(revision)));
             _revision = "";
             await ReloadAsync();
         }
@@ -844,7 +844,7 @@ public partial class StagesDialog : Window
         try
         {
             await Task.Run(() => SqlServerStages.SetStageTarget(
-                _connectionString, stageId, sum, revision, _fullId));
+                _connectionString, stageId, sum, revision, _fullId, StageBaselineAt(revision)));
             _revision = "";
             await ReloadAsync();
         }
@@ -869,7 +869,7 @@ public partial class StagesDialog : Window
         _quantityWriteBusy = true;
         try
         {
-            await Task.Run(() => SqlServerStages.DeleteStage(_connectionString, stageId, revision, _fullId));
+            await Task.Run(() => SqlServerStages.DeleteStage(_connectionString, stageId, revision, _fullId, StageBaselineAt(revision)));
             _revision = "";
             await ReloadAsync();
         }
