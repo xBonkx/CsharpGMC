@@ -156,8 +156,8 @@ public partial class EstimateView
                 after ??= await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
                     ?? throw new InvalidOperationException("Запись принята, но состояние для отмены не подтверждено.");
                 CheckContext();
-                if (mergedReceipt || (historyHead is not null && !before.Equals(historyHead)))
-                    undo?.Forget(contract);
+                // RecordChange compares the actual before snapshot to the
+                // previous local head. A foreign global revision alone is safe.
                 undo?.RecordChange(contract, before, after);
                 historyHead = after;
                 Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
