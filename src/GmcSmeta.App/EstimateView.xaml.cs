@@ -1004,7 +1004,8 @@ public partial class EstimateView : UserControl
                             // read so a retry never builds on a partially stale base.
                             var sparseIds = TakeSparseEligibleEdits();
                             StartupTrace.Mark("estimate_read_begin");
-                            var sparseBase = sparseIds is { Count: > 0 } ? _estimate : null;
+                            var sparseBase = before == localRevisionAtStart && sparseIds is { Count: > 0 }
+                                ? _estimate : null;
                             var document = sparseBase is not null
                                 ? await EstimateReader.ReadSparseSqlAsync(read, _contractId, sparseBase,
                                     sparseIds!, token).ConfigureAwait(false)
@@ -1111,10 +1112,13 @@ public partial class EstimateView : UserControl
                 // a different observed revision belongs to another writer.
                 var foreignRevision = EstimateUndoRevisionPolicy.IsForeignRevision(
                     _serverRevision, loaded.Revision);
-                ApplyCellUndoReceipts(foreignRevision);
-                if (foreignRevision)
+                var recordedCellReceipts = ApplyCellUndoReceipts();
+                if (foreignRevision || recordedCellReceipts)
                 {
-                    MainWindow.Undo?.Forget(_contractId);
+                    // Confirm the chain against the already loaded full document,
+                    // not the unrelated database-wide revision. Never record a
+                    // fresh snapshot as a local edit after an unproven change.
+                    MainWindow.Undo?.ReconcilePublishedDocument(_contractId, loaded.CellBaseline);
                     Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
                 }
                 var metadata = loaded.Metadata ?? throw new InvalidOperationException("Нет реквизитов документа.");
@@ -1136,7 +1140,7 @@ public partial class EstimateView : UserControl
                     _cellSaveQueue.ResumeAfterReadback();
                 // Only publish a checkpoint after the reload gate accepted its
                 // revision, and only when a local write made the document dirty.
-                if (!foreignRevision)
+                if (!foreignRevision && !recordedCellReceipts)
                 {
                     if (loaded.Undo is not null)
                         MainWindow.Undo?.CheckpointSnapshot(_contractId, loaded.Undo);
