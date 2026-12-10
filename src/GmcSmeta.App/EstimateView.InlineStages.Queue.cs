@@ -18,6 +18,7 @@ public partial class EstimateView
     {
         public InlineStagesSnapshot Snapshot { get; } = snapshot;
         public string Revision { get; set; } = snapshot.Revision;
+        public CellWriteBaseline? WriteBaseline { get; set; } = snapshot.WriteBaseline;
         public Dictionary<int, SqlServerStages.StageTableRow> Rows { get; } = new();
         public Queue<StageCellEdit> Waiting { get; } = new();
         public int[] Counts { get; } = snapshot.Metrics.AssignedCounts.ToArray();
@@ -149,11 +150,12 @@ public partial class EstimateView
                 active = session.Waiting.Dequeue();
                 var command = active;
                 var revision = session.Revision;
+                var baseline = session.WriteBaseline;
                 dispatched = true;
                 var result = await Task.Run(() => SqlServerStages.SetStageQty(
                     _sqlConnectionString, command.StageId, command.Change.Row.SrcId,
                     command.Change.Quantity, revision, command.Change.PreviousQuantity,
-                    command.Change.PreviousRest, command.Change.Formula));
+                    command.Change.PreviousRest, command.Change.Formula, baseline));
                 dispatched = false; // a negative receipt is definite, not unknown COMMIT
                 if (!result.Saved)
                     throw new InvalidOperationException(result.Error ?? "SQL Server отклонил объём этапа.");
@@ -163,6 +165,7 @@ public partial class EstimateView
                     throw new InvalidOperationException("SQL Server не подтвердил ревизию этапа.");
                 }
                 session.Revision = _serverRevision = result.Revision;
+                session.WriteBaseline = result.CellBaseline;
                 _saveAwaitingReadback = true;
                 active = null;
             }
