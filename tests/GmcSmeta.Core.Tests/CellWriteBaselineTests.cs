@@ -84,6 +84,52 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void PurchaseGroupAllowsIndependentQuantityAndPriceChanges()
+    {
+        var before = Baseline();
+        var now = Baseline(qty: 25, price: 123, second: 42);
+        Assert.Null(before.PurchaseConflict(now, [(11L, "7741,66"), (12L, "7741,66")]));
+    }
+
+    [Fact]
+    public void PurchaseGroupRejectsWhenSecondTargetChanged()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        before.Snapshot.Rows("positions")[1]["purchase_price"] = 100d;
+        now.Snapshot.Rows("positions")[1]["purchase_price"] = 120d;
+        var error = before.PurchaseConflict(now, [(11L, "777"), (12L, "777")]);
+        Assert.Contains("12", error);
+        Assert.Contains("«100»", error);
+        Assert.Contains("«120»", error);
+        Assert.Contains("«777»", error);
+    }
+
+    [Fact]
+    public void PurchaseGroupRejectsChangedFormulaAndGroupIdentity()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        now.Snapshot.Rows("positions")[1]["formulas"] = "{\"purchase_price\":\"=10+20\"}";
+        Assert.NotNull(before.PurchaseConflict(now, [(11L, "30"), (12L, "30")]));
+        now = Baseline();
+        now.Snapshot.Rows("positions")[1]["name"] = "Другой материал";
+        Assert.NotNull(before.PurchaseConflict(now, [(11L, "30"), (12L, "30")]));
+    }
+
+    [Fact]
+    public void PurchaseGroupAdvancesOnlyItsOwnCells()
+    {
+        var before = Baseline();
+        var now = Baseline(price: 123);
+        foreach (var row in now.Snapshot.Rows("positions"))
+            row["purchase_price"] = 777d;
+        var advanced = before.Advance(now, new HashSet<long> { 11L, 12L }, "purchase_price");
+        Assert.Null(advanced.PurchaseConflict(now, [(11L, "888"), (12L, "888")]));
+        Assert.NotNull(advanced.Conflict(now, 11, "price", "150"));
+    }
+
+    [Fact]
     public void MalformedFormulaFailsClosed() =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
             Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));
