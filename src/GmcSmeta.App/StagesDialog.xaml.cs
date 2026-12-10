@@ -95,14 +95,20 @@ public partial class StagesDialog : Window
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 var (stages, rows, rest) = SqlServerStages.ReadStageDistribution(conn, _fullId, token);
                 var problem = SqlServerStages.ReadFullStageMutationProblem(conn, _fullId, token);
+                var baseline = problem is null
+                    ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, checked((int)_fullId), token) : null;
+                if (problem is null && baseline is null)
+                    throw new InvalidOperationException("Не прочитан исходный снимок полного КП.");
                 if (string.IsNullOrWhiteSpace(revision) ||
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились при загрузке этапов. Откройте окно снова.");
-                return (Stages: stages, Remaining: rest, Revision: revision, Table: BuildTable(stages, rows, token), Problem: problem);
+                return (Stages: stages, Remaining: rest, Revision: revision, Table: BuildTable(stages, rows, token), Problem: problem, Baseline: baseline);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
             _fullMutationProblem = data.Problem;
             PublishSnapshot(data.Stages, data.Remaining, data.Table, data.Revision);
+            _stageWriteBaseline = data.Baseline;
+            _stageWriteBaselineRevision = data.Revision;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
@@ -112,6 +118,12 @@ public partial class StagesDialog : Window
             if (!_closed) SetReadControls(!string.IsNullOrWhiteSpace(_revision));
         }
     }
+
+    private CellWriteBaseline? _stageWriteBaseline;
+    private string _stageWriteBaselineRevision = "";
+    private CellWriteBaseline? StageBaselineAt(string revision) =>
+        _stageWriteBaselineRevision == revision && _stageWriteBaseline?.ContractId == _fullId
+            ? _stageWriteBaseline : null;
 
     private void PublishSnapshot(List<SqlServerStages.StageInfo> stages,
         SqlServerStages.StageInfo? rest, DataTable table, string revision)
@@ -354,7 +366,7 @@ public partial class StagesDialog : Window
                 ? allocations[columnIndex] : (decimal?)null;
             var result = await Task.Run(() => SqlServerStages.SetStageQty(
                 _connectionString, stageId, srcId, value, revision,
-                snapshotStageQty, snapshotRest));
+                snapshotStageQty, snapshotRest, documentBaseline: StageBaselineAt(revision)));
             if (!result.Saved) SetStatus("Ошибка: " + result.Error);
             else
             {
@@ -543,7 +555,7 @@ public partial class StagesDialog : Window
         try
         {
             var (saved, count) = await Task.Run(() => SqlServerStages.ChangeSelectedStageRows(
-                _connectionString, _fullId, stageId, ids, putRest, revision));
+                _connectionString, _fullId, stageId, ids, putRest, revision, StageBaselineAt(revision)));
             if (!saved.Saved)
                 SetStatus("Операция отменена: " + saved.Error);
             else
@@ -733,7 +745,7 @@ public partial class StagesDialog : Window
         try
         {
             var (saved, rowsCount) = await Task.Run(() => SqlServerStages.PutRest(
-                _connectionString, _fullId, stageId, revision));
+                _connectionString, _fullId, stageId, revision, StageBaselineAt(revision)));
             if (!saved.Saved)
             {
                 _revision = "";
@@ -764,7 +776,7 @@ public partial class StagesDialog : Window
         try
         {
             var saved = await Task.Run(() => SqlServerStages.ClearStage(
-                _connectionString, _fullId, stageId, revision));
+                _connectionString, _fullId, stageId, revision, StageBaselineAt(revision)));
             if (!saved.Saved)
             {
                 _revision = "";
