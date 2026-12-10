@@ -52,6 +52,40 @@ public static partial class SqlServerDatabase
         return new CellWriteBaseline(snapshot, context);
     }
 
+    // For commands that may change several dependent fields, compare the
+    // complete original document under the same lock as the actual write.
+    internal static CellWriteBaseline? RequireDocumentBaseline(SqlConnection conn, SqlTransaction tx,
+        int contractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
+    {
+        if (baseline is null)
+        {
+            if (expectedRevision != currentRevision)
+                throw new DBConcurrencyException("Данные изменились. Обновите документ.");
+            return null;
+        }
+        if (baseline.ContractId != contractId)
+            throw new DBConcurrencyException("Исходный снимок относится к другому документу.");
+        var now = ReadCellWriteBaseline(conn, tx, contractId);
+        if (!baseline.MatchesDocument(now))
+            throw new DBConcurrencyException("Изменились данные именно этой сметы. Обновите документ.");
+        return now;
+    }
+
+    internal static SaveResult DocumentWriteReceipt(SqlConnection conn, SqlTransaction tx,
+        int contractId, string expectedRevision, string revisionBefore, string committedRevision,
+        CellWriteBaseline? before)
+    {
+        if (before is null) return new SaveResult(true, null, committedRevision);
+        var after = ReadCellWriteBaseline(conn, tx, contractId)
+            ?? throw new DBConcurrencyException("Не прочитан результат изменения документа.");
+        return new SaveResult(true, null, committedRevision)
+        {
+            CellBefore = before.Snapshot, CellAfter = after.Snapshot,
+            CellBaseline = after, CommittedDocumentBaseline = after,
+            MergedConcurrentChanges = expectedRevision != revisionBefore
+        };
+    }
+
     private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
         string revision, out CellWriteBaseline? now)
