@@ -1419,6 +1419,21 @@ public partial class ActsEditorView : UserControl
                 "Удаление", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        SqlServerKsContractScope.Scope? deletionScope = null;
+        if (target.WriteBaseline?.IsAgreementDocument == true)
+        {
+            try
+            {
+                deletionScope = await Task.Run(() => ReadOverviewForAct(target));
+                if (!IsCurrentActCommand(target) || !ReferenceEquals(sheet, _sheet) ||
+                    !Equals(Current, current) || _contractLocked || current.Signed) return;
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentActCommand(target)) SetStatus("Не удалось проверить состав КС: " + ex.Message, true);
+                return;
+            }
+        }
         if (!StyledMessageBox.ConfirmDelete(Window.GetWindow(this), "Удаление КС-2",
                 $"Удалить КС-2 № {current.Number} от {current.Date:dd.MM.yyyy}?\n\n" +
                 "Объёмы вернутся в остаток. Позиции вне сметы без других ссылок будут удалены.\n\n" +
@@ -1431,7 +1446,8 @@ public partial class ActsEditorView : UserControl
             if (!ReferenceEquals(sheet, _sheet) || !Equals(Current, current) || _contractLocked || current.Signed)
                 throw new InvalidOperationException("Снимок акта изменился. Повторите команду.");
             var saved = await RunActWriteAsync(() => SqlServerActs.Delete(
-                target.ConnectionString, target.ActId, target.Revision, target.ContractId, removeFromDraftGroup: true));
+                target.ConnectionString, target.ActId, target.Revision, target.ContractId, removeFromDraftGroup: true,
+                documentBaseline: target.WriteBaseline, originalScope: deletionScope));
             if (_actId != target.ActId || _contractId != target.ContractId ||
                 _connectionString != target.ConnectionString || !IsLoaded) return;
             if (!saved.Saved)
