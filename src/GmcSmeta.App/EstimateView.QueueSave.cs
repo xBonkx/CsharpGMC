@@ -77,15 +77,18 @@ public partial class EstimateView
         return ContractCellSaveQueue.Receipt.Success(result.Revision);
     }
 
-    private void ApplyCellUndoReceipts(bool foreignRevision)
+    private bool ApplyCellUndoReceipts()
     {
+        var recorded = false;
         while (_cellUndoReceipts.TryDequeue(out var result))
         {
-            if (foreignRevision) continue;
-            if (result.MergedConcurrentChanges) MainWindow.Undo?.Forget(_contractId);
             if (result.CellBefore is not null && result.CellAfter is not null)
+            {
                 MainWindow.Undo?.RecordChange(_contractId, result.CellBefore, result.CellAfter);
+                recorded = true;
+            }
         }
+        return recorded;
     }
 
     /// <summary>
