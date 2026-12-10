@@ -305,6 +305,49 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={foreignPos}") == 25,
                 "Procurement conflict must preserve colleague's price");
             Console.WriteLine("PASS procurement report / inline FIFO / bulk order / independent document / local conflict");
+            // Receipts, corrections and fixed issues must not conflict with
+            // unrelated estimate changes, nor replay an already applied batch.
+            var movementBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "501", head, contract: foreignDoc));
+            var receiptRows = new[] { new SqlServerProcurement.MovementInput(ksPos, 3m) };
+            var received = SqlServerProcurement.AddMovements(cs, ksDoc, receiptRows, "in",
+                DateTime.Today, "F61 receipt", "", head, movementBase);
+            Saved(received);
+            Refused(SqlServerProcurement.AddMovements(cs, ksDoc, receiptRows, "in",
+                DateTime.Today, "F61 receipt", "", head, movementBase), "stale movement replay");
+            var inbound = SqlServerProcurement.MovementsForPosition(cs, ksDoc, ksPos)
+                .Single(row => row.Kind == "in");
+            Saved(Save(foreignPos, "price", "502", received.Revision, contract: foreignDoc));
+            var corrected = SqlServerProcurement.EditMovement(cs, ksDoc, ksPos, inbound.Id,
+                4m, DateTime.Today, "F61 corrected", "", received.Revision, received.CellBaseline);
+            Saved(corrected);
+            Saved(Save(foreignPos, "price", "503", corrected.Revision, contract: foreignDoc));
+            var issueRows = new[] { new SqlServerProcurement.MovementInput(ksPos, 2m) };
+            var issue = SqlServerProcurement.IssueViaListBatch(cs, ksDoc, issueRows,
+                DateTime.Today, "F61 recipient", false, corrected.Revision, corrected.CellBaseline);
+            Saved(issue.Receipt);
+            var duplicateRejected = false;
+            try
+            {
+                _ = SqlServerProcurement.IssueViaListBatch(cs, ksDoc, issueRows,
+                    DateTime.Today, "F61 recipient", false, corrected.Revision, corrected.CellBaseline);
+            }
+            catch (DBConcurrencyException) { duplicateRejected = true; }
+            Require(duplicateRejected, "Stale fixed issue replay must reject");
+            var linked = SqlServerProcurement.MovementsForPosition(cs, ksDoc, ksPos)
+                .Single(row => row.ShipmentId == issue.ShipmentId);
+            Require(linked.Qty == 2m, "Issue must not be duplicated");
+            Refused(SqlServerProcurement.DeleteMovement(cs, ksDoc, ksPos, linked.Id,
+                issue.Receipt.Revision, issue.Receipt.CellBaseline), "fixed movement protection");
+            Saved(Save(foreignPos, "price", "504", issue.Receipt.Revision, contract: foreignDoc));
+            var removed = SqlServerProcurement.DeleteMovement(cs, ksDoc, ksPos, inbound.Id,
+                issue.Receipt.Revision, issue.Receipt.CellBaseline);
+            Saved(removed);
+            Require(removed.CommittedDocumentBaseline?.MatchesDocument(Baseline(ksDoc)) == true &&
+                SqlServerProcurement.MovementsForPosition(cs, ksDoc, ksPos).Single().Id == linked.Id &&
+                Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.shipment_lines WHERE shipment_id={issue.ShipmentId} AND position_id={ksPos}") == 2,
+                "Movement correction/deletion must preserve fixed ledger");
+            Console.WriteLine("PASS movement receipt/correction/issue/deletion / independent estimate / stale replay guard");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
