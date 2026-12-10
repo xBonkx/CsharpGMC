@@ -1,5 +1,4 @@
 using System.Data;
-using System.Globalization;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -10,8 +9,6 @@ public static partial class SqlServerDatabase
     public static CellWriteBaseline? ReadCellWriteBaseline(SqlConnection conn, SqlTransaction? tx,
         int contractId, CancellationToken token = default)
     {
-        var snapshot = SqlServerUndo.Snapshot(conn, tx, contractId, token);
-        if (snapshot is null) return null;
         // Undo deliberately omits object metadata, fixed issuance and downstream
         // source links. They must still invalidate a stale cell write. These are
         // comparison evidence only; no new schema or revision owner is introduced.
@@ -51,15 +48,10 @@ public static partial class SqlServerDatabase
                JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems s ON s.id=p.system_id
                WHERE s.contract_id=@id ORDER BY sl.id FOR JSON PATH, INCLUDE_NULL_VALUES)
             """;
-        using var cmd = new SqlCommand(sql, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        using var registration = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!reader.Read()) throw new DBConcurrencyException("Не прочитан контекст сохранения.");
-        var context = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(0, reader.FieldCount)
-            .Select(i => reader.IsDBNull(i) ? null : reader.GetString(i)).ToArray());
-        token.ThrowIfCancellationRequested();
-        return new CellWriteBaseline(snapshot, context);
+        var snapshot = SqlServerUndo.SnapshotWithContext(conn, tx, contractId, sql, token, out var context);
+        if (snapshot is null) return null;
+        return new CellWriteBaseline(snapshot, context ??
+            throw new DBConcurrencyException("Не прочитан контекст сохранения."));
     }
 
     // For commands that may change several dependent fields, compare the

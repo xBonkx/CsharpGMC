@@ -68,6 +68,16 @@ internal static class ConcurrentCellChecks
                 Console.WriteLine("PASS guard: " + label);
             }
 
+            // The batched baseline must still contain every context result,
+            // including object metadata absent from the ordinary Undo snapshot.
+            var originalContext = Baseline();
+            Require(originalContext.MatchesDocument(Baseline()), "Repeated batched baseline must match");
+            Execute($"UPDATE dbo.objects SET archived=1 WHERE id={obj}");
+            Require(!originalContext.MatchesDocument(Baseline()), "Batched baseline includes object archive");
+            Execute($"UPDATE dbo.objects SET archived=0 WHERE id={obj}");
+            Require(originalContext.MatchesDocument(Baseline()), "Restored object context must match");
+            Require(SqlServerDatabase.ReadCellWriteBaseline(sql, null, int.MaxValue) is null,
+                "Missing document must not produce a baseline");
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

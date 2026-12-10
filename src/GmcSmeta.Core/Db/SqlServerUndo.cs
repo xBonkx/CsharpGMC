@@ -100,12 +100,24 @@ public static partial class SqlServerUndo
     private static readonly string SnapshotSql = string.Join(";\n", SnapshotQueries.Select(q => q.Sql));
 
     public static UndoSnapshot? Snapshot(SqlConnection conn, SqlTransaction? tx, int contractId,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        SnapshotCore(conn, tx, contractId, token, null, out _);
+
+    // Keep the context SELECT in the same SQL batch as the snapshot. The
+    // caller still owns the revision fence/transaction; this is not a new
+    // consistency mechanism and all dependency result sets remain required.
+    internal static UndoSnapshot? SnapshotWithContext(SqlConnection conn, SqlTransaction? tx,
+        int contractId, string contextSql, CancellationToken token, out string? context) =>
+        SnapshotCore(conn, tx, contractId, token, contextSql, out context);
+
+    private static UndoSnapshot? SnapshotCore(SqlConnection conn, SqlTransaction? tx,
+        int contractId, CancellationToken token, string? contextSql, out string? context)
     {
+        context = null;
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("undo_snapshot_read");
         var tables = new Dictionary<string, List<Dictionary<string, object?>>>();
-        using var cmd = Exec(conn, tx, SnapshotSql, contractId);
+        using var cmd = Exec(conn, tx, contextSql is null ? SnapshotSql : SnapshotSql + ";\n" + contextSql, contractId);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         for (var i = 0; i < SnapshotQueries.Length; i++)
@@ -120,6 +132,16 @@ public static partial class SqlServerUndo
             var key = SnapshotQueries[i].Key;
             tables[key] = ReadRows(reader, key == "procurement" ? ProcurementSkip : null, token);
             if (i == 0 && tables[key].Count == 0) return null;
+        }
+        if (contextSql is not null)
+        {
+            if (!reader.NextResult() || !reader.Read())
+                throw new DBConcurrencyException("Не прочитан контекст сохранения.");
+            token.ThrowIfCancellationRequested();
+            context = JsonSerializer.Serialize(Enumerable.Range(0, reader.FieldCount)
+                .Select(i => reader.IsDBNull(i) ? null : reader.GetString(i)).ToArray());
+            if (reader.Read())
+                throw new DBConcurrencyException("Неоднозначный контекст сохранения.");
         }
         var extra = reader.NextResult();
         token.ThrowIfCancellationRequested();

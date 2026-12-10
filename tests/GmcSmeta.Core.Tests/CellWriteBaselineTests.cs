@@ -141,6 +141,60 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void DependencyComparisonRejectsMissingNullColumnAndChangedRowOrder()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        before.Snapshot.Rows("positions")[1]["dependent"] = null;
+        Assert.NotNull(before.Conflict(now, 11, "qty", "25"));
+        now.Snapshot.Rows("positions")[1]["dependent"] = null;
+        Assert.Null(before.Conflict(now, 11, "qty", "25"));
+
+        var reversed = new CellWriteBaseline(new UndoSnapshot(1,
+            now.Snapshot.TableNames.ToDictionary(key => key, key =>
+                key == "positions" ? now.Snapshot.Rows(key).Reverse().ToList() :
+                    now.Snapshot.Rows(key).ToList())), "same");
+        Assert.NotNull(before.Conflict(reversed, 11, "qty", "25"));
+    }
+
+    [Fact]
+    public void DependencyComparisonPreservesJsonScalarSemanticsAndUnknownFormulas()
+    {
+        var before = Baseline(formulas: "{\"z\":\"=3\",\"a\":\"=2\"}");
+        var now = Baseline(formulas: "{\"a\":\"=2\",\"z\":\"=3\",\"price\":\"=50+50\"}");
+        before.Snapshot.Rows("positions")[1]["dependent"] = 1L;
+        now.Snapshot.Rows("positions")[1]["dependent"] = 1;
+        Assert.Null(before.Conflict(now, 11, "qty", "25"));
+        now.Snapshot.Rows("positions")[1]["dependent"] = "1";
+        Assert.NotNull(before.Conflict(now, 11, "qty", "25"));
+        now.Snapshot.Rows("positions")[1]["dependent"] = 1;
+        now.Snapshot.Rows("positions")[0]["formulas"] = "{\"z\":\"=4\",\"a\":\"=2\"}";
+        Assert.NotNull(before.Conflict(now, 11, "qty", "25"));
+    }
+
+    [Fact]
+    public void DependencyComparisonChecksLastRowOfLargeDocument()
+    {
+        CellWriteBaseline Large(bool changed)
+        {
+            var rows = Enumerable.Range(1, 10000).Select(i => new Dictionary<string, object?>
+            {
+                ["id"] = (long)i, ["system_id"] = 10L, ["qty"] = 2d,
+                ["formulas"] = "", ["extra_json"] = changed && i == 10000 ? "changed" : ""
+            }).ToList();
+            return new(new UndoSnapshot(1, new()
+            {
+                ["contract"] = [new() { ["id"] = 1L }],
+                ["positions"] = rows
+            }), "same");
+        }
+
+        var before = Large(false);
+        Assert.Null(before.Conflict(Large(false), 1, "qty", "25"));
+        Assert.NotNull(before.Conflict(Large(true), 1, "qty", "25"));
+    }
+
+    [Fact]
     public void MalformedFormulaFailsClosed() =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
             Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));

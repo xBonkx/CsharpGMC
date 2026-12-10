@@ -58,12 +58,67 @@ public sealed class CellWriteBaseline
         return Convert.ToString(row.GetValueOrDefault(field), CultureInfo.CurrentCulture) ?? "(пусто)";
     }
 
-    private static string Dependencies(UndoSnapshot snapshot) => JsonSerializer.Serialize(
-        snapshot.TableNames.OrderBy(key => key, StringComparer.Ordinal).ToDictionary(key => key,
-            key => snapshot.Rows(key).Select(row => row.Where(pair => key != "positions" ||
-                (!Cells.Contains(pair.Key) && pair.Key is not "formulas" and not "catalog_item_id"))
-                .Concat(key == "positions" ? new[] { new KeyValuePair<string, object?>("formula_dependencies", OtherFormulas(row)) } : [])
-                .OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(pair => pair.Key, pair => pair.Value))));
+    // Compare the same projection as the former canonical JSON, but one row
+    // at a time. Avoid building two copies of the entire document while holding
+    // the writer lock. Unknown columns and formulas still participate.
+    private static bool SameDependencies(UndoSnapshot before, UndoSnapshot now)
+    {
+        if (before.TableNames.Count != now.TableNames.Count) return false;
+        foreach (var key in before.TableNames)
+        {
+            if (!now.TableNames.Contains(key)) return false;
+            var left = before.Rows(key);
+            var right = now.Rows(key);
+            if (left.Count != right.Count) return false;
+            bool position = key == "positions";
+            for (var i = 0; i < left.Count; i++)
+            {
+                var old = left[i];
+                var actual = right[i];
+                int count = 0;
+                foreach (var pair in old)
+                {
+                    if (position && IsEditableDependencyExclusion(pair.Key)) continue;
+                    count++;
+                    if (!actual.TryGetValue(pair.Key, out var value) ||
+                        !SameDependencyValue(pair.Value, value)) return false;
+                }
+                foreach (var pair in actual)
+                    if (!position || !IsEditableDependencyExclusion(pair.Key)) count--;
+                if (count != 0) return false;
+                if (position && OtherFormulas(old) != OtherFormulas(actual)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsEditableDependencyExclusion(string key) =>
+        Cells.Contains(key) || key is "formulas" or "catalog_item_id";
+
+    // SQL snapshots mostly contain scalar CLR values. Fast-path only exact
+    // equal representations; retain JSON semantics for other values/types
+    // (e.g. decimal scale or signed zero), not loose numeric conversion.
+    private static bool SameDependencyValue(object? left, object? right)
+    {
+        if (left is null || right is null) return left is null && right is null;
+        if (left.GetType() == right.GetType() && (left switch
+            {
+                string v => v == (string)right,
+                long v => v == (long)right,
+                int v => v == (int)right,
+                short v => v == (short)right,
+                byte v => v == (byte)right,
+                bool v => v == (bool)right,
+                double v => double.IsFinite(v) &&
+                    BitConverter.DoubleToInt64Bits(v) == BitConverter.DoubleToInt64Bits((double)right),
+                float v => float.IsFinite(v) &&
+                    BitConverter.SingleToInt32Bits(v) == BitConverter.SingleToInt32Bits((float)right),
+                DateTime v => v.ToBinary() == ((DateTime)right).ToBinary(),
+                Guid v => v == (Guid)right,
+                _ => false
+            })) return true;
+        return JsonSerializer.Serialize(left) == JsonSerializer.Serialize(right);
+    }
 
     private static string OtherFormulas(Dictionary<string, object?> row)
     {
@@ -88,7 +143,7 @@ public sealed class CellWriteBaseline
         if (Cell(before, "name") != Cell(current, "name") || Cell(before, "unit") != Cell(current, "unit") ||
             !Equals(before.GetValueOrDefault("catalog_item_id"), current.GetValueOrDefault("catalog_item_id")))
             return "Название или единицу измерения изменили. Обновите строку перед записью.";
-        if (Context != now.Context || Dependencies(Snapshot) != Dependencies(now.Snapshot))
+        if (Context != now.Context || !SameDependencies(Snapshot, now.Snapshot))
             return "Изменились структура, блокировка или связанные расчёты документа. Правка не записана; сравните данные после обновления.";
         return null;
     }
