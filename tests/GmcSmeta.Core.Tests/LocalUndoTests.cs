@@ -110,6 +110,62 @@ public sealed class LocalUndoTests
         Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
     }
 
+    private static UndoSnapshot Financial(double? transport, double? pnr, double price = 500,
+        string mode = "sum")
+    {
+        var snap = Snap(10, price);
+        var row = snap.Rows("contract").Single();
+        row["transport_cost"] = transport;
+        row["pnr_cost"] = pnr;
+        row["smr_mode"] = mode;
+        return snap;
+    }
+
+    [Fact]
+    public void OwnExpenseUndoAndRedoPreserveOtherExpenseAndPositionPrice()
+    {
+        var before = Financial(null, 10);
+        var own = Financial(200, 10);
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Financial(200, 99, 700);
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Financial(null, 99, 700), server.State));
+        server.State = Financial(null, 111, 800);
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.True(UndoCellPatch.Equivalent(Financial(200, 111, 800), server.State));
+        Assert.Equal(0, server.StrictCalls);
+    }
+
+    [Fact]
+    public void OwnCellUndoPreservesColleagueExpense()
+    {
+        var before = Financial(10, 20, 500);
+        var own = Financial(10, 20, 600);
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Financial(99, 20, 600);
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Financial(99, 20, 500), server.State));
+    }
+
+    [Fact]
+    public void SameExpenseConflictOrChangedSmrModeRejectsLocalPatch()
+    {
+        var expected = Financial(200, 10);
+        var target = Financial(null, 10);
+        var patch = UndoCellPatch.TryCreate(expected, target)!;
+        Assert.Single(patch.TotalsEdits);
+        Assert.Null(patch.Project(Financial(300, 10), expected));
+        Assert.Null(patch.Project(Financial(200, 10, mode: "percent"), expected));
+        Assert.Null(UndoCellPatch.TryCreate(expected, Financial(200, 10, mode: "percent")));
+    }
+
     [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {
