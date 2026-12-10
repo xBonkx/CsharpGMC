@@ -55,4 +55,29 @@ public sealed class SqlServerGroupEditValidationTests
             20, "вентилятор|шт", new long[] { 2, 3 }, "name", "", "rev");
         Assert.False(result.Saved);
     }
+
+    [Fact]
+    public void GroupWriterKeepsOriginalBaselineAndBatchesActUpdates()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerGroupEdit.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerGroupEdit.cs"));
+        Assert.Contains("RequireDocumentBaseline(conn, tx", sql);
+        Assert.Contains("EstimateMutationScope.RequireDocument(conn, tx", sql);
+        Assert.Contains("EstimateGroups.SameMembers", sql);
+        Assert.Contains("WHERE a.contract_id<>@contract", sql);
+        Assert.Contains("WHERE a.signed=0 AND a.contract_id=@contract", sql);
+        Assert.DoesNotContain("TouchedUnsignedActs(conn, tx, row.Id", sql);
+        Assert.Contains("SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, linkedPriceSources)", sql);
+        var receipt = sql.IndexOf("var receipt = DocumentWriteReceipt", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && sql.IndexOf("tx.Commit();", receipt, StringComparison.Ordinal) > receipt);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Groups.cs"));
+        Assert.Contains("var revision = _publishedEstimateRevision;", ui);
+        Assert.Contains("field, input, revision, baseline", ui);
+        Assert.DoesNotContain("field, input, _serverRevision", ui);
+        Assert.Contains("AcceptMoveReceipt(receipt)", ui);
+    }
+
 }

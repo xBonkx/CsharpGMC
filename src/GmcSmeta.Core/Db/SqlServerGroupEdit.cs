@@ -17,6 +17,8 @@ public static partial class SqlServerDatabase
 {
     public sealed record GroupSaveResult(bool Saved, int Changed, string? Error, string Revision)
     {
+        public SaveResult? WriteReceipt { get; init; }
+
         public static GroupSaveResult Fail(string message, string revision) =>
             new(false, 0, message, revision);
     }
@@ -27,7 +29,7 @@ public static partial class SqlServerDatabase
 
     public static GroupSaveResult SaveGroup(string connectionString, long contractId,
         string groupKey, IReadOnlyList<long> positionIds, string field, string input,
-        string expectedRevision)
+        string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         // A grouped row is created from two or more *top-level* contract
         // positions; never allow arbitrary caller-provided IDs or SQL fields.
@@ -66,8 +68,19 @@ public static partial class SqlServerDatabase
         var revision = LockRevision(conn, tx);
         if (revision is null)
             return GroupSaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return GroupSaveResult.Fail("Документ изменён в другом окне. Обнови его.", revision);
+        CellWriteBaseline? documentBefore;
+        try
+        {
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                return GroupSaveResult.Fail("Исходный снимок относится к другому документу.", revision);
+            documentBefore = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, documentBaseline);
+            EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: field == "purchase_price");
+        }
+        catch (DBConcurrencyException ex)
+        {
+            return GroupSaveResult.Fail(ex.Message, revision);
+        }
 
         long objectId;
         string docTitle, smrMode;
@@ -124,7 +137,8 @@ public static partial class SqlServerDatabase
         var selected = positionIds.ToHashSet();
         var changeRows = rows.Where(r => selected.Contains(r.Id)).ToArray();
         var changed = 0;
-        var touchedActs = new HashSet<long>();
+        var changedIds = new List<long>();
+        var linkedPriceSources = new List<long>();
         var catalogCache = new Dictionary<string, long>(StringComparer.Ordinal);
 
         long? CatalogId(string name, string unit)
@@ -153,6 +167,22 @@ public static partial class SqlServerDatabase
             add.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit;
             var created = SqlInteger.RequireInt64(add.ExecuteScalar());
             return catalogCache[key] = created;
+        }
+
+        // A damaged link must not allow a grouped edit to write a different
+        // contract's act. The target IDs are checked before any mutation.
+        if (field is "price" or "work_price")
+        {
+            using var guard = new SqlCommand("""
+                SELECT TOP(1) al.id
+                FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                JOIN OPENJSON(@ids) i ON TRY_CONVERT(BIGINT,i.[value])=al.position_id
+                WHERE a.contract_id<>@contract
+                """, conn, tx);
+            guard.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(positionIds);
+            guard.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            if (guard.ExecuteScalar() is not null)
+                return GroupSaveResult.Fail("Есть связи с актами другого договора. Группа не записана.", revision);
         }
 
         foreach (var row in changeRows)
@@ -216,19 +246,8 @@ public static partial class SqlServerDatabase
                 if (update.ExecuteNonQuery() != 1)
                     throw new DBConcurrencyException($"Позиция {row.Id} изменилась во время сохранения.");
             }
-            if (field is "price" or "work_price")
-            {
-                // Signed acts remain untouched; unsigned acts mirror contract price.
-                using var acts = new SqlCommand(
-                    $"UPDATE dbo.act_lines SET [{field}]=@v WHERE position_id=@id " +
-                    "AND act_id IN (SELECT id FROM dbo.acts WHERE signed=0)", conn, tx);
-                acts.Parameters.Add("@v", SqlDbType.Float).Value = (double)(number ?? 0m);
-                acts.Parameters.Add("@id", SqlDbType.BigInt).Value = row.Id;
-                acts.ExecuteNonQuery();
-                if (field == "work_price")
-                    foreach (var id in TouchedUnsignedActs(conn, tx, row.Id, contractId))
-                        touchedActs.Add(id);
-            }
+            if (field is "price" or "work_price") changedIds.Add(row.Id);
+            if (field == "price" && previousNumber != number) linkedPriceSources.Add(row.Id);
 
             var before = numeric ? previousNumber?.ToString(CultureInfo.InvariantCulture) ?? "" : previousText;
             var after = numeric ? number?.ToString(CultureInfo.InvariantCulture) ?? "" : trimmed;
@@ -239,14 +258,55 @@ public static partial class SqlServerDatabase
 
         if (changed == 0)
         {
+            var unchanged = documentBefore is null ? null : new SaveResult(true, null, revision)
+            {
+                CellBefore = documentBefore.Snapshot, CellAfter = documentBefore.Snapshot,
+                CellBaseline = documentBefore, CommittedDocumentBaseline = documentBefore,
+                MergedConcurrentChanges = expectedRevision != revision
+            };
             tx.Commit();
-            return new GroupSaveResult(true, 0, null, revision);
+            return new GroupSaveResult(true, 0, null, revision) { WriteReceipt = unchanged };
         }
 
-        if (field == "work_price")
-            SyncActWork(conn, tx, touchedActs);
+        if (changedIds.Count != 0)
+        {
+            // One update and one touched-act read for the entire numeric group,
+            // not two SQL roundtrips for every position.
+            using (var acts = new SqlCommand($"""
+                UPDATE al SET [{field}]=@v
+                FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                JOIN OPENJSON(@ids) i ON TRY_CONVERT(BIGINT,i.[value])=al.position_id
+                WHERE a.signed=0 AND a.contract_id=@contract
+                """, conn, tx))
+            {
+                acts.Parameters.Add("@v", SqlDbType.Float).Value = (double)(number ?? 0m);
+                acts.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(changedIds);
+                acts.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                acts.ExecuteNonQuery();
+            }
+            if (field == "work_price")
+            {
+                var touchedActs = new List<long>();
+                using (var read = new SqlCommand("""
+                    SELECT DISTINCT al.act_id
+                    FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    JOIN OPENJSON(@ids) i ON TRY_CONVERT(BIGINT,i.[value])=al.position_id
+                    WHERE a.signed=0 AND a.contract_id=@contract
+                    """, conn, tx))
+                {
+                    read.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(changedIds);
+                    read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                    using var r = read.ExecuteReader();
+                    while (r.Read()) touchedActs.Add(SqlInteger.ReadInt64(r, 0));
+                }
+                SyncActWork(conn, tx, touchedActs);
+            }
+        }
+        SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, linkedPriceSources);
         var updatedRev = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, updatedRev, documentBefore);
         tx.Commit();
-        return new GroupSaveResult(true, changed, null, updatedRev);
+        return new GroupSaveResult(true, changed, null, updatedRev) { WriteReceipt = receipt };
     }
 }

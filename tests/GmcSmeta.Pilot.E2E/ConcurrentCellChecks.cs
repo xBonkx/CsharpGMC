@@ -68,6 +68,40 @@ internal static class ConcurrentCellChecks
                 Console.WriteLine("PASS guard: " + label);
             }
 
+            // Grouped edits retain their original scope, even when waiting
+            // behind a different document's write. No partial group writes.
+            var groupDoc = Create("F61 grouped rows");
+            var groupSystem = SqlServerDatabase.AddSection(cs, groupDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var groupA = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            var groupB = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            Execute($"UPDATE dbo.positions SET name=N'F61 group',unit=N'шт',price=10 WHERE id IN ({groupA},{groupB})");
+            var groupKey = EstimateGroups.Key("F61 group", "шт");
+            var groupBase = Baseline(groupDoc); var groupRev = Rev();
+            Saved(Save(otherId, "note", "F61 other document", groupRev, contract: other));
+            var groupSaved = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA, groupB],
+                "price", "51", groupRev, groupBase);
+            Require(groupSaved.Saved && groupSaved.Changed == 2 &&
+                groupSaved.WriteReceipt?.MergedConcurrentChanges == true &&
+                groupSaved.WriteReceipt.CellBefore is not null &&
+                groupSaved.WriteReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(groupDoc)),
+                "Group accepts unrelated revision and returns actual receipt");
+            Saved(Save(groupA, "price", "52", Rev(), contract: groupDoc));
+            var staleGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA, groupB],
+                "price", "99", groupSaved.Revision, groupSaved.WriteReceipt!.CellBaseline);
+            Require(!staleGroup.Saved &&
+                Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={groupA} AND price=52) OR (id={groupB} AND price=51)") == 2,
+                "Stale group rejects all rows and preserves colleague");
+            var unchangedGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA,groupB],
+                "price", "51", Rev(), Baseline(groupDoc));
+            Require(unchangedGroup.Saved && unchangedGroup.Changed == 1, "Group only changes differing values");
+            var stableGroupRev = Rev();
+            var repeatGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA,groupB],
+                "price", "51", stableGroupRev, Baseline(groupDoc));
+            Require(repeatGroup.Saved && repeatGroup.Changed == 0 && Rev() == stableGroupRev &&
+                repeatGroup.WriteReceipt!.CellBefore!.Equals(repeatGroup.WriteReceipt.CellAfter),
+                "No-op group does not advance revision or create Undo delta");
+            Console.WriteLine("PASS grouped edit original scope / stale rejection / receipts / no-op");
+
             // The batched baseline must still contain every context result,
             // including object metadata absent from the ordinary Undo snapshot.
             var originalContext = Baseline();

@@ -163,6 +163,11 @@ public partial class EstimateView
     {
         var ids = group.GroupMemberIds.ToArray();
         var key = group.GroupKey;
+        // Capture at submission, before waiting for another local writer.
+        // Never silently substitute a newer revision or a refreshed snapshot.
+        var revision = _publishedEstimateRevision;
+        var baseline = revision == _cellWriteBaselineRevision &&
+            _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
         var recovery = _cellRecovery.Begin(ids, field, input, group.Name);
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
@@ -174,9 +179,9 @@ public partial class EstimateView
         var dispatched = false;
         try
         {
-            await _writeLock.WaitAsync();
+            await _writeLock.WaitWithoutBaselineAsync();
             acquired = true;
-            if (_serverConflict)
+            if (_serverConflict || baseline is null || _detached)
             {
                 InvalidateCellMoneyPreview();
                 _saveError ??= "Данные на сервере изменились. Обнови смету.";
@@ -186,7 +191,7 @@ public partial class EstimateView
             dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.SaveGroup(
                 _sqlConnectionString, _contractId, key, ids,
-                field, input, _serverRevision));
+                field, input, revision, baseline));
             if (!result.Saved)
             {
                 InvalidateCellMoneyPreview();
@@ -196,6 +201,8 @@ public partial class EstimateView
             }
             else
             {
+                if (result.WriteReceipt is { } receipt)
+                    AcceptMoveReceipt(receipt);
                 _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
                 SetStatus($"{field}: обновлено {result.Changed} одинаковых строк", false);
@@ -205,6 +212,7 @@ public partial class EstimateView
         {
             InvalidateCellMoneyPreview();
             _cellRecovery.RecordFailure(recovery, dispatched, ex.Message);
+            if (dispatched) MainWindow.Undo?.Forget(_contractId);
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError ??= dispatched ? "Исход записи группы неизвестен: " + ex.Message
