@@ -78,3 +78,7 @@
 | BUG-F61.03 | 6 | 6 | 0 | 0 |
 | BUG-F61.04 | 6 | 6 | 0 | 0 |
 | Всего | 37 | 37 | 0 | 0 |
+
+### 10.12.2026 — прогресс .02.04/.02.05/.03.01
+
+10.12.2026 — F61.02.04/.02.05/.03.01 PARTIAL: DeleteSection and legacy DeletePosition now support original document CAS, separate KP archive protection, and own transaction before/after receipt. Deletion rejects surviving external children/stage sources; section guard also checks external subsection references and invalid parent topology. Section UI pins the displayed baseline before confirmation, queues receipt for strict local Undo, clears history on unknown COMMIT; nested deletion passes a matching baseline when available, otherwise retains strict global guard. AddFirstPosition and AddPosition SQL APIs support scoped CAS and receipt, first-row WPF route uses the pinned baseline, normal rapid draft insertion still uses legacy revision path pending safe receipt chaining and dependency checks. Added source/Pilot regressions; no SDK/Windows/SQL available, not run. Remaining draft queue, structural Undo/links acceptance and full writer audit open. No DDL/release/working DB.

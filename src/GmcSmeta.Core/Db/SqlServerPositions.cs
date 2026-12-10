@@ -216,17 +216,20 @@ public static partial class SqlServerDatabase
     /// explicitly remove the three dependent tables because the pilot's SQL Server FKs are NO ACTION.
     /// </summary>
     public static SaveResult DeletePosition(string connectionString, long contractId,
-        long systemId, long positionId, string expectedRevision)
+        long systemId, long positionId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        if (contractId <= 0 || systemId <= 0 || positionId <= 0)
+        if (contractId is <= 0 or > int.MaxValue || systemId <= 0 || positionId <= 0)
             return SaveResult.Fail("Не выбрана позиция.", expectedRevision);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx);
         if (revision is null) return SaveResult.Fail("Нет meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Документ изменён другим сотрудником. Обнови смету.", revision);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, revision, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, revision); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", revision);
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", revision);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанную смету менять нельзя.", revision);
@@ -254,6 +257,15 @@ public static partial class SqlServerDatabase
             fill.CommandText = "INSERT INTO #delete_positions(id) VALUES " + string.Join(",", placeholders);
             fill.ExecuteNonQuery();
         }
+
+        using (var links = new SqlCommand("""
+            SELECT TOP(1) p.id FROM dbo.positions p
+            WHERE (EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.parent_id)
+                   AND NOT EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.id))
+               OR EXISTS (SELECT 1 FROM #delete_positions d WHERE d.id=p.stage_src)
+            """, conn, tx))
+            if (links.ExecuteScalar() is not null)
+                return SaveResult.Fail("Нельзя удалить позицию: есть связанные этапы или вложенные позиции.", revision);
 
         // Python builder._guard_acts rejects *any* reference, even in an unsigned act.
         using (var check = new SqlCommand(
@@ -319,7 +331,8 @@ public static partial class SqlServerDatabase
         LogPositionChange(conn, tx, positionId, contractId, contract.Value.ObjectId, "delete",
             $"{contract.Value.DocumentName} / {requested.Name[..Math.Min(80, requested.Name.Length)]}");
         var updated = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, revision, updated, before);
         tx.Commit();
-        return new SaveResult(true, null, updated);
+        return receipt;
     }
 }

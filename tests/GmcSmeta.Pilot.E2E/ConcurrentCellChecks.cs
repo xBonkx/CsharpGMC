@@ -93,6 +93,47 @@ internal static class ConcurrentCellChecks
                 "F61 rename no-op leaves revision and name unchanged");
             Refused(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Wrong", Rev(), Baseline(sectionOther)), "wrong section baseline");
 
+            // First insertion and section deletion compare their own original document.
+            var structuralDoc = Create("F61 structural receipts");
+            var firstInsertBase = Baseline(structuralDoc); var firstInsertRev = Rev();
+            Saved(Save(otherId, "note", "before first insert", firstInsertRev, contract: other));
+            var firstInsert = SqlServerDatabase.AddFirstPosition(cs, structuralDoc, firstInsertRev, firstInsertBase);
+            Require(firstInsert.Saved && firstInsert.PositionId.HasValue &&
+                firstInsert.WriteReceipt is { MergedConcurrentChanges: true, CellBefore: not null, CellAfter: not null },
+                "F61 first insertion receipt");
+            Require(!SqlServerDatabase.AddFirstPosition(cs, structuralDoc, firstInsertRev, firstInsertBase).Saved,
+                "F61 stale first insertion rejected");
+            var structuralSystem = Scalar($"SELECT system_id FROM dbo.positions WHERE id={firstInsert.PositionId!.Value}");
+            var structuralRowBase = Baseline(structuralDoc); var structuralRowRev = Rev();
+            Saved(Save(otherId, "note", "before scoped row insert", structuralRowRev, contract: other));
+            var structuralRow = SqlServerDatabase.AddPosition(cs, structuralDoc, structuralSystem,
+                firstInsert.PositionId, null, structuralRowRev, structuralRowBase);
+            Require(structuralRow.Saved && structuralRow.WriteReceipt?.MergedConcurrentChanges == true,
+                "F61 scoped row insert API");
+            var singleBase = Baseline(structuralDoc); var singleRev = Rev();
+            Saved(Save(otherId, "note", "before single delete", singleRev, contract: other));
+            var singleDeleted = SqlServerDatabase.DeletePosition(cs, structuralDoc, structuralSystem,
+                structuralRow.PositionId!.Value, singleRev, singleBase);
+            Saved(singleDeleted);
+            Require(singleDeleted.MergedConcurrentChanges && singleDeleted.CellAfter is not null,
+                "F61 legacy single delete receipt");
+            Refused(SqlServerDatabase.DeleteSection(cs, structuralDoc, structuralSystem, singleRev, singleBase),
+                "F61 stale section deletion");
+            Require(SqlServerWorkspace.SetKpArchived(cs, structuralDoc, true, Rev()), "Structural archive fixture");
+            Refused(SqlServerDatabase.DeleteSection(cs, structuralDoc, structuralSystem, Rev(), Baseline(structuralDoc)),
+                "F61 archived section deletion");
+            Require(!SqlServerDatabase.AddPosition(cs, structuralDoc, structuralSystem, null, null,
+                Rev(), Baseline(structuralDoc)).Saved, "F61 archived insertion");
+            Require(SqlServerWorkspace.SetKpArchived(cs, structuralDoc, false, Rev()), "Structural unarchive fixture");
+            var sectionDeleteBase = Baseline(structuralDoc); var sectionDeleteRev = Rev();
+            Saved(Save(otherId, "note", "before section delete", sectionDeleteRev, contract: other));
+            var sectionDeleted = SqlServerDatabase.DeleteSection(cs, structuralDoc, structuralSystem,
+                sectionDeleteRev, sectionDeleteBase);
+            Saved(sectionDeleted);
+            Require(sectionDeleted.MergedConcurrentChanges && sectionDeleted.CellBefore is not null &&
+                sectionDeleted.CellAfter is not null && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={structuralSystem}") == 0,
+                "F61 scoped section deletion receipt");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");

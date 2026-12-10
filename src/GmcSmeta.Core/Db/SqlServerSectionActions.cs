@@ -96,17 +96,20 @@ public static partial class SqlServerDatabase
     /// Reject even unsigned KS-2 references and all committed/fixed stock issues.
     /// </summary>
     public static SaveResult DeleteSection(string connectionString, long contractId, long sectionId,
-        string expectedRevision)
+        string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        if (contractId <= 0 || sectionId <= 0)
+        if (contractId is <= 0 or > int.MaxValue || sectionId <= 0)
             return SaveResult.Fail("Не выбран раздел.", expectedRevision);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx);
         if (rev is null) return SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Смета изменена другим сотрудником. Обнови данные.", rev);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, rev); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", rev);
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанный документ изменять нельзя.", rev);
@@ -121,6 +124,25 @@ public static partial class SqlServerDatabase
             "JOIN #doomed_sections s ON s.id=p.system_id; " +
             "CREATE UNIQUE CLUSTERED INDEX IX_doomed_rows ON #doomed_rows(id)", conn, tx))
             create.ExecuteNonQuery();
+
+        // Never detach references outside the deletion closure, including a linked stage.
+        using (var links = new SqlCommand("""
+            SELECT TOP(1) 1 FROM dbo.systems sy
+            WHERE (EXISTS (SELECT 1 FROM #doomed_sections d WHERE d.id=sy.parent_id)
+                   AND NOT EXISTS (SELECT 1 FROM #doomed_sections d WHERE d.id=sy.id))
+               OR EXISTS (SELECT 1 FROM #doomed_sections d WHERE d.id=sy.stage_sys_src)
+            UNION ALL
+            SELECT TOP(1) 1 FROM dbo.positions p
+            WHERE (EXISTS (SELECT 1 FROM #doomed_rows d WHERE d.id=p.parent_id)
+                   AND NOT EXISTS (SELECT 1 FROM #doomed_rows d WHERE d.id=p.id))
+               OR EXISTS (SELECT 1 FROM #doomed_rows d WHERE d.id=p.stage_src)
+               OR (EXISTS (SELECT 1 FROM #doomed_rows d WHERE d.id=p.id)
+                   AND p.parent_id IS NOT NULL AND NOT EXISTS
+                       (SELECT 1 FROM dbo.positions parent
+                        WHERE parent.id=p.parent_id AND parent.system_id=p.system_id AND parent.parent_id IS NULL))
+            """, conn, tx))
+            if (links.ExecuteScalar() is not null)
+                return SaveResult.Fail("Нельзя удалить раздел: есть связанные этапы или некорректная вложенность.", rev);
 
         using (var check = new SqlCommand(
             "SELECT TOP(1) p.name FROM dbo.act_lines al WITH (UPDLOCK,HOLDLOCK) " +
@@ -176,8 +198,9 @@ public static partial class SqlServerDatabase
         LogSectionChange(conn, tx, sectionId, contractId, contract.Value.ObjectId, "delete",
             $"{contract.Value.DocumentName}: {chosen.Name} (включая подразделы: {removed.Count - 1})");
         var newRev = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, newRev, before);
         tx.Commit();
-        return new SaveResult(true, null, newRev);
+        return receipt;
     }
 
     private static void LogSectionChange(SqlConnection conn, SqlTransaction tx, long sectionId,

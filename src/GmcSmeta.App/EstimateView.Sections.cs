@@ -252,12 +252,19 @@ public partial class EstimateView
     {
         if (!CanAutoCreateFirstSection() || _estimate is not { } snapshot) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
+        if (baseline is null)
+        {
+            SetStatus("Дождись сверки сметы с SQL Server.", true);
+            return;
+        }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback();
         SetStatus("Создание раздела и первой строки…", false);
         var acquired = false;
+        var dispatched = false;
         try
         {
             await _writeLock.WaitAsync();
@@ -266,10 +273,13 @@ public partial class EstimateView
                 _visibleEstimateMode != "estimate" || EstimateGrid.SelectedItems.Count != 0 ||
                 EstimateGrid.Items.Count != 0 || !string.IsNullOrWhiteSpace(EstimateSearch.Text))
                 throw new InvalidOperationException("Смета изменилась до создания первой строки.");
+            dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.AddFirstPosition(
-                _sqlConnectionString, _contractId, revision));
+                _sqlConnectionString, _contractId, revision, baseline));
+            dispatched = false;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил создание первой строки.");
+            if (result.WriteReceipt is { } receipt) AcceptMoveReceipt(receipt);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             _focusAfterReload = checked((int)result.PositionId!.Value);
@@ -279,7 +289,8 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
-            _saveError ??= "Создание не подтверждено: " + ex.Message;
+            if (dispatched) MainWindow.Undo?.Forget(_contractId);
+            _saveError ??= (dispatched ? "Результат SQL неизвестен; требуется сверка: " : "Создание не подтверждено: ") + ex.Message;
         }
         finally
         {
@@ -717,6 +728,7 @@ public partial class EstimateView
             row.ParentPositionId is int parent && selectedIds.Contains(parent) &&
             !selectedIds.Contains(row.Id));
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         var dialog = new DeletePositionsDialog(selected.Select(row => row.Name).ToArray(), extraComponents)
         {
             Owner = Window.GetWindow(this)
@@ -743,7 +755,7 @@ public partial class EstimateView
             if (rev != revision)
                 return SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повтори удаление.", rev);
             return SqlServerDatabase.DeletePositions(
-                _sqlConnectionString, _contractId, positionIds, rev);
+                _sqlConnectionString, _contractId, positionIds, rev, baseline);
         }, "Удаление позиций", $"Удалено позиций: {positionIds.Length}",
             () =>
             {
@@ -798,12 +810,14 @@ public partial class EstimateView
                 }
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил команду.");
             }
+            if (result.CellBefore is not null && result.CellAfter is not null) AcceptMoveReceipt(result);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             onSuccess?.Invoke();
         }
         catch (Exception ex)
         {
+            if (sqlAttempted && !receiptReceived) MainWindow.Undo?.Forget(_contractId);
             _saveError = ex.Message;
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -884,6 +898,12 @@ public partial class EstimateView
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites ||
             EstimateGrid.SelectedItems.Count != 1 || !_rows.Contains(selected)) return;
+        var baseline = MoveWriteBaseline(revision);
+        if (baseline is null)
+        {
+            ShowPositionDeleteError("Дождись сверки сметы с SQL Server.");
+            return;
+        }
         var sectionId = selected.Source.SystemId;
         var dialog = new DeletePositionsDialog(selected.Name) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
@@ -892,7 +912,7 @@ public partial class EstimateView
             EstimateGrid.SelectedItems.Count != 1 || !_rows.Contains(selected)) return;
         await RunSectionCommandAsync(rev => rev != revision
                 ? SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повтори удаление.", rev)
-                : SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision),
+                : SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision, baseline),
             "Удаление раздела", "Раздел удалён",
             () => { _focusAfterReload = null; _focusSystemAfterReload = null; }, showDeleteFailure: true,
             targetCurrent: () => CommandWriteCurrent(snapshot, revision) && IsRealCommandRow(selected) &&

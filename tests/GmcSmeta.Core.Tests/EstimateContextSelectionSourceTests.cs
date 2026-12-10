@@ -57,7 +57,7 @@ public sealed class EstimateContextSelectionSourceTests
         var code = Source("EstimateView.Sections.cs");
         Assert.Contains("name, subsection, anchorId, revision, baseline));", code);
         Assert.Contains("systemId, name, revision, baseline));", code);
-        Assert.Contains("SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision)", code);
+        Assert.Contains("SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision, baseline)", code);
         Assert.Contains("await MovePositionBlockAsync(snapshot, revision, picked, to, anchor, selectedRows,", code);
         var move = Source("EstimateView.BatchMove.cs");
         Assert.Contains("SqlServerDatabase.DragPositions(", move);

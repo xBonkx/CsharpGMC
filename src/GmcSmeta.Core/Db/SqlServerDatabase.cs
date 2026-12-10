@@ -693,6 +693,7 @@ public static partial class SqlServerDatabase
 
     public sealed record InsertPositionResult(bool Saved, long? PositionId, string? Error, string Revision)
     {
+        public SaveResult? WriteReceipt { get; init; }
         public static InsertPositionResult Fail(string error, string revision) =>
             new(false, null, error, revision);
     }
@@ -703,32 +704,33 @@ public static partial class SqlServerDatabase
     /// order shift and revision update in one transaction.
     /// </summary>
     public static InsertPositionResult AddPosition(string connectionString, long contractId, long systemId,
-                                                   long? afterId, long? parentId, string expectedRevision) =>
-        AddPositionCore(connectionString, contractId, systemId, afterId, parentId, expectedRevision, false);
+                                                   long? afterId, long? parentId, string expectedRevision, CellWriteBaseline? documentBaseline = null) =>
+        AddPositionCore(connectionString, contractId, systemId, afterId, parentId, expectedRevision, false, documentBaseline);
 
     /// <summary>Create the first section and its first ordinary position atomically.</summary>
     public static InsertPositionResult AddFirstPosition(string connectionString, long contractId,
-        string expectedRevision) =>
-        AddPositionCore(connectionString, contractId, 0, null, null, expectedRevision, true);
+        string expectedRevision, CellWriteBaseline? documentBaseline = null) =>
+        AddPositionCore(connectionString, contractId, 0, null, null, expectedRevision, true, documentBaseline);
 
     private static InsertPositionResult AddPositionCore(string connectionString, long contractId, long systemId,
-        long? afterId, long? parentId, string expectedRevision, bool createFirstSection)
+        long? afterId, long? parentId, string expectedRevision, bool createFirstSection, CellWriteBaseline? documentBaseline)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        if (contractId <= 0 || (!createFirstSection && systemId <= 0) || afterId is <= 0 || parentId is <= 0 ||
+        if (contractId is <= 0 or > int.MaxValue || (!createFirstSection && systemId <= 0) || afterId is <= 0 || parentId is <= 0 ||
             string.IsNullOrWhiteSpace(expectedRevision))
             return InsertPositionResult.Fail("Некорректная цель вставки или ревизия.", expectedRevision);
         using var conn = Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
 
         // Keep the same lock order as SaveCell and Python: meta.rev -> document -> positions.
-        using var rev = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", conn, tx);
-        var currentRev = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture);
+        var currentRev = LockRevision(conn, tx);
         if (currentRev is null)
             return InsertPositionResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(currentRev, expectedRevision, StringComparison.Ordinal))
-            return InsertPositionResult.Fail("Смета на сервере изменилась, обнови её.", currentRev);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return InsertPositionResult.Fail(ex.Message, currentRev); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return InsertPositionResult.Fail("КП в архиве. Сначала верните его в работу.", currentRev);
 
         long objectId;
         string documentName;
@@ -867,8 +869,9 @@ public static partial class SqlServerDatabase
             if (update.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Не удалось обновить meta.rev.");
         }
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
         tx.Commit();
-        return new InsertPositionResult(true, id, null, newRev);
+        return new InsertPositionResult(true, id, null, newRev) { WriteReceipt = receipt };
     }
 
     private static bool JsonEquivalent(string? oldJson, string normalized)
