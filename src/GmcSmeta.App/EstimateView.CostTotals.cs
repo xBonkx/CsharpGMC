@@ -132,7 +132,8 @@ public partial class EstimateView
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
         if (HasGridEdit(TotalsGrid)) return;
         var expected = _serverRevision;
-        var ownRevision = _costTotalsData is not null ? _totalsRevision : "";
+        var ownRevision = _costTotalsData is not null && _totalsCellBaseline is not null &&
+            _totalsCellBaselineRevision == _totalsRevision ? _totalsRevision : "";
         var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
             ? _costSummaryData : null;
         var cachedRevision = cachedSummary is null ? "" : _summaryRevision;
@@ -152,10 +153,13 @@ public partial class EstimateView
                 var observed = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(observed)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (observed != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, observed, false))
-                    return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed);
+                    return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed, Baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.MeasureElapsed("embedded_totals_sql_and_projection");
                 var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, _contractId, cachedSummary, cachedRevision, token).ConfigureAwait(false);
-                return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision);
+                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                if (baseline is null || snapshot.Revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
+                    throw new InvalidOperationException("Не подтверждён снимок итогов.");
+                return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision, Baseline: baseline);
             }, token);
             if (token.IsCancellationRequested || version != _totalsLoadVersion ||
                 _detached || !ConfirmCostTabRevision(expected, result.Revision)) return;
@@ -166,6 +170,8 @@ public partial class EstimateView
                 return;
             }
             using var bind = StartupTrace.Measure("embedded_totals_bind");
+            _totalsCellBaseline = result.Baseline;
+            _totalsCellBaselineRevision = result.Revision;
             _costTotalsData = result.Snapshot.Totals;
             _totalsSourceSummary = result.Snapshot.Summary;
             TotalsShow(preserveRows: true);
