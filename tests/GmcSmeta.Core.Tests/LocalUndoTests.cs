@@ -96,6 +96,21 @@ public sealed class LocalUndoTests
     }
 
     [Fact]
+    public void PreparingLegacyCheckpointDoesNotRecordColleagueWrite()
+    {
+        var before = Snap(10, 500);
+        var own = Snap(20, 500);
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Snap(20, 700);
+        manager.PrepareLocalCheckpoint(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Snap(10, 700), server.State));
+        Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+    }
+
+    [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {
         Assert.Null(UndoCellPatch.TryCreate(Snap(10, 500), Snap(20, 500, system: 12)));
