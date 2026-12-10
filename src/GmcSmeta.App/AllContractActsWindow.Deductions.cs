@@ -105,7 +105,7 @@ public partial class AllContractActsWindow
         try
         {
             var result = await Task.Run(() => SqlServerKsExplicitGroups.SaveDeductions(
-                connection, document, key, ids, value, revision));
+                connection, document, key, ids, value, revision, scope));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             RememberGroupMutationResult(scope, key, ids);
         }
