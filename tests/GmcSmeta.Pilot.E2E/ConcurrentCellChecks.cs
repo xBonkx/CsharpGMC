@@ -109,6 +109,38 @@ internal static class ConcurrentCellChecks
             Require(clearReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
                 "Nullable purchase receipt equals full SQL baseline");
 
+            foreach (var (field, value) in new[] { ("qty", "=2*11"), ("price", "43"), ("work_price", "51") })
+            {
+                var numericReceipt = Save(receiptRow, field, value, Rev(), Baseline(receiptDoc), receiptDoc);
+                Saved(numericReceipt);
+                Require(numericReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                    "Numeric leaf receipt equals full SQL baseline: " + field);
+                Require(ReferenceEquals(numericReceipt.CellBefore!.Rows("systems")[0],
+                    numericReceipt.CellAfter!.Rows("systems")[0]), "Numeric leaf uses narrow projection: " + field);
+            }
+
+            // Even a zero-row act_lines UPDATE can execute a trigger. The
+            // numeric leaf optimization must fall back when such SQL exists.
+            Execute($"""
+                CREATE TRIGGER dbo.F61_empty_act_update ON dbo.act_lines AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.positions SET note=N'empty act trigger' WHERE id={receiptOther};
+                END
+                """);
+            try
+            {
+                var numericTriggered = Save(receiptRow, "price", "44", Rev(), Baseline(receiptDoc), receiptDoc);
+                Saved(numericTriggered);
+                Require(numericTriggered.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                    "Zero-row UPDATE trigger side effect is captured");
+                Require(!ReferenceEquals(numericTriggered.CellBefore!.Rows("systems")[0],
+                    numericTriggered.CellAfter!.Rows("systems")[0]), "Act trigger forces full readback");
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={receiptOther} AND note=N'empty act trigger'") == 1,
+                    "Zero-row act trigger executed");
+            }
+            finally { Execute("DROP TRIGGER dbo.F61_empty_act_update"); }
+
             // A test-only trigger in the owned disposable Pilot fixture forces
             // full readback, proving a nonstandard side effect is not hidden.
             Execute($"""

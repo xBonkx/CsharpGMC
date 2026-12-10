@@ -94,10 +94,11 @@ public static partial class SqlServerDatabase
     private static CellWriteBaseline ReadCellReceiptBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline before, long positionId, string field)
     {
-        if (before.CanProjectReceipt(field))
+        var leaf = before.CanProjectLeafReceipt(positionId, field);
+        if (before.CanProjectReceipt(field) || leaf)
         {
-            var row = SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId);
-            if (row is not null && before.ProjectReceipt(positionId, field, row) is { } projected)
+            var row = SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId, leaf);
+            if (row is not null && before.ProjectReceipt(positionId, field, row, provenUnlinkedLeaf: leaf) is { } projected)
                 return projected;
         }
         // Unknown/unsupported scope or unexpected row shape: never guess.
@@ -112,25 +113,11 @@ public static partial class SqlServerDatabase
     internal static bool QueueCellScopeIsIndependent(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline before, long positionId, string field)
     {
-        if (!before.CanContinueQueue(positionId, field) ||
-            SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId) is null)
-            return false;
-        if (field is "note" or "purchase_price") return true;
-        using var guard = new SqlCommand("""
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.positions p
-                JOIN dbo.systems s ON s.id=p.system_id
-                JOIN dbo.contracts c ON c.id=s.contract_id
-                WHERE p.id=@position AND s.contract_id=@id AND c.stage_of IS NULL
-                  AND p.parent_id IS NULL AND p.stage_src IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
-                  AND NOT EXISTS (SELECT 1 FROM dbo.contracts stage WHERE stage.stage_of=c.id)
-                  AND NOT EXISTS (SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
-            ) THEN 1 ELSE 0 END
-            """, conn, tx);
-        guard.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-        guard.Parameters.Add("@id", SqlDbType.BigInt).Value = before.ContractId;
-        return guard.ExecuteScalar() is int allowed && allowed == 1;
+        if (!before.CanContinueQueue(positionId, field)) return false;
+        // The metadata and leaf tests share one SQL request rather than
+        // reading a row and then issuing a second dependency query.
+        return SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId,
+            requireUnlinkedLeaf: field is "qty" or "price" or "work_price") is not null;
     }
 
     private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,

@@ -226,6 +226,35 @@ public sealed class CellWriteBaselineTests
         Assert.Null(before.ProjectReceipt(11, "note", row));
     }
 
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("price")]
+    [InlineData("work_price")]
+    public void NumericLeafReceiptRequiresProofAndPreservesUntouchedFormulas(string field)
+    {
+        var before = Baseline(formulas: "{\"purchase_price\":\"=3*4\"}");
+        var original = before.Snapshot.Rows("positions")[0];
+        original["parent_id"] = null;
+        original["stage_src"] = null;
+        original[field] = 10d;
+        var actual = new Dictionary<string, object?>(original)
+        {
+            [field] = 20d,
+            ["formulas"] = "{\"purchase_price\":\"=3*4\",\"" + field + "\":\"=2*10\"}"
+        };
+        Assert.Null(before.ProjectReceipt(11, field, actual));
+        var projected = before.ProjectReceipt(11, field, actual, provenUnlinkedLeaf: true);
+        Assert.NotNull(projected);
+        Assert.Equal(20d, projected.Snapshot.Rows("positions")[0][field]);
+        Assert.Equal(10d, original[field]);
+        Assert.Same(before.Snapshot.Rows("positions")[1], projected.Snapshot.Rows("positions")[1]);
+        actual["formulas"] = "{\"purchase_price\":\"=99\"}";
+        Assert.Null(before.ProjectReceipt(11, field, actual, provenUnlinkedLeaf: true));
+        actual["formulas"] = original["formulas"];
+        before.Snapshot.Rows("positions")[1]["parent_id"] = 11L;
+        Assert.Null(before.ProjectReceipt(11, field, actual, provenUnlinkedLeaf: true));
+    }
+
     [Fact]
     public void PurchaseReceiptPreservesOtherCellAndFormula()
     {

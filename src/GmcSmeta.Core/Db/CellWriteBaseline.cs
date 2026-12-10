@@ -263,28 +263,39 @@ public sealed class CellWriteBaseline
         return problem;
     }
 
-    // Only these two SaveCellCore paths update a single positions row plus
-    // change_log/meta; quantity/name/unit/price/work_price have other effects.
-    // Stage documents retain the full readback until their scope is audited.
+    // These two fields have no numeric downstream recalculation. Other
+    // numeric fields require the separate leaf proof in SQL and the snapshot.
     internal bool CanProjectReceipt(string field) =>
         (field is "note" or "purchase_price") &&
         Snapshot.Rows("contract").Count == 1 &&
         Snapshot.Rows("contract")[0].GetValueOrDefault("stage_of") is null &&
         Snapshot.Rows("stage_context").Count == 0;
 
+    internal bool CanProjectLeafReceipt(long id, string field) =>
+        (field is "qty" or "price" or "work_price") && CanContinueQueue(id, field);
+
     // 'this' is the actual before-image from the locked transaction, NOT the
     // client's potentially stale or hybrid queued baseline. Only the actual
     // SQL row read after the update may replace its old row.
-    internal CellWriteBaseline? ProjectReceipt(long id, string field, Dictionary<string, object?> row)
+    internal CellWriteBaseline? ProjectReceipt(long id, string field, Dictionary<string, object?> row,
+        bool provenUnlinkedLeaf = false)
     {
-        if (!CanProjectReceipt(field) || Position(Snapshot, id) is not { } old ||
+        if (!(CanProjectReceipt(field) || (provenUnlinkedLeaf && CanProjectLeafReceipt(id, field))) ||
+            Position(Snapshot, id) is not { } old ||
             !row.TryGetValue("id", out var rowId) || rowId is null ||
             Convert.ToInt64(rowId, CultureInfo.InvariantCulture) != id ||
             !old.Keys.SequenceEqual(row.Keys, StringComparer.Ordinal) || !old.ContainsKey(field))
             return null;
         foreach (var pair in old)
         {
-            if (pair.Key == field || (field == "purchase_price" && pair.Key == "formulas")) continue;
+            if (pair.Key == field) continue;
+            if (pair.Key == "formulas" && field is "qty" or "price" or "work_price" or "purchase_price")
+            {
+                // SQL writes may alter the target formula, not a different one.
+                // Any surprising result forces a full authoritative snapshot.
+                if (!SameUntouchedReceiptFormulas(pair.Value, row[pair.Key], field)) return null;
+                continue;
+            }
             if (!SameDependencyValue(pair.Value, row[pair.Key])) return null;
         }
 
@@ -296,6 +307,25 @@ public sealed class CellWriteBaseline
         if (index < 0) return null;
         positions[index] = new Dictionary<string, object?>(row);
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
+    }
+
+    private static bool SameUntouchedReceiptFormulas(object? before, object? after, string field)
+    {
+        try
+        {
+            static JsonObject Parse(object? value)
+            {
+                var text = Convert.ToString(value, CultureInfo.InvariantCulture);
+                return string.IsNullOrWhiteSpace(text) ? new JsonObject() :
+                    JsonNode.Parse(text) as JsonObject ?? throw new JsonException("Invalid formula map.");
+            }
+            var left = Parse(before);
+            var right = Parse(after);
+            left.Remove(field);
+            right.Remove(field);
+            return left.ToJsonString() == right.ToJsonString();
+        }
+        catch (JsonException) { return false; }
     }
 
     public static bool SupportsProcurementInline(string field) =>
