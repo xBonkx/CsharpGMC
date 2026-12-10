@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03 PARTIAL: synchronized shared UndoManager state; per-document restore flight, no state lock across SQL, duplicate same-document restore rejected; ambiguous concurrent same-document publication clears only its history, preserves actual commit status/revision. 3 unit regressions authored, not run; legacy provenance, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
+
 10.12.2026 — SPACE-18 → DONE (+1). Локальные стили: 86 общих ключей / 132 модульных в 18 XAML, пересечение 0, мёртвых 0, `BasedOn` без цели 0; `--style-override-check` на 4 скомпилированных контролах (24 локальных стиля, 28 общих reference-equal, теней 0), 11/11 `DesignClosureSourceTests`, `--visual-audit` и `--offline-check` PASS. Остаток — физические 125/150% DPI и парная Python-съёмка. [Приёмка](SPACE_18_STYLE_OVERRIDE_ACCEPTANCE_20261210.md)
 
 10.12.2026 — KP-SPEC-IDENTITY-01 PARTIAL: уточнены legacy 1:1 и проверка геометрии, добавлены unit-регрессии; Windows/SQL Pilot не выполнены.

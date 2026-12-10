@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03 PARTIAL: synchronized shared UndoManager state; per-document restore flight, no state lock across SQL, duplicate same-document restore rejected; ambiguous concurrent same-document publication clears only its history, preserves actual commit status/revision. 3 unit regressions authored, not run; legacy provenance, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
+
 10.12.2026 — KP-SPEC-IDENTITY-01 PARTIAL: явное закрепление исходной маркировки старых строк без изменения количества, защита от сопоставления одинаковой площади при разных сечениях. Приёмка открыта.
 
 10.12.2026 — KP-SPEC-IDENTITY-01 PARTIAL: исправлена потеря src при замене через буфер; конфликт повторного ID, защита от дублей по первой/ручной маркировке, сравнение Excel/КП и регрессии. Без изменения БД; приёмка открыта.

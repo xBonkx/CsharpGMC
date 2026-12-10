@@ -342,4 +342,85 @@ public sealed class UndoManagerTests
         Assert.Equal("redo-commit", redoRevision);
         Assert.True(GmcSmeta.Core.Domain.EstimateUndoRevisionPolicy.IsForeignRevision(redoRevision, "foreign"));
     }
+
+    [Fact]
+    public async Task InFlightUndo_DoesNotBlockOtherDocumentsOrRepeatSameStep()
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = new UndoManager(id => Snap(id, "before"), (id, target, _, _) =>
+        {
+            if (id == 1)
+            {
+                entered.TrySetResult(true);
+                if (!release.Task.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Test restore gate");
+            }
+            return new UndoApplyResult(UndoApplyStatus.Applied, target, null) { Revision = "own" };
+        });
+        manager.RecordChange(1, Snap(1, "before"), Snap(1, "after"));
+        var first = Task.Run(() => manager.DoUndo(1));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var other = Task.Run(() =>
+            {
+                Assert.False(manager.CanUndo(1));
+                Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+                Assert.True(manager.PrepareLocalCheckpoint(2, Snap(2, "before")));
+                manager.RecordChange(2, Snap(2, "before"), Snap(2, "after"));
+                Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(2));
+                Assert.True(manager.CanRedo(2));
+            });
+            await other.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { release.TrySetResult(true); }
+        Assert.Equal(UndoManager.ApplyStatus.Applied, await first);
+        Assert.True(manager.CanRedo(1));
+        Assert.True(manager.CanRedo(2));
+    }
+
+    [Fact]
+    public async Task InFlightUndo_CannotResurrectForgottenHistory()
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = new UndoManager(id => Snap(id, "before"), (_, target, _, _) =>
+        {
+            entered.TrySetResult(true);
+            if (!release.Task.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test restore gate");
+            return new UndoApplyResult(UndoApplyStatus.Applied, target, null) { Revision = "own" };
+        });
+        manager.RecordChange(1, Snap(1, "before"), Snap(1, "after"));
+        var first = Task.Run(() =>
+        {
+            var status = manager.DoUndo(1, out var revision);
+            return (status, revision);
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() => manager.Forget(1)).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { release.TrySetResult(true); }
+        var result = await first;
+        Assert.Equal(UndoManager.ApplyStatus.Applied, result.status);
+        Assert.Equal("own", result.revision);
+        Assert.False(manager.CanUndo(1));
+        Assert.False(manager.CanRedo(1));
+        Assert.False(manager.HasCheckpoint(1));
+    }
+
+    [Fact]
+    public void ThrowingWriter_ClearsOnlyAffectedHistoryAndReleasesRestoreGate()
+    {
+        var manager = new UndoManager(id => Snap(id, "before"),
+            (_, _, _, _) => throw new InvalidOperationException("unknown result"));
+        manager.RecordChange(1, Snap(1, "before"), Snap(1, "after"));
+        manager.RecordChange(2, Snap(2, "before"), Snap(2, "after"));
+        Assert.Throws<InvalidOperationException>(() => manager.DoUndo(1));
+        Assert.False(manager.CanUndo(1));
+        Assert.True(manager.CanUndo(2));
+        Assert.True(manager.PrepareLocalCheckpoint(1, Snap(1, "fresh")));
+    }
 }

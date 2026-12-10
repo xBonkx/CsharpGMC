@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03 PARTIAL: synchronized shared UndoManager state; per-document restore flight, no state lock across SQL, duplicate same-document restore rejected; ambiguous concurrent same-document publication clears only its history, preserves actual commit status/revision. 3 unit regressions authored, not run; legacy provenance, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
+
 10.12.2026 — BUG-F61.02/.03: scoped move receipts + local order-only Undo/Redo for positions and systems; topology CAS, dispatcher FIFO and SQL guards retained. 2 unit + targeted SQL Pilot authored, not run; cross-system/reparent and row lifecycle remain strict. PARTIAL. No release/DDL/working DB.
 
 10.12.2026 — BUG-F61.02/.03: selective local Undo/Redo for existing procurement receipts; exact grouped CAS, no supplier dictionary writes or row lifecycle changes; 2 unit + SQL Pilot regression authored, not run. PARTIAL. No release/DDL/working DB.
