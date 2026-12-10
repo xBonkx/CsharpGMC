@@ -141,6 +141,49 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void StrictMatchPreservesCanonicalScalarAndOrderingSemantics()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        void Compare() => Assert.Equal(before.Snapshot.Equals(now.Snapshot), before.MatchesDocument(now));
+        before.Snapshot.Rows("positions")[1]["dependent"] = 1L;
+        now.Snapshot.Rows("positions")[1]["dependent"] = 1;
+        Compare();
+        now = Baseline();
+        now.Snapshot.Rows("positions")[1]["dependent"] = "1";
+        Compare();
+        now = Baseline();
+        now.Snapshot.Rows("positions")[1]["dependent"] = null;
+        Compare();
+        before = Baseline();
+        now = Baseline();
+        before.Snapshot.Rows("positions")[1]["dependent"] = 1.00m;
+        now.Snapshot.Rows("positions")[1]["dependent"] = 1m;
+        Compare();
+
+        before = Baseline();
+        now = new CellWriteBaseline(new UndoSnapshot(1,
+            before.Snapshot.TableNames.Reverse().ToDictionary(key => key,
+                key => before.Snapshot.Rows(key).ToList())), "same");
+        Compare();
+        now = new CellWriteBaseline(new UndoSnapshot(1,
+            before.Snapshot.TableNames.ToDictionary(key => key,
+                key => before.Snapshot.Rows(key).Select(row =>
+                    row.Reverse().ToDictionary(pair => pair.Key, pair => pair.Value)).ToList())), "same");
+        Compare();
+    }
+
+    [Fact]
+    public void IdenticalMalformedNonTargetFormulaStillFailsClosed()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        before.Snapshot.Rows("positions")[1]["formulas"] = "broken";
+        now.Snapshot.Rows("positions")[1]["formulas"] = "broken";
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => before.Conflict(now, 11, "qty", "25"));
+    }
+
+    [Fact]
     public void DependencyComparisonRejectsMissingNullColumnAndChangedRowOrder()
     {
         var before = Baseline();
@@ -192,6 +235,8 @@ public sealed class CellWriteBaselineTests
         var before = Large(false);
         Assert.Null(before.Conflict(Large(false), 1, "qty", "25"));
         Assert.NotNull(before.Conflict(Large(true), 1, "qty", "25"));
+        Assert.True(before.MatchesDocument(Large(false)));
+        Assert.False(before.MatchesDocument(Large(true)));
     }
 
     [Fact]

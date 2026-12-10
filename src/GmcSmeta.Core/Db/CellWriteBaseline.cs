@@ -60,7 +60,31 @@ public sealed class CellWriteBaseline
     /// dependencies are wider than a single editable cell.</summary>
     public bool MatchesDocument(CellWriteBaseline? now) =>
         now is not null && ContractId == now.ContractId &&
-        Context == now.Context && Snapshot.Equals(now.Snapshot);
+        Context == now.Context && SameFullSnapshot(Snapshot, now.Snapshot);
+
+    // Keep strict canonical JSON semantics (table/row/column order, exact
+    // scalar representation and nulls), but do not allocate two document-sized
+    // JSON strings under the shared revision lock.
+    private static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now)
+    {
+        if (ReferenceEquals(before, now)) return true;
+        if (before.ContractId != now.ContractId ||
+            !before.TableNames.SequenceEqual(now.TableNames, StringComparer.Ordinal)) return false;
+        foreach (var table in before.TableNames)
+        {
+            var left = before.Rows(table);
+            var right = now.Rows(table);
+            if (left.Count != right.Count) return false;
+            for (var i = 0; i < left.Count; i++)
+            {
+                if (ReferenceEquals(left[i], right[i])) continue;
+                if (!left[i].Keys.SequenceEqual(right[i].Keys, StringComparer.Ordinal)) return false;
+                foreach (var pair in left[i])
+                    if (!SameDependencyValue(pair.Value, right[i][pair.Key])) return false;
+            }
+        }
+        return true;
+    }
 
     private static Dictionary<string, object?>? Position(UndoSnapshot snapshot, long id) =>
         snapshot.Rows("positions").FirstOrDefault(row =>
@@ -114,7 +138,7 @@ public sealed class CellWriteBaseline
                 foreach (var pair in actual)
                     if (!position || !IsEditableDependencyExclusion(pair.Key)) count--;
                 if (count != 0) return false;
-                if (position && OtherFormulas(old) != OtherFormulas(actual)) return false;
+                if (position && !SameOtherFormulas(old, actual)) return false;
             }
         }
         return true;
@@ -148,12 +172,25 @@ public sealed class CellWriteBaseline
         return JsonSerializer.Serialize(left) == JsonSerializer.Serialize(right);
     }
 
-    private static string OtherFormulas(Dictionary<string, object?> row)
+    private static bool SameOtherFormulas(Dictionary<string, object?> before, Dictionary<string, object?> now)
     {
-        var text = Convert.ToString(row.GetValueOrDefault("formulas"));
-        if (string.IsNullOrWhiteSpace(text)) return "[]";
-        var formulas = JsonNode.Parse(text) as JsonObject ?? throw new JsonException("Некорректные формулы.");
-        return JsonSerializer.Serialize(formulas.Where(pair => !Cells.Contains(pair.Key)).OrderBy(pair => pair.Key));
+        var oldText = Convert.ToString(before.GetValueOrDefault("formulas"));
+        var actualText = Convert.ToString(now.GetValueOrDefault("formulas"));
+        // Unchanged JSON needs validation only once, not two projected
+        // serializations. Malformed JSON still fails closed, even if identical.
+        if (oldText == actualText)
+        {
+            if (!string.IsNullOrWhiteSpace(oldText))
+                _ = JsonNode.Parse(oldText) as JsonObject ?? throw new JsonException("Некорректные формулы.");
+            return true;
+        }
+        static string OtherFormulas(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "[]";
+            var formulas = JsonNode.Parse(text) as JsonObject ?? throw new JsonException("Некорректные формулы.");
+            return JsonSerializer.Serialize(formulas.Where(pair => !Cells.Contains(pair.Key)).OrderBy(pair => pair.Key));
+        }
+        return OtherFormulas(oldText) == OtherFormulas(actualText);
     }
 
     internal string? Conflict(CellWriteBaseline now, long id, string field, string input) =>
@@ -459,7 +496,9 @@ public sealed class CellWriteBaseline
         var originals = Snapshot.Rows("positions").ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
         var tables = after.Snapshot.TableNames.ToDictionary(key => key,
-            key => after.Snapshot.Rows(key).Select(row => new Dictionary<string, object?>(row)).ToList());
+            key => key == "positions"
+                ? after.Snapshot.Rows(key).Select(row => new Dictionary<string, object?>(row)).ToList()
+                : after.Snapshot.Rows(key).ToList());
         foreach (var row in tables["positions"])
         {
             if (!originals.TryGetValue(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture), out var old)) continue;

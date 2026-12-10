@@ -357,3 +357,7 @@ P0/PARTIAL. Existing ordinary procurement order_ref joins the shared scoped FIFO
 ## 10.12.2026 — общая проверка отдельного архива в существующем SQL-чтении
 
 10.12.2026 — F61.01/.02/.03 PARTIAL: shared locked KP archive-marker predicate reused by ordinary and special cell saves, summary permission and EstimateMutationScope; ordinary cell/summary no longer need separate archive SELECT, order/procurement Undo no longer duplicate shared guard per replay. Archived KP numeric bulk, ordinary and special writes rejected; source regression and SQL Pilot checks authored, not run. No measured latency claim, remaining writer audit and SQL/WPF acceptance open. No DDL/release/working DB.
+
+## 10.12.2026 — точный CAS без повторной сериализации документа
+
+10.12.2026 — F61.01/.02/.03 PARTIAL: strict document CAS and the ordinary-cell receipt's full comparison now compare ordered snapshot rows/columns and exact scalar JSON values without allocating two full canonical JSON documents under meta.rev. Identical formulas validate once (including invalid JSON fail-closed), only changed formula maps need both projections. Hybrid queue advancement shares untouched non-position row dictionaries instead of cloning; position rows still copied and original values retained. Added canonical-parity, malformed off-target formula and 10k-row strict comparison regressions; not run. No measured latency claim, remaining writer audit and SQL/WPF acceptance open. No DDL/release/working DB.
