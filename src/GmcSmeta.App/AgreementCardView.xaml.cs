@@ -146,7 +146,14 @@ public partial class AgreementCardView : UserControl
         long? savedLegalId;
         try
         {
-            savedLegalId = await Task.Run(() => SqlServerWorkspace.SaveAgreementCard(_connection, _objectId, properties, print, snapshot.Revision, legal));
+            savedLegalId = await Task.Run(() => SqlServerWorkspace.SaveAgreementCard(_connection, _objectId, properties, print, snapshot.Revision, legal, snapshot));
+        }
+        catch (System.Data.DBConcurrencyException ex)
+        {
+            // Keep the submitted values visible; do not load over them or retry
+            // against a newly substituted revision.
+            if (IsLoaded) StatusText.Text = "Реквизиты не сохранены: " + ex.Message + " Введённые данные оставлены на экране.";
+            return;
         }
         catch (Exception ex)
         {

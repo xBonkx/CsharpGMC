@@ -126,6 +126,30 @@ internal static class AgreementAcceptance
             newCard.Documents.Count!=0 || Revision()!=beforeCardRead)
             throw new Exception("Legal card annex list leaked another agreement or modified data.");
         Console.WriteLine("PASS legal card annex scope and new empty card.");
+        // Scoped card writes may merge an independent legal card edit, but
+        // never overwrite that card or an earlier value of their own card.
+        {
+            var a=firstCard.SelectedLegal!;
+            var b=secondCard.SelectedLegal!;
+            SqlServerWorkspace.SaveAgreementCard(connection,checked((int)obj),secondCard.Properties,
+                secondCard.Print,secondCard.Revision,b with{Subject="F61 second card"},secondCard);
+            SqlServerWorkspace.SaveAgreementCard(connection,checked((int)obj),firstCard.Properties,
+                firstCard.Print,firstCard.Revision,a with{Subject="F61 first card"},firstCard);
+            var actualA=SqlServerWorkspace.ReadAgreementCard(connection,checked((int)obj),a.Id);
+            var actualB=SqlServerWorkspace.ReadAgreementCard(connection,checked((int)obj),b.Id);
+            if(actualA.SelectedLegal?.Subject!="F61 first card"||actualB.SelectedLegal?.Subject!="F61 second card")
+                throw new Exception("F61 independent legal card values were not preserved.");
+            var revisionAfter=Revision();
+            var rejected=false;
+            try
+            {
+                SqlServerWorkspace.SaveAgreementCard(connection,checked((int)obj),firstCard.Properties,
+                    firstCard.Print,firstCard.Revision,a,firstCard);
+            }
+            catch(System.Data.DBConcurrencyException) { rejected=true; }
+            if(!rejected||Revision()!=revisionAfter)throw new Exception("F61 stale legal card update accepted.");
+        }
+
         var afterDirectorRevision=Revision();
         var directorAfter=SqlServerDirector.DirectorRows(connection,"contracts").Single(r=>r.ObjectId==obj);
         if(directorAfter.LegalScope is not {AgreementCount:2,LinkedDocumentCount:3,UnlinkedDocumentCount:0}||

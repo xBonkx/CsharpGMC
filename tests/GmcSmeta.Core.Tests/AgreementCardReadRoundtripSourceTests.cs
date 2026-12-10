@@ -27,6 +27,24 @@ public sealed class AgreementCardReadRoundtripSourceTests
     }
 
     [Fact]
+    public void CardWriterChecksOnlyOriginalEditableScopeInsideTransaction()
+    {
+        var card = Source("SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("if (original is null || legal?.Id == 0)", card);
+        Assert.Contains("SqlServerDatabase.LockRevision(conn, tx)", card);
+        Assert.True(card.IndexOf("RequireAgreementCardScope(conn, tx", StringComparison.Ordinal) <
+            card.IndexOf("UPDATE dbo.objects SET", StringComparison.Ordinal));
+        var scope = Source("SqlServerWorkspace.AgreementCardScope.cs");
+        Assert.Contains("original.Print.ObjectId != objectId", scope);
+        Assert.Contains("original.Revision != expectedRevision", scope);
+        Assert.Contains("ReadObject(conn, objectId, tx) != original.Properties", scope);
+        Assert.Contains("shared.SiteFull != original.Print.SiteFull", scope);
+        Assert.Contains(".SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal", scope);
+        Assert.Contains("original.LegalCompanies.SingleOrDefault", scope);
+        Assert.Contains("ObjectTags(conn, original.Properties.Form, tx)", scope);
+    }
+
+    [Fact]
     public void PublicReadRetainsSchemaGuardAndEnabledReadRetainsObjectScope()
     {
         var code = Source("SqlServerAgreements.cs");

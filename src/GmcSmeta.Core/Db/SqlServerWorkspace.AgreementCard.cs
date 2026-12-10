@@ -99,7 +99,8 @@ public static partial class SqlServerWorkspace
     // One transaction for ordinary card properties and all shared print fields.
     // No contract rows, local KS site parts, acts, or historical files are changed.
     public static long? SaveAgreementCard(string connectionString, int objectId,
-        ObjectProperties properties, SqlServerKsRequisites.Values print, string expectedRevision, SqlServerAgreements.Values? legal = null)
+        ObjectProperties properties, SqlServerKsRequisites.Values print, string expectedRevision, SqlServerAgreements.Values? legal = null,
+        AgreementCardSnapshot? original = null)
     {
         RequirePilotDatabase(connectionString);
         var clean = ValidateObject(properties);
@@ -108,7 +109,12 @@ public static partial class SqlServerWorkspace
             throw new ArgumentException("Договор относится к другому объекту.");
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        CheckRevision(conn, tx, expectedRevision);
+        // New legal cards and legacy callers retain the strict revision guard.
+        if (original is null || legal?.Id == 0)
+            CheckRevision(conn, tx, expectedRevision);
+        else if (string.IsNullOrWhiteSpace(expectedRevision) ||
+            string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, tx)))
+            throw new DBConcurrencyException("Отсутствует исходная ревизия карточки.");
         using (var check = new SqlCommand("SELECT archived FROM dbo.objects WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
         {
             check.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
@@ -116,6 +122,8 @@ public static partial class SqlServerWorkspace
             if (archived is null or DBNull || Convert.ToBoolean(archived, CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("Карточка удалена или находится в архиве.");
         }
+        if (original is not null)
+            RequireAgreementCardScope(conn, tx, objectId, expectedRevision, original, clean, legal);
         // Legal-card signatories must not overwrite object-level fallback values.
         var legacyPrintFields = legal is null
             ? "customer_full=@customer_full,cust_org=@cust_org,cust_post=@cust_post,cust_name=@cust_name," +

@@ -68,6 +68,55 @@ internal static class ConcurrentCellChecks
                 Console.WriteLine("PASS guard: " + label);
             }
 
+            // Card edits share only the object and selected legal/print scope.
+            {
+                var cardObject = checked((int)SqlServerWorkspace.CreateObject(cs,
+                    new ObjectProperties("F61 agreement card"), Rev()));
+                var first = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, 0);
+                if (first.LegalEnabled)
+                {
+                    var newLegal = new SqlServerAgreements.Values(0, cardObject, "F61 card", "", null,
+                        "", "", "", "", "", "", first.Print);
+                    var savedId = SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties,
+                        first.Print, first.Revision, newLegal, first);
+                    first = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, savedId);
+                }
+                var submitted = first.Print with { SiteFull = "F61 original site" };
+                var legal = first.SelectedLegal is { } chosen ? chosen with { Print = submitted } : null;
+                Saved(Save(otherId, "note", "before independent agreement card edit", Rev(), contract: other));
+                SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties, submitted,
+                    first.Revision, legal, first);
+                var after = SqlServerWorkspace.ReadAgreementCard(cs, cardObject, first.SelectedLegal?.Id);
+                Require(after.Print.SiteFull == submitted.SiteFull, "F61 card accepts unrelated revision");
+                var unchanged = Rev(); var rejected = false;
+                try
+                {
+                    SqlServerWorkspace.SaveAgreementCard(cs, cardObject, first.Properties, first.Print,
+                        first.Revision, first.SelectedLegal, first);
+                }
+                catch (DBConcurrencyException) { rejected = true; }
+                Require(rejected && Rev() == unchanged, "F61 stale card cannot overwrite shared site");
+                SqlServerWorkspace.UpdateObject(cs, cardObject, after.Properties with { Note = "colleague card note" }, Rev());
+                rejected = false;
+                try
+                {
+                    SqlServerWorkspace.SaveAgreementCard(cs, cardObject, after.Properties, after.Print,
+                        after.Revision, after.SelectedLegal, after);
+                }
+                catch (DBConcurrencyException) { rejected = true; }
+                Require(rejected && SqlServerWorkspace.ReadObject(sql, cardObject).Note == "colleague card note",
+                    "F61 card preserves colleague's object properties");
+                SqlServerWorkspace.SetObjectArchived(cs, cardObject, true, Rev());
+                rejected = false;
+                try
+                {
+                    SqlServerWorkspace.SaveAgreementCard(cs, cardObject, after.Properties, after.Print,
+                        after.Revision, after.SelectedLegal, after);
+                }
+                catch (InvalidOperationException) { rejected = true; }
+                Require(rejected, "F61 archived card rejected");
+            }
+
             // Structural section commands use the original document, not a fresh global revision.
             var sectionDoc = Create("F61 section changes");
             var sectionOther = Create("F61 section unrelated");

@@ -46,10 +46,10 @@ public static partial class SqlServerWorkspace
     public static NewContractData ValidateContract(NewContractData input) =>
         WorkspaceInputPolicy.ValidateContract(input);
 
-    public static ObjectProperties ReadObject(SqlConnection conn, long objectId)
+    public static ObjectProperties ReadObject(SqlConnection conn, long objectId, SqlTransaction? transaction = null)
     {
         using var cmd = new SqlCommand(
-            "SELECT name,customer,address,folder,note,form FROM dbo.objects WHERE id=@id", conn);
+            "SELECT name,customer,address,folder,note,form FROM dbo.objects WHERE id=@id", conn, transaction);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
         using var r = cmd.ExecuteReader();
         if (!r.Read()) throw new ArgumentException("Объект не найден.");
@@ -57,9 +57,9 @@ public static partial class SqlServerWorkspace
         return new ObjectProperties(Get(0), Get(1), Get(2), Get(3), Get(4), Get(5));
     }
 
-    public static IReadOnlyList<ObjectTag> ObjectTags(SqlConnection conn, string current = "")
+    public static IReadOnlyList<ObjectTag> ObjectTags(SqlConnection conn, string current = "", SqlTransaction? transaction = null)
     {
-        using var cmd = new SqlCommand("SELECT [key],name FROM dbo.tags ORDER BY name,[key]", conn);
+        using var cmd = new SqlCommand("SELECT [key],name FROM dbo.tags ORDER BY name,[key]", conn, transaction);
         using var r = cmd.ExecuteReader();
         var tags = new List<ObjectTag> { new("", "— обычный") };
         while (r.Read())
