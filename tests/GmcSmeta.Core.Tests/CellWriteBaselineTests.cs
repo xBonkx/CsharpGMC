@@ -365,4 +365,48 @@ public sealed class CellWriteBaselineTests
         Assert.False(before.PurchaseGroupingMatches(new CellWriteBaseline(new UndoSnapshot(1, tables), "same"),
             [(11L, "40")]));
     }
+
+    private static CellWriteBaseline ProcurementBaseline(string first = "a", string second = "b",
+        DateTime? due = null, long supplier = 1, bool locked = false)
+    {
+        var source = Baseline(locked: locked);
+        var tables = source.Snapshot.TableNames.ToDictionary(k => k, k => source.Snapshot.Rows(k).ToList());
+        tables["procurement"] =
+        [
+            new() { ["id"] = 101L, ["position_id"] = 11L, ["note"] = first, ["due_date"] = due, ["supplier_id"] = supplier },
+            new() { ["id"] = 102L, ["position_id"] = 12L, ["note"] = second, ["due_date"] = null, ["supplier_id"] = 1L }
+        ];
+        return new CellWriteBaseline(new UndoSnapshot(1, tables), "same");
+    }
+
+    [Fact]
+    public void ProcurementInlineAdvancePreservesForeignNoteAndOriginalPendingBaseline()
+    {
+        var original = ProcurementBaseline();
+        var live = ProcurementBaseline(second: "colleague");
+        Assert.Null(original.ProcurementInlineConflict(live, 11, "note", "mine", out var isolated));
+        Assert.False(isolated);
+        var actual = live.WithProcurementInline(11, "note", "mine");
+        var queued = original.WithProcurementInline(11, "note", "mine");
+        Assert.NotNull(queued.ProcurementInlineConflict(actual, 12, "note", "later", out isolated));
+        Assert.True(isolated);
+        Assert.Null(queued.ProcurementInlineConflict(actual, 11, "due_date", "10.12.2026", out isolated));
+        Assert.False(isolated);
+    }
+
+    [Fact]
+    public void ProcurementInlineConflictRequiresUnchangedDependencyScope()
+    {
+        var original = ProcurementBaseline();
+        foreach (var live in new[] { ProcurementBaseline(first: "colleague", supplier: 2),
+            ProcurementBaseline(first: "colleague", locked: true), Baseline() })
+        {
+            Assert.NotNull(original.ProcurementInlineConflict(live, 11, "note", "mine", out var isolated));
+            Assert.False(isolated);
+        }
+        Assert.NotNull(original.ProcurementInlineConflict(ProcurementBaseline(due: new DateTime(2026, 12, 10)),
+            11, "due_date", "+5", out var dateConflict));
+        Assert.True(dateConflict);
+        Assert.False(original.CanCompareProcurementInline(11, "cost_price"));
+    }
 }

@@ -22,6 +22,11 @@ public partial class ProcurementPane
         public List<ProcurementPreviewRow> Rows { get; } = rows;
         public List<QueuedBuyEdit> Edits { get; } = new();
         public int Confirmed { get; set; }
+        public int Processed { get; set; }
+        public Dictionary<int, string> Rejected { get; } = new();
+        public HashSet<long> ConflictedRows { get; } = new();
+        public string? IsolatedFailure { get; set; }
+        public bool ForceFullReadback { get; set; }
         public bool Reconciling { get; set; }
         public string? PreviewError { get; set; }
         public string? UnfinishedInput { get; set; }
@@ -36,7 +41,7 @@ public partial class ProcurementPane
         session.Day == DateTime.Today && _snapshotDay == session.Day && _snapshotCanWrite &&
         ReferenceEquals(session.Rows, _allRows) && _revision == session.BaseRevision;
 
-    private bool CanEditQueuedBuyCells => _buyCellSession is { Reconciling: false, PreviewError: null } session &&
+    private bool CanEditQueuedBuyCells => _buyCellSession is { Reconciling: false, PreviewError: null, IsolatedFailure: null } session &&
         IsVisible && IsEnabled && BuyQueueContextCurrent(session);
 
     private bool TryEnqueueBuyCell(ProcurementPreviewRow row, SqlServerProcurement.InlineChange change)
@@ -117,6 +122,15 @@ public partial class ProcurementPane
     {
         string? failure = null;
         bool unknown = false;
+        var undo = MainWindow.GetSummaryRoundTripUndo(_connectionString);
+        void RejectIsolated(QueuedBuyEdit edit, string error)
+        {
+            session.Rejected.Add(session.Processed++, error);
+            session.ConflictedRows.Add(edit.Change.PositionId);
+            session.IsolatedFailure ??= error;
+            session.ForceFullReadback = true;
+            SetStatus("Часть правок отклонена. Сохраняются независимые правки…");
+        }
         try
         {
             await Task.Delay(60);
@@ -126,29 +140,75 @@ public partial class ProcurementPane
                     throw new InvalidOperationException("Контекст закупок изменился.");
                 if (session.PreviewError is { } previewError)
                     throw new InvalidOperationException(previewError);
-                if (session.Confirmed < session.Edits.Count)
+                if (session.Processed < session.Edits.Count)
                 {
-                    var edit = session.Edits[session.Confirmed];
+                    var edit = session.Edits[session.Processed];
                     var revision = session.WriteRevision;
                     var baseline = session.WriteBaseline;
-                    unknown = true;
-                    var saved = await Task.Run(() => SqlServerProcurement.SaveInlineChange(
-                        _connectionString, _contractId, edit.Change, revision, baseline));
-                    unknown = false;
-                    if (!saved.Saved)
-                        throw new InvalidOperationException(saved.Error ?? "SQL отклонил правку.");
-                    session.Confirmed++;
-                    session.WriteRevision = saved.Revision;
-                    session.WriteBaseline = saved.CellBaseline;
-                    session.CommittedBaseline = saved.CommittedDocumentBaseline;
+                    var afterConflict = session.IsolatedFailure is not null;
+                    var direct = edit.Change.Field is "note" or "due_date";
+                    if (afterConflict && (!direct || baseline is null))
+                        throw new InvalidOperationException("Связанные правки требуют сверки.");
+                    if (afterConflict && session.ConflictedRows.Contains(edit.Change.PositionId))
+                    {
+                        RejectIsolated(edit, "Правка не отправлена: эта строка уже имеет конфликт.");
+                        continue;
+                    }
+                    // Share the estimate's existing per-document writer gate.
+                    // SQL and receipt creation remain on the worker; no COMMIT
+                    // is cancelled if the pane is hidden during the write.
+                    var gate = ContractSqlWriteLock.For(_connectionString, _contractId);
+                    await gate.WaitAsync();
+                    try
+                    {
+                        if (!BuyQueueContextCurrent(session))
+                            throw new InvalidOperationException("Контекст закупок изменился до записи.");
+                        unknown = true;
+                        var saved = await Task.Run(() => SqlServerProcurement.SaveInlineChange(
+                            _connectionString, _contractId, edit.Change, revision, baseline, afterConflict));
+                        unknown = false;
+                        if (!saved.Saved)
+                        {
+                            var error = saved.Error ?? "SQL отклонил правку.";
+                            if (direct && saved.IsolatedCellConflict)
+                            {
+                                RejectIsolated(edit, error);
+                                continue;
+                            }
+                            throw new InvalidOperationException(error);
+                        }
+                        session.Processed++;
+                        session.Confirmed++;
+                        session.WriteRevision = saved.Revision;
+                        session.WriteBaseline = saved.CellBaseline;
+                        session.CommittedBaseline = saved.CommittedDocumentBaseline;
+                        session.ForceFullReadback |= saved.MergedConcurrentChanges;
+                        // Use only actual transaction receipts. Other database
+                        // sessions must never enter this application's history.
+                        if (direct && saved.CellBefore is { } before && saved.CellAfter is { } after &&
+                            undo is not null && ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(_connectionString)))
+                            undo.RecordChange(_contractId, before, after);
+                    }
+                    catch
+                    {
+                        if (unknown && undo is not null &&
+                            ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(_connectionString)))
+                            undo.Forget(_contractId);
+                        throw;
+                    }
+                    finally { gate.Release(); }
                     SetStatus("Фоновая запись…");
                     continue;
                 }
 
+                // Reuse the failure path to capture the unfinished editor
+                // and perform a full authoritative reload, without replay.
+                if (session.IsolatedFailure is { } isolatedFailure)
+                    throw new InvalidOperationException(isolatedFailure);
                 await Task.Delay(180);
                 if (!BuyQueueContextCurrent(session))
                     throw new InvalidOperationException("Контекст закупок изменился.");
-                if (session.Confirmed < session.Edits.Count || session.PreviewError is not null)
+                if (session.Processed < session.Edits.Count || session.PreviewError is not null)
                     continue;
                 if (_buyEditSnapshot is not null)
                 {
@@ -161,9 +221,9 @@ public partial class ProcurementPane
                     SetStatus("Завершите редактирование строки для сверки.");
                     continue;
                 }
-                if (session.Confirmed < session.Edits.Count || _buyEditSnapshot is not null)
+                if (session.Processed < session.Edits.Count || _buyEditSnapshot is not null)
                     continue;
-                var checkpoint = session.Confirmed;
+                var checkpoint = session.Processed;
                 var ids = session.Edits.Select(edit => edit.Change.PositionId).Distinct().ToArray();
                 var checkpointRevision = session.WriteRevision;
 
@@ -172,7 +232,7 @@ public partial class ProcurementPane
                 // are still accepted locally and retain FIFO order.
                 bool CheckpointCurrent() => BuyQueueContextCurrent(session) &&
                     session.PreviewError is null &&
-                    session.Confirmed == checkpoint && session.Edits.Count == checkpoint &&
+                    session.Processed == checkpoint && session.Edits.Count == checkpoint &&
                     _buyEditSnapshot is null &&
                     BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false };
 
@@ -188,8 +248,11 @@ public partial class ProcurementPane
                 try
                 {
                     SetStatus("Сверка… можно продолжать ввод");
-                    published = await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication,
-                        session.CommittedBaseline);
+                    // A merged receipt may include a colleague's other rows.
+                    // Never publish just our delta and bless the full baseline.
+                    if (!session.ForceFullReadback)
+                        published = await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication,
+                            session.CommittedBaseline);
                 }
                 catch (Exception)
                 {
@@ -279,16 +342,19 @@ public partial class ProcurementPane
             return;
         }
         SetStatus("Очередь закупок остановлена: " + failure);
-        if (session.Confirmed < session.Edits.Count || session.UnfinishedInput is not null)
+        if (session.Rejected.Count > 0 || session.Processed < session.Edits.Count || session.UnfinishedInput is not null)
             ShowBuyQueueRecovery(session, failure, unknown);
     }
 
     private void ShowBuyQueueRecovery(BuyCellSession session, string failure, bool unknown)
     {
         var text = $"Договор ID {_contractId}\n{failure}\nСравните с серверными данными перед повторным вводом.\n" +
-            (unknown ? "Первая неподтверждённая запись могла сохраниться.\n" : "") +
-            string.Join("\n", session.Edits.Skip(session.Confirmed).Select(e =>
-                $"{e.Change.PositionId} · {e.Label} · {e.Change.Field}: {e.Change.Input}")) +
+            (unknown ? "Запись, отмеченная неизвестным исходом, могла сохраниться.\n" : "") +
+            string.Join("\n", session.Edits.Select((edit, index) => (edit, index))
+                .Where(x => x.index >= session.Processed || session.Rejected.ContainsKey(x.index))
+                .Select(x => $"{x.edit.Change.PositionId} · {x.edit.Label} · {x.edit.Change.Field}: {x.edit.Change.Input}" +
+                    (session.Rejected.TryGetValue(x.index, out var reason) ? " · " + reason :
+                        unknown && x.index == session.Processed ? " · Исход записи неизвестен" : " · Не отправлена"))) +
             (session.UnfinishedInput is { } input ? "\nНезавершённая ячейка: " + input : "");
         var dialog = new Window
         {

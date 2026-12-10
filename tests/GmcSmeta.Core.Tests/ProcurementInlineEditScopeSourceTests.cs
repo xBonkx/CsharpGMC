@@ -36,7 +36,7 @@ public sealed class ProcurementInlineEditScopeSourceTests
         var queue = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.CellQueue.cs"));
         Assert.Contains("session.Attachment == _attachmentGeneration", queue);
         Assert.Contains("session.Generation == _reloadGeneration", queue);
-        Assert.Contains("session.Edits[session.Confirmed]", queue);
+        Assert.Contains("session.Edits[session.Processed]", queue);
         Assert.Contains("session.WriteRevision = saved.Revision;", queue);
         Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision, forceFull: true)", queue);
         Assert.Contains("ShowBuyQueueRecovery(session, failure, unknown)", queue);
@@ -46,9 +46,17 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("session.CommittedBaseline = saved.CommittedDocumentBaseline;", queue);
         Assert.Contains("BuyBaselineAt(_revision)", queue);
         Assert.Contains("edit.Change, revision, baseline", queue);
-        Assert.Contains("session.Confirmed == checkpoint && session.Edits.Count == checkpoint", queue);
+        Assert.Contains("session.Processed == checkpoint && session.Edits.Count == checkpoint", queue);
         Assert.Contains("if (!CheckpointCurrent())", queue);
         Assert.Contains("if (published) break;", queue);
+        Assert.Contains("session.IsolatedFailure is not null", queue);
+        Assert.Contains("session.Rejected.Add(session.Processed++, error);", queue);
+        Assert.Contains("session.ConflictedRows.Contains(edit.Change.PositionId)", queue);
+        Assert.Contains("if (!session.ForceFullReadback)", queue);
+        Assert.Contains("session.ForceFullReadback |= saved.MergedConcurrentChanges;", queue);
+        Assert.Contains("undo.RecordChange(_contractId, before, after);", queue);
+        Assert.Contains("ContractSqlWriteLock.For(_connectionString, _contractId)", queue);
+        Assert.Contains("session.Rejected.ContainsKey(x.index)", queue);
         var incremental = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.Incremental.cs"));
         var gate = incremental.IndexOf("if (permitPublication is not null && !permitPublication()) return false;", StringComparison.Ordinal);
         var replace = incremental.IndexOf("foreach (var (i, row) in replacements) _allRows[i] = row;", gate, StringComparison.Ordinal);

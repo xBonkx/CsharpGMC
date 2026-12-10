@@ -294,6 +294,80 @@ public sealed class CellWriteBaseline
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
     }
 
+    internal static bool SupportsProcurementInline(string field) => field is "note" or "due_date";
+
+    private Dictionary<string, object?>? ProcurementRow(long positionId)
+    {
+        var rows = Snapshot.Rows("procurement").Where(row =>
+            row.GetValueOrDefault("position_id") is { } raw &&
+            Convert.ToInt64(raw, CultureInfo.InvariantCulture) == positionId).Take(2).ToArray();
+        return rows.Length == 1 ? rows[0] : null;
+    }
+
+    internal bool CanCompareProcurementInline(long positionId, string field) =>
+        SupportsProcurementInline(field) && Snapshot.Rows("contract").Count == 1 &&
+        Snapshot.Rows("contract")[0].GetValueOrDefault("stage_of") is null &&
+        Snapshot.Rows("stage_context").Count == 0 &&
+        Position(Snapshot, positionId) is not null &&
+        ProcurementRow(positionId) is { } row && row.GetValueOrDefault("id") is not null &&
+        row.ContainsKey(field);
+
+    // All non-whitelisted fields (including quantities, suppliers, movement
+    // history and procurement row creation/deletion) remain strict. Only
+    // existing note/due_date cells may vary independently.
+    private bool SameProcurementInlineScope(CellWriteBaseline now)
+    {
+        if (ContractId != now.ContractId || Context != now.Context ||
+            !Snapshot.TableNames.ToHashSet().SetEquals(now.Snapshot.TableNames)) return false;
+        foreach (var table in Snapshot.TableNames)
+        {
+            var left = Snapshot.Rows(table);
+            var right = now.Snapshot.Rows(table);
+            if (left.Count != right.Count) return false;
+            for (var i = 0; i < left.Count; i++)
+            {
+                var old = left[i];
+                var actual = right[i];
+                if (!old.Keys.ToHashSet().SetEquals(actual.Keys)) return false;
+                foreach (var pair in old)
+                    if (!(table == "procurement" && SupportsProcurementInline(pair.Key)) &&
+                        !SameDependencyValue(pair.Value, actual[pair.Key])) return false;
+            }
+        }
+        return true;
+    }
+
+    internal string? ProcurementInlineConflict(CellWriteBaseline now, long positionId,
+        string field, string input, out bool isolated)
+    {
+        isolated = false;
+        if (!CanCompareProcurementInline(positionId, field) ||
+            !now.CanCompareProcurementInline(positionId, field) || !SameProcurementInlineScope(now))
+            return "Изменились состав или связанные данные закупок. Требуется сверка.";
+        var old = ProcurementRow(positionId)![field];
+        var actual = now.ProcurementRow(positionId)![field];
+        if (SameDependencyValue(old, actual)) return null;
+        isolated = true;
+        string DisplayValue(object? value) => value is DateTime date ? date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture) :
+            Convert.ToString(value, CultureInfo.CurrentCulture) ?? "(пусто)";
+        return $"Ячейку закупки изменили. Исходное: «{DisplayValue(old)}». " +
+            $"На сервере: «{DisplayValue(actual)}». Ваш ввод: «{input}». Правка не записана.";
+    }
+
+    // Copy only the acknowledged cell; the remaining pending input must not
+    // inherit a colleague's values even when meta.rev has advanced.
+    internal CellWriteBaseline WithProcurementInline(long positionId, string field, object? value)
+    {
+        if (!CanCompareProcurementInline(positionId, field))
+            throw new InvalidOperationException("Нет исходной ячейки закупки.");
+        var original = ProcurementRow(positionId)!;
+        var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
+        var rows = tables["procurement"];
+        var index = rows.FindIndex(row => ReferenceEquals(row, original));
+        rows[index] = new Dictionary<string, object?>(original) { [field] = value };
+        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
+    }
+
     // Advance only our cell. Replacing the whole baseline by `after` would
     // silently bless a colleague's value for an already queued edit to that cell.
     internal CellWriteBaseline Advance(CellWriteBaseline after, long id, string field) =>

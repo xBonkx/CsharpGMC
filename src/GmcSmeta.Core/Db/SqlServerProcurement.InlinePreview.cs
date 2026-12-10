@@ -1,3 +1,7 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
 namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerProcurement
@@ -22,11 +26,103 @@ public static partial class SqlServerProcurement
     }
 
     public static SqlServerDatabase.SaveResult SaveInlineChange(string connection, int contract,
-        InlineChange edit, string revision, CellWriteBaseline? documentBaseline = null) =>
-        SetProc(connection, contract, new[] { edit.PositionId }, edit.Supplier, edit.Stage,
+        InlineChange edit, string revision, CellWriteBaseline? documentBaseline = null,
+        bool afterIsolatedConflict = false)
+    {
+        if (documentBaseline?.ContractId == contract &&
+            documentBaseline.CanCompareProcurementInline(edit.PositionId, edit.Field))
+            return SaveExistingInlineField(connection, contract, edit, revision, documentBaseline);
+        if (afterIsolatedConflict)
+            return SqlServerDatabase.SaveResult.Fail("Правка требует сверки закупок.", revision);
+        return SetProc(connection, contract, new[] { edit.PositionId }, edit.Supplier, edit.Stage,
             edit.Order, null, edit.Field == "cost_price" ? edit.Cost : null,
             edit.Field == "due_date" ? edit.Due : null, null, edit.Note, null, revision,
             clearCostPrice: edit.ClearCost, clearDueDate: edit.ClearDue, documentBaseline: documentBaseline);
+    }
+
+    // Narrow existing-row route: unlike the general SetProc update, never
+    // rewrite the other procurement fields (including rounded monetary values).
+    private static SqlServerDatabase.SaveResult SaveExistingInlineField(string connection, int contract,
+        InlineChange edit, string expectedRevision, CellWriteBaseline baseline)
+    {
+        RequirePilotWrite(connection);
+        if (contract <= 0 || edit.PositionId <= 0 ||
+            !CellWriteBaseline.SupportsProcurementInline(edit.Field) || edit.Stage is not null ||
+            (edit.Field == "due_date" && !edit.ClearDue && edit.Due is null))
+            return SqlServerDatabase.SaveResult.Fail("Некорректная ячейка закупки.", expectedRevision);
+
+        using var conn = SqlServerDatabase.Open(connection);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        var revision = SqlServerDatabase.LockRevision(conn, tx);
+        if (string.IsNullOrEmpty(revision))
+            return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
+        try { EstimateMutationScope.RequireDocument(conn, tx, contract, allowLocked: false); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, revision); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contract))
+            return SqlServerDatabase.SaveResult.Fail("КП архивировано.", revision);
+        var before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contract);
+        if (before is null) return SqlServerDatabase.SaveResult.Fail("Документ удалён.", revision);
+        var error = baseline.ProcurementInlineConflict(before, edit.PositionId, edit.Field, edit.Input, out var isolated);
+
+        // A nonstandard schema could modify another row or document. Fail
+        // closed rather than authorizing isolated continuation on that schema.
+        using (var guard = new SqlCommand("""
+            SELECT CASE WHEN
+                OBJECTPROPERTY(OBJECT_ID(N'dbo.procurement'), 'TableHasUpdateTrigger')=0
+                AND OBJECTPROPERTY(OBJECT_ID(N'dbo.meta'), 'TableHasUpdateTrigger')=0
+                AND OBJECTPROPERTY(OBJECT_ID(N'dbo.change_log'), 'TableHasInsertTrigger')=0
+                AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE
+                    referenced_object_id IN (OBJECT_ID(N'dbo.procurement'), OBJECT_ID(N'dbo.meta'))
+                    AND update_referential_action<>0)
+                AND NOT EXISTS (SELECT 1 FROM sys.computed_columns)
+            THEN 1 ELSE 0 END
+            """, conn, tx))
+            if (guard.ExecuteScalar() is not int allowed || allowed != 1)
+                return SqlServerDatabase.SaveResult.Fail("Схема закупок требует полной сверки.", revision);
+        if (error is not null)
+            return SqlServerDatabase.SaveResult.Fail(error, revision) with { IsolatedCellConflict = isolated };
+
+        object? value = edit.Field == "note" ? edit.Input : edit.ClearDue ? null : edit.Due?.Date;
+        var expected = before.WithProcurementInline(edit.PositionId, edit.Field, value);
+        var changed = !expected.MatchesDocument(before);
+        if (changed)
+        {
+            using var update = new SqlCommand(
+                $"UPDATE pr SET [{edit.Field}]=@value,updated_at=SYSDATETIME(),updated_by=@user " +
+                "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
+                "JOIN dbo.systems sy ON sy.id=p.system_id " +
+                "WHERE pr.position_id=@position AND sy.contract_id=@contract", conn, tx);
+            var param = edit.Field == "note" ? update.Parameters.Add("@value", SqlDbType.NVarChar, -1) :
+                update.Parameters.Add("@value", SqlDbType.Date);
+            param.Value = value ?? DBNull.Value;
+            update.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
+            update.Parameters.Add("@position", SqlDbType.BigInt).Value = edit.PositionId;
+            update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+            if (update.ExecuteNonQuery() != 1)
+                throw new DBConcurrencyException("Запись закупки изменилась во время сохранения.");
+            using var log = new SqlCommand(
+                "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details) " +
+                "VALUES (@ts,@user,N'procurement',@id,N'update',@details)", conn, tx);
+            log.Parameters.AddWithValue("@ts", DateTime.Now);
+            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
+            log.Parameters.AddWithValue("@id", edit.PositionId);
+            log.Parameters.AddWithValue("@details", $"{edit.Field}: {edit.Input}");
+            log.ExecuteNonQuery();
+        }
+        var committedRevision = changed ? SqlServerDatabase.BumpPositionRevision(conn, tx) : revision;
+        var after = changed ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contract) : before;
+        if (!expected.MatchesDocument(after))
+            throw new DBConcurrencyException("Фактические изменения закупки не совпали с ожидаемыми.");
+        var receipt = new SqlServerDatabase.SaveResult(true, null, committedRevision)
+        {
+            CellBefore = before.Snapshot, CellAfter = after!.Snapshot,
+            CellBaseline = baseline.WithProcurementInline(edit.PositionId, edit.Field, value),
+            CommittedDocumentBaseline = after,
+            MergedConcurrentChanges = revision != expectedRevision || !baseline.MatchesDocument(before)
+        };
+        tx.Commit();
+        return receipt;
+    }
 
     // Provisional row only, never a SQL receipt. Same status/flag rules as MapBuyRow.
     public static BuyRow PreviewInlineChange(BuyRow old, InlineChange edit, DateTime day)

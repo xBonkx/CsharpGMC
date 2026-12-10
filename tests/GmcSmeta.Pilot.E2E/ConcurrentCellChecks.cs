@@ -188,6 +188,38 @@ internal static class ConcurrentCellChecks
                 "Continuation must not bless conflicting value");
             Console.WriteLine("PASS material purchase group FIFO atomic conflict / independent group / original baseline");
 
+            // Existing procurement note/due-date edits use exact independent
+            // values; later queued input retains its original comparisons.
+            var buyQueueDoc = Create("Procurement inline FIFO");
+            var buyQueueSystem = SqlServerDatabase.AddSection(cs, buyQueueDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var buyQueueA = SqlServerDatabase.AddPosition(cs, buyQueueDoc, buyQueueSystem, null, null, Rev()).PositionId!.Value;
+            var buyQueueB = SqlServerDatabase.AddPosition(cs, buyQueueDoc, buyQueueSystem, null, null, Rev()).PositionId!.Value;
+            Saved(SqlServerProcurement.SetProc(cs, buyQueueDoc, [buyQueueA, buyQueueB], null, null,
+                null, null, 12.34m, null, null, "original", null, Rev()));
+            var buyQueueBase = Baseline(buyQueueDoc); var buyQueueRev = Rev();
+            SqlServerProcurement.InlineChange BuyNote(long row, string value) =>
+                SqlServerProcurement.InlineChange.Create(row, "note", value, null, null, "");
+            Saved(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyNote(buyQueueA, "colleague"),
+                buyQueueRev, buyQueueBase));
+            var buyQueueConflict = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyNote(buyQueueA, "mine"), buyQueueRev, buyQueueBase);
+            Refused(buyQueueConflict, "procurement inline note conflict");
+            Require(buyQueueConflict.IsolatedCellConflict, "Known procurement note conflict");
+            var buyQueueDue = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                SqlServerProcurement.InlineChange.Create(buyQueueB, "due_date", "10.12.2026", null,
+                    new DateTime(2026, 12, 10), ""), buyQueueRev, buyQueueBase, afterIsolatedConflict: true);
+            Saved(buyQueueDue);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND note=N'colleague') OR (position_id={buyQueueB} AND due_date='20261210' AND note=N'original' AND cost_price=12.34)") == 2,
+                "Procurement continuation preserves colleague, note and fact price");
+            Refused(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyNote(buyQueueA, "still stale"),
+                buyQueueDue.Revision, buyQueueDue.CellBaseline, afterIsolatedConflict: true),
+                "Procurement baseline must not bless colleague note");
+            var buyQueueUndo = SqlServerUndo.Apply(cs, buyQueueDoc, buyQueueDue.CellBefore!, buyQueueDue.CellAfter!, true);
+            Require(buyQueueUndo.Status == UndoApplyStatus.Applied, "Procurement due-date receipt supports local undo");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND note=N'colleague') OR (position_id={buyQueueB} AND due_date IS NULL)") == 2,
+                "Undo preserves colleague procurement note");
+            Console.WriteLine("PASS procurement inline FIFO / original baseline / local undo");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");
