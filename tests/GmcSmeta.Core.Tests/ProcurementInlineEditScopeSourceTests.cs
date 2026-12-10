@@ -41,7 +41,11 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("await RefreshCommittedBuyRowsAsync(ids, session.WriteRevision, forceFull: true)", queue);
         Assert.Contains("ShowBuyQueueRecovery(session, failure, unknown)", queue);
         Assert.DoesNotContain("\n            IsEnabled = false;", queue);
-        Assert.Contains("await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication)", queue);
+        Assert.Contains("await TryPatchCommittedBuyRowsAsync(ids, checkpointRevision, PermitPublication,", queue);
+        Assert.Contains("session.WriteBaseline = saved.CellBaseline;", queue);
+        Assert.Contains("session.CommittedBaseline = saved.CommittedDocumentBaseline;", queue);
+        Assert.Contains("BuyBaselineAt(_revision)", queue);
+        Assert.Contains("edit.Change, revision, baseline", queue);
         Assert.Contains("session.Confirmed == checkpoint && session.Edits.Count == checkpoint", queue);
         Assert.Contains("if (!CheckpointCurrent())", queue);
         Assert.Contains("if (published) break;", queue);
@@ -50,6 +54,7 @@ public sealed class ProcurementInlineEditScopeSourceTests
         var replace = incremental.IndexOf("foreach (var (i, row) in replacements) _allRows[i] = row;", gate, StringComparison.Ordinal);
         Assert.True(gate >= 0 && replace > gate);
         Assert.Contains("if (!forceFull && await TryPatchCommittedBuyRowsAsync", incremental);
+        Assert.Contains("_buyWriteBaseline = committedBaseline?.ContractId == _contractId", incremental);
     }
 
     [Fact]
