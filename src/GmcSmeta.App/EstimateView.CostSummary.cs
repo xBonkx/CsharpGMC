@@ -229,7 +229,8 @@ public partial class EstimateView
         if (_summaryLoading) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
         var expected = _serverRevision;
-        var ownRevision = _costSummaryData is not null ? _summaryRevision : "";
+        var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
+            _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
         _summaryLoading = true;
@@ -248,10 +249,11 @@ public partial class EstimateView
                 if (string.IsNullOrWhiteSpace(before)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (before != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, before, force))
                     return (Data: (CostSummaryData?)null, Revision: before, Missing: (CostMissingPriceIndex?)null,
-                        Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null);
+                        Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, _contractId, token);
-                if (string.IsNullOrWhiteSpace(before) ||
+                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                if (baseline is null || string.IsNullOrWhiteSpace(before) ||
                     before != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
                 token.ThrowIfCancellationRequested();
@@ -262,7 +264,7 @@ public partial class EstimateView
                 var search = new CostSummarySearchIndex(data.Rows, labels);
                 token.ThrowIfCancellationRequested();
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)missing,
-                    Labels: (Dictionary<long, string>?)labels, Search: (CostSummarySearchIndex?)search);
+                    Labels: (Dictionary<long, string>?)labels, Search: (CostSummarySearchIndex?)search, Baseline: baseline);
             }, token);
             if (token.IsCancellationRequested || version != _summaryLoadVersion || _detached ||
                 !ConfirmCostTabRevision(expected, snapshot.Revision)) return;
@@ -274,6 +276,8 @@ public partial class EstimateView
                 return;
             }
             using var bind = StartupTrace.Measure("embedded_summary_bind");
+            _summaryCellBaseline = snapshot.Baseline;
+            _summaryCellBaselineRevision = snapshot.Revision;
             _costSummaryData = snapshot.Data;
             _summaryMissingIndex = snapshot.Missing!;
             _summaryLabels = snapshot.Labels!;
@@ -1206,14 +1210,14 @@ public partial class EstimateView
                 ?? throw new InvalidOperationException("Недопустимая наценка."), text, revision)
             : QueueSummaryCellAsync(column, ids, text, revision);
 
-    private async Task<(string Revision, string Message)> WriteSummaryCellSqlAsync(
-        string column, List<long> ids, string text, string expected)
+    private async Task<CostTabScopedReceipt> WriteSummaryCellSqlAsync(
+        string column, List<long> ids, string text, string expected, CellWriteBaseline baseline)
     {
             if (column == "supplier")
             {
-                var result = await Task.Run(() => SqlServerCostOperations.SetSupplierBatch(
-                    _sqlConnectionString, _contractId, ids, text.Trim(), expected));
-                return (result.Revision, $"Поставщик изменён у {result.Changed} поз.");
+                return await Task.Run(() => ScopedCostBatch(() => SqlServerCostOperations.SetSupplierBatch(
+                    _sqlConnectionString, _contractId, ids, text.Trim(), expected, documentBaseline: baseline),
+                    expected, result => $"Поставщик изменён у {result.Changed} поз."));
             }
             var field = column switch
             {
@@ -1229,20 +1233,20 @@ public partial class EstimateView
                 var value = text.Trim().Length == 0 ? 0m :
                     NumberText.Parse(text) ?? throw new InvalidOperationException("Недопустимое число.");
                 var result = await Task.Run(() => SqlServerCostTotals.SaveTotalsField(
-                    _sqlConnectionString, _contractId, field, value, expected));
-                return (RequireSummarySaved(result), "Транспорт записан.");
+                    _sqlConnectionString, _contractId, field, value, expected, baseline));
+                return new CostTabScopedReceipt(result, "Транспорт записан.");
             }
             if (field == "transport_cost")
             {
                 var result = await Task.Run(() => SqlServerCostSummary.SaveSummaryCell(
-                    _sqlConnectionString, _contractId, 0, field, text.Trim(), expected));
-                return (RequireSummarySaved(result), "Транспорт записан.");
+                    _sqlConnectionString, _contractId, 0, field, text.Trim(), expected, baseline));
+                return new CostTabScopedReceipt(result, "Транспорт записан.");
             }
 
             var edits = ids.Select(id => (id, text.Trim())).ToArray();
             var saved = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                _sqlConnectionString, _contractId, edits, field, expected));
-            return (RequireSummarySaved(saved), $"Записано: {ids.Count} поз.");
+                _sqlConnectionString, _contractId, edits, field, expected, documentBaseline: baseline));
+            return new CostTabScopedReceipt(saved, $"Записано: {ids.Count} поз.");
     }
 
     // ------------------------------------------------------------------ markup / СМР в смету
@@ -1426,12 +1430,12 @@ public partial class EstimateView
             return;
         }
 
-        await QueueSummaryEditAsync(revision, data => data, async expected =>
+        await QueueSummaryEditAsync(revision, data => data, async (expected, baseline) =>
         {
             var result = await Task.Run(() => SqlServerCostSummary.TransferSmrToSystemsWithOutcome(
-                _sqlConnectionString, _contractId, expected));
+                _sqlConnectionString, _contractId, expected, baseline));
             if (result.Changed) _summaryTransferredSystemsRevision = result.Revision;
-            return new CostTabReceipt(result.Revision, result.Message);
+            return new CostTabScopedReceipt(result.WriteReceipt ?? throw new InvalidOperationException("Нет квитанции переноса."), result.Message);
         }, _cellRecovery.BeginContract(_contractId, "smr_mode", "По системам", "Перенос СМР"));
     }
 
