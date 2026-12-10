@@ -184,6 +184,41 @@ public sealed class CellWriteBaseline
         return null;
     }
 
+    // Only these two SaveCellCore paths update a single positions row plus
+    // change_log/meta; quantity/name/unit/price/work_price have other effects.
+    // Stage documents retain the full readback until their scope is audited.
+    internal bool CanProjectReceipt(string field) =>
+        (field is "note" or "purchase_price") &&
+        Snapshot.Rows("contract").Count == 1 &&
+        Snapshot.Rows("contract")[0].GetValueOrDefault("stage_of") is null &&
+        Snapshot.Rows("stage_context").Count == 0;
+
+    // 'this' is the actual before-image from the locked transaction, NOT the
+    // client's potentially stale or hybrid queued baseline. Only the actual
+    // SQL row read after the update may replace its old row.
+    internal CellWriteBaseline? ProjectReceipt(long id, string field, Dictionary<string, object?> row)
+    {
+        if (!CanProjectReceipt(field) || Position(Snapshot, id) is not { } old ||
+            !row.TryGetValue("id", out var rowId) || rowId is null ||
+            Convert.ToInt64(rowId, CultureInfo.InvariantCulture) != id ||
+            !old.Keys.SequenceEqual(row.Keys, StringComparer.Ordinal) || !old.ContainsKey(field))
+            return null;
+        foreach (var pair in old)
+        {
+            if (pair.Key == field || (field == "purchase_price" && pair.Key == "formulas")) continue;
+            if (!SameDependencyValue(pair.Value, row[pair.Key])) return null;
+        }
+
+        // Snapshot rows are read-only by convention, as for the original
+        // receipt pairs. Copy lists and the changed row, not every dictionary.
+        var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
+        var positions = tables["positions"];
+        var index = positions.FindIndex(p => ReferenceEquals(p, old));
+        if (index < 0) return null;
+        positions[index] = new Dictionary<string, object?>(row);
+        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
+    }
+
     // Advance only our cell. Replacing the whole baseline by `after` would
     // silently bless a colleague's value for an already queued edit to that cell.
     internal CellWriteBaseline Advance(CellWriteBaseline after, long id, string field) =>

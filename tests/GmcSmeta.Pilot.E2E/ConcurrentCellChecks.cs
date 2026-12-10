@@ -78,6 +78,61 @@ internal static class ConcurrentCellChecks
             Require(originalContext.MatchesDocument(Baseline()), "Restored object context must match");
             Require(SqlServerDatabase.ReadCellWriteBaseline(sql, null, int.MaxValue) is null,
                 "Missing document must not produce a baseline");
+            // Actual SQL receipt parity: isolated synthetic document with two rows.
+            // A stale caller may retain its own pending input, but the committed
+            // before/after images must contain the colleague's current value.
+            var receiptDoc = Create("Single row receipt");
+            var receiptSystem = SqlServerDatabase.AddSection(cs, receiptDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var receiptRow = SqlServerDatabase.AddPosition(cs, receiptDoc, receiptSystem, null, null, Rev()).PositionId!.Value;
+            var receiptOther = SqlServerDatabase.AddPosition(cs, receiptDoc, receiptSystem, null, null, Rev()).PositionId!.Value;
+            var receiptBase = Baseline(receiptDoc);
+            var receiptRev = Rev();
+            Saved(Save(receiptOther, "price", "321", receiptRev, contract: receiptDoc));
+            var receiptBefore = SqlServerUndo.Snapshot(sql, null, receiptDoc);
+            var noteReceipt = Save(receiptRow, "note", "local note", receiptRev, receiptBase, receiptDoc);
+            Saved(noteReceipt);
+            Require(noteReceipt.CellBefore!.Equals(receiptBefore), "Actual before image includes colleague");
+            Require(noteReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                "Single-row note receipt equals full SQL baseline");
+            Require(ReferenceEquals(noteReceipt.CellBefore.Rows("systems")[0], noteReceipt.CellAfter!.Rows("systems")[0]),
+                "Note used single-row projection");
+            Refused(Save(receiptOther, "price", "999", noteReceipt.Revision, noteReceipt.CellBaseline, receiptDoc),
+                "Projected receipt must not bless stale queued price");
+            var purchaseReceipt = Save(receiptRow, "purchase_price", "=3*25", Rev(), Baseline(receiptDoc), receiptDoc);
+            Saved(purchaseReceipt);
+            Require(purchaseReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                "Single-row purchase receipt equals full SQL baseline");
+            Require(ReferenceEquals(purchaseReceipt.CellBefore!.Rows("systems")[0], purchaseReceipt.CellAfter!.Rows("systems")[0]),
+                "Purchase price used single-row projection");
+            var clearReceipt = Save(receiptRow, "purchase_price", "", Rev(), purchaseReceipt.CellBaseline, receiptDoc);
+            Saved(clearReceipt);
+            Require(clearReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                "Nullable purchase receipt equals full SQL baseline");
+
+            // A test-only trigger in the owned disposable Pilot fixture forces
+            // full readback, proving a nonstandard side effect is not hidden.
+            Execute($"""
+                CREATE TRIGGER dbo.F61_receipt_test ON dbo.positions AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF UPDATE(note) AND EXISTS(SELECT 1 FROM inserted WHERE id={receiptRow})
+                        UPDATE dbo.positions SET note=N'trigger side effect' WHERE id={receiptOther};
+                END
+                """);
+            try
+            {
+                var triggered = Save(receiptRow, "note", "trigger test", Rev(), Baseline(receiptDoc), receiptDoc);
+                Saved(triggered);
+                Require(triggered.CommittedDocumentBaseline!.MatchesDocument(Baseline(receiptDoc)),
+                    "Triggered receipt includes actual side effect");
+                Require(!ReferenceEquals(triggered.CellBefore!.Rows("systems")[0], triggered.CellAfter!.Rows("systems")[0]),
+                    "Nonstandard trigger forces full readback");
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={receiptOther} AND note=N'trigger side effect'") == 1,
+                    "Trigger side effect actually ran");
+            }
+            finally { Execute("DROP TRIGGER dbo.F61_receipt_test"); }
+            Console.WriteLine("PASS single-row receipts / stale queued price / full readback fallback");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

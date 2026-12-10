@@ -195,6 +195,57 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void SingleRowReceiptUsesActualBeforeAndDoesNotMutateIt()
+    {
+        var before = Baseline(price: 123, note: "old");
+        var old = before.Snapshot.Rows("positions")[0];
+        var row = new Dictionary<string, object?>(old) { ["note"] = "new" };
+        var receipt = before.ProjectReceipt(11, "note", row);
+        Assert.NotNull(receipt);
+        Assert.Equal("old", old["note"]);
+        Assert.Equal("new", receipt.Snapshot.Rows("positions")[0]["note"]);
+        Assert.Equal(123d, receipt.Snapshot.Rows("positions")[0]["price"]);
+        Assert.Same(before.Snapshot.Rows("positions")[1], receipt.Snapshot.Rows("positions")[1]);
+        row["note"] = "changed outside";
+        Assert.Equal("new", receipt.Snapshot.Rows("positions")[0]["note"]);
+    }
+
+    [Fact]
+    public void SingleRowReceiptRejectsUnexpectedShapeOrDependentWriter()
+    {
+        var before = Baseline();
+        var row = new Dictionary<string, object?>(before.Snapshot.Rows("positions")[0]) { ["note"] = "new" };
+        Assert.Null(before.ProjectReceipt(11, "qty", row));
+        row["system_id"] = 20L;
+        Assert.Null(before.ProjectReceipt(11, "note", row));
+        row["system_id"] = 10L;
+        row["new_column"] = null;
+        Assert.Null(before.ProjectReceipt(11, "note", row));
+        row.Remove("new_column");
+        before.Snapshot.Rows("contract")[0]["stage_of"] = 99L;
+        Assert.Null(before.ProjectReceipt(11, "note", row));
+    }
+
+    [Fact]
+    public void PurchaseReceiptPreservesOtherCellAndFormula()
+    {
+        var before = Baseline(price: 123, formulas: "{\"price\":\"=100+23\"}");
+        var old = before.Snapshot.Rows("positions")[0];
+        old["purchase_price"] = null;
+        var row = new Dictionary<string, object?>(old)
+        {
+            ["purchase_price"] = 75d,
+            ["formulas"] = "{\"price\":\"=100+23\",\"purchase_price\":\"=3*25\"}"
+        };
+        var receipt = before.ProjectReceipt(11, "purchase_price", row);
+        Assert.NotNull(receipt);
+        Assert.Null(old["purchase_price"]);
+        Assert.Equal(75d, receipt.Snapshot.Rows("positions")[0]["purchase_price"]);
+        Assert.NotNull(before.Conflict(receipt, 11, "purchase_price", "80"));
+        Assert.Null(before.Conflict(receipt, 11, "price", "130"));
+    }
+
+    [Fact]
     public void MalformedFormulaFailsClosed() =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
             Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));

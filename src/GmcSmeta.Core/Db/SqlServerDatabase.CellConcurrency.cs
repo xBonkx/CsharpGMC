@@ -88,6 +88,23 @@ public static partial class SqlServerDatabase
         };
     }
 
+    // The pre-write full snapshot is still required by the existing conflict
+    // checks. For an audited single-row writer only, replace the second full
+    // SQL read with the actual updated row and preserve that snapshot's context.
+    private static CellWriteBaseline ReadCellReceiptBaseline(SqlConnection conn, SqlTransaction tx,
+        CellWriteBaseline before, long positionId, string field)
+    {
+        if (before.CanProjectReceipt(field))
+        {
+            var row = SqlServerUndo.ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId);
+            if (row is not null && before.ProjectReceipt(positionId, field, row) is { } projected)
+                return projected;
+        }
+        // Unknown/unsupported scope or unexpected row shape: never guess.
+        return ReadCellWriteBaseline(conn, tx, before.ContractId)
+            ?? throw new DBConcurrencyException("Не прочитан результат изменения документа.");
+    }
+
     private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
         string revision, out CellWriteBaseline? now)

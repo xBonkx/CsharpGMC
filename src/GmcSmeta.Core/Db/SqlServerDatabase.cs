@@ -290,15 +290,19 @@ public static partial class SqlServerDatabase
             if (updateRev.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Пропала строка ревизии meta.rev.");
         }
-        var after = before is null ? null : ReadCellWriteBaseline(conn, tx, before.ContractId);
-        using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
-        return new SaveResult(true, null, newRev)
+        var after = before is null ? null : ReadCellReceiptBaseline(conn, tx, before, positionId, field);
+        // Build the complete receipt before COMMIT. A local projection or
+        // serialization failure must roll back, not masquerade as an unknown
+        // outcome of a transaction that has already committed.
+        var receipt = new SaveResult(true, null, newRev)
         {
             CellBaseline = after is null ? null : baseline!.MatchesDocument(before) ? after : baseline.Advance(after, positionId, field),
             CommittedDocumentBaseline = after,
             CellBefore = before?.Snapshot, CellAfter = after?.Snapshot,
             MergedConcurrentChanges = merged
         };
+        using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
+        return receipt;
     }
 
 
