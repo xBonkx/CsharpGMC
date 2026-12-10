@@ -177,7 +177,8 @@ public partial class MainWindow : Window
                     _docs.AddRange(loaded.Documents);
                     Undo = new UndoManager(
                         id => SqlServerUndo.ReadConsistent(_sqlConnectionString!, id),
-                        (id, target, expected, undo) => SqlServerUndo.Apply(_sqlConnectionString!, id, target, expected, undo));
+                        (id, target, expected, undo) => SqlServerUndo.Apply(_sqlConnectionString!, id, target, expected, undo),
+                        (id, target, expected, undo) => SqlServerUndo.ApplyLocal(_sqlConnectionString!, id, target, expected, undo));
                     var schema31Preview = SqlSchemaCompatibility.IsPreviewDatabase(_serverConn.Database);
                     Title = GmcSmeta.Core.Demo.DemoMode.Active
                         ? WindowTitle + " — C# · ТЕСТОВЫЙ РЕЖИМ"
