@@ -68,10 +68,20 @@ public partial class EstimateView
                 null, null, null, null, number, null, null, null, null, revision, clearCostPrice: number is null)),
             _ => RequireCostTabSaved(SqlServerCostSummary.SaveSummaryCells(connection, contract, edits, field, revision))
         }, _cellRecovery.Begin(ids, field, input, "Материалы"),
-            field == "purchase_price"
-                ? (connection, contract, revision, baseline) => SqlServerCostSummary.SaveSummaryCells(
-                    connection, contract, edits, field, revision, baseline)
-                : null);
+            (connection, contract, revision, baseline) => field switch
+            {
+                "supplier" => ScopedCostBatch(() => SqlServerCostOperations.SetSupplierBatch(
+                    connection, contract, ids, text, revision, includeComponents: true, documentBaseline: baseline), revision),
+                "cost_note" => ScopedCostBatch(() => SqlServerCostOperations.SetCostFormatting(
+                    connection, contract, ids, field, text, revision, baseline), revision),
+                "cost_price" => new CostTabScopedReceipt(SqlServerProcurement.SetProc(
+                    connection, contract, ids, null, null, null, null, number, null, null, null, null,
+                    revision, clearCostPrice: number is null, documentBaseline: baseline)),
+                "purchase_price" => new CostTabScopedReceipt(SqlServerCostSummary.SaveSummaryCells(
+                    connection, contract, edits, field, revision, purchaseBaseline: baseline)),
+                _ => new CostTabScopedReceipt(SqlServerCostSummary.SaveSummaryCells(
+                    connection, contract, edits, field, revision, documentBaseline: baseline))
+            });
     }
 
     private static Func<CostMaterialsData, CostMaterialsData> ProjectMaterialsRows(IEnumerable<long> ids,
@@ -94,11 +104,12 @@ public partial class EstimateView
     }
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
-        Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery)
+        Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery,
+        CostTabCompareAndSave? compareAndSave = null)
     {
         return QueueCostTabEdit("materials", "Материалы", _materialEdits, _materialsData!,
             preview, write, recovery, PublishMaterialsCellProjection, revision => _materialsRevision = revision,
-            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract));
+            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract), compareAndSave);
     }
 
     private void PublishMaterialsCellProjection(CostMaterialsData data)
