@@ -148,14 +148,17 @@ public sealed class EstimateGridGeometrySourceTests
         Assert.Equal("True", (string?)grid.Attribute("ClipToBounds"));
         var widths = grid.Element(p + "Grid.ColumnDefinitions")!.Elements(p + "ColumnDefinition")
             .Select(e => (string?)e.Attribute("Width")).ToArray();
-        Assert.Equal(new[] { "Auto", "*" }, widths);
+        Assert.Equal(new[] { "Auto", "Auto", "*" }, widths);
+        XNamespace local = "clr-namespace:GmcSmeta.App";
+        var grip = Assert.Single(grid.Elements(local + "RowDragHandle"));
+        Assert.Equal("0", (string?)grip.Attribute("Grid.Column"));
         var button = Assert.Single(grid.Elements(p + "Button"));
-        Assert.Equal("0", (string?)button.Attribute("Grid.Column"));
+        Assert.Equal("1", (string?)button.Attribute("Grid.Column"));
         Assert.Equal("22", (string?)button.Attribute("Width"));
         Assert.Equal("{Binding IsExpandable, Converter={StaticResource OnlySystems}}", (string?)button.Attribute("Visibility"));
         Assert.Equal("ToggleSection_Click", (string?)button.Attribute("Click"));
         var label = Assert.Single(grid.Elements(p + "TextBlock"));
-        Assert.Equal("1", (string?)label.Attribute("Grid.Column"));
+        Assert.Equal("2", (string?)label.Attribute("Grid.Column"));
         Assert.Equal("{Binding DisplayNum}", (string?)label.Attribute("Text"));
         Assert.Equal("Center", (string?)label.Attribute("TextAlignment"));
         Assert.Equal("CharacterEllipsis", (string?)label.Attribute("TextTrimming"));

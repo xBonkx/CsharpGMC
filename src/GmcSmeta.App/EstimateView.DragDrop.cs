@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// Python PosTree drag & drop for normal "Как в КП" view only.
-/// Drag a display cell: rows (including multiselection) move as roots with
+/// Drag the explicit grip: rows (including multiselection) move as roots with
 /// components; systems retain subsections; subsections may switch parents.
 /// Cursor displays a blue insertion edge. SQL revalidates and commits once.
 /// </summary>
@@ -138,8 +138,10 @@ public partial class EstimateView
         _dragStartRow = null;
         _dragStartSelection = null;
         if (TryRenameSectionOnDoubleClick(e)) return;
+        if (e.OriginalSource is not DependencyObject hit || VisualAncestor<RowDragHandle>(hit) is null) return;
+        e.Handled = true; // unavailable grips must not fall through to range selection
         if (!CanDragEstimate || e.ChangedButton != MouseButton.Left ||
-            EstimateGrid.IsReadOnly || e.OriginalSource is not DependencyObject hit ||
+            EstimateGrid.IsReadOnly ||
             VisualAncestor<Button>(hit) is not null)
             return;
         var cell = VisualAncestor<DataGridCell>(hit);
@@ -149,6 +151,12 @@ public partial class EstimateView
             Keyboard.Modifiers != ModifierKeys.None) return;
         _dragStart = e.GetPosition(EstimateGrid);
         _dragStartRow = item;
+        if (!EstimateGrid.SelectedItems.Contains(item))
+        {
+            EstimateGrid.SelectedItems.Clear();
+            EstimateGrid.SelectedItem = item;
+        }
+        e.Handled = true; // grip owns the gesture; WPF must not start range selection
         // WPF can collapse Extended selection on a plain mouse-down on the
         // selected number cell. Capture it before default selection handling,
         // but only restore it once the pointer crosses the drag threshold.

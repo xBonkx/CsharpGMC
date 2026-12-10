@@ -165,16 +165,27 @@
             </Style>
         </DataGrid.Resources>
         <DataGrid.Columns>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="56"
-                                IsReadOnly="True"
-                                ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}">
-                <DataGridTextColumn.CellStyle>
-                    <Style TargetType="DataGridCell" BasedOn="{StaticResource MaterialsCell}">
-                        <Setter Property="Cursor" Value="SizeAll"/>
-                        <Setter Property="ToolTip" Value="Потяните строку за № или наименование к синей линии. Порядок изменится и в смете. Esc — отмена."/>
-                    </Style>
-                </DataGridTextColumn.CellStyle>
-            </DataGridTextColumn>
+            <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="Num" ClipboardContentBinding="{Binding Num}" Header="№" Width="64"
+                                    IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <DockPanel>
+                            <local:RowDragHandle DockPanel.Dock="Left">
+                                <local:RowDragHandle.Style>
+                                    <Style TargetType="local:RowDragHandle">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsGroup}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+                                            <DataTrigger Binding="{Binding IsSub}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+                                            <DataTrigger Binding="{Binding IsSystemHeader}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </local:RowDragHandle.Style>
+                            </local:RowDragHandle>
+                            <TextBlock Text="{Binding Num}" VerticalAlignment="Center" TextAlignment="Center"/>
+                        </DockPanel>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding Name}" Header="Наименование" Width="*" MinWidth="220"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>

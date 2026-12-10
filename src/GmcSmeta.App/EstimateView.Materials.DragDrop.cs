@@ -51,8 +51,10 @@ public partial class EstimateView
     {
         _materialsDragStart = null;
         _materialsDragRow = null;
+        if (e.OriginalSource is not DependencyObject hit || VisualAncestor<RowDragHandle>(hit) is null) return;
+        e.Handled = true; // even an unavailable grip must never start cell selection
         if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None ||
-            e.OriginalSource is not DependencyObject hit || GridEditInteraction.IsEditorInput(hit) ||
+            GridEditInteraction.IsEditorInput(hit) ||
             VisualAncestor<System.Windows.Controls.Primitives.ButtonBase>(hit) is not null) return;
         var cell = VisualAncestor<DataGridCell>(hit);
         if (cell is null || VisualAncestor<DataGrid>(cell) != MaterialsGrid || cell.IsEditing ||
@@ -61,13 +63,20 @@ public partial class EstimateView
         {
             if (cell.Column.Header?.ToString() == "№")
                 SetStatus(!IsDragPilot() ? "Перетаскивание пока доступно только на тестовом стенде." :
-                    "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за № или наименование.", false);
+                    "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за точки рядом с №.", false);
             return;
         }
         _materialsDragStart = e.GetPosition(MaterialsGrid);
         _materialsDragRow = row;
+        if (!GridSelectionScope.Rows(MaterialsGrid!).Contains(row))
+        {
+            MaterialsGrid!.SelectedCells.Clear();
+            MaterialsGrid.CurrentCell = new DataGridCellInfo(row, cell.Column);
+            MaterialsGrid.SelectedCells.Add(MaterialsGrid.CurrentCell);
+        }
         _materialsDragCells = GridSelectionScope.Rows(MaterialsGrid!).Contains(row)
             ? MaterialsGrid!.SelectedCells.ToArray() : null;
+        e.Handled = true; // prevent the grid's normal cell-range selection gesture
     }
 
     private void MaterialsDragMouseUp(object sender, MouseButtonEventArgs e)

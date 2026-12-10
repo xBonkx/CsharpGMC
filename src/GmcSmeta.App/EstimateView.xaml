@@ -394,9 +394,11 @@
                                 <Grid ClipToBounds="True">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <Button Grid.Column="0" Click="ToggleSection_Click"
+                                    <local:RowDragHandle Grid.Column="0"/>
+                                    <Button Grid.Column="1" Click="ToggleSection_Click"
                                             ToolTip="Свернуть или развернуть раздел"
                                             AutomationProperties.Name="Свернуть или развернуть раздел"
                                             Width="22" MinHeight="24" MinWidth="22" Padding="0"
@@ -430,7 +432,7 @@
                                             </Canvas>
                                         </Viewbox>
                                     </Button>
-                                    <TextBlock Grid.Column="1" Text="{Binding DisplayNum}" TextAlignment="Center"
+                                    <TextBlock Grid.Column="2" Text="{Binding DisplayNum}" TextAlignment="Center"
                                                HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
                                 </Grid>

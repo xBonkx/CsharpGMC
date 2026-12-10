@@ -54,24 +54,50 @@ internal static class MaterialsDragChecks
             var grid = (DataGrid)panel.FindName("MaterialsGrid");
             var before = Order();
             var row = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id && !r.IsSystemHeader);
+            grid.ScrollIntoView(row); grid.UpdateLayout();
+            var rowVisual = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(row);
+            var ordinary = grid.Columns[0].GetCellContent(row);
+            var ordinaryDown = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                { RoutedEvent = System.Windows.Input.Mouse.PreviewMouseDownEvent };
+            ordinary.RaiseEvent(ordinaryDown);
+            Require(Field("_materialsDragStart") is null, "Ordinary cell does not begin a row drag");
             grid.SelectedCells.Clear(); grid.CurrentCell = new DataGridCellInfo(row, grid.Columns[0]); grid.SelectedCells.Add(grid.CurrentCell);
+            var secondRow = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id + 1 && !r.IsSystemHeader);
+            grid.SelectedCells.Add(new DataGridCellInfo(secondRow, grid.Columns[0]));
+            var grip = Find<RowDragHandle>(rowVisual)!;
+            Require(grip is not null && grip.IsVisible, "Explicit six-dot grip is visible");
+            var gripDown = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                { RoutedEvent = System.Windows.Input.Mouse.PreviewMouseDownEvent };
+            grip!.RaiseEvent(gripDown);
+            Require(gripDown.Handled && Field("_materialsDragStart") is not null && grid.SelectedCells.Count == 2,
+                $"Grip owns gesture and preserves multiple selection: handled={gripDown.Handled}, start={Field("_materialsDragStart") is not null}, cells={grid.SelectedCells.Count}, clicks={gripDown.ClickCount}, source={gripDown.OriginalSource?.GetType().Name}, ready={Ready()}");
+            page.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
+            Require(grip.Opacity == 1, "Selected number cell shows its grip");
+            var quietRow = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id + 5 && !r.IsSystemHeader);
+            var quietVisual = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(quietRow);
+            Require(Find<RowDragHandle>(quietVisual)!.Opacity == 0, "Unselected idle row keeps grip quiet without changing layout");
             var sourceType = typeof(EstimateView).GetNestedType("MaterialsDrag", BindingFlags.NonPublic)!;
-            var source = Activator.CreateInstance(sourceType, Field("_materialsData"), doc, (string)Field("_materialsRevision")!, new long[] { id })!;
+            var source = Activator.CreateInstance(sourceType, Field("_materialsData"), doc, (string)Field("_materialsRevision")!, new long[] { id, id + 1 })!;
             Set("_materialsDrag", source);
-            var target = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id + 2 && !r.IsSystemHeader);
+            var target = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id + 3 && !r.IsSystemHeader);
             grid.ScrollIntoView(target); grid.UpdateLayout();
             var visual = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(target);
             var point = visual.TranslatePoint(new Point(20, visual.ActualHeight * .75), grid);
             object?[] args = { source, point, 0L, null, null, false };
             Require((bool)typeof(EstimateView).GetMethod("TryMaterialsDrop", Private)!.Invoke(page, args)!, "Visible drop target");
-            Require((long?)args[3] == id + 2 && !(bool)args[5]!, "Lower half inserts after target");
+            Require((long?)args[3] == id + 3 && !(bool)args[5]!, "Lower half inserts after target");
             args[1] = visual.TranslatePoint(new Point(20, visual.ActualHeight * .25), grid);
             Require((bool)typeof(EstimateView).GetMethod("TryMaterialsDrop", Private)!.Invoke(page, args)! &&
-                (long?)args[3] == id + 1 && (bool)args[5]!, "Upper half inserts before target");
+                (long?)args[3] == id + 2 && (bool)args[5]!, "Upper half inserts before target");
             args[1] = point;
             Require((bool)typeof(EstimateView).GetMethod("TryMaterialsDrop", Private)!.Invoke(page, args)!, "Restore after target");
             Set("_materialsMode", "name");
             Require(!(bool)typeof(EstimateView).GetMethod("MaterialsDragCurrent", Private)!.Invoke(page, new[] { source })!, "Grouped view cannot reorder source");
+            var unavailableDown = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                { RoutedEvent = System.Windows.Input.Mouse.PreviewMouseDownEvent };
+            grip.RaiseEvent(unavailableDown);
+            Require(unavailableDown.Handled && Field("_materialsDragStart") is null && grid.SelectedCells.Count == 2,
+                "Unavailable grip does not fall through to cell selection");
             Set("_materialsMode", "kp");
             typeof(EstimateView).GetMethod("DrawMaterialsDrop", Private)!.Invoke(page, new[] { source, (object)point });
             Require(Field("_materialsDragMarker") is not null, "Insertion marker has its own layer");
@@ -100,14 +126,14 @@ internal static class MaterialsDragChecks
             save.GetAwaiter().GetResult();
             release.GetAwaiter().GetResult(); timer.Stop(); Set("_materialsDrag", null);
             Require(ticks >= 3, "Dispatcher responsive while SQL is blocked");
-            Require(Order().Take(3).SequenceEqual(new[] { id + 1, id + 2, id }), "Shared SQL order changed");
+            Require(Order().Take(4).SequenceEqual(new[] { id + 2, id + 3, id, id + 1 }), "Multiple rows moved together in original order");
             Require(MainWindow.Undo!.CanUndo(doc), "Own move has Undo");
             ((Button)page.FindName("UndoButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(() => Ready() && MainWindow.Undo.CanRedo(doc), "Undo movement");
             Require(Order().SequenceEqual(before), "Undo restores exact order");
             ((Button)page.FindName("RedoButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(() => Ready() && MainWindow.Undo.CanUndo(doc), "Redo movement");
-            Require(Order().Take(3).SequenceEqual(new[] { id + 1, id + 2, id }), "Redo restores move");
+            Require(Order().Take(4).SequenceEqual(new[] { id + 2, id + 3, id, id + 1 }), "Redo restores multiple-row move");
             var scrollType = typeof(EstimateView).Assembly.GetType("GmcSmeta.App.RowDragAutoScroll")!;
             using (var scrolling = (IDisposable)Activator.CreateInstance(scrollType, Private, null, new object?[] { grid, null }, null)!)
             {
