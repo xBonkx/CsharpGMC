@@ -23,6 +23,10 @@ public static partial class SqlServerDatabase
                WHERE c.id=@id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT co.* FROM dbo.companies co JOIN dbo.contracts c ON c.company_id=co.id
                WHERE c.id=@id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT su.id,su.name FROM dbo.suppliers su WHERE EXISTS
+               (SELECT 1 FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id
+                JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND pr.supplier_id=su.id)
+               ORDER BY su.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT c.* FROM dbo.contracts c WHERE c.stage_of=@id OR c.base_contract_id=@id
                ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
