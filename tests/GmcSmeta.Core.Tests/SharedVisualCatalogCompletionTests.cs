@@ -125,6 +125,22 @@ public sealed class SharedVisualCatalogCompletionTests
                 ((string?)element.Attribute("Property") == "Visibility" && (string?)element.Attribute("Value") == "Hidden"))
             {
                 var fileName = Path.GetFileName(file);
+                if (fileName == "EstimateMaterialsPanel.xaml")
+                {
+                    // A non-movable row keeps the narrow grip gutter aligned;
+                    // this is not permission to hide arbitrary material controls.
+                    Assert.Equal(W + "Setter", element.Name);
+                    var trigger = element.Parent!;
+                    Assert.Equal(W + "DataTrigger", trigger.Name);
+                    Assert.Equal("True", (string?)trigger.Attribute("Value"));
+                    Assert.Contains((string?)trigger.Attribute("Binding"), new[]
+                    {
+                        "{Binding IsGroup}", "{Binding IsSub}", "{Binding IsSystemHeader}"
+                    });
+                    Assert.Contains(element.Ancestors(W + "Style"), style =>
+                        (string?)style.Attribute("TargetType") == "local:RowDragHandle");
+                    continue;
+                }
                 Assert.True(fileName is "MainWindow.xaml" or "AllContractActsWindow.xaml",
                     "Unexpected hidden visibility in " + file);
                 if (fileName == "MainWindow.xaml")

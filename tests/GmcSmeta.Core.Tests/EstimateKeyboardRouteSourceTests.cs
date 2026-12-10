@@ -51,7 +51,9 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("RenameSection_Click(EstimateGrid, e);", route);
         var dispatch = source.IndexOf("if (TryRenameSectionOnDoubleClick(e)) return;", end, StringComparison.Ordinal);
         Assert.True(dispatch > end && dispatch < source.IndexOf("if (!CanDragEstimate", end, StringComparison.Ordinal));
-        Assert.Contains("cell?.Column?.Header?.ToString() != \"№\"", source);
+        var grip = source.IndexOf("VisualAncestor<RowDragHandle>(hit) is null", end, StringComparison.Ordinal);
+        Assert.True(grip > dispatch && grip < source.IndexOf("if (!CanDragEstimate", end, StringComparison.Ordinal));
+        Assert.Contains("e.Handled = true; // unavailable grips must not fall through to range selection", source);
         Assert.Contains("Click=\"ToggleSection_Click\"", Source("EstimateView.xaml"));
     }
 
