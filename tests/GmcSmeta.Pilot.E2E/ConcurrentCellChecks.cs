@@ -487,6 +487,40 @@ internal static class ConcurrentCellChecks
                 Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={undoRow}") == 25,
                 "Undo must not roll back a colleague's local document change");
             Console.WriteLine("PASS multi-step Undo/Redo / independent revision / local history invalidation");
+            // Actual editor route: undo just our own cell, including its
+            // formula, after a second connection writes the same document.
+            var localUndo = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, undoDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing),
+                (cid, target, expected, undoing) => SqlServerUndo.ApplyLocal(cs, cid, target, expected, undoing));
+            localUndo.Checkpoint(undoDoc);
+            var localQty = Save(undoRow, "qty", "=2+2", Rev(), Baseline(undoDoc), undoDoc);
+            Saved(localQty);
+            localUndo.RecordChange(undoDoc, localQty.CellBefore!, localQty.CellAfter!);
+            Saved(Save(undoRow, "price", "=35*2", Rev(), contract: undoDoc));
+            localUndo.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc));
+            Require(localUndo.CanUndo(undoDoc), "Same document colleague edit must retain local delta");
+            Require(localUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective quantity Undo");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}") == 210,
+                "Undo must preserve colleague's price");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND JSON_VALUE(formulas,'$.price')=N'=35*2' AND JSON_VALUE(formulas,'$.qty') IS NULL) THROW 51000,'Undo lost colleague formula',1");
+            Saved(Save(undoRow, "price", "=40*2", Rev(), contract: undoDoc));
+            localUndo.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc));
+            Require(localUndo.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective quantity Redo");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}") == 320,
+                "Redo must preserve newer colleague price");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND JSON_VALUE(formulas,'$.qty')=N'=2+2' AND JSON_VALUE(formulas,'$.price')=N'=40*2') THROW 51000,'Redo lost formula',1");
+            var localNote = Save(undoRow, "note", "my note", Rev(), Baseline(undoDoc), undoDoc);
+            Saved(localNote);
+            localUndo.RecordChange(undoDoc, localNote.CellBefore!, localNote.CellAfter!);
+            Saved(Save(undoRow, "note", "colleague note", Rev(), contract: undoDoc));
+            localUndo.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc));
+            Require(localUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Moved &&
+                localUndo.CanUndo(undoDoc), "Same cell conflict must reject only that action");
+            Require(localUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied, "Older independent action must still undo");
+            Require(Scalar($"SELECT CONVERT(bigint,qty*price) FROM dbo.positions WHERE id={undoRow}")==240,
+                "Older action changed colleague price");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND note=N'colleague note' AND JSON_VALUE(formulas,'$.price')=N'=40*2') THROW 51000,'Colleague value lost',1");
+            Console.WriteLine("PASS selective local Undo/Redo / same estimate / formulas / same cell conflict / older action");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
