@@ -55,8 +55,8 @@ public sealed class EstimateContextSelectionSourceTests
     public void SectionDialogsRetainRevisionAndSelectionUntilWrite()
     {
         var code = Source("EstimateView.Sections.cs");
-        Assert.Contains("name, subsection, anchorId, revision));", code);
-        Assert.Contains("systemId, name, revision));", code);
+        Assert.Contains("name, subsection, anchorId, revision, baseline));", code);
+        Assert.Contains("systemId, name, revision, baseline));", code);
         Assert.Contains("SqlServerDatabase.DeleteSection(_sqlConnectionString, _contractId, sectionId, revision)", code);
         Assert.Contains("await MovePositionBlockAsync(snapshot, revision, picked, to, anchor, selectedRows,", code);
         var move = Source("EstimateView.BatchMove.cs");

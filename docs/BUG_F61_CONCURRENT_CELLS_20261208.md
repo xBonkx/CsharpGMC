@@ -369,3 +369,7 @@ P0/PARTIAL. Existing ordinary procurement order_ref joins the shared scoped FIFO
 ## 10.12.2026 — создание и переименование разделов
 
 10.12.2026 — F61.01/.02/.03 PARTIAL: AddSection/RenameSection now capture the displayed document baseline before the dialog, preserve FIFO and original target, compare full document under revision lock, reject separately archived KP, and return transactional before/after for local Undo. Unrelated documents no longer invalidate these two routes; same-document stale input rejects, rename no-op preserves revision, legacy callers without baseline retain strict global CAS. Unknown COMMIT clears Undo and requires reconciliation; rejected section names remain in the error. Source guard and disposable Pilot scenarios authored, not run. Remaining structural writers, WPF/SQL and latency acceptance open. No DDL/release/working DB.
+
+## 10.12.2026 — детальная декомпозиция F61
+
+10.12.2026 — BUG-F61 разбит на 37 конечных пакетов (6 архитектура/SQL, 19 операции/FIFO/Undo/загрузка, 6 регрессии, 6 живая приёмка). [Детальный список](BUG_F61_WORK_PACKAGES_20261210.md). Все четыре родителя остаются PARTIAL; общие счётчики не изменены, новые DONE не заявлены. Два устаревших source-ожидания AddSection/RenameSection синхронизированы с baseline-сигнатурами; тесты не запускались. Без DDL/рабочей БД/релиза.
