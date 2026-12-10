@@ -37,7 +37,8 @@ public static partial class SqlServerProcurement
     /// </summary>
     public static SqlServerDatabase.SaveResult AddMovements(
         string connectionString, int contractId, IReadOnlyList<MovementInput> rows,
-        string kind, DateTime? when, string doc, string note, string expectedRevision)
+        string kind, DateTime? when, string doc, string note, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         var validation = ValidateMovementBatch(rows, kind);
         if (validation is not null)
@@ -50,8 +51,9 @@ public static partial class SqlServerProcurement
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены. Обновите закупки.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         foreach (var row in rows)
         {
             string? name = null;
@@ -99,8 +101,9 @@ public static partial class SqlServerProcurement
             }
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>
@@ -109,7 +112,8 @@ public static partial class SqlServerProcurement
     /// </summary>
     public static SqlServerDatabase.SaveResult EditMovement(
         string connectionString, int contractId, long positionId, long movementId,
-        decimal qty, DateTime? when, string doc, string note, string expectedRevision)
+        decimal qty, DateTime? when, string doc, string note, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         var error = ValidateMovementBatch(new[] { new MovementInput(positionId, qty) }, "in");
         if (error is not null) return SqlServerDatabase.SaveResult.Fail(error, expectedRevision);
@@ -118,8 +122,9 @@ public static partial class SqlServerProcurement
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены. Обновите закупки.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         using (var update = new SqlCommand(
             "UPDATE m SET qty=@qty,[date]=@date,doc=@doc,note=@note " +
             "FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
@@ -154,8 +159,9 @@ public static partial class SqlServerProcurement
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>
@@ -167,6 +173,15 @@ public static partial class SqlServerProcurement
         string connectionString, int contractId, IReadOnlyList<MovementInput> rows,
         DateTime when, string recipient, bool directToSite, string expectedRevision)
     {
+        var result = IssueViaListBatch(connectionString, contractId, rows, when, recipient, directToSite, expectedRevision, null);
+        return (result.ShipmentId, result.Receipt.Revision);
+    }
+
+    public static (long ShipmentId, SqlServerDatabase.SaveResult Receipt) IssueViaListBatch(
+        string connectionString, int contractId, IReadOnlyList<MovementInput> rows,
+        DateTime when, string recipient, bool directToSite, string expectedRevision,
+        CellWriteBaseline? documentBaseline)
+    {
         var error = ValidateMovementBatch(rows, "out");
         if (error is not null) throw new ArgumentException(error);
         if ((recipient?.Length ?? 0) > 255) throw new ArgumentException("Получатель: не более 255 символов.");
@@ -175,8 +190,8 @@ public static partial class SqlServerProcurement
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) throw new InvalidOperationException("Отсутствует meta.rev.");
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            throw new DBConcurrencyException("Данные изменены. Обновите закупки.");
+        var documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId,
+            expectedRevision, rev, documentBaseline);
 
         long objectId;
         using (var obj = new SqlCommand(
@@ -311,8 +326,9 @@ public static partial class SqlServerProcurement
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return (shipmentId, updated);
+        return (shipmentId, receipt);
     }
 
 }
