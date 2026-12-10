@@ -157,7 +157,7 @@ public static class SqlServerCostTotals
     /// без вычитания цен материалов по названию строки.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveTotalsField(string connectionString, int contractId,
-        string field, decimal? value, string expectedRevision)
+        string field, decimal? value, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         if (!NumericFields.Contains(field))
             return SqlServerDatabase.SaveResult.Fail("Эта статья не редактируется.", expectedRevision);
@@ -174,8 +174,9 @@ public static class SqlServerCostTotals
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови окно.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
         bool locked, fromStages = false;
         string smrMode = "sum", form = "";
@@ -250,7 +251,8 @@ public static class SqlServerCostTotals
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 }
