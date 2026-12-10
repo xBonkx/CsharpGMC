@@ -267,12 +267,14 @@ public partial class EstimateView
         _materialsPreparedKp = null;
         var isKp = _materialsMode == "kp" && _materialsSort == "kp";
         if (!isKp || !ReferenceEquals(prepared?.Data, data)) prepared = null;
-        var counts = prepared?.Counts ?? MaterialsTileTotals.Count(data.Positions);
+        var groupedCounts = isKp && prepared is null ? MaterialsTileTotals.CountBySystem(data.Positions) : null;
+        var counts = prepared?.Counts ?? groupedCounts?.Total ?? MaterialsTileTotals.Count(data.Positions);
         List<MaterialsRow> built;
         if (isKp)
         {
             _materialsLabels = prepared?.Labels ?? MaterialsProjection.SystemLabels(data.Systems);
-            built = prepared?.Rows ?? MaterialsBuildKp(data, _materialsTop, _materialsLabels, CancellationToken.None);
+            built = prepared?.Rows ?? MaterialsBuildKp(data, _materialsTop, _materialsLabels,
+                groupedCounts!.BySystem, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
@@ -396,27 +398,28 @@ public partial class EstimateView
             byId[p.Id] = p;
         }
         var labels = MaterialsProjection.SystemLabels(data.Systems);
-        var counts = MaterialsTileTotals.Count(data.Positions);
-        var rows = MaterialsBuildKp(data, top, labels, token);
+        var counts = MaterialsTileTotals.CountBySystem(data.Positions);
+        var rows = MaterialsBuildKp(data, top, labels, counts.BySystem, token);
         token.ThrowIfCancellationRequested();
-        return new(data, top, byId, labels, counts, rows);
+        return new(data, top, byId, labels, counts.Total, rows);
     }
 
     private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
-        List<CostMaterialsPosition> top, Dictionary<long, string> labels, CancellationToken token)
+        List<CostMaterialsPosition> top, Dictionary<long, string> labels,
+        IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
+        CancellationToken token)
     {
         var rows = new List<MaterialsRow>();
         token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
             .GroupBy(p => p.ParentId!.Value).ToDictionary(g => g.Key, g => g.ToList());
-        var bySystem = data.Positions.ToLookup(p => p.SystemId);
         var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
         {
             token.ThrowIfCancellationRequested();
             var members = topBySystem[id];
-            var (sRev, sCost, sCov, _, _) = MaterialsTileTotals.Count(bySystem[id]);
+            var (sRev, sCost, sCov, _, _) = countsBySystem.GetValueOrDefault(id);
             var header = new MaterialsRow
             {
                 IsSystemHeader = true,

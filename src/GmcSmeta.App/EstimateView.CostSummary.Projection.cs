@@ -14,7 +14,7 @@ public partial class EstimateView
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers);
     private sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
-        decimal WCost, decimal WSell, bool Filtered, int Shown);
+        decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts);
 
     private sealed record SummaryProjectionOptions(string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
@@ -241,6 +241,9 @@ public partial class EstimateView
             }
         }
 
+        // One financial breakdown belongs to this exact captured snapshot.
+        // Reuse it for both the total row and the Dispatcher-side tiles.
+        var amounts = data.Amounts;
         // ИТОГО
         var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
         var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);
@@ -250,8 +253,8 @@ public partial class EstimateView
             Name = "ИТОГО" + (filtered ? " (по фильтру)" : ""),
             MCostText = SumText(totMCost), MSellText = SumText(totMSell),
             WCostText = SumText(totWCost), WSellText = SumText(totWSell),
-            TotalCostText = SumText(totMCost + totWCost + (filtered ? 0m : data.Amounts.OtherCost)),
-            TotalSellText = SumText(totMSell + totWSell + (filtered ? 0m : data.Amounts.OtherSell)),
+            TotalCostText = SumText(totMCost + totWCost + (filtered ? 0m : amounts.OtherCost)),
+            TotalSellText = SumText(totMSell + totWSell + (filtered ? 0m : amounts.OtherSell)),
             MatLegacyMargin = totMSell - totMCost, WorkLegacyMargin = totWSell - totWCost,
             MatMarginText = matMargin.Text,
             WorkMarginText = workMargin.Text,
@@ -260,6 +263,6 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
-        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count);
+        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amounts);
     }
 }

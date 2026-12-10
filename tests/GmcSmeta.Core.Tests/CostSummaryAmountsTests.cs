@@ -78,6 +78,23 @@ public sealed class CostSummaryAmountsTests
     }
 
     [Fact]
+    public void OnePassAmountsMatchIndependentSumsAndFreshPreview()
+    {
+        var rows = SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 2501)
+            .Select(i => Raw("Позиция", i / 100m) with { Id = i, UCost = i % 2 == 0 ? 0.015m : null }));
+        var data = new CostSummaryData([(1L, "П1", false)], rows,
+            [("Материалы", 2m, 3m, "mat"), ("Работы", 4m, 5m, "works"),
+             ("Транспорт", 6m, 7m, "trans")], [], 123m);
+        var expected = new CostSummaryAmounts(rows.Sum(r => r.MCost) + 2m,
+            rows.Sum(r => r.MSell) + 3m, rows.Sum(r => r.WCost) + 4m,
+            rows.Sum(r => r.WSell) + 5m, 6m, 7m, rows.Sum(r => r.MSell) + 3m, 123m);
+        Assert.Equal(expected, data.Amounts);
+        var next = SqlServerCostSummary.PreviewCell(data, [1L], "m_ucost", "100");
+        Assert.Equal(expected.MaterialCost + 1m, next.Amounts.MaterialCost);
+        Assert.Equal(expected, data.Amounts);
+    }
+
+    [Fact]
     public void ReportedInstallationRowKeepsBothColumns()
     {
         var raw = Raw("Монтаж вентиляционной системы", 3.75m) with

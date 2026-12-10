@@ -17,10 +17,14 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
 
     public static CostSummaryAmounts Calculate(CostSummaryData data)
     {
-        var materialCost = data.Rows.Sum(r => r.MCost);
-        var materialSell = data.Rows.Sum(r => r.MSell);
-        var workCost = data.Rows.Sum(r => r.WCost);
-        var workSell = data.Rows.Sum(r => r.WSell);
+        decimal materialCost = 0m, materialSell = 0m, workCost = 0m, workSell = 0m;
+        foreach (var row in data.Rows)
+        {
+            materialCost += row.MCost;
+            materialSell += row.MSell;
+            workCost += row.WCost;
+            workSell += row.WSell;
+        }
         decimal otherCost = 0m, otherSell = 0m;
         foreach (var extra in data.Extra)
         {

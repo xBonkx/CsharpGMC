@@ -29,6 +29,24 @@ public sealed class MaterialsTileTotalsTests
     }
 
     [Fact]
+    public void GroupedCountsMatchSeparateTotalsIncludingComponentsAndEmptySystems()
+    {
+        var rows = Enumerable.Range(1, 2501).Select(i =>
+            Row(i, i / 100m, i % 7 == 0 ? 0m : 12.345m,
+                i % 3 == 0 ? null : 0.015m, i % 5 == 0 ? 0m : null,
+                i % 4 == 0 ? i - 1 : null, i % 11 == 0)
+                with { SystemId = i % 3 + 1 }).ToArray();
+        var combined = MaterialsTileTotals.CountBySystem(rows);
+        Assert.Equal(MaterialsTileTotals.Count(rows), combined.Total);
+        foreach (var group in rows.GroupBy(r => r.SystemId))
+            Assert.Equal(MaterialsTileTotals.Count(group), combined.BySystem[group.Key]);
+        Assert.Equal((0m,0m,0m,0,0), combined.BySystem.GetValueOrDefault(999L));
+        var empty = MaterialsTileTotals.CountBySystem(Array.Empty<CostMaterialsPosition>());
+        Assert.Equal((0m,0m,0m,0,0), empty.Total);
+        Assert.Empty(empty.BySystem);
+    }
+
+    [Fact]
     public void TransportAddsRevenueAndOnlyKnownCostAddsCoverage()
     {
         var counts = (100m,30m,80m,1,0);

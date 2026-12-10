@@ -377,7 +377,7 @@ public partial class EstimateView
         var built = result.Rows;
         SummaryReplaceRows(built, forceRebind);
         SummarySyncViewButtons();
-        SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Filtered,
+        SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Amounts, result.Filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             shownRows: result.Shown, totalRows: input.Data.Rows.Count);
         SummaryUpdateTransferButton();
@@ -615,10 +615,9 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ tiles
     private void SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
-        CostSummaryData data, bool filtered, int nNocost, int shownRows, int totalRows)
+        CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows)
     {
         var smrContract = data.SmrContract;
-        var amounts = data.Amounts;
         SummaryTileMatValue.Text = Money.Format(filtered ? mSell : amounts.DocumentMaterialSell);
         SummaryTileMatDetail.Text = "Закупка: " + Money.Format(mCost);
         SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(mSell - mCost)}";
