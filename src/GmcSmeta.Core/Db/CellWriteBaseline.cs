@@ -221,6 +221,36 @@ public sealed class CellWriteBaseline
         return null;
     }
 
+    // The conflict message alone is not proof that the whole purchase group
+    // is independent. Check the full identity and dependency scope even if
+    // the original diagnostic returned early at the first changed cell.
+    internal bool CanContinuePurchaseQueue(CellWriteBaseline now,
+        IReadOnlyList<(long PositionId, string Input)> edits)
+    {
+        if (ContractId != now.ContractId || Context != now.Context ||
+            !CanProjectReceipt("purchase_price") || !now.CanProjectReceipt("purchase_price") ||
+            edits.Count == 0 || !SameDependencies(Snapshot, now.Snapshot)) return false;
+        var originals = Snapshot.Rows("positions").ToDictionary(
+            row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+        var current = now.Snapshot.Rows("positions").ToDictionary(
+            row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+        return edits.All(edit => originals.ContainsKey(edit.PositionId) && current.ContainsKey(edit.PositionId)) &&
+            originals.All(pair => current.TryGetValue(pair.Key, out var actual) &&
+                Cell(pair.Value, "name") == Cell(actual, "name") &&
+                Cell(pair.Value, "unit") == Cell(actual, "unit") &&
+                Equals(pair.Value.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id")));
+    }
+
+    internal string? PurchaseConflict(CellWriteBaseline now,
+        IReadOnlyList<(long PositionId, string Input)> edits, out bool isolated)
+    {
+        var problem = PurchaseConflict(now, edits);
+        isolated = problem is not null && CanContinuePurchaseQueue(now, edits) &&
+            edits.Any(edit => Cell(Position(Snapshot, edit.PositionId)!, "purchase_price") !=
+                Cell(Position(now.Snapshot, edit.PositionId)!, "purchase_price"));
+        return problem;
+    }
+
     // Only these two SaveCellCore paths update a single positions row plus
     // change_log/meta; quantity/name/unit/price/work_price have other effects.
     // Stage documents retain the full readback until their scope is audited.

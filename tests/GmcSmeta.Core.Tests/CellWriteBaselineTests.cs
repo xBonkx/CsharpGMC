@@ -311,4 +311,36 @@ public sealed class CellWriteBaselineTests
         Assert.False(withAct.CanContinueQueue(11, field));
         Assert.False(Baseline().CanContinueQueue(11, field)); // missing identity fields
     }
+
+    [Fact]
+    public void PurchaseQueueClassifiesSecondCellConflictWithoutBlessingGroup()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        now.Snapshot.Rows("positions")[1]["purchase_price"] = 20d;
+        var group = new (long PositionId, string Input)[] { (11, "30"), (12, "30") };
+        Assert.NotNull(before.PurchaseConflict(now, group, out var isolated));
+        Assert.True(isolated);
+        Assert.True(before.CanContinuePurchaseQueue(now, [(11L, "40")]));
+        Assert.Null(before.PurchaseConflict(now, [(11L, "40")]));
+    }
+
+    [Fact]
+    public void PurchaseQueueNeverClassifiesConflictWithChangedMembershipOrScope()
+    {
+        var before = Baseline();
+        var group = new (long PositionId, string Input)[] { (11, "30"), (12, "30") };
+        foreach (var now in new[] { Baseline(context: "foreign"), Baseline(locked: true), Baseline(system: 99) })
+        {
+            now.Snapshot.Rows("positions")[0]["purchase_price"] = 20d;
+            Assert.NotNull(before.PurchaseConflict(now, group, out var isolated));
+            Assert.False(isolated);
+        }
+        var renamed = Baseline();
+        renamed.Snapshot.Rows("positions")[0]["purchase_price"] = 20d;
+        renamed.Snapshot.Rows("positions")[1]["name"] = "changed";
+        Assert.NotNull(before.PurchaseConflict(renamed, group, out var conflict));
+        Assert.False(conflict);
+        Assert.False(before.CanContinuePurchaseQueue(renamed, [(11L, "40")]));
+    }
 }

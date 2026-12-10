@@ -184,9 +184,11 @@ public static partial class SqlServerCostSummary
     public static SqlServerDatabase.SaveResult SaveSummaryCells(string connectionString,
         int contractId, IReadOnlyList<(long PositionId, string Input)> edits, string field,
         string expectedRevision, CellWriteBaseline? purchaseBaseline = null,
-        CellWriteBaseline? documentBaseline = null)
+        CellWriteBaseline? documentBaseline = null, bool afterIsolatedConflict = false)
     {
         RequirePilotWrite(connectionString);
+        if (afterIsolatedConflict && (purchaseBaseline is null || field != "purchase_price"))
+            return SqlServerDatabase.SaveResult.Fail("Нет исходных данных для продолжения закупа.", expectedRevision);
         if (purchaseBaseline is not null && (field != "purchase_price" || purchaseBaseline.ContractId != contractId || documentBaseline is not null))
             return SqlServerDatabase.SaveResult.Fail("Исходный снимок закупа не соответствует операции.", expectedRevision);
         if (contractId <= 0 || edits is null || edits.Count == 0 || edits.Count > 10000 ||
@@ -237,8 +239,17 @@ public static partial class SqlServerCostSummary
         {
             before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
             if (before is null) return SqlServerDatabase.SaveResult.Fail("Документ удалён.", revision);
-            var conflict = purchaseBaseline.PurchaseConflict(before, edits);
-            if (conflict is not null) return SqlServerDatabase.SaveResult.Fail(conflict, revision);
+            var conflict = purchaseBaseline.PurchaseConflict(before, edits, out var isolated);
+            // All target memberships and dependencies were checked in the
+            // locked snapshot; table metadata is shared by the entire group.
+            if (isolated)
+                isolated = SqlServerDatabase.QueueCellScopeIsIndependent(conn, tx, before,
+                    edits[0].PositionId, field);
+            if (conflict is not null)
+                return SqlServerDatabase.SaveResult.Fail(conflict, revision) with { IsolatedCellConflict = isolated };
+            if (afterIsolatedConflict && (!purchaseBaseline.CanContinuePurchaseQueue(before, edits) ||
+                !SqlServerDatabase.QueueCellScopeIsIndependent(conn, tx, before, edits[0].PositionId, field)))
+                return SqlServerDatabase.SaveResult.Fail("Состав или зависимости закупа требуют сверки.", revision);
         }
         var changed = false;
         var linkedPriceSources = new List<long>();
@@ -291,12 +302,13 @@ public static partial class SqlServerCostSummary
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
         var advanced = purchaseBaseline is null || purchaseBaseline.MatchesDocument(before)
             ? after : purchaseBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, committedRevision)
+        var receipt = new SqlServerDatabase.SaveResult(true, null, committedRevision)
         {
             CellBefore = before.Snapshot, CellAfter = after.Snapshot,
             CellBaseline = advanced, CommittedDocumentBaseline = after, MergedConcurrentChanges = merged
         };
+        tx.Commit();
+        return receipt;
     }
 
     internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)

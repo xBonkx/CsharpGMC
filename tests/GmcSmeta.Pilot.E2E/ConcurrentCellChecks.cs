@@ -161,6 +161,33 @@ internal static class ConcurrentCellChecks
             Require(Rev() == childRev && !dependent.IsolatedCellConflict, "Dependent rejection is pre-write hard stop");
             Console.WriteLine("PASS numeric FIFO scope / preserved colleague / dependent component stop");
 
+            // Group conflict must roll back every member and may be followed
+            // by a different group using only the original comparison data.
+            var groupDoc = Create("Materials FIFO groups");
+            var groupSystem = SqlServerDatabase.AddSection(cs, groupDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var groupA = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            var groupB = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            var groupC = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            var groupD = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
+            var groupBase = Baseline(groupDoc); var groupRev = Rev();
+            Saved(Save(groupB, "purchase_price", "51", groupRev, contract: groupDoc));
+            var conflictGroup = SqlServerCostSummary.SaveSummaryCells(cs, groupDoc,
+                [(groupA, "70"), (groupB, "70")], "purchase_price", groupRev, purchaseBaseline: groupBase);
+            Refused(conflictGroup, "purchase FIFO group conflict");
+            Require(conflictGroup.IsolatedCellConflict, "Purchase group conflict classified before write");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={groupA} AND purchase_price=70") == 0,
+                "No partial write in rejected purchase group");
+            var nextGroup = SqlServerCostSummary.SaveSummaryCells(cs, groupDoc,
+                [(groupC, "80"), (groupD, "=4*20")], "purchase_price", groupRev,
+                purchaseBaseline: groupBase, afterIsolatedConflict: true);
+            Saved(nextGroup);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={groupB} AND purchase_price=51) OR (id IN ({groupC},{groupD}) AND purchase_price=80)") == 3,
+                "Independent group saved, colleague kept");
+            Refused(SqlServerCostSummary.SaveSummaryCells(cs, groupDoc, [(groupB, "90")], "purchase_price",
+                nextGroup.Revision, purchaseBaseline: nextGroup.CellBaseline, afterIsolatedConflict: true),
+                "Continuation must not bless conflicting value");
+            Console.WriteLine("PASS material purchase group FIFO atomic conflict / independent group / original baseline");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");

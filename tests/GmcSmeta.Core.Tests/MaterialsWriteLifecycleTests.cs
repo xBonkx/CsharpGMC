@@ -58,7 +58,7 @@ public sealed class MaterialsWriteLifecycleTests
         Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected);", clear);
         Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected, baseline)", clear);
         var fifo = Source("EstimateView.CostTabQueue.cs");
-        var scoped = fifo.IndexOf("if (edit.CompareAndSave is { } compare && cellBaseline is { } baseline)", StringComparison.Ordinal);
+        var scoped = fifo.IndexOf("if (writer is { } compare && cellBaseline is { } baseline)", StringComparison.Ordinal);
         Assert.True(scoped >= 0);
         var scopedCall = fifo.IndexOf("await Task.Run(() => compare(connection, contract, revision, baseline))", scoped, StringComparison.Ordinal);
         var legacyBranch = fifo.IndexOf("else", scopedCall, StringComparison.Ordinal);
@@ -92,5 +92,20 @@ public sealed class MaterialsWriteLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+    }
+
+    [Fact]
+    public void MaterialPurchaseContinuationRequiresExplicitScopeAndRetainsOverlappingGroups()
+    {
+        var queue = Source("EstimateView.CostTabQueue.cs");
+        var materials = Source("EstimateView.Materials.Queue.cs");
+        Assert.Contains("continueAfterConflict: field == \"purchase_price\"", materials);
+        Assert.Contains("purchaseBaseline: baseline, afterIsolatedConflict: true", materials);
+        Assert.Contains("edit.Recovery.PositionIds.Any(conflictedRows.Contains)", queue);
+        Assert.Contains("foreach (var id in edit.Recovery.PositionIds) conflictedRows.Add(id);", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(edit.Recovery, false, error);", queue);
+        Assert.Contains("var writer = isolatedFailure is null ? edit.CompareAndSave : edit.ContinueAfterConflict;", queue);
+        Assert.Contains("if (queue.Count > 0 || isolatedFailure is not null) continue;", queue);
+        Assert.Contains("if (failed) RequestRefresh();", queue);
     }
 }

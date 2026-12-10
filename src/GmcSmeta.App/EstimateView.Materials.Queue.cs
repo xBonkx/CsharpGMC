@@ -81,7 +81,11 @@ public partial class EstimateView
                     connection, contract, edits, field, revision, purchaseBaseline: baseline)),
                 _ => new CostTabScopedReceipt(SqlServerCostSummary.SaveSummaryCells(
                     connection, contract, edits, field, revision, documentBaseline: baseline))
-            });
+            }, continueAfterConflict: field == "purchase_price"
+                ? (connection, contract, revision, baseline) => new CostTabScopedReceipt(
+                    SqlServerCostSummary.SaveSummaryCells(connection, contract, edits, field, revision,
+                        purchaseBaseline: baseline, afterIsolatedConflict: true))
+                : null);
     }
 
     private static Func<CostMaterialsData, CostMaterialsData> ProjectMaterialsRows(IEnumerable<long> ids,
@@ -96,11 +100,11 @@ public partial class EstimateView
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
         Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
-        CostTabCompareAndSave? compareAndSave = null)
+        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null)
     {
         return QueueCostTabEdit("materials", "Материалы", _materialEdits, _materialsData!,
             preview, write, recovery, PublishMaterialsCellProjection, revision => _materialsRevision = revision,
-            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract), compareAndSave);
+            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract), compareAndSave, continueAfterConflict);
     }
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,

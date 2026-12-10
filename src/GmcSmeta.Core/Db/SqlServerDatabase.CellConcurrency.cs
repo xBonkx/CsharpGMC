@@ -109,7 +109,7 @@ public static partial class SqlServerDatabase
     // A snapshot alone cannot establish the absence of cross-document links or
     // nonstandard schema side effects. Keep the original receipt optimization
     // separate and fail closed on missing SQL metadata.
-    private static bool QueueCellScopeIsIndependent(SqlConnection conn, SqlTransaction tx,
+    internal static bool QueueCellScopeIsIndependent(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline before, long positionId, string field)
     {
         if (!before.CanContinueQueue(positionId, field) ||

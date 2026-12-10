@@ -16,7 +16,7 @@ public partial class EstimateView
 
     private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, CostTabReceipt> Write,
         CellEditRecoveryLedger.Attempt Recovery, TaskCompletionSource<bool> Completion,
-        CostTabCompareAndSave? CompareAndSave);
+        CostTabCompareAndSave? CompareAndSave, CostTabCompareAndSave? ContinueAfterConflict);
 
     private string? _costTabSavingMode;
     private string? _costTabAfterSaveMode;
@@ -34,19 +34,19 @@ public partial class EstimateView
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
-        CostTabCompareAndSave? compareAndSave = null) =>
+        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null) =>
         QueueCostTabEdit(mode, caption, queue, current, preview,
             (connection, contract, revision) => new CostTabReceipt(write(connection, contract, revision)),
-            recovery, publish, setRevision, read, compareAndSave);
+            recovery, publish, setRevision, read, compareAndSave, continueAfterConflict);
 
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery,
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
-        CostTabCompareAndSave? compareAndSave = null)
+        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null)
     {
         var projected = preview(current);
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        queue.Enqueue(new(preview, write, recovery, completion, compareAndSave));
+        queue.Enqueue(new(preview, write, recovery, completion, compareAndSave, continueAfterConflict));
         publish(projected);
         if (_costTabSavingMode is null)
         {
@@ -85,6 +85,22 @@ public partial class EstimateView
         };
         var mergedSinceReadback = false;
         CellWriteBaseline? committedBaseline = null;
+        string? isolatedFailure = null;
+        var conflictedRows = new HashSet<long>();
+
+        void RejectIsolated(CostTabEdit<T> edit, string error)
+        {
+            // Keep the entire failed group, not just its conflicting cell.
+            foreach (var id in edit.Recovery.PositionIds) conflictedRows.Add(id);
+            _cellRecovery.RecordFailure(edit.Recovery, false, error);
+            queue.Dequeue();
+            edit.Completion.TrySetResult(false);
+            isolatedFailure ??= error;
+            _saveError = $"{caption}: {isolatedFailure}";
+            writing = null;
+            // Do not publish a stale optimistic total as verified. Final
+            // full readback replaces the projection after the queue drains.
+        }
 
         void CheckContext()
         {
@@ -103,13 +119,24 @@ public partial class EstimateView
                 CheckContext();
                 writing = queue.Peek();
                 sqlStarted = acknowledged = false;
-                var projected = writing.Preview(confirmed);
                 var edit = writing;
+                if (isolatedFailure is not null)
+                {
+                    if (mode != "materials" || edit.ContinueAfterConflict is null || cellBaseline is null)
+                        throw new CostTabWriteRejected("Связанные правки требуют обновления перед сохранением.");
+                    if (edit.Recovery.PositionIds.Any(conflictedRows.Contains))
+                    {
+                        RejectIsolated(edit, "Группа не отправлена: содержит позицию из ранее отклонённой группы.");
+                        continue;
+                    }
+                }
+                var projected = edit.Preview(confirmed);
                 UndoSnapshot before;
                 UndoSnapshot? after = null;
                 var mergedReceipt = false;
                 CostTabReceipt receipt;
-                if (edit.CompareAndSave is { } compare && cellBaseline is { } baseline)
+                var writer = isolatedFailure is null ? edit.CompareAndSave : edit.ContinueAfterConflict;
+                if (writer is { } compare && cellBaseline is { } baseline)
                 {
                     // The original baseline is compared inside the very same SQL
                     // transaction that writes every selected cell. No fresh-rev retry.
@@ -117,7 +144,15 @@ public partial class EstimateView
                     var scoped = await Task.Run(() => compare(connection, contract, revision, baseline));
                     var result = scoped.Result;
                     if (!result.Saved)
-                        throw new CostTabWriteRejected(result.Error ?? "Правка не записана.");
+                    {
+                        var error = result.Error ?? "Правка не записана.";
+                        if (mode == "materials" && edit.ContinueAfterConflict is not null && result.IsolatedCellConflict)
+                        {
+                            RejectIsolated(edit, error);
+                            continue;
+                        }
+                        throw new CostTabWriteRejected(error);
+                    }
                     acknowledged = true;
                     receipt = new CostTabReceipt(result.Revision, scoped.Message);
                     before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка документа.");
@@ -164,7 +199,7 @@ public partial class EstimateView
                 queue.Dequeue();
                 edit.Completion.TrySetResult(true);
                 writing = null;
-                if (queue.Count > 0) continue;
+                if (queue.Count > 0 || isolatedFailure is not null) continue;
 
                 var revisionBeforeReadback = revision;
                 var receiptBaseline = committedBaseline;
@@ -213,6 +248,17 @@ public partial class EstimateView
                 var projection = confirmed;
                 foreach (var pending in queue) projection = pending.Preview(projection);
                 publish(projection);
+            }
+            if (isolatedFailure is not null)
+            {
+                failed = true;
+                publish(confirmed);
+                setRevision("");
+                _serverConflict = true;
+                _saveAwaitingReadback = true;
+                // Confirmed transaction receipts remain in local Undo.
+                // Full refresh will reconcile the observed document.
+                _saveError = $"{caption}: часть правок не сохранена — {isolatedFailure}";
             }
             if (readbackNeeded)
             {
