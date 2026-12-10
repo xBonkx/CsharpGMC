@@ -121,6 +121,7 @@ public partial class EstimateView
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
@@ -189,6 +190,7 @@ public partial class EstimateView
         SetStatus($"Вставка… ({pending})", false);
         var writeLockHeld = false;
         var writeDispatched = false;
+        var writeReceiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
@@ -204,9 +206,12 @@ public partial class EstimateView
                 : (!CommandWriteCurrent(snapshot, revision) || !IsRealCommandRow(target) ||
                     EstimateGrid.SelectedItems.Count != 1 || !ReferenceEquals(EstimateGrid.SelectedItem, target)))
                 throw new InvalidOperationException("Смета или цель вставки изменились до записи.");
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, sectionId, afterId, copied, revision));
+                _sqlConnectionString, _contractId, sectionId, afterId, copied, revision, baseline));
+            writeReceiptReceived = true;
             if (!result.Saved)
             {
                 _saveError = result.Error ?? "Не удалось вставить строки";
@@ -223,6 +228,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (writeDispatched && !writeReceiptReceived)
+                ForgetAmbiguousDraftHistory();
             RecordUnsentBulkEdits(ex.Message);
             InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
@@ -250,6 +257,7 @@ public partial class EstimateView
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
@@ -275,6 +283,7 @@ public partial class EstimateView
         SetStatus($"Копирование… ({pending})", false);
         var writeLockHeld = false;
         var writeDispatched = false;
+        var writeReceiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected))
@@ -288,9 +297,12 @@ public partial class EstimateView
                 ? !BulkInsertWriteCurrent(snapshot, revision, sectionId, afterId)
                 : (!CommandWriteCurrent(snapshot, revision) || !CommandSelectionCurrent(selected)))
                 throw new InvalidOperationException("Смета или цель копирования изменились до записи.");
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, sectionId, afterId, picked, revision));
+                _sqlConnectionString, _contractId, sectionId, afterId, picked, revision, baseline));
+            writeReceiptReceived = true;
             if (!result.Saved)
             {
                 _saveError = result.Error ?? "Не удалось продублировать строки";
@@ -307,6 +319,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (writeDispatched && !writeReceiptReceived)
+                ForgetAmbiguousDraftHistory();
             RecordUnsentBulkEdits(ex.Message);
             InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();

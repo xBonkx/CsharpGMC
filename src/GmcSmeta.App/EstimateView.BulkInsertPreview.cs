@@ -92,8 +92,20 @@ public partial class EstimateView
 
     // Call while the original insert still owns the ordered write gate.
     // Dependent edits can only target positive IDs from its confirmed receipt.
+    private void ForgetAmbiguousDraftHistory()
+    {
+        // Do not republish queued history as if an ambiguous COMMIT were a
+        // confirmed local edit during the subsequent authoritative reload.
+        while (_cellUndoReceipts.TryDequeue(out _)) { }
+        MainWindow.Undo?.Forget(_contractId);
+    }
+
     private async Task AcceptBulkInsertReceiptAsync(SqlServerDatabase.SaveResult receipt)
     {
+        if (!receipt.Saved || receipt.CellBefore is null || receipt.CellAfter is null ||
+            receipt.CellBaseline?.ContractId != _contractId || receipt.Revision != _serverRevision)
+            throw new InvalidOperationException("Не получен подтверждённый снимок вставки. Требуется сверка SQL.");
+        AcceptMoveReceipt(receipt);
         if (_bulkInsertPreview is not { } batch) return;
         var map = MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds);
         if (!receipt.Saved || map is null || map.Values.Any(RowViewIndex.ByPositionId.ContainsKey))
@@ -117,6 +129,7 @@ public partial class EstimateView
             catch (Exception ex)
             {
                 _cellRecovery.RecordFailure(real, true, ex.Message);
+                ForgetAmbiguousDraftHistory();
                 throw;
             }
             if (!saved.Saved)

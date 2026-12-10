@@ -436,7 +436,7 @@ public partial class EstimateView
             // A later queued insert may stop because of an earlier failure.
             // Retain the original diagnostic instead of replacing it with a
             // generic stale-document message from that subsequent insert.
-            if (insertDispatched && !insertReceiptReceived) MainWindow.Undo?.Forget(_contractId);
+            if (insertDispatched && !insertReceiptReceived) ForgetAmbiguousDraftHistory();
             _saveError ??= (insertDispatched && !insertReceiptReceived
                 ? "Исход вставки SQL неизвестен; требуется сверка: "
                 : "Добавление не подтверждено: ") + ex.Message;
@@ -480,6 +480,7 @@ public partial class EstimateView
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету.", true);
@@ -527,6 +528,7 @@ public partial class EstimateView
         SetStatus($"Добавление из справочника… ({count})", false);
         var writeLockHeld = false;
         var writeDispatched = false;
+        var writeReceiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
@@ -540,9 +542,12 @@ public partial class EstimateView
                 ? !BulkInsertWriteCurrent(snapshot, revision, systemId, afterId)
                 : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
                 throw new InvalidOperationException("Смета или цель вставки из справочника изменились.");
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, systemId, afterId, rows, revision));
+                _sqlConnectionString, _contractId, systemId, afterId, rows, revision, baseline));
+            writeReceiptReceived = true;
             if (!result.Saved)
             {
                 _serverConflict = true;
@@ -556,6 +561,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (writeDispatched && !writeReceiptReceived)
+                ForgetAmbiguousDraftHistory();
             RecordUnsentBulkEdits(ex.Message);
             InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();
@@ -1068,6 +1075,7 @@ public partial class EstimateView
             return;
         }
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites)
         {
             SetStatus("Заверши сохранение и обнови смету перед вставкой.", true);
@@ -1116,6 +1124,7 @@ public partial class EstimateView
         var saved = false;
         var writeLockHeld = false;
         var writeDispatched = false;
+        var writeReceiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
@@ -1130,9 +1139,12 @@ public partial class EstimateView
                 ? !BulkInsertWriteCurrent(snapshot, revision, section, after)
                 : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
                 throw new InvalidOperationException("Смета или цель вставки Excel изменились до записи.");
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.PastePositions(
-                _sqlConnectionString, _contractId, section, after, parsed, revision));
+                _sqlConnectionString, _contractId, section, after, parsed, revision, baseline));
+            writeReceiptReceived = true;
             if (!result.Saved)
             {
                 _serverConflict = result.Revision != _serverRevision;
@@ -1153,6 +1165,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (writeDispatched && !writeReceiptReceived)
+                ForgetAmbiguousDraftHistory();
             RecordUnsentBulkEdits(ex.Message);
             InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();

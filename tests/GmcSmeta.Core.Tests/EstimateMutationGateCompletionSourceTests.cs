@@ -167,6 +167,38 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void BulkInsertUsesOriginalScopeAndAcceptsReceiptBeforeDraftCells()
+    {
+        foreach (var (name, count) in new[] {
+            ("EstimateView.Clipboard.cs", 2), ("EstimateView.Import.cs", 1), ("EstimateView.Sections.cs", 2) })
+        {
+            var code = Source(name);
+            var cursor = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var preview = code.IndexOf("TryPublishBulkInsertPreview(", cursor, StringComparison.Ordinal);
+                Assert.True(preview >= 0);
+                var start = code.LastIndexOf("var revision = _serverRevision;", preview, StringComparison.Ordinal);
+                var end = code.IndexOf("RecordUnsentBulkEdits(ex.Message)", preview, StringComparison.Ordinal);
+                Assert.True(start >= 0 && end > preview);
+                var route = code[start..end];
+                Assert.Contains("var baseline = MoveWriteBaseline(revision);", route);
+                Assert.Contains("baseline is null || baseline.ContractId != _contractId", route);
+                Assert.Contains("revision, baseline));", route);
+                Assert.Contains("writeReceiptReceived = true;", route);
+                Assert.Contains("writeDispatched && !writeReceiptReceived", route);
+                cursor = end;
+            }
+        }
+        var batch = Source("EstimateView.BulkInsertPreview.cs");
+        var accept = batch.IndexOf("AcceptMoveReceipt(receipt);", StringComparison.Ordinal);
+        var map = batch.IndexOf("batch.ServerIds = map;", StringComparison.Ordinal);
+        var flush = batch.IndexOf("await FlushDraftEditsUnderLockAsync(batch.Buffered", StringComparison.Ordinal);
+        Assert.True(accept >= 0 && map > accept && flush > map);
+        Assert.Contains("while (_cellUndoReceipts.TryDequeue(out _))", batch);
+    }
+
+    [Fact]
     public void DraftMoneySharesOneGenerationAndDoesNotUseSqlIdentityForDisplay()
     {
         var money = Source("EstimateView.CellMoneyPreview.cs");

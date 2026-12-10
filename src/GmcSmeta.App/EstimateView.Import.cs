@@ -23,6 +23,7 @@ public partial class EstimateView
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету перед импортом.", true);
@@ -123,6 +124,7 @@ public partial class EstimateView
         SetStatus($"Импорт… ({pending})", false);
         var writeLockHeld = false;
         var writeDispatched = false;
+        var writeReceiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent())
@@ -140,9 +142,12 @@ public partial class EstimateView
                 ? !BulkInsertWriteCurrent(snapshot, revision, systemId, afterId)
                 : (!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()))
                 throw new InvalidOperationException("Смета или цель импорта изменились до записи.");
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
             writeDispatched = true;
             var saved = await Task.Run(() => SqlServerDatabase.InsertCopiedRows(
-                _sqlConnectionString, _contractId, systemId, afterId, copied, revision));
+                _sqlConnectionString, _contractId, systemId, afterId, copied, revision, baseline));
+            writeReceiptReceived = true;
             if (!saved.Saved)
             {
                 _saveError = saved.Error ?? "Импорт не выполнен";
@@ -158,6 +163,8 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (writeDispatched && !writeReceiptReceived)
+                ForgetAmbiguousDraftHistory();
             RecordUnsentBulkEdits(ex.Message);
             InvalidateCellMoneyPreview();
             if (!writeDispatched) RestoreRejectedBulkInsert();

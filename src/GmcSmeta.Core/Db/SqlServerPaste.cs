@@ -52,9 +52,9 @@ public static partial class SqlServerDatabase
     /// записи журнала нет (у вставки из буфера нет своей записи — как в Python), отмена через undo.
     /// </summary>
     public static SaveResult InsertCopiedRows(string connectionString, long contractId,
-        long sectionId, long? afterPositionId, IReadOnlyList<CopiedRow> rows, string expectedRevision)
+        long sectionId, long? afterPositionId, IReadOnlyList<CopiedRow> rows, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        if (contractId <= 0 || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
+        if (contractId is <= 0 or > int.MaxValue || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
             return SaveResult.Fail("Выбери раздел и от 1 до 5000 строк.", expectedRevision);
         if (ValidateCopiedRows(rows) is { } error)
             return SaveResult.Fail(error, expectedRevision);
@@ -64,8 +64,11 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx);
         if (rev is null) return SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Данные изменены другим сотрудником. Сначала обнови смету.", rev);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, rev); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", rev);
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанная смета недоступна для вставки.", rev);
@@ -82,8 +85,10 @@ public static partial class SqlServerDatabase
         WritePositionOrder(conn, tx, sectionId, ordered);
         var insertedIds = InsertRowsAt(conn, tx, sectionId, insertAt, rows);
         var updated = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
+            with { InsertedPositionIds = insertedIds };
         tx.Commit();
-        return new SaveResult(true, null, updated) { InsertedPositionIds = insertedIds };
+        return receipt;
     }
 
     /// <summary>
@@ -579,9 +584,9 @@ public static partial class SqlServerDatabase
     }
 
     public static SaveResult PastePositions(string connectionString, long contractId,
-        long sectionId, long? afterPositionId, IReadOnlyList<PastedPosition> rows, string expectedRevision)
+        long sectionId, long? afterPositionId, IReadOnlyList<PastedPosition> rows, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
-        if (contractId <= 0 || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
+        if (contractId is <= 0 or > int.MaxValue || sectionId <= 0 || rows is null || rows.Count is 0 or > PastedPositions.MaxRows)
             return SaveResult.Fail("Выбери раздел и от 1 до 5000 строк Excel.", expectedRevision);
         // This method is public: validate callers other than the WPF clipboard as well.
         foreach (var r in rows)
@@ -596,8 +601,11 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx);
         if (rev is null) return SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Данные изменены другим сотрудником. Сначала обнови смету.", rev);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, rev); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", rev);
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанная смета недоступна для вставки.", rev);
@@ -682,7 +690,9 @@ public static partial class SqlServerDatabase
         LogSectionChange(conn, tx, sectionId, contractId, contract.Value.ObjectId, "paste",
             $"{contract.Value.DocumentName}: вставлено из Excel {rows.Count} позиций в раздел {sectionId}");
         var updated = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
+            with { InsertedPositionIds = insertedIds };
         tx.Commit();
-        return new SaveResult(true, null, updated) { InsertedPositionIds = insertedIds };
+        return receipt;
     }
 }

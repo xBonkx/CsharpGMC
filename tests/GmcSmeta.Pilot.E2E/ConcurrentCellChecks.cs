@@ -180,6 +180,47 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={draftChainSystem}") == 1,
                 "F61 no duplicated draft after refusal");
 
+            // Batch insert preserves the original scope and the exact OUTPUT
+            // mapping for roots and components, even when another document saves.
+            var batchScopeDoc = Create("F61 copied and pasted batches");
+            var batchScopeSystem = SqlServerDatabase.AddSection(cs, batchScopeDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var batchScopeBase = Baseline(batchScopeDoc); var batchScopeRev = Rev();
+            Saved(Save(otherId, "note", "before scoped batch", batchScopeRev, contract: other));
+            var batchScopeCopy = SqlServerDatabase.InsertCopiedRows(cs, batchScopeDoc, batchScopeSystem, null,
+                [new CopiedRow("F61 batch root", "шт", 2m, 45m, 21m, "", "",
+                    [new CopiedChild("F61 batch child", "шт", 3m, "")])], batchScopeRev, batchScopeBase);
+            Saved(batchScopeCopy);
+            Require(batchScopeCopy.MergedConcurrentChanges && batchScopeCopy.InsertedPositionIds.Count == 2 &&
+                batchScopeCopy.CellBefore is not null && batchScopeCopy.CellAfter is not null &&
+                batchScopeCopy.CellBaseline!.MatchesDocument(Baseline(batchScopeDoc)), "F61 copy receipt");
+            var batchScopeRoot = batchScopeCopy.InsertedPositionIds[0];
+            var batchScopeChild = batchScopeCopy.InsertedPositionIds[1];
+            Require(Scalar($"SELECT parent_id FROM dbo.positions WHERE id={batchScopeChild}") == batchScopeRoot,
+                "F61 exact child mapping");
+            Saved(Save(otherId, "note", "before copied draft edit", batchScopeCopy.Revision, contract: other));
+            var batchScopeEdit = Save(batchScopeRoot, "qty", "7", batchScopeCopy.Revision, batchScopeCopy.CellBaseline, batchScopeDoc);
+            Saved(batchScopeEdit);
+            Saved(Save(otherId, "note", "before Excel paste", batchScopeEdit.Revision, contract: other));
+            var batchScopePaste = SqlServerDatabase.PastePositions(cs, batchScopeDoc, batchScopeSystem, batchScopeRoot,
+                [new PastedPosition("F61 pasted row", "шт", 1m, 9m, null, "")],
+                batchScopeEdit.Revision, batchScopeEdit.CellBaseline);
+            Saved(batchScopePaste);
+            Require(batchScopePaste.MergedConcurrentChanges && batchScopePaste.InsertedPositionIds.Count == 1 &&
+                batchScopePaste.CellBaseline!.MatchesDocument(Baseline(batchScopeDoc)), "F61 pasted receipt");
+            Saved(Save(batchScopeRoot, "note", "colleague", Rev(), contract: batchScopeDoc));
+            Refused(SqlServerDatabase.PastePositions(cs, batchScopeDoc, batchScopeSystem, batchScopeRoot,
+                [new PastedPosition("F61 stale", "шт", 1m, 0m, null, "")], batchScopePaste.Revision, batchScopePaste.CellBaseline),
+                "F61 stale batch scope");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={batchScopeSystem}") == 3,
+                "F61 stale batch creates no extra positions");
+            Require(SqlServerWorkspace.SetKpArchived(cs, batchScopeDoc, true, Rev()), "Batch archive fixture");
+            Refused(SqlServerDatabase.InsertCopiedRows(cs, batchScopeDoc, batchScopeSystem, null,
+                [new CopiedRow("F61 blocked copy", "шт", 1m, 0m, null, "", "", null)], Rev(), Baseline(batchScopeDoc)),
+                "F61 archived copy");
+            Refused(SqlServerDatabase.PastePositions(cs, batchScopeDoc, batchScopeSystem, null,
+                [new PastedPosition("F61 blocked paste", "шт", 1m, 0m, null, "")], Rev(), Baseline(batchScopeDoc)),
+                "F61 archived paste");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");
