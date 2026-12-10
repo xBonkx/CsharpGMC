@@ -62,6 +62,25 @@ public sealed class CellWriteBaseline
         now is not null && ContractId == now.ContractId &&
         Context == now.Context && SameFullSnapshot(Snapshot, now.Snapshot);
 
+    // Persistent evidence for quantity-only Excel Undo. Version the encoding;
+    // a projection/schema change must fail closed rather than reinterpret
+    // an older fingerprint. NUL separates JSON/integer text (JSON escapes NUL).
+    internal string DocumentFingerprintV1()
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        void Add(string value)
+        {
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(value));
+            hash.AppendData(new byte[] { 0 });
+        }
+        Add("GmcSmeta.DocumentFingerprint.v1");
+        Add(ContractId.ToString(CultureInfo.InvariantCulture));
+        Add(Context);
+        Add(Snapshot.Canonical);
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
     // Keep strict canonical JSON semantics (table/row/column order, exact
     // scalar representation and nulls), but do not allocate two document-sized
     // JSON strings under the shared revision lock.

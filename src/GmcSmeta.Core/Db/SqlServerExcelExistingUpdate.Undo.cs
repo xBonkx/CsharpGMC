@@ -59,17 +59,31 @@ public static partial class SqlServerExcelExistingUpdate
         VerifyConnectedWritableTarget(conn, connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         // Lock global rev first, then read the journal and validate contract/positions.
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        var revision = SqlServerDatabase.LockRevision(conn, tx)
+            ?? throw new DBConcurrencyException("Отсутствует meta.rev.");
         if (UndoJournalExists(conn, tx, contractId, operationId))
             throw new InvalidOperationException("Эта операция Excel уже была отменена. Повтор запрещён.");
         var snapshot = LoadUndoSnapshot(conn, tx, contractId, operationId);
         if (!string.Equals(expectedRevision, snapshot.AfterRevision, StringComparison.Ordinal))
+            throw new DBConcurrencyException("Не совпадает подтверждённая ревизия операции Excel.");
+        if (snapshot.AfterDocumentFingerprintV1 is null && revision != snapshot.AfterRevision)
             throw new DBConcurrencyException(
-                "После импорта изменились данные/ревизия. Автоматический Undo небезопасен.");
+                "У старого журнала нет снимка области; после импорта изменилась ревизия. Undo небезопасен.");
         if (!snapshot.CanUndoQuantities)
             throw new InvalidOperationException(
                 "Эта версия импорта добавляла строки либо не меняла количества. " +
                 "Автоматическое удаление запрещено; нужен отдельный подтверждённый откат.");
+
+        SqlServerWorkspace.RequireKpActive(conn, tx, contractId);
+        if (snapshot.AfterDocumentFingerprintV1 is { } fingerprint)
+        {
+            if (contractId is <= 0 or > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(contractId));
+            var now = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, cancellationToken);
+            if (now is null || !string.Equals(now.DocumentFingerprintV1(), fingerprint, StringComparison.Ordinal))
+                throw new DBConcurrencyException(
+                    "После импорта изменились данные именно этой сметы. Автоматический Undo небезопасен.");
+        }
 
         long objectId;
         string areaMode;
@@ -189,10 +203,13 @@ public static partial class SqlServerExcelExistingUpdate
             "SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev'", conn, tx))
             undoneRevision = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture) ??
                 throw new DBConcurrencyException("Не найдена ревизия после Undo.");
+        cancellationToken.ThrowIfCancellationRequested();
         // After this point never assume a failed acknowledgement means rollback.
         try { tx.Commit(); }
         catch (Exception ex) { throw new ExcelExistingUndoCommitUncertainException(operationId, ex); }
-        return new SqlServerDatabase.SaveResult(true, null, undoneRevision);
+        // Dedicated persistent Undo is not a generic full-document Undo step.
+        return new SqlServerDatabase.SaveResult(true, null, undoneRevision)
+        { MergedConcurrentChanges = revision != expectedRevision };
     }
 
     private static ExcelExistingUndoSnapshot LoadUndoSnapshot(

@@ -22,6 +22,10 @@ public sealed record ExcelExistingUndoSnapshot(
     IReadOnlyList<ExcelExistingQuantityUndoRow> QuantityEdits,
     IReadOnlyList<long> AddedPositionIds)
 {
+    // Optional extension of the existing v1 JSON journal. Older binaries
+    // ignore it, older journals without it retain strict global revision CAS.
+    public string? AfterDocumentFingerprintV1 { get; init; }
+
     public bool CanUndoQuantities =>
         Version == 1 && AddedPositionIds is { Count: 0 } &&
         QuantityEdits is { Count: > 0 };
@@ -34,6 +38,8 @@ public sealed record ExcelExistingUndoSnapshot(
             !PlanId.All(Uri.IsHexDigit) ||
             string.IsNullOrWhiteSpace(BeforeRevision) ||
             string.IsNullOrWhiteSpace(AfterRevision) ||
+            (AfterDocumentFingerprintV1 is not null &&
+                (AfterDocumentFingerprintV1.Length != 64 || !AfterDocumentFingerprintV1.All(Uri.IsHexDigit))) ||
             QuantityEdits is null || AddedPositionIds is null ||
             QuantityEdits.Select(x => x.Id).Distinct().Count() != QuantityEdits.Count ||
             AddedPositionIds.Distinct().Count() != AddedPositionIds.Count ||

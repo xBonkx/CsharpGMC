@@ -524,6 +524,15 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new DBConcurrencyException("Нет ревизии после Excel обновления.");
         var snapshot = new ExcelExistingUndoSnapshot(1, plan.ContractId, operationId,
             plan.PlanId, plan.Revision, appliedRevision, quantitySnapshot, addedIds);
+        // Persist only a digest, not a second copy of the complete document.
+        // Capture under the same transaction, after all own quantity writes.
+        // Add-containing batches are deliberately not eligible for Undo.
+        if (snapshot.CanUndoQuantities)
+        {
+            var after = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)plan.ContractId, cancellationToken)
+                ?? throw new DBConcurrencyException("Не прочитан снимок Excel после изменения.");
+            snapshot = snapshot with { AfterDocumentFingerprintV1 = after.DocumentFingerprintV1() };
+        }
         snapshot.Validate(operationId, plan.ContractId);
         using (var evidence = new SqlCommand(
             @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
@@ -536,6 +545,7 @@ public static partial class SqlServerExcelExistingUpdate
             if (evidence.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
+        cancellationToken.ThrowIfCancellationRequested();
         // Do not observe cancellation after this point: an exception from Commit may
         // mean the server committed while the client lost its acknowledgement.
         try { tx.Commit(); }

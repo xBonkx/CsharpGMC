@@ -36,6 +36,19 @@ public sealed class ExcelExistingUndoSnapshotTests
     }
 
     [Fact]
+    public void ScopedEvidenceRoundTripsAndOldJournalsStayWithoutFingerprint()
+    {
+        var old = Snapshot();
+        Assert.Null(ExcelExistingUndoSnapshot.Parse(JsonSerializer.Serialize(old), Hash, 123).AfterDocumentFingerprintV1);
+        var scoped = old with { AfterDocumentFingerprintV1 = new string('C', 64) };
+        var restored = ExcelExistingUndoSnapshot.Parse(JsonSerializer.Serialize(scoped), Hash, 123);
+        Assert.Equal(scoped.AfterDocumentFingerprintV1, restored.AfterDocumentFingerprintV1);
+        Assert.Throws<InvalidOperationException>(() =>
+            (scoped with { AfterDocumentFingerprintV1 = "bad" }).Validate(Hash, 123));
+        Assert.False((scoped with { AddedPositionIds = new long[] { 9 } }).CanUndoQuantities);
+    }
+
+    [Fact]
     public void AddedPositionsForbidImplicitDeleteAndPartialUndo()
     {
         var withAdd = Snapshot(added: new long[] { 99 });

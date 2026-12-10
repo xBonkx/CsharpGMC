@@ -62,8 +62,24 @@ internal static class PilotSpecificationSupplierAcceptance
                 "Quantity update with supplier and unrelated revision: " + saved.Error);
             Verify(3, "plan");
 
+            var journal = SqlServerExcelExistingUpdate.ReadUndoSnapshot(cs, contract, plan.OperationId());
+            PilotRunner.Check(journal.AfterDocumentFingerprintV1?.Length == 64, "F61 scoped Excel Undo evidence");
+            // Another KP can save before Undo without changing the imported KP.
+            var independentRow = SqlServerDatabase.AddPosition(cs, independent,
+                independentSection.SystemId!.Value, null, null, p.Revision());
+            PilotRunner.Check(independentRow.Saved, "F61 unrelated write before Undo");
+            // Even a direct own-document edit without a global bump invalidates the digest.
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Коллега' WHERE id=@id", ("@id", id));
+            var refusedUndo = false;
+            try { SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision); }
+            catch (DBConcurrencyException) { refusedUndo = true; }
+            PilotRunner.Check(refusedUndo, "F61 Excel Undo refuses colleague change");
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Ручное примечание' WHERE id=@id", ("@id", id));
+            // No replay of an already committed Undo is allowed.
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
-            PilotRunner.Check(undone.Saved, "Quantity undo with supplier: " + undone.Error);
+            PilotRunner.Check(undone.Saved && undone.MergedConcurrentChanges, "Quantity undo with supplier and unrelated revision: " + undone.Error);
             Verify(2, "plan");
 
             // A real change in this KP must still invalidate the original plan.
