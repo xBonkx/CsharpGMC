@@ -648,6 +648,38 @@ internal static class ConcurrentCellChecks
             Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND cost_color=N'#445566' AND work_cost IS NULL AND work_sell=30 AND price=90) THROW 51000,'Cost conflict lost colleague cells',1");
             Console.WriteLine("PASS selective cost Undo/Redo / own work cost and color / colleague sale and price");
 
+            // Existing procurement row: supplier and cost are one dependency
+            // group. Other local fields and colleague estimate price survive.
+            var buyUndo = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, undoDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing),
+                (cid, target, expected, undoing) => SqlServerUndo.ApplyLocal(cs, cid, target, expected, undoing));
+            SqlServerDatabase.SaveResult BuyEdit(string? supplier = null, decimal? cost = null,
+                string? memo = null, string? order = null, bool clear = false) =>
+                SqlServerProcurement.SetProc(cs, undoDoc, [undoRow], supplier, null, order, null,
+                    cost, null, null, memo, null, Rev(), clearCostPrice: clear,
+                    documentBaseline: Baseline(undoDoc));
+            Saved(BuyEdit(supplier: "F61 undo supplier A", clear: true));
+            var supplierA = Scalar($"SELECT supplier_id FROM dbo.procurement WHERE position_id={undoRow}");
+            var ownBuy = BuyEdit(supplier: "F61 undo supplier B", cost: 20m);
+            Saved(ownBuy);
+            var supplierB = Scalar($"SELECT supplier_id FROM dbo.procurement WHERE position_id={undoRow}");
+            Require(supplierA != supplierB, "Distinct suppliers required");
+            buyUndo.RecordChange(undoDoc, ownBuy.CellBefore!, ownBuy.CellAfter!);
+            Saved(BuyEdit(memo: "colleague memo", order: "A-10"));
+            Saved(Save(undoRow, "price", "=50*2", Rev(), contract: undoDoc));
+            buyUndo.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc));
+            Require(buyUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective procurement Undo");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id={undoRow} AND supplier_id={supplierA} AND cost_price IS NULL AND note=N'colleague memo' AND order_ref=N'A-10') THROW 51000,'Procurement Undo lost colleague fields',1");
+            Require(buyUndo.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective procurement Redo");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id={undoRow} AND supplier_id={supplierB} AND cost_price=20 AND note=N'colleague memo' AND order_ref=N'A-10') THROW 51000,'Procurement Redo lost colleague fields',1");
+            Require(Scalar($"SELECT CONVERT(bigint,price) FROM dbo.positions WHERE id={undoRow}") == 100,
+                "Procurement undo changed colleague customer price");
+            Saved(BuyEdit(cost: 99m));
+            Require(buyUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Moved &&
+                Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={undoRow}") == 99,
+                "Procurement dependency conflict overwrote colleague cost");
+            Console.WriteLine("PASS selective procurement Undo/Redo / existing row / supplier-cost dependency / colleague fields");
+
             // Extra KS rows use the original act document across independent writes.
             var extraAct = SqlServerActs.Create(cs, ksDoc, Rev());
             var extraBase = Baseline(ksDoc); head = Rev();

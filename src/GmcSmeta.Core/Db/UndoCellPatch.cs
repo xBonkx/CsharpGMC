@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Exact local delta for independent position cells. All other changes
 /// remain on the strict snapshot path until their dependencies are supported.</summary>
-internal sealed class UndoCellPatch
+internal sealed partial class UndoCellPatch
 {
     private static readonly HashSet<string> FormulaFields = ["qty", "price", "purchase_price", "work_price"];
     private static readonly HashSet<string> Fields = [.. FormulaFields, "note",
@@ -28,10 +28,13 @@ internal sealed class UndoCellPatch
 
     internal IReadOnlyList<Edit> Edits { get; }
     internal IReadOnlyList<TotalsEdit> TotalsEdits { get; }
-    private UndoCellPatch(List<Edit> edits, List<TotalsEdit> totalsEdits)
+    internal IReadOnlyList<ProcurementEdit> ProcurementEdits { get; }
+    private UndoCellPatch(List<Edit> edits, List<TotalsEdit> totalsEdits,
+        List<ProcurementEdit> procurementEdits)
     {
         Edits = edits;
         TotalsEdits = totalsEdits;
+        ProcurementEdits = procurementEdits;
     }
 
     private static JsonObject Formulas(Dictionary<string, object?> row)
@@ -81,7 +84,7 @@ internal sealed class UndoCellPatch
                 expected.Rows("contract").Any(row => row.GetValueOrDefault("stage_of") is not null) ||
                 expected.Rows("stage_context").Count != 0 ||
                 !expected.TableNames.ToHashSet().SetEquals(target.TableNames) ||
-                expected.TableNames.Any(t => t is not ("positions" or "contract") && !SameRows(expected.Rows(t), target.Rows(t))))
+                expected.TableNames.Any(t => t is not ("positions" or "contract" or "procurement") && !SameRows(expected.Rows(t), target.Rows(t))))
                 return null;
             var oldContract = expected.Rows("contract");
             var newContract = target.Rows("contract");
@@ -131,7 +134,13 @@ internal sealed class UndoCellPatch
                     edits.Add(new Edit(id, field, before, after, beforeFormula, afterFormula, old));
                 }
             }
-            return edits.Count == 0 && totals.Count == 0 ? null : new UndoCellPatch(edits, totals);
+            var procurement = TryProcurementEdits(expected, target);
+            if (procurement is null) return null;
+            // Do not infer independence for a mixed procurement/position or
+            // contract mutation. Keep the existing strict fallback for it.
+            if (procurement.Count > 0 && (edits.Count > 0 || totals.Count > 0)) return null;
+            return edits.Count == 0 && totals.Count == 0 && procurement.Count == 0
+                ? null : new UndoCellPatch(edits, totals, procurement);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
         { return null; }
@@ -183,6 +192,7 @@ internal sealed class UndoCellPatch
                     row["formulas"] = formulas.ToJsonString();
                 }
             }
+            if (!ProjectProcurement(current, expected, tables)) return null;
             return new UndoSnapshot(current.ContractId, tables);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)

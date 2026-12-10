@@ -282,6 +282,8 @@ public static partial class SqlServerUndo
                     if (links.ExecuteScalar() is not null)
                         throw new InvalidOperationException("Есть связи с чужими строками. Выборочная отмена запрещена.");
                 }
+                foreach (var edit in patch.ProcurementEdits)
+                    RestoreProcurementCell(conn, tx, contractId, edit);
                 foreach (var edit in patch.TotalsEdits)
                 {
                     var saved = SqlServerCostTotals.SaveTotalsFieldCore(conn, tx, contractId,

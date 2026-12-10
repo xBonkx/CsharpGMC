@@ -209,6 +209,52 @@ public sealed class LocalUndoTests
             Cost(10, 10, "", "", formulas: "{\"work_cost\":\"=20\"}")));
     }
 
+    private static UndoSnapshot Procurement(long supplier, double? cost, string note,
+        string order = "", double price = 500, bool exists = true)
+    {
+        var snap = Snap(10, price);
+        var tables = snap.TableNames.ToDictionary(t => t, t => snap.Rows(t).ToList());
+        tables["procurement"] = exists ? [new() {
+            ["id"] = 101L, ["position_id"] = 2L, ["supplier_id"] = supplier,
+            ["cost_price"] = cost, ["source"] = "buy", ["stage"] = "plan",
+            ["note"] = note, ["order_ref"] = order, ["invoice_ref"] = "",
+            ["paid_date"] = null, ["direct_to_site"] = false }] : [];
+        return new UndoSnapshot(1, tables);
+    }
+
+    [Fact]
+    public void OwnProcurementSupplierAndCostPreserveForeignNoteOrderAndPrice()
+    {
+        var before = Procurement(1, null, "");
+        var own = Procurement(2, 20, "");
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Procurement(2, 20, "colleague", "A-10", 700);
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Procurement(1, null, "colleague", "A-10", 700), server.State));
+        server.State = Procurement(1, null, "new note", "A-11", 800);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.True(UndoCellPatch.Equivalent(Procurement(2, 20, "new note", "A-11", 800), server.State));
+        Assert.Equal(0, server.StrictCalls);
+    }
+
+    [Fact]
+    public void ProcurementDependencyConflictAndRowLifecycleStayProtected()
+    {
+        var expected = Procurement(2, 20, "");
+        var target = Procurement(1, 20, "");
+        var patch = UndoCellPatch.TryCreate(expected, target)!;
+        Assert.Single(patch.ProcurementEdits);
+        Assert.Null(patch.Project(Procurement(2, 99, ""), expected));
+        Assert.Null(patch.Project(Procurement(2, 20, "", exists: false), expected));
+        Assert.Null(UndoCellPatch.TryCreate(expected, Procurement(1, 20, "", exists: false)));
+        var direct = Procurement(2, 20, "");
+        direct.Rows("procurement").Single()["direct_to_site"] = true;
+        Assert.Null(UndoCellPatch.TryCreate(expected, direct));
+    }
+
     [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {

@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03: selective local Undo/Redo for existing procurement receipts; exact grouped CAS, no supplier dictionary writes or row lifecycle changes; 2 unit + SQL Pilot regression authored, not run. PARTIAL. No release/DDL/working DB.
+
 10.12.2026 — BUG-F61.02/.03 after v1.35.22: selective local Undo/Redo extended to work_cost/work_sell/cost_color/cost_note, exact NULL/value/identity CAS and existing transaction guards; 2 unit and SQL Pilot regression added, not run. No release/DDL/production DB. PARTIAL.
 
 10.12.2026 — v1.35.21: all offline tests/exports PASS; targeted BUG-F61 SQL and two-client WPF PASS. General Pilot 49 PASS / 1 FAIL / 6 SKIP. Sole failure is obsolete cost summary expectation (name-based material exclusion, superseded by FIN-COLUMNS-01). Explicit fixed document SMR 40 independent of positional 30; assert row material sale 60 and summary/totals equality with 175 cost / 375 document sale / 200 margin. Keep all original delta/revision/cancellation checks. Only tests/docs/version changed; v1.35.22 pending. No production DB access. BUG-F61 stays PARTIAL.
