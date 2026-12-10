@@ -216,6 +216,54 @@ internal static class ConcurrentCellChecks
                 Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={foreignPos}") == 80,
                 "Mixed own and independent document writes lost a value");
             Console.WriteLine("PASS mixed materials and special cells / own receipts / independent document");
+            // Summary markup, transfer and totals must retain the transaction's
+            // confirmed document snapshot, without depending on a foreign revision.
+            var financialBase = Baseline(foreignDoc); head = Rev();
+            Saved(Save(ksPos, "price", "103", head, contract: ksDoc));
+            var work = SqlServerCostSummary.SaveSummaryCells(cs, foreignDoc, [(foreignPos, "20")],
+                "work_cost", head, documentBaseline: financialBase);
+            Saved(work);
+            Saved(Save(ksPos, "price", "104", work.Revision, contract: ksDoc));
+            var markup = SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, foreignDoc, [foreignPos],
+                50m, work.Revision, work.CellBaseline).WriteReceipt!;
+            Saved(markup);
+            Require(Scalar($"SELECT CONVERT(bigint,work_sell) FROM dbo.positions WHERE id={foreignPos}") == 30,
+                "Markup must preserve intended result");
+            Saved(Save(ksPos, "price", "105", markup.Revision, contract: ksDoc));
+            var transfer = SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, foreignDoc,
+                markup.Revision, markup.CellBaseline);
+            Require(transfer.Changed, "Independent document must not block transfer");
+            var transferReceipt = transfer.WriteReceipt!;
+            Saved(transferReceipt);
+            var repeat = SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, foreignDoc,
+                transferReceipt.Revision, transferReceipt.CellBaseline);
+            Require(!repeat.Changed && repeat.Revision == transferReceipt.Revision, "Transfer no-op must not bump revision");
+            var last = repeat.WriteReceipt!;
+            Saved(last);
+            var summaryTransport = SqlServerCostSummary.SaveSummaryCell(cs, foreignDoc, 0,
+                "transport_cost", "111", last.Revision, last.CellBaseline);
+            Saved(summaryTransport);
+            last = summaryTransport;
+            for (var i = 1; i <= 100; i++)
+            {
+                if (i % 10 == 0) Saved(Save(ksPos, "price", (200 + i).ToString(), last.Revision, contract: ksDoc));
+                var field = i % 2 == 0 ? "transport_amount" : "pnr_cost";
+                last = SqlServerCostTotals.SaveTotalsField(cs, foreignDoc, field, i,
+                    last.Revision, last.CellBaseline);
+                Saved(last);
+                Require(last.CellBaseline is not null, "Sequential totals receipt is missing");
+            }
+            Require(last.CommittedDocumentBaseline?.MatchesDocument(Baseline(foreignDoc)) == true &&
+                Scalar($"SELECT CONVERT(bigint,transport_amount) FROM dbo.contracts WHERE id={foreignDoc}") == 100 &&
+                Scalar($"SELECT CONVERT(bigint,pnr_cost) FROM dbo.contracts WHERE id={foreignDoc}") == 99 &&
+                Scalar($"SELECT CONVERT(bigint,transport_cost) FROM dbo.contracts WHERE id={foreignDoc}") == 111,
+                "Sequential financial writes must preserve own and independent values");
+            Saved(SqlServerCostTotals.SaveTotalsField(cs, foreignDoc, "transport_amount", 120m, Rev()));
+            Refused(SqlServerCostTotals.SaveTotalsField(cs, foreignDoc, "transport_amount", 130m,
+                last.Revision, last.CellBaseline), "real local totals conflict");
+            Require(Scalar($"SELECT CONVERT(bigint,transport_amount) FROM dbo.contracts WHERE id={foreignDoc}") == 120,
+                "Real conflict must preserve colleague's amount");
+            Console.WriteLine("PASS summary/transfer/no-op/100 sequential totals writes with independent estimate and local conflict");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
