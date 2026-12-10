@@ -142,6 +142,31 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void SingleDraftInsertChainsOnlyConfirmedLocalBaselineBeforeFlushingEdits()
+    {
+        var sections = Source("EstimateView.Sections.cs");
+        var start = sections.IndexOf("private async Task AddPositionAsync", StringComparison.Ordinal);
+        var end = sections.IndexOf("private async void AddFromCatalog_Click", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var insert = sections[start..end];
+        var reserve = insert.IndexOf("_writeLock.Reserve()", StringComparison.Ordinal);
+        var wait = insert.IndexOf("await _writeLock.WaitReservedAsync(reservation)", StringComparison.Ordinal);
+        var pinned = insert.IndexOf("!ReferenceEquals(snapshot, _estimate)", StringComparison.Ordinal);
+        var baseline = insert.IndexOf("var baseline = MoveWriteBaseline(revision);", StringComparison.Ordinal);
+        var send = insert.IndexOf("realAfterId, realParentId, revision, baseline", StringComparison.Ordinal);
+        var receipt = insert.IndexOf("AcceptMoveReceipt(receipt);", StringComparison.Ordinal);
+        var map = insert.IndexOf("preview.ServerId = id;", StringComparison.Ordinal);
+        var flush = insert.IndexOf("await FlushDraftEditsUnderLockAsync", StringComparison.Ordinal);
+        Assert.True(reserve >= 0 && wait > reserve && pinned > wait && baseline > pinned &&
+            send > baseline && receipt > send && map > receipt && flush > map);
+        Assert.Contains("baseline is null || baseline.ContractId != _contractId", insert);
+        Assert.Contains("insertDispatched && !insertReceiptReceived", insert);
+        var delete = Source("EstimateView.DraftDelete.cs");
+        Assert.Contains("realIds, revision, baseline", delete);
+        Assert.Contains("AcceptMoveReceipt(result)", delete);
+    }
+
+    [Fact]
     public void DraftMoneySharesOneGenerationAndDoesNotUseSqlIdentityForDisplay()
     {
         var money = Source("EstimateView.CellMoneyPreview.cs");

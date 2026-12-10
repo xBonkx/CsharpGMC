@@ -311,7 +311,7 @@ public partial class EstimateView
     /// </summary>
     private async Task AddPositionAsync(bool component)
     {
-        if (_estimate?.Locked != false || !ActiveEstimateWriter() || _refreshing ||
+        if (_estimate is not { Locked: false } snapshot || !ActiveEstimateWriter() || _refreshing ||
             string.IsNullOrWhiteSpace(_publishedEstimateRevision) || _doc.StageRest) return;
         if (_serverConflict || _cellSaveQueue.Blocked || _saveError is not null)
         {
@@ -376,6 +376,8 @@ public partial class EstimateView
         SetStatus($"Добавление строки… ({count})", false);
         PendingEstimateInsert? preview = null;
         var acquired = false;
+        var insertDispatched = false;
+        var insertReceiptReceived = false;
         try
         {
             // Publish a local draft before any SQL/undo wait; it is NOT in the
@@ -386,16 +388,31 @@ public partial class EstimateView
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
             if (_serverConflict || _cellSaveQueue.Blocked || _saveError is not null ||
-                _estimate?.Locked != false)
+                !ReferenceEquals(snapshot, _estimate) || snapshot.Locked)
                 throw new InvalidOperationException("Серверная смета устарела, обнови её.");
             var realAfterId = anchorDraft is null ? afterId : ResolvePendingAnchor(anchorDraft);
             var realParentId = parentDraft is null ? parentId : ResolvePendingAnchor(parentDraft);
+            // The original published snapshot is still pinned. Only earlier
+            // acknowledged FIFO writes may have advanced its local baseline;
+            // a reload is fenced by pending writes and the snapshot identity.
+            // A hybrid cell receipt retains unaccepted colleague values, so
+            // the strict document CAS rejects an unproven structural change.
+            var revision = _serverRevision;
+            var baseline = MoveWriteBaseline(revision);
+            if (baseline is null || baseline.ContractId != _contractId)
+                throw new InvalidOperationException("Не подтверждён исходный снимок вставки. Обнови смету.");
+            insertDispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.AddPosition(
-                _sqlConnectionString, _contractId, systemId, realAfterId, realParentId, _serverRevision));
+                _sqlConnectionString, _contractId, systemId, realAfterId, realParentId, revision, baseline));
+            insertReceiptReceived = true;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил вставку.");
-            _serverRevision = result.Revision;
-            var id = checked((int)result.PositionId!.Value);
+            if (result.PositionId is not long insertedId || insertedId <= 0 ||
+                result.WriteReceipt is not { CellBaseline: not null, CellBefore: not null, CellAfter: not null } receipt ||
+                receipt.Revision != result.Revision || receipt.CellBaseline.ContractId != _contractId)
+                throw new InvalidOperationException("Вставка подтверждена неполностью. Требуется сверка SQL.");
+            AcceptMoveReceipt(receipt);
+            var id = checked((int)insertedId);
             _saveAwaitingReadback = true;
             if (preview is not null)
             {
@@ -419,7 +436,10 @@ public partial class EstimateView
             // A later queued insert may stop because of an earlier failure.
             // Retain the original diagnostic instead of replacing it with a
             // generic stale-document message from that subsequent insert.
-            _saveError ??= "Добавление не подтверждено: " + ex.Message;
+            if (insertDispatched && !insertReceiptReceived) MainWindow.Undo?.Forget(_contractId);
+            _saveError ??= (insertDispatched && !insertReceiptReceived
+                ? "Исход вставки SQL неизвестен; требуется сверка: "
+                : "Добавление не подтверждено: ") + ex.Message;
             InvalidateCellMoneyPreview();
             if (preview is not null)
             {

@@ -142,9 +142,13 @@ public partial class EstimateView
             var realIds = ResolveDraftDeleteIds(closure, ConfirmedDraftServerId)
                 ?? throw new InvalidOperationException("Вставка не подтвердила все ID. Удаление не отправлено.");
             var revision = _serverRevision;
+            // Single inserts now supply their own baseline. A legacy bulk
+            // insert may still have no matching receipt; retain strict global
+            // CAS for that path rather than inventing a new baseline.
+            var baseline = MoveWriteBaseline(revision);
             dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.DeletePositions(
-                _sqlConnectionString, _contractId, realIds, revision));
+                _sqlConnectionString, _contractId, realIds, revision, baseline));
             receiptReceived = true;
             if (!result.Saved)
                 throw new InvalidOperationException(result.Error ?? "SQL Server отклонил удаление.");
@@ -153,6 +157,7 @@ public partial class EstimateView
                 receiptReceived = false;
                 throw new InvalidOperationException("Не получена ревизия удаления.");
             }
+            if (result.CellBefore is not null && result.CellAfter is not null) AcceptMoveReceipt(result);
             _serverRevision = result.Revision;
             _draftDeleteConfirmedIds.UnionWith(closure);
             _saveAwaitingReadback = true;
@@ -161,6 +166,7 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
+            if (dispatched && !receiptReceived) MainWindow.Undo?.Forget(_contractId);
             _saveError ??= (dispatched && !receiptReceived
                 ? "Исход удаления неизвестен; требуется сверка: "
                 : "Удаление новых позиций не выполнено: ") + ex.Message;

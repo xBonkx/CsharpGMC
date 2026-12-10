@@ -134,6 +134,52 @@ internal static class ConcurrentCellChecks
                 sectionDeleted.CellAfter is not null && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={structuralSystem}") == 0,
                 "F61 scoped section deletion receipt");
 
+            // A local draft insertion and each buffered cell advance only the
+            // acknowledged chain. The next insert may merge an unrelated rev,
+            // but not a colleague's unaccepted change in the same document.
+            var draftChainDoc = Create("F61 rapid draft receipts");
+            var draftChainSystem = SqlServerDatabase.AddSection(cs, draftChainDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var draftChainBase = Baseline(draftChainDoc); var draftChainRev = Rev();
+            Saved(Save(otherId, "note", "before rapid draft chain", draftChainRev, contract: other));
+            var draftChainInsert = SqlServerDatabase.AddPosition(cs, draftChainDoc, draftChainSystem, null, null,
+                draftChainRev, draftChainBase);
+            Require(draftChainInsert.Saved && draftChainInsert.WriteReceipt?.CellBaseline is not null,
+                "F61 rapid draft has scoped receipt");
+            var draftChainId = draftChainInsert.PositionId!.Value;
+            draftChainBase = draftChainInsert.WriteReceipt!.CellBaseline!; draftChainRev = draftChainInsert.Revision;
+            for (var draftIndex = 0; draftIndex < 20; draftIndex++)
+            {
+                if (draftIndex % 5 == 0)
+                    Saved(Save(otherId, "note", $"draft-chain-other-{draftIndex}", draftChainRev, contract: other));
+                var draftCell = Save(draftChainId, "qty", (draftIndex + 2).ToString(),
+                    draftChainRev, draftChainBase, draftChainDoc);
+                Saved(draftCell);
+                Require(draftCell.CellBaseline is not null, "F61 buffered edit receipt");
+                draftChainBase = draftCell.CellBaseline!; draftChainRev = draftCell.Revision;
+            }
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={draftChainId}") == 21,
+                "F61 twenty buffered values saved");
+            Saved(Save(otherId, "note", "before second rapid draft", draftChainRev, contract: other));
+            var draftChainSecond = SqlServerDatabase.AddPosition(cs, draftChainDoc, draftChainSystem,
+                draftChainId, null, draftChainRev, draftChainBase);
+            Require(draftChainSecond.Saved && draftChainSecond.WriteReceipt?.MergedConcurrentChanges == true,
+                "F61 subsequent insertion merges unrelated revision");
+            var draftChainSecondId = draftChainSecond.PositionId!.Value;
+            var draftChainSecondBase = draftChainSecond.WriteReceipt!.CellBaseline!;
+            var draftChainSecondRev = draftChainSecond.Revision;
+            Saved(Save(otherId, "note", "before draft deletion", draftChainSecondRev, contract: other));
+            var draftChainDelete = SqlServerDatabase.DeletePositions(cs, draftChainDoc, [draftChainSecondId],
+                draftChainSecondRev, draftChainSecondBase);
+            Saved(draftChainDelete);
+            Require(draftChainDelete.CellAfter is not null && draftChainDelete.MergedConcurrentChanges,
+                "F61 mapped draft deletion returns own receipt");
+            Saved(Save(draftChainId, "note", "colleague", Rev(), contract: draftChainDoc));
+            Require(!SqlServerDatabase.AddPosition(cs, draftChainDoc, draftChainSystem, draftChainId, null,
+                draftChainDelete.Revision, draftChainDelete.CellBaseline).Saved,
+                "F61 draft insert rejects unaccepted colleague change");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={draftChainSystem}") == 1,
+                "F61 no duplicated draft after refusal");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");
