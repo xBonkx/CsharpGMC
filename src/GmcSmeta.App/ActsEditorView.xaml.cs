@@ -318,14 +318,14 @@ public partial class ActsEditorView : UserControl
     }
 
     private sealed record ActCommandTarget(string ConnectionString, int ContractId, long ActId, string Revision,
-        long ReadGeneration, long AttachmentGeneration);
+        long ReadGeneration, long AttachmentGeneration, CellWriteBaseline? WriteBaseline = null);
 
     private ActCommandTarget? CaptureActCommand()
     {
         if (!IsLoaded || _building || ActWritePending || _loadingAct || _loadFailed ||
             _actId <= 0 || string.IsNullOrEmpty(_revision)) return null;
         return new ActCommandTarget(_connectionString, _contractId, _actId, _revision,
-            _actLoadGeneration, _exportAttachmentGeneration);
+            _actLoadGeneration, _exportAttachmentGeneration, ActBaselineAt(_revision));
     }
 
     private bool IsCurrentActCommand(ActCommandTarget target) =>
@@ -814,7 +814,7 @@ public partial class ActsEditorView : UserControl
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
                 target.ConnectionString, target.ActId, positionId, qty, formula, target.Revision, allowOver,
-                target.ContractId));
+                target.ContractId, documentBaseline: target.WriteBaseline));
             if (!SameTarget()) return;
             if (!saved.Saved)
             {
@@ -841,6 +841,7 @@ public partial class ActsEditorView : UserControl
                 return;
             }
             _revision = saved.Revision;
+            RememberActWriteReceipt(saved);
             SetStatus(formula.Contains('@') ? "Формула объёма применена." : "Количество сохранено.");
             advance = await RefreshChangedRowsAsync(positionId) && step != 0;
         }
@@ -878,6 +879,7 @@ public partial class ActsEditorView : UserControl
         var actId = _actId;
         var revision = _revision;
         var previousSheet = preview ?? _sheet;
+        var receiptBaseline = ActBaselineAt(revision);
         ActLoadSnapshot loaded;
         IReadOnlyDictionary<long, SqlServerActs.ActSheetRow>? patch;
         try
@@ -889,8 +891,9 @@ public partial class ActsEditorView : UserControl
                     KsActSheetProjection.QuantityPatch(previousSheet, snapshot.Sheet, editedPositionId);
                 return (snapshot, changes);
             });
-            if (loaded.ActId != actId || loaded.Revision != revision || loaded.Sheet is null ||
-                loaded.Details is null || loaded.Totals is null)
+            if (loaded.ActId != actId ||
+                (loaded.Revision != revision && receiptBaseline?.MatchesDocument(loaded.WriteBaseline) != true) ||
+                loaded.Sheet is null || loaded.Details is null || loaded.Totals is null)
                 throw new InvalidOperationException("Данные изменились после записи. Перечитайте КС-2.");
         }
         catch (Exception ex)
@@ -905,6 +908,10 @@ public partial class ActsEditorView : UserControl
         // A queue read can finish after a new local edit has started.
         // Leave that edit and its preview intact; the queue will read again.
         if (beginPublish is not null && !beginPublish()) return true;
+        // A newer database revision is safe only when the committed document
+        // snapshot still matches. Publish that coherent revision with the rows.
+        _revision = loaded.Revision;
+        _publishedActRevision = loaded.Revision;
         var sheet = loaded.Sheet!;
         _sheet = sheet;
         _acts = loaded.Acts;
@@ -1314,7 +1321,7 @@ public partial class ActsEditorView : UserControl
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SetQuantitiesBatch(
-                target.ConnectionString, target.ActId, edits, target.Revision, target.ContractId));
+                target.ConnectionString, target.ActId, edits, target.Revision, target.ContractId, target.WriteBaseline));
             if (!saved.Saved)
             {
                 await ReportActBatchFailureAsync(target, "Объёмы не изменены.\n" +
@@ -1346,7 +1353,7 @@ public partial class ActsEditorView : UserControl
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.SetQuantitiesAndChargesBatch(
-                connectionString, contractId, actId, edits, charges, revision));
+                connectionString, contractId, actId, edits, charges, revision, target.WriteBaseline));
             if (!saved.Saved)
             {
                 await ReportActBatchFailureAsync(target, "Объёмы и суммы не изменены.\n" +
