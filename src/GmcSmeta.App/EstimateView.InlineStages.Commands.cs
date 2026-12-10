@@ -19,14 +19,14 @@ public partial class EstimateView
     {
         if (_inlineStagesData is { } snapshot)
             await RunInlineStageCommandAsync(snapshot, "Этап создан", () =>
-                SqlServerStages.CreateStage(_sqlConnectionString, _contractId, snapshot.Revision));
+                SqlServerStages.CreateStage(_sqlConnectionString, _contractId, snapshot.Revision, snapshot.WriteBaseline));
     }
 
     private async void InlineCreateRest_Click(object sender, RoutedEventArgs e)
     {
         if (_inlineStagesData is { Rest: null } snapshot && snapshot.Stages.Count > 0)
             await RunInlineStageCommandAsync(snapshot, "Документ «Остаток» создан", () =>
-                SqlServerStages.CreateRest(_sqlConnectionString, _contractId, snapshot.Revision));
+                SqlServerStages.CreateRest(_sqlConnectionString, _contractId, snapshot.Revision, snapshot.WriteBaseline));
     }
 
     private bool CanRunInlineStageCommand(InlineStagesSnapshot snapshot) =>
@@ -50,16 +50,16 @@ public partial class EstimateView
                     if (rename.ShowDialog() != true || string.IsNullOrWhiteSpace(rename.Value)) return;
                     var name = rename.Value;
                     await RunInlineStageCommandAsync(snapshot, "Название этапа сохранено", () =>
-                        SqlServerStages.RenameStage(_sqlConnectionString, _contractId, id, name, revision));
+                        SqlServerStages.RenameStage(_sqlConnectionString, _contractId, id, name, revision, snapshot.WriteBaseline));
                     break;
                 case "money":
                     var money = await Task.Run(() =>
                     {
                         using var conn = SqlServerDatabase.Open(_sqlConnectionString);
-                        if (SqlServerDatabase.Revision(conn) != revision)
-                            throw new InvalidOperationException("Этапы изменились. Обновите смету.");
+                        var head = SqlServerStages.CheckStageReadRevision(conn, _contractId,
+                            revision, snapshot.WriteBaseline);
                         var result = SqlServerStages.ReadStageMoney(conn, id);
-                        if (SqlServerDatabase.Revision(conn) != revision)
+                        if (SqlServerDatabase.Revision(conn) != head)
                             throw new InvalidOperationException("Этапы изменились при чтении.");
                         return result;
                     });
@@ -69,17 +69,17 @@ public partial class EstimateView
                     if (md.ShowDialog() != true) return;
                     var (smr, transport, target) = (md.Smr, md.Transport, md.ContractTarget);
                     await RunInlineStageCommandAsync(snapshot, "СМР, транспорт и сумма сохранены", () =>
-                        SqlServerStages.SaveStageMoney(_sqlConnectionString, _contractId, id, smr, transport, target, revision));
+                        SqlServerStages.SaveStageMoney(_sqlConnectionString, _contractId, id, smr, transport, target, revision, snapshot.WriteBaseline));
                     break;
                 case "systems":
                     var data = await Task.Run(() =>
                     {
                         using var conn = SqlServerDatabase.Open(_sqlConnectionString);
-                        if (SqlServerDatabase.Revision(conn) != revision)
-                            throw new InvalidOperationException("Этапы изменились. Обновите смету.");
+                        var head = SqlServerStages.CheckStageReadRevision(conn, _contractId,
+                            revision, snapshot.WriteBaseline);
                         var systemMoney = SqlServerStages.ReadStageMoney(conn, id);
                         var systems = SqlServerStages.ReadStageSystems(conn, id);
-                        if (SqlServerDatabase.Revision(conn) != revision)
+                        if (SqlServerDatabase.Revision(conn) != head)
                             throw new InvalidOperationException("Этапы изменились при чтении.");
                         return (Money: systemMoney, Systems: systems);
                     });
@@ -94,7 +94,7 @@ public partial class EstimateView
                     if (sd.ShowDialog() != true) return;
                     var amounts = sd.Amounts;
                     await RunInlineStageCommandAsync(snapshot, "СМР систем сохранено", () =>
-                        SqlServerStages.SaveStageSystems(_sqlConnectionString, _contractId, id, amounts, revision));
+                        SqlServerStages.SaveStageSystems(_sqlConnectionString, _contractId, id, amounts, revision, snapshot.WriteBaseline));
                     break;
                 case "put" when !stage.Rest:
                     if (!ConfirmStageCommand("Перенести весь положительный остаток полного КП в этот этап?")) return;
@@ -117,7 +117,7 @@ public partial class EstimateView
                         "Распределение количеств и денег полного КП будет пересчитано. " +
                         "При наличии зависимых документов удаление запрещено.")) return;
                     await RunInlineStageCommandAsync(snapshot, "Документ этапа удалён", () =>
-                        SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId));
+                        SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId, snapshot.WriteBaseline));
                     break;
             }
         }
