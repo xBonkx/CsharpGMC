@@ -188,6 +188,7 @@ public partial class EstimateView
         // Only read requests are cancelled here. The write queue and its
         // mandatory estimate readback have a separate lifetime.
         _summarySearchDebounce?.Stop();
+        CancelSummarySearchProjection();
         _summaryLoadVersion++;
         ++_summaryViewRestoreGeneration;
         var cancellation = _summaryLoadCancellation;
@@ -233,6 +234,7 @@ public partial class EstimateView
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
+        CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";
         SummaryUpdateTransferButton();
@@ -356,150 +358,27 @@ public partial class EstimateView
     // ------------------------------------------------------------------ build
     private void SummaryRebuild(bool forceRebind = false)
     {
+        CancelSummarySearchProjection();
         _summarySearchDebounce?.Stop();
-        var data = _costSummaryData;
-        if (data is null || SummaryGrid is null) return;
+        if (_costSummaryData is not { } data || SummaryGrid is null) return;
+        var input = CaptureSummaryProjection(data);
+        using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
+        PublishSummaryProjection(input, BuildSummaryProjection(input, CancellationToken.None), forceRebind);
+    }
+
+    private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind)
+    {
         _summaryDeferredRows = null;
         _summarySearchDirty = false;
-        using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
-        var recs = SummaryRecs;
-        var chosen = SummaryMissingSelected();
-        var missingMask = chosen.Aggregate(CostMissingPrice.None, (mask, key) => mask | SummaryFlag(key));
-        // пометки «—» на пропусках: nocost — всегда, остальные — при включённом фильтре
-        var markKinds = _summaryMissingOn ? chosen : new HashSet<string>();
-
-        SummaryUpdateMissingCounts(missingMask);
-
-        // фильтр (show_data): системы, «без цен», поиск
-        var systemIds = SummarySystemSelection.Expand(_summarySelectedSystems, data.SystemParents);
-        var rows = (_summarySearchIndex ??= new CostSummarySearchIndex(recs, _summaryLabels))
-            .Filter(SummarySearch?.Text, systemIds, _summaryMissingOn, missingMask)
-            .ToList();
-        bool filtered = rows.Count != recs.Count;
-
-        var built = new List<SummaryRow>();
-        decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
-        int stripe = 0;
-
-        if (_summaryMode == "same")
-        {
-            // «Одинаковые вместе»: одна строка на (наименование + ед.), суммы количеств
-            var merged = new List<SummaryRec>();
-            var map = new Dictionary<(string, string), SummaryRec>();
-            foreach (var r in rows)
-            {
-                var key = (r.Name.Trim().ToLowerInvariant(), r.Unit.Trim().ToLowerInvariant());
-                if (!map.TryGetValue(key, out var m))
-                {
-                    m = new SummaryRec
-                    {
-                        SystemId = r.SystemId, Name = r.Name, Unit = r.Unit, Qty = 0m,
-                        UCost = r.UCost, UPrice = r.UPrice, UWcost = r.UWcost, UWsell = r.UWsell,
-                        Work = r.Work,
-                    };
-                    map[key] = m;
-                    merged.Add(m);
-                }
-                MergeInto(m, r);
-            }
-            var list = SortRecs(merged);
-            foreach (var item in list)
-            {
-                built.Add(SummaryRowFromRec(item, markKinds, stripe++ % 2 == 1));
-                totMCost += item.MCost; totMSell += item.MSell;
-                totWCost += item.WCost; totWSell += item.WSell;
-            }
-        }
-        else
-        {
-            // группы: по системам или по поставщикам; свёрнутая группа тоже редактируется
-            var records = rows.Select(ToRec);
-            var groups = new List<(string Title, long SystemId, string? SupplierKey, List<SummaryRec> Items)>();
-            if (_summaryMode == "sup")
-            {
-                foreach (var g in records.GroupBy(r => r.Supplier).OrderBy(g => g.Key.Length == 0 ? 1 : 0)
-                         .ThenBy(g => g.Key.Length == 0 ? "" : g.Key.ToLowerInvariant(), StringComparer.Ordinal))
-                    groups.Add((g.Key.Length == 0 ? "Поставщик не указан" : $"Поставщик: {g.Key}",
-                        0, g.Key, g.ToList()));
-            }
-            else
-            {
-                var bySystem = records.ToLookup(r => r.SystemId);
-                foreach (var (id, label, _) in data.Systems)
-                {
-                    var items = bySystem[id].ToList();
-                    if (items.Count > 0)
-                        groups.Add((_summaryLabels.GetValueOrDefault(id, label), id, null, items));
-                }
-            }
-            foreach (var (title, sysId, supplierKey, items) in groups)
-            {
-                var sorted = SortRecs(items);
-                var amounts = AccumulateSummaryGroup(sorted);
-                built.Add(SummaryRowFromGroup(sysId, supplierKey, title, sorted, amounts));
-                // Сворачивание скрывает только детали, не исключает систему из итогов.
-                totMCost += amounts.MaterialCost; totMSell += amounts.MaterialSell;
-                totWCost += amounts.WorkCost; totWSell += amounts.WorkSell;
-                if (SummaryGroupCollapsed(sysId, supplierKey))
-                    continue;
-                foreach (var r in sorted)
-                    built.Add(SummaryRowFromRec(r, markKinds, stripe++ % 2 == 1, indented: true));
-            }
-        }
-
-        // extra: прочие затраты на монтаж / куплено вне КП / транспорт — только без фильтра
-        if (!filtered)
-        {
-            var zeroMargin = SummaryMoneyDisplay.Margin(0m, 0m).Text;
-            foreach (var (name, cost, sell, kind) in data.Extra)
-            {
-                var work = kind == "works";
-                var material = kind == "mat";
-                if (work) { totWCost += cost; totWSell += sell; }
-                else if (material) { totMCost += cost; totMSell += sell; }
-
-                var costText = SumText(cost);
-                var sellText = SumText(sell);
-                var margin = SummaryMoneyDisplay.Margin(cost, sell);
-                built.Add(new SummaryRow
-                {
-                    Kind = "extra", Name = name, IsTransport = kind == "trans",
-                    IsOdd = stripe++ % 2 == 1,
-                    MCostText = material ? costText : "", MSellText = material ? sellText : "",
-                    WCostText = work ? costText : "", WSellText = work ? sellText : "",
-                    TotalCostText = costText, TotalSellText = sellText,
-                    MatLegacyMargin = material ? sell - cost : 0m,
-                    WorkLegacyMargin = work ? sell - cost : 0m,
-                    MatMarginText = material ? margin.Text : zeroMargin,
-                    WorkMarginText = work ? margin.Text : zeroMargin,
-                    MatMarginNeg = material && margin.Negative,
-                    WorkMarginNeg = work && margin.Negative,
-                });
-            }
-        }
-
-        // ИТОГО
-        var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
-        var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);
-        built.Add(new SummaryRow
-        {
-            Kind = "total",
-            Name = "ИТОГО" + (filtered ? " (по фильтру)" : ""),
-            MCostText = SumText(totMCost), MSellText = SumText(totMSell),
-            WCostText = SumText(totWCost), WSellText = SumText(totWSell),
-            TotalCostText = SumText(totMCost + totWCost + (filtered ? 0m : data.Amounts.OtherCost)),
-            TotalSellText = SumText(totMSell + totWSell + (filtered ? 0m : data.Amounts.OtherSell)),
-            MatLegacyMargin = totMSell - totMCost, WorkLegacyMargin = totWSell - totWCost,
-            MatMarginText = matMargin.Text,
-            WorkMarginText = workMargin.Text,
-            MatMarginNeg = matMargin.Negative,
-            WorkMarginNeg = workMargin.Negative,
-        });
-
+        // Missing-kind choices can change while the missing-price filter is off.
+        SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(CostMissingPrice.None,
+            (mask, key) => mask | SummaryFlag(key)));
+        var built = result.Rows;
         SummaryReplaceRows(built, forceRebind);
         SummarySyncViewButtons();
-        SummaryFillTiles(totMCost, totMSell, totWCost, totWSell, data, filtered,
-            nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost), shownRows: rows.Count, totalRows: recs.Count);
+        SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Filtered,
+            nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
+            shownRows: result.Shown, totalRows: input.Data.Rows.Count);
         SummaryUpdateTransferButton();
     }
 
@@ -695,7 +574,7 @@ public partial class EstimateView
         m.SupplierMixed |= !string.Equals(m.Supplier, r.Supplier, StringComparison.Ordinal);
     }
 
-    private SummaryRec ToRec(CostSummaryRow r) => new()
+    private static SummaryRec ToRec(CostSummaryRow r) => new()
     {
         Ids = new List<long> { r.Id },
         SystemId = r.SystemId,
@@ -718,10 +597,10 @@ public partial class EstimateView
         _ => CostMissingPrice.None,
     };
 
-    private List<SummaryRec> SortRecs(List<SummaryRec> list)
+    private static List<SummaryRec> SortRecs(List<SummaryRec> list, string sort)
     {
-        if (_summarySort == "kp") return list; // already in document order, callers only read
-        IEnumerable<SummaryRec> sorted = _summarySort switch
+        if (sort == "kp") return list; // already in document order, callers only read
+        IEnumerable<SummaryRec> sorted = sort switch
         {
             "name" => list.OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal),
             "sell" => list.OrderByDescending(r => r.Sell),
@@ -808,6 +687,7 @@ public partial class EstimateView
     internal void SummarySearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_costSummaryData is null || _detached) return;
+        CancelSummarySearchProjection();
         _summarySearchDirty = true;
         SummaryUpdateTransferButton();
         if (_visibleEstimateMode != "summary") return;
@@ -818,7 +698,7 @@ public partial class EstimateView
             {
                 if (_detached || _visibleEstimateMode != "summary") { _summarySearchDebounce.Stop(); return; }
                 if (_summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid)) return;
-                SummaryRebuild(forceRebind: true);
+                RequestSummarySearchProjection();
             };
         }
         _summarySearchDebounce.Stop();

@@ -58,10 +58,20 @@ internal static class MaterialsVisibleRowsChecks
             if (!actual.SequenceEqual(expected)) throw new Exception("Nested material projection changed order or membership.");
         }
         Equal(index.Filter("", false, false, null), supplier, group, section, area);
+        var collapsed = index.CaptureExpansion();
         Equal(index.Filter("", true, false, 2), supplier, group);
         index.SetNestedExpanded(true);
         Equal(index.Filter("", true, false, 2), supplier, group, second);
         Equal(index.Filter("", false, false, null), rows);
+        Equal(index.Filter("", false, false, null, expanded: collapsed), supplier, group, section, area);
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            index.Filter("", false, false, null, expanded: collapsed, token: cancellation.Token);
+            throw new Exception("Cancelled material filter was not stopped.");
+        }
+        catch (OperationCanceledException) { }
         Equal(index.Filter("", false, false, null, export: true), supplier, group, section, area, child);
         index.SetNestedExpanded(false);
         Equal(index.Filter("", false, false, null), supplier, group, section, area);

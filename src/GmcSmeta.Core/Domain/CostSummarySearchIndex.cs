@@ -19,8 +19,9 @@ public sealed class CostSummarySearchIndex
     }
 
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,
-        bool missingOnly, CostMissingPrice missingMask)
+        bool missingOnly, CostMissingPrice missingMask, System.Threading.CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         // Impossible filters must not scan the snapshot or tokenize the query.
         if (systems is { Count: 0 } ||
             (missingOnly && missingMask == CostMissingPrice.None)) yield break;
@@ -31,6 +32,7 @@ public sealed class CostSummarySearchIndex
             .Select(word => word.ToLowerInvariant()).ToArray();
         foreach (var entry in _entries)
         {
+            token.ThrowIfCancellationRequested();
             if (systems is not null && !systems.Contains(entry.Row.SystemId)) continue;
             if (missingOnly && (entry.Missing & missingMask) == 0) continue;
             var matches = true;

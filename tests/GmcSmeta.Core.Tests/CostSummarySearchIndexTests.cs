@@ -67,4 +67,14 @@ public sealed class CostSummarySearchIndexTests
         Assert.Same(updated, Assert.Single(after.Filter("новая другой",
             new HashSet<long> { updated.SystemId }, false, CostMissingPrice.None)));
     }
+
+    [Fact]
+    public void CancelledSearchDoesNotEnumerate()
+    {
+        var index = new CostSummarySearchIndex(Array.Empty<CostSummaryRow>(), new Dictionary<long, string>());
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            index.Filter("труба", null, false, CostMissingPrice.None, cancellation.Token).ToArray());
+    }
 }

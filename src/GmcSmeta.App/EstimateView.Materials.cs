@@ -149,6 +149,7 @@ public partial class EstimateView
     private void CancelMaterialsRead()
     {
         _materialsSearchDebounce?.Stop();
+        CancelMaterialsSearchProjection();
         // A materials mutation owns its forced readback until it completes.
         if (_materialsBusy || !_materialsLoading) return;
         ++_materialsLoadVersion;
@@ -167,6 +168,7 @@ public partial class EstimateView
         var expected = _serverRevision;
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
+        CancelMaterialsSearchProjection();
         _materialsLoading = true;
         _materialsRevision = "";
         var version = ++_materialsLoadVersion;
@@ -508,13 +510,17 @@ public partial class EstimateView
     private void MaterialsApplyViewFilter(bool deferWhileEditing = false)
     {
         if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
+        CancelMaterialsSearchProjection();
         _materialsSearchDebounce?.Stop();
+        var options = CaptureMaterialsFilter();
+        PublishMaterialsFilter(_materialsVisibleRows.Filter(options.Query, options.NoCost, options.NoPrice, options.SystemId),
+            deferWhileEditing);
+    }
+
+    private void PublishMaterialsFilter(List<MaterialsRow> result, bool deferWhileEditing = false)
+    {
         _materialsSearchDirty = false;
         var grid = MaterialsGrid;
-        var result = _materialsVisibleRows.Filter(MaterialsSearch?.Text,
-            MaterialsNoCostToggle?.IsChecked == true,
-            MaterialsNoPriceToggle?.IsChecked == true,
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
         // Keep selection, viewport and edit controls for an unchanged view.
         // New authoritative rows always have different references.
         if (grid.ItemsSource is ObservableCollection<MaterialsRow> existing &&
@@ -797,6 +803,7 @@ public partial class EstimateView
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_materialsData is null || _detached) return;
+        CancelMaterialsSearchProjection();
         _materialsSearchDirty = true;
         if (_visibleEstimateMode != "materials") return;
         if (_materialsSearchDebounce is null)
@@ -806,7 +813,7 @@ public partial class EstimateView
             {
                 if (_detached || _visibleEstimateMode != "materials") { _materialsSearchDebounce.Stop(); return; }
                 if (_materialsLoading || _materialsBusy || HasGridEdit(MaterialsGrid)) return;
-                MaterialsApplyViewFilter();
+                RequestMaterialsSearchProjection();
             };
         }
         _materialsSearchDebounce.Stop();

@@ -36,9 +36,16 @@ internal sealed class MaterialsVisibleRows
                 e.Row.IsExpanded = expand || (e.Parent < 0 && e.Row.IsSystemHeader);
     }
 
+    // Capture only the mutable disclosure state on the Dispatcher. Other
+    // fields used by Filter are init-only on the indexed row references.
+    internal bool[] CaptureExpansion() => _entries.Select(e => e.Row.IsExpanded).ToArray();
+
     internal List<Row> Filter(string? query, bool onlyMissing, bool onlyNoPrice, long? allowedId,
-        bool export = false)
+        bool export = false, bool[]? expanded = null, System.Threading.CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        if (expanded is not null && expanded.Length != _entries.Length)
+            throw new ArgumentException("Disclosure snapshot does not match the row index.", nameof(expanded));
         var words = (query ?? "").Split(' ',
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(w => w.ToLowerInvariant()).ToArray();
@@ -60,6 +67,7 @@ internal sealed class MaterialsVisibleRows
         // merged group remains discoverable by its members, not just its first system.
         for (int i = _entries.Length - 1; i >= 0; i--)
         {
+            token.ThrowIfCancellationRequested();
             var e = _entries[i];
             var row = e.Row;
             if (row.IsSystemHeader)
@@ -76,6 +84,7 @@ internal sealed class MaterialsVisibleRows
         var result = new List<Row>(_entries.Length);
         for (int i = 0; i < _entries.Length; i++)
         {
+            token.ThrowIfCancellationRequested();
             var e = _entries[i];
             if (!eligible[i]) continue;
             if (e.Parent >= 0)
@@ -84,7 +93,7 @@ internal sealed class MaterialsVisibleRows
                 var parent = _entries[e.Parent].Row;
                 // The old material report contains the aggregate once, not its
                 // newly inspectable members. The normal view respects disclosure.
-                if (export ? parent.IsGroup && !parent.IsSystemHeader : !parent.IsExpanded)
+                if (export ? parent.IsGroup && !parent.IsSystemHeader : !(expanded is null ? parent.IsExpanded : expanded[e.Parent]))
                     continue;
             }
             visible[i] = true;

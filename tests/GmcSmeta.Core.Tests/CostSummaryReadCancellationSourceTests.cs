@@ -61,4 +61,20 @@ public sealed class CostSummaryReadCancellationSourceTests
         Assert.NotNull(root);
         Assert.Contains(expected, File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file)));
     }
+
+    [Theory]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "await Task.Run(() => BuildSummaryProjection(input, token), token)")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "version != _summaryLoadVersion || revision != _summaryRevision")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "!ReferenceEquals(data, _costSummaryData)")]
+    [InlineData("EstimateView.Materials.Projection.cs", "await Task.Run(() => index.Filter")]
+    [InlineData("EstimateView.Materials.Projection.cs", "version != _materialsLoadVersion || revision != _materialsRevision")]
+    [InlineData("EstimateView.Materials.Projection.cs", "!ReferenceEquals(index, _materialsVisibleRows)")]
+    public void EmbeddedInteractiveSearchUsesWorkerAndChecksPublication(string file, string expected)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        Assert.Contains(expected, File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file)));
+    }
 }

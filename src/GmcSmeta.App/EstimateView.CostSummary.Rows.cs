@@ -8,7 +8,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ row factory
     private static string SumText(decimal v) => Math.Abs(v) >= 0.005m ? Money.Format(v) : "";
 
-    private SummaryRow SummaryRowFromRec(SummaryRec r, HashSet<string> kinds, bool odd, bool indented = false)
+    private static SummaryRow SummaryRowFromRec(SummaryRec r, HashSet<string> kinds, bool odd, bool indented = false)
     {
         var markup = "";
         if (r.UWcost is { } wc && wc != 0m && r.UWsell is { } ws)
@@ -69,8 +69,8 @@ public partial class EstimateView
     }
 
     /// <summary>Шапка системы / поставщика: суммы группы и цены, вписываемые во все строки.</summary>
-    private SummaryRow SummaryRowFromGroup(long systemId, string? supplierKey, string title,
-        List<SummaryRec> items, SummaryGroupAccumulator amounts)
+    private static SummaryRow SummaryRowFromGroup(long systemId, string? supplierKey, string title,
+        List<SummaryRec> items, SummaryGroupAccumulator amounts, bool collapsed)
     {
         var mCost = amounts.MaterialCost;
         var mSell = amounts.MaterialSell;
@@ -105,7 +105,7 @@ public partial class EstimateView
             SupplierRaw = !supplierMixed && suppliers.Length == 1 ? suppliers[0] : "",
             SupplierMixed = supplierMixed,
             QtyText = $"{items.Count} поз.",
-            CollapseMark = SummaryGroupCollapsed(systemId, supplierKey) ? "▸" : "▾",
+            CollapseMark = collapsed ? "▸" : "▾",
             CostUnitText = cost.Text, CostUnitRaw = cost.Raw,
             CostUnitTip = Tip("закуп материала за ед.", cost.Uniform, items.Count),
             PriceUnitText = price.Text, PriceUnitRaw = price.Raw,
