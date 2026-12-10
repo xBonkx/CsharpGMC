@@ -353,6 +353,13 @@ internal static class Program
                 finally { summaryMissingApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--summary-tiles-check")
+            {
+                var summaryTilesApp = CreateApplication();
+                try { SummaryTileChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { summaryTilesApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--shipment-design-check")
             {
                 var shipmentDesignApp = CreateApplication();
@@ -705,6 +712,7 @@ internal static class Program
         SummaryToolbarChecks.Run(null, writeEvidence: false);
         SummaryFilterChecks.Run(null, writeEvidence: false);
         SummaryMissingChecks.Run(null, writeEvidence: false);
+        SummaryTileChecks.Run(null, writeEvidence: false);
         ShipmentDesignChecks.Run(null, writeEvidence: false);
         ToolbarGapChecks.Run(null, writeEvidence: false);
         KsRequisitesSpacingChecks.Run(null, writeEvidence: false);
