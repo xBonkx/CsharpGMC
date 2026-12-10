@@ -101,7 +101,8 @@ public static partial class SqlServerStages
     /// the stage rather than being redistributed from the full КП.
     /// </summary>
     public static void SaveStageMoney(string connectionString, long fullId, long stageId,
-        decimal smr, decimal transport, decimal? target, string expectedRevision)
+        decimal smr, decimal transport, decimal? target, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (smr < 0m || transport < 0m || smr > NumberText.MaxNumber ||
             transport > NumberText.MaxNumber ||
@@ -111,7 +112,7 @@ public static partial class SqlServerStages
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         var independent = HasSignedStage(conn, tx, fullId) || target is not null;
         using (var update = new SqlCommand(
@@ -161,7 +162,8 @@ public static partial class SqlServerStages
     }
 
     public static void SaveStageSystems(string connectionString, long fullId, long stageId,
-        IReadOnlyDictionary<long, decimal> amounts, string expectedRevision)
+        IReadOnlyDictionary<long, decimal> amounts, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (amounts.Count == 0 || amounts.Any(x => x.Key <= 0 || x.Value < 0m ||
                                                   x.Value > NumberText.MaxNumber))
@@ -170,7 +172,7 @@ public static partial class SqlServerStages
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);
         if (!HasSignedStage(conn, tx, fullId))
             throw new InvalidOperationException(
