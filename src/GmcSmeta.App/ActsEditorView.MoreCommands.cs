@@ -44,8 +44,17 @@ public partial class ActsEditorView
             systems = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.Open(target.ConnectionString);
-                if (SqlServerDatabase.Revision(conn) != target.Revision)
-                    throw new InvalidOperationException("Данные изменились. Обновите КС.");
+                var head = SqlServerDatabase.Revision(conn);
+                if (string.IsNullOrWhiteSpace(head))
+                    throw new InvalidOperationException("Нет подтверждённой ревизии КС.");
+                if (head != target.Revision)
+                {
+                    var baseline = target.WriteBaseline;
+                    var actual = baseline is null ? null :
+                        SqlServerDatabase.ReadCellWriteBaseline(conn, null, target.ContractId);
+                    if (baseline?.MatchesDocument(actual) != true || SqlServerDatabase.Revision(conn) != head)
+                        throw new InvalidOperationException("Данные этого договора изменились. Обновите КС.");
+                }
                 var rows = new List<(long Id, string Label)>();
                 using (var read = new SqlCommand(
                     "SELECT id, name FROM dbo.systems WHERE contract_id=@id ORDER BY [order], id", conn))
@@ -54,8 +63,8 @@ public partial class ActsEditorView
                     using var r = read.ExecuteReader();
                     while (r.Read()) rows.Add((SqlInteger.ReadInt64(r, 0), r.GetString(1)));
                 }
-                if (SqlServerDatabase.Revision(conn) != target.Revision)
-                    throw new InvalidOperationException("Данные изменились. Обновите КС.");
+                if (SqlServerDatabase.Revision(conn) != head)
+                    throw new InvalidOperationException("Данные изменились во время чтения систем. Обновите КС.");
                 return rows;
             });
             RequireCurrentActCommand(target);
@@ -198,7 +207,7 @@ public partial class ActsEditorView
         {
             createdId = await RunActWriteAsync(() => SqlServerActs.AddExtraLine(
                 target.ConnectionString, target.ActId, value.SystemId, value.Name,
-                value.Unit, value.Qty, value.Price, target.Revision, target.ContractId));
+                value.Unit, value.Qty, value.Price, target.Revision, target.ContractId, target.WriteBaseline));
         }
         catch (Exception ex)
         {
