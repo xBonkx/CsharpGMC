@@ -187,8 +187,10 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("selected.Key != origin || naturalGroupChanged || savedGroupDateChanged", dialog);
         Assert.DoesNotContain("SqlServerKsExplicitGroups.Reassign(", dialog);
         var editor = Source("ActsEditorView.xaml.cs");
-        Assert.Contains("scope.Revision != target.Revision", editor);
-        Assert.Contains("await SavePropsAsync(target, accepted.Edit, accepted.Message)", editor);
+        Assert.Contains("ReadOverviewForAct(target)", editor);
+        var loading = Source("ActsEditorView.Loading.cs");
+        Assert.Contains("target.WriteBaseline.MatchesDocument(current)", loading);
+        Assert.Contains("await SavePropsAsync(target, accepted.Edit, accepted.Message, scope)", editor);
         var sql = Source("../GmcSmeta.Core/Db/SqlServerActs.Parity.cs");
         Assert.Contains("new Ks3Transfer(group.Number, group.Number, false)", sql);
         Assert.Contains("await ReloadAsync(target.ActId, reuseList: false)", editor);
