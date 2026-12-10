@@ -36,25 +36,34 @@ public partial class EstimateView
     /// </summary>
     private async Task EnsureUndoBaselineAsync()
     {
-        Volatile.Write(ref _undoCheckpointNeeded, 1);
         var undo = MainWindow.Undo;
-        if (undo is null || _contractId <= 0 || undo.HasCheckpoint(_contractId)) return;
+        if (undo is null || _contractId <= 0 ||
+            Interlocked.CompareExchange(ref _undoCheckpointNeeded, 1, 0) != 0) return;
+        var prepared = false;
         try
         {
             var expectedRevision = _serverRevision;
             if (string.IsNullOrWhiteSpace(expectedRevision)) return;
-            await Task.Run(() =>
+            var snapshot = await Task.Run(() =>
             {
                 using var timing = StartupTrace.Measure("undo_first_edit_baseline");
-                var snapshot = SqlServerUndo.ReadConsistent(_sqlConnectionString, _contractId, expectedRevision);
-                if (snapshot is not null && !undo.HasCheckpoint(_contractId) &&
-                    _serverRevision == expectedRevision)
-                    undo.CheckpointSnapshot(_contractId, snapshot);
+                return SqlServerUndo.ReadConsistent(_sqlConnectionString, _contractId, expectedRevision);
             }).ConfigureAwait(false);
+            if (snapshot is not null && _serverRevision == expectedRevision &&
+                ReferenceEquals(undo, MainWindow.Undo))
+            {
+                undo.PrepareLocalCheckpoint(_contractId, snapshot);
+                prepared = true;
+            }
         }
         catch
         {
-            // Undo — вспомогательная функция: сбой снимка не блокирует запись.
+            // Undo is auxiliary: an unavailable checkpoint cannot block the
+            // write, but it must not make a later server snapshot a local step.
+        }
+        finally
+        {
+            if (!prepared) Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
         }
     }
 
