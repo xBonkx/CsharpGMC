@@ -102,8 +102,14 @@ internal sealed partial class UndoCellPatch
             // particular receipt did not change stage, replay must not detach
             // the order from a later stage/source/supplier/cost decision.
             var orderChanged = group.Any(e => e.Field == "order_ref");
+            var stageChanged = group.Any(e => e.Field == "stage");
+            // Mirror the inline stage/order write dependencies in both replay
+            // directions. A later order, invoice, payment or delivery date
+            // must not be detached from a newer stage decision.
             foreach (var fields in ProcurementGroups.Where(fields => group.Any(e => fields.Contains(e.Field)) ||
-                orderChanged && fields.Contains("stage")))
+                orderChanged && fields.Contains("stage") ||
+                stageChanged && fields.Contains("order_ref") ||
+                (stageChanged || orderChanged) && fields.Contains("due_date")))
                 foreach (var field in fields)
                 {
                     if (row.ContainsKey(field) != first.OriginalRow.ContainsKey(field) ||

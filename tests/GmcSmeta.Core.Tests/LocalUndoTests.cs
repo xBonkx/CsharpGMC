@@ -218,7 +218,7 @@ public sealed class LocalUndoTests
             ["id"] = 101L, ["position_id"] = 2L, ["supplier_id"] = supplier,
             ["cost_price"] = cost, ["source"] = "buy", ["stage"] = "plan",
             ["note"] = note, ["order_ref"] = order, ["invoice_ref"] = "",
-            ["paid_date"] = null, ["direct_to_site"] = false }] : [];
+            ["paid_date"] = null, ["due_date"] = null, ["direct_to_site"] = false }] : [];
         return new UndoSnapshot(1, tables);
     }
 
@@ -326,4 +326,47 @@ public sealed class LocalUndoTests
         Assert.True(UndoCellPatch.Equivalent(Procurement(1, 20, "foreign", order: "A-10"),
             patch.Project(Procurement(1, 20, "foreign", order: "A-20"), after)!));
     }
+
+    [Theory]
+    [InlineData("order_ref")]
+    [InlineData("invoice_ref")]
+    [InlineData("paid_date")]
+    [InlineData("due_date")]
+    public void StageReplayRejectsLaterLinkedProcurementChangesInBothDirections(string field)
+    {
+        var before = Procurement(1, 20, "");
+        var after = Procurement(1, 20, "");
+        after.Rows("procurement")[0]["stage"] = "ordered";
+        foreach (var (expected, target, stage) in new[] {
+            (after, before, "ordered"), (before, after, "plan") })
+        {
+            var patch = UndoCellPatch.TryCreate(expected, target)!;
+            var live = Procurement(1, 20, "foreign");
+            var row = live.Rows("procurement")[0];
+            row["stage"] = stage;
+            var independent = patch.Project(live, expected);
+            Assert.NotNull(independent);
+            Assert.Equal("foreign", independent!.Rows("procurement")[0]["note"]);
+            row[field] = field is "due_date" or "paid_date"
+                ? (object)new DateTime(2026, 12, 15) : "foreign-ref";
+            Assert.Null(patch.Project(live, expected));
+        }
+    }
+
+    [Fact]
+    public void OrderReplayRejectsLaterDeliveryDateInBothDirections()
+    {
+        var before = Procurement(1, 20, "", order: "A-10");
+        var after = Procurement(1, 20, "", order: "A-20");
+        foreach (var (expected, target, order) in new[] {
+            (after, before, "A-20"), (before, after, "A-10") })
+        {
+            var patch = UndoCellPatch.TryCreate(expected, target)!;
+            var live = Procurement(1, 20, "foreign", order: order);
+            Assert.NotNull(patch.Project(live, expected));
+            live.Rows("procurement")[0]["due_date"] = new DateTime(2026, 12, 15);
+            Assert.Null(patch.Project(live, expected));
+        }
+    }
+
 }
