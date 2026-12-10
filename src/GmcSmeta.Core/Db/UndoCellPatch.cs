@@ -8,6 +8,13 @@ namespace GmcSmeta.Core.Db;
 internal sealed class UndoCellPatch
 {
     private static readonly HashSet<string> Fields = ["qty", "price", "purchase_price", "work_price", "note"];
+    // Only direct articles; SMR mode/system amounts and discount are coupled.
+    private static readonly HashSet<string> TotalsFields = ["pnr_cost", "transport_cost", "consumables_cost",
+        "other_cost", "reserve_cost", "pnr_amount", "transport_amount"];
+    internal sealed record TotalsEdit(string Field, object? Expected, object? Target)
+    {
+        internal decimal? Value => Target is null ? null : Convert.ToDecimal(Target, CultureInfo.InvariantCulture);
+    }
     internal sealed record Edit(long Id, string Field, object? Expected, object? Target,
         string? ExpectedFormula, string? TargetFormula, Dictionary<string, object?> OriginalRow)
     {
@@ -15,7 +22,12 @@ internal sealed class UndoCellPatch
     }
 
     internal IReadOnlyList<Edit> Edits { get; }
-    private UndoCellPatch(List<Edit> edits) => Edits = edits;
+    internal IReadOnlyList<TotalsEdit> TotalsEdits { get; }
+    private UndoCellPatch(List<Edit> edits, List<TotalsEdit> totalsEdits)
+    {
+        Edits = edits;
+        TotalsEdits = totalsEdits;
+    }
 
     private static JsonObject Formulas(Dictionary<string, object?> row)
     {
@@ -28,11 +40,12 @@ internal sealed class UndoCellPatch
         formulas[field]?.GetValue<string>();
 
     private static bool SameRow(Dictionary<string, object?> a, Dictionary<string, object?> b,
-        bool ignoreCells = false, bool normalizeFormulas = false)
+        bool ignoreCells = false, bool normalizeFormulas = false, bool ignoreTotals = false)
     {
         foreach (var key in a.Keys.Union(b.Keys))
         {
             if (ignoreCells && Fields.Contains(key)) continue;
+            if (ignoreTotals && TotalsFields.Contains(key)) continue;
             if (key == "formulas" && (ignoreCells || normalizeFormulas))
             {
                 var af = Formulas(a);
@@ -63,8 +76,20 @@ internal sealed class UndoCellPatch
                 expected.Rows("contract").Any(row => row.GetValueOrDefault("stage_of") is not null) ||
                 expected.Rows("stage_context").Count != 0 ||
                 !expected.TableNames.ToHashSet().SetEquals(target.TableNames) ||
-                expected.TableNames.Any(t => t != "positions" && !SameRows(expected.Rows(t), target.Rows(t))))
+                expected.TableNames.Any(t => t is not ("positions" or "contract") && !SameRows(expected.Rows(t), target.Rows(t))))
                 return null;
+            var oldContract = expected.Rows("contract");
+            var newContract = target.Rows("contract");
+            if (oldContract.Count != 1 || newContract.Count != 1 ||
+                !SameRow(oldContract[0], newContract[0], ignoreTotals: true)) return null;
+            var totals = new List<TotalsEdit>();
+            foreach (var field in TotalsFields)
+            {
+                if (oldContract[0].ContainsKey(field) != newContract[0].ContainsKey(field)) return null;
+                var before = oldContract[0].GetValueOrDefault(field);
+                var after = newContract[0].GetValueOrDefault(field);
+                if (!Equals(before, after)) totals.Add(new TotalsEdit(field, before, after));
+            }
             var from = expected.Rows("positions");
             var to = target.Rows("positions");
             if (from.Count != to.Count) return null;
@@ -93,7 +118,7 @@ internal sealed class UndoCellPatch
                     edits.Add(new Edit(id, field, before, after, beforeFormula, afterFormula, old));
                 }
             }
-            return edits.Count == 0 ? null : new UndoCellPatch(edits);
+            return edits.Count == 0 && totals.Count == 0 ? null : new UndoCellPatch(edits, totals);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
         { return null; }
@@ -105,10 +130,19 @@ internal sealed class UndoCellPatch
     {
         try
         {
-            if (current.ContractId != expected.ContractId ||
-                !SameRows(current.Rows("contract"), expected.Rows("contract"))) return null;
+            var currentContract = current.Rows("contract");
+            var expectedContract = expected.Rows("contract");
+            if (current.ContractId != expected.ContractId || currentContract.Count != 1 ||
+                expectedContract.Count != 1 || !SameRow(currentContract[0], expectedContract[0], ignoreTotals: true))
+                return null;
             var tables = current.TableNames.ToDictionary(table => table,
                 table => current.Rows(table).Select(row => new Dictionary<string, object?>(row)).ToList());
+            foreach (var edit in TotalsEdits)
+            {
+                var row = tables["contract"][0];
+                if (!row.TryGetValue(edit.Field, out var actual) || !Equals(actual, edit.Expected)) return null;
+                row[edit.Field] = edit.Target;
+            }
             if (!tables.TryGetValue("positions", out var positions)) return null;
             var byId = positions.ToDictionary(row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
             foreach (var edit in Edits)
