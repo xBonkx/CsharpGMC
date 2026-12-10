@@ -277,6 +277,7 @@ public partial class ActsEditorView
                         if (!QuantityTargetCurrent(session))
                             throw new InvalidOperationException("Контекст акта изменился после записи.");
                         _revision = chargeSaved.Revision;
+                        RememberActWriteReceipt(chargeSaved);
                         continue;
                     }
                     var following = session.Edits.Skip(session.Confirmed + 1)
@@ -284,16 +285,18 @@ public partial class ActsEditorView
                         .Take(SqlServerActs.QuantityWriteBatchLimit - 1)
                         .Select(next => new SqlServerActs.ActQuantityEdit(next.PositionId, next.Qty, next.Formula, next.AllowOver))
                         .ToArray();
+                    var baseline = ActBaselineAt(revision);
                     unknown = true;
                     var saved = await RunActWriteAsync(() => SqlServerActs.SetQtyWithFormula(
                         session.Target.ConnectionString, session.Target.ActId, edit.PositionId, edit.Qty,
-                        edit.Formula, revision, edit.AllowOver, session.Target.ContractId, following));
+                        edit.Formula, revision, edit.AllowOver, session.Target.ContractId, following, baseline));
                     unknown = false;
                     if (!saved.Saved) throw new InvalidOperationException(saved.Error ?? "Запись отклонена.");
                     session.Confirmed += 1 + following.Length;
                     if (!QuantityTargetCurrent(session))
                         throw new InvalidOperationException("Контекст акта изменился после записи.");
                     _revision = saved.Revision;
+                    RememberActWriteReceipt(saved);
                     continue;
                 }
                 // Do not publish a readback over a live editor or modal confirmation.
