@@ -348,6 +348,52 @@ internal static class ConcurrentCellChecks
                 Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.shipment_lines WHERE shipment_id={issue.ShipmentId} AND position_id={ksPos}") == 2,
                 "Movement correction/deletion must preserve fixed ledger");
             Console.WriteLine("PASS movement receipt/correction/issue/deletion / independent estimate / stale replay guard");
+            // The full KP and all stages are the write scope, not the global
+            // database revision or the selected stage alone.
+            var stageFull = Create("F61 independent stage family");
+            var stageSystem = SqlServerDatabase.AddSection(cs, stageFull, "Stage rows", false, null, Rev()).SystemId!.Value;
+            var stageSource = SqlServerDatabase.AddPosition(cs, stageFull, stageSystem, null, null, Rev()).PositionId!.Value;
+            Saved(Save(stageSource, "qty", "10", Rev(), contract: stageFull));
+            Saved(Save(stageSource, "price", "100", Rev(), contract: stageFull));
+            var stageA = SqlServerStages.CreateStage(cs, stageFull, Rev());
+            var stageB = SqlServerStages.CreateStage(cs, stageFull, Rev());
+            _ = SqlServerStages.CreateRest(cs, stageFull, Rev());
+            var stageBase = Baseline(stageFull); head = Rev();
+            Saved(Save(foreignPos, "price", "601", head, contract: foreignDoc));
+            var stageFirst = SqlServerStages.SetStageQty(cs, stageA, stageSource, 3m, head,
+                0m, 10m, "=1+2", stageBase);
+            Saved(stageFirst);
+            Require(stageFirst.CellBaseline?.MatchesDocument(Baseline(stageFull)) == true,
+                "Stage receipt must cover its own allocation and remainder");
+            Saved(Save(foreignPos, "price", "602", stageFirst.Revision, contract: foreignDoc));
+            var stageNext = SqlServerStages.SetStageQty(cs, stageA, stageSource, 4m,
+                stageFirst.Revision, 3m, 7m, "=2+2", stageFirst.CellBaseline);
+            Saved(stageNext);
+            Saved(Save(foreignPos, "price", "603", stageNext.Revision, contract: foreignDoc));
+            var stageBatch = SqlServerStages.ChangeSelectedStageRows(cs, stageFull, stageB,
+                [stageSource], true, stageNext.Revision, stageNext.CellBaseline);
+            Saved(stageBatch.Result);
+            Require(stageBatch.Rows == 1, "Selected stage remainder was not transferred");
+            Require(Scalar($"SELECT CONVERT(bigint,SUM(p.qty)) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id IN ({stageA},{stageB}) AND p.stage_src={stageSource}") == 10,
+                "Stage allocations must total source quantity");
+            Saved(SqlServerStages.SetStageQty(cs, stageB, stageSource, 5m, Rev()));
+            Refused(SqlServerStages.ClearStage(cs, stageFull, stageB,
+                stageBatch.Result.Revision, stageBatch.Result.CellBaseline), "real stage family conflict");
+            Require(Scalar($"SELECT CONVERT(bigint,p.qty) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={stageB} AND p.stage_src={stageSource}") == 5,
+                "Stage conflict must preserve colleague's allocation");
+            stageBase = Baseline(stageFull); head = Rev();
+            Saved(Save(foreignPos, "price", "604", head, contract: foreignDoc));
+            var stageClear = SqlServerStages.ClearStage(cs, stageFull, stageB, head, stageBase);
+            Saved(stageClear);
+            Saved(Save(foreignPos, "price", "605", stageClear.Revision, contract: foreignDoc));
+            var stageFill = SqlServerStages.PutRest(cs, stageFull, stageA,
+                stageClear.Revision, stageClear.CellBaseline);
+            Saved(stageFill.Result);
+            Require(stageFill.Result.CommittedDocumentBaseline?.MatchesDocument(Baseline(stageFull)) == true &&
+                Scalar($"SELECT CONVERT(bigint,p.qty) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={stageA} AND p.stage_src={stageSource}") == 10 &&
+                Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={stageSource}") == 10,
+                "Full KP quantities and confirmed allocation must remain intact");
+            Console.WriteLine("PASS stage FIFO / selected and whole remainder / local stage family conflict / independent estimate");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
