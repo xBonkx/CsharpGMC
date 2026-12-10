@@ -208,12 +208,13 @@ public static partial class SqlServerActs
     /// <summary>Новый акт (acts.create_act): номер следующий, период от прошлого акта или
     /// works_start объекта; ДС-реквизиты наследуются; журнал act/create.</summary>
     public static long Create(string connectionString, long contractId, string expectedRevision,
-        KsCreationPeriod? period = null)
+        KsCreationPeriod? period = null, CellWriteBaseline? documentBaseline = null,
+        SqlServerKsContractScope.Scope? originalScope = null)
     {
         period?.Validate();
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
-        return CreateCore(conn, contractId, expectedRevision, SqlSchemaCompatibility.HasPreviewColumns(conn), period);
+        return CreateCore(conn, contractId, expectedRevision, SqlSchemaCompatibility.HasPreviewColumns(conn), period, documentBaseline, originalScope);
     }
 
     public static long CreateSchema31Test(string connectionString, long contractId, string expectedRevision)
@@ -223,13 +224,17 @@ public static partial class SqlServerActs
     }
 
     private static long CreateCore(SqlConnection conn, long contractId, string expectedRevision, bool schema31,
-        KsCreationPeriod? period = null)
+        KsCreationPeriod? period = null, CellWriteBaseline? documentBaseline = null,
+        SqlServerKsContractScope.Scope? originalScope = null)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) throw new InvalidOperationException("Отсутствует meta.rev.");
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            throw new InvalidOperationException("Данные изменены другим сотрудником. Обнови КС.");
+        var conflict = CheckQuantityDocument(conn, tx, contractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) throw new InvalidOperationException(conflict.Error);
+        if (originalScope is not null) RequireLifecycleScope(conn, tx, contractId, originalScope);
+        else if (rev != expectedRevision)
+            throw new InvalidOperationException("Нужно подтвердить исходный состав КС перед созданием.");
 
         string objectName, contractTitle, kind, form;
         string worksStart = "";
@@ -357,15 +362,27 @@ public static partial class SqlServerActs
 
     /// <summary>Удалить акт (acts.delete_act): подписанный нельзя.</summary>
     public static SqlServerDatabase.SaveResult Delete(string connectionString, long actId,
-        string expectedRevision, long? expectedContractId = null, bool removeFromDraftGroup = false)
+        string expectedRevision, long? expectedContractId = null, bool removeFromDraftGroup = false,
+        CellWriteBaseline? documentBaseline = null, SqlServerKsContractScope.Scope? originalScope = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови КС.", rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
+        // A deletion can remove an act from a saved group. Check the original
+        // agreement evidence as well, not merely the act's source document.
+        if (originalScope is not null)
+        {
+            if (expectedContractId != originalScope.SelectedDocumentId)
+                return SqlServerDatabase.SaveResult.Fail("Исходный список КС относится к другому договору.", rev);
+            try { RequireLifecycleScope(conn, tx, originalScope.SelectedDocumentId, originalScope); }
+            catch (InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        }
+        else if (rev != expectedRevision)
+            return SqlServerDatabase.SaveResult.Fail("Нужно подтвердить исходный состав КС-3 перед удалением.", rev);
         bool signed, locked;
         long contractId;
         string number;
@@ -786,6 +803,18 @@ public static partial class SqlServerActs
     // Called after the existing global revision lock, before any mutation.
     // The global lock still serializes writes; an unrelated document's
     // revision change is not by itself a conflict in this document.
+    private static void RequireLifecycleScope(SqlConnection conn, SqlTransaction tx,
+        long contractId, SqlServerKsContractScope.Scope original)
+    {
+        if (string.IsNullOrWhiteSpace(original.Revision) || !original.Documents.Any(d => d.Id == contractId))
+            throw new InvalidOperationException("Исходный список КС не содержит выбранный договор.");
+        var current = SqlServerKsContractScope.Read(conn, original.SelectedDocumentId, transaction: tx);
+        var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, current, transaction: tx);
+        if (ownership is not null) KsLegalScopePolicy.RequireOverview(current, ownership);
+        if (!SqlServerKsContractScope.MatchesGroupWrite(original, current))
+            throw new InvalidOperationException("Изменился состав КС этого договора. Обновите список.");
+    }
+
     private static SqlServerDatabase.SaveResult? CheckQuantityDocument(SqlConnection conn, SqlTransaction tx,
         long? expectedContractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
     {
