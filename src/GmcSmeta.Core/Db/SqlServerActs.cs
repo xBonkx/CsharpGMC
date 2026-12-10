@@ -589,7 +589,7 @@ public static partial class SqlServerActs
     public static SqlServerDatabase.SaveResult SetQtyWithFormula(string connectionString,
         long actId, long positionId, decimal qty, string formula, string expectedRevision,
         bool allowOver = false, long? expectedContractId = null,
-        IReadOnlyList<ActQuantityEdit>? followingEdits = null)
+        IReadOnlyList<ActQuantityEdit>? followingEdits = null, CellWriteBaseline? documentBaseline = null)
     {
         // Preserve the original FIFO semantics, including repeated positions
         // and each edit's individual overrun confirmation. The entire bounded
@@ -604,8 +604,8 @@ public static partial class SqlServerActs
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови КС.", rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
 
         bool signed, contractLocked;
         long contractId;
@@ -644,8 +644,9 @@ public static partial class SqlServerActs
         if (following.Length != 0)
             SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>
@@ -657,8 +658,8 @@ public static partial class SqlServerActs
     public static SqlServerDatabase.SaveResult SetQuantitiesBatch(
         string connectionString, long actId,
         IReadOnlyList<(long PositionId, decimal Qty)> changes, string expectedRevision,
-        long? expectedContractId = null) =>
-        SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, expectedContractId, null);
+        long? expectedContractId = null, CellWriteBaseline? documentBaseline = null) =>
+        SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, expectedContractId, null, documentBaseline);
 
     /// <summary>Null SMR means calculated by positions, not a manual amount.</summary>
     public sealed record ActBatchCharges(decimal? Smr, decimal Transport, decimal Pnr);
@@ -666,18 +667,18 @@ public static partial class SqlServerActs
     public static SqlServerDatabase.SaveResult SetQuantitiesAndChargesBatch(
         string connectionString, long contractId, long actId,
         IReadOnlyList<(long PositionId, decimal Qty)> changes, ActBatchCharges charges,
-        string expectedRevision)
+        string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0 || actId <= 0 || charges is null ||
             !ActCommandPolicy.ValidCharges(charges.Smr, charges.Transport, charges.Pnr))
             return SqlServerDatabase.SaveResult.Fail("Недопустимые реквизиты или суммы КС-2.", expectedRevision);
-        return SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, contractId, charges);
+        return SaveQuantityBatchCore(connectionString, actId, changes, expectedRevision, contractId, charges, documentBaseline);
     }
 
     private static SqlServerDatabase.SaveResult SaveQuantityBatchCore(
         string connectionString, long actId,
         IReadOnlyList<(long PositionId, decimal Qty)> changes, string expectedRevision,
-        long? expectedContractId, ActBatchCharges? charges)
+        long? expectedContractId, ActBatchCharges? charges, CellWriteBaseline? documentBaseline)
     {
         if (ActCommandPolicy.BatchInputError(changes, charges is not null) is { } inputError)
             return SqlServerDatabase.SaveResult.Fail(inputError, expectedRevision);
@@ -687,8 +688,8 @@ public static partial class SqlServerActs
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null)
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите КС.", rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
 
         long contractId;
         string smrMode;
@@ -769,8 +770,9 @@ public static partial class SqlServerActs
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>
@@ -780,6 +782,32 @@ public static partial class SqlServerActs
     /// СМР «по поз.» пересчитывается. Откат по исключению делает вызывающий.
     /// </summary>
     private sealed class QuantityOverrunException(string message) : InvalidOperationException(message) { }
+
+    // Called after the existing global revision lock, before any mutation.
+    // The global lock still serializes writes; an unrelated document's
+    // revision change is not by itself a conflict in this document.
+    private static SqlServerDatabase.SaveResult? CheckQuantityDocument(SqlConnection conn, SqlTransaction tx,
+        long? expectedContractId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
+    {
+        if (baseline is null)
+            return currentRevision == expectedRevision ? null :
+                SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите КС.", currentRevision);
+        if (expectedContractId != baseline.ContractId)
+            return SqlServerDatabase.SaveResult.Fail("Исходный снимок относится к другому договору.", currentRevision);
+        var now = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, baseline.ContractId);
+        return baseline.MatchesDocument(now) ? null :
+            SqlServerDatabase.SaveResult.Fail("Изменились данные именно этого договора. Обновите КС перед записью.", currentRevision);
+    }
+
+    private static SqlServerDatabase.SaveResult QuantityDocumentReceipt(SqlConnection conn, SqlTransaction tx,
+        long contractId, string revision, CellWriteBaseline? baseline)
+    {
+        if (baseline is null) return new SqlServerDatabase.SaveResult(true, null, revision);
+        if (baseline.ContractId != contractId) throw new InvalidOperationException("Снимок другого договора.");
+        var after = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, baseline.ContractId)
+            ?? throw new InvalidOperationException("Не прочитан подтверждённый снимок договора.");
+        return new SqlServerDatabase.SaveResult(true, null, revision) { CellBaseline = after };
+    }
 
     private static void ApplyWithFormula(SqlConnection conn, SqlTransaction tx, long actId,
         long contractId, long positionId, decimal qty, string formula, string rev,
