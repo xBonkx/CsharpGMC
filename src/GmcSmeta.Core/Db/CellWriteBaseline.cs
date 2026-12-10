@@ -295,7 +295,7 @@ public sealed class CellWriteBaseline
     }
 
     public static bool SupportsProcurementInline(string field) =>
-        field is "note" or "due_date" or "cost_price" or "stage";
+        field is "note" or "due_date" or "cost_price" or "stage" or "order_ref";
 
     // Source is not itself an inline command; stage may change it atomically.
     private static readonly string[] ProcurementInlineDependencies =
@@ -319,10 +319,11 @@ public sealed class CellWriteBaseline
         Position(Snapshot, positionId) is not null &&
         ProcurementRow(positionId) is { } row && row.GetValueOrDefault("id") is not null &&
         row.ContainsKey(field) &&
-        (field is not ("stage" or "cost_price") ||
+        (field is not ("stage" or "cost_price" or "order_ref") ||
             (ProcurementInlineDependencies.All(row.ContainsKey) &&
                 row["stage"] is string && row["source"] is "shop" or "buy" &&
-                row["cost_price"] is null or double));
+                row["cost_price"] is null or double)) &&
+        (field != "order_ref" || row["order_ref"] is string);
 
     // All non-whitelisted fields (including quantities, suppliers, movement
     // history and procurement row creation/deletion) remain strict.
@@ -362,14 +363,24 @@ public sealed class CellWriteBaseline
         // A change of supplier/source/stage/cost on the selected row must
         // not be silently accepted by an edit entered against the old group.
         // For status, source is also an output; require its original value.
+        // A changed reference with exactly its implicit stage transition
+        // is still a known conflict of this one row, not a document failure.
+        var orderStageConflict = field == "order_ref" &&
+            !SameDependencyValue(originalRow[field], currentRow[field]) &&
+            currentRow[field] is string currentOrder &&
+            ProcurementOrderStage(positionId, currentOrder) is { } implicitStage &&
+            Equals(currentRow.GetValueOrDefault("stage"), implicitStage);
         foreach (var dependency in ProcurementInlineDependencies)
-            if (dependency != field &&
+            if (dependency != field && !(dependency == "stage" && orderStageConflict) &&
                 (originalRow.ContainsKey(dependency) != currentRow.ContainsKey(dependency) ||
                  !SameDependencyValue(originalRow.GetValueOrDefault(dependency), currentRow.GetValueOrDefault(dependency))))
                 return "Изменились поставщик, этап, источник или цена этой строки закупки. Требуется сверка.";
-        if (field == "stage" &&
+        if (field is "stage" or "order_ref" &&
             !SameDependencyValue(originalRow.GetValueOrDefault("due_date"), currentRow.GetValueOrDefault("due_date")))
             return "Изменился срок поставки этой строки. Требуется сверка этапа.";
+        if (field is "stage" or "cost_price" &&
+            !SameDependencyValue(originalRow.GetValueOrDefault("order_ref"), currentRow.GetValueOrDefault("order_ref")))
+            return "Изменилась заявка этой строки. Требуется сверка.";
         var old = originalRow[field];
         var actual = currentRow[field];
         if (SameDependencyValue(old, actual)) return null;
@@ -379,6 +390,10 @@ public sealed class CellWriteBaseline
         return $"Ячейку закупки изменили. Исходное: «{DisplayValue(old)}». " +
             $"На сервере: «{DisplayValue(actual)}». Ваш ввод: «{input}». Правка не записана.";
     }
+
+    internal string? ProcurementOrderStage(long positionId, string input) =>
+        SqlServerProcurement.InlineChange.StageForOrder(input,
+            Convert.ToString(ProcurementRow(positionId)?.GetValueOrDefault("stage"), CultureInfo.InvariantCulture) ?? "");
 
     // Copy only the acknowledged cell; the remaining pending input must not
     // inherit a colleague's values even when meta.rev has advanced.
@@ -393,6 +408,9 @@ public sealed class CellWriteBaseline
         var projected = new Dictionary<string, object?>(original) { [field] = value };
         if (field == "stage" && value is "shop_queued" or "shop_work")
             projected["source"] = "shop";
+        if (field == "order_ref" && value is string order &&
+            ProcurementOrderStage(positionId, order) is { } stage)
+            projected["stage"] = stage;
         rows[index] = projected;
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
     }

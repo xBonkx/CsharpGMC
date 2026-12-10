@@ -313,4 +313,17 @@ public sealed class LocalUndoTests
         Assert.False(manager.CanUndo(1));
         Assert.Equal(0, server.StrictCalls);
     }
+
+    [Fact]
+    public void OrderUndoCannotDetachOrderFromLaterStageButKeepsForeignNote()
+    {
+        var before = Procurement(1, 20, "", order: "A-10");
+        var after = Procurement(1, 20, "", order: "A-20");
+        var patch = UndoCellPatch.TryCreate(after, before)!;
+        var changedStage = Procurement(1, 20, "", order: "A-20");
+        changedStage.Rows("procurement")[0]["stage"] = "paid";
+        Assert.Null(patch.Project(changedStage, after));
+        Assert.True(UndoCellPatch.Equivalent(Procurement(1, 20, "foreign", order: "A-10"),
+            patch.Project(Procurement(1, 20, "foreign", order: "A-20"), after)!));
+    }
 }

@@ -126,4 +126,15 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("direct_to_site,source,responsible,buy_name,updated_at,updated_by)", source);
         Assert.Contains("(SELECT name FROM dbo.positions WHERE id=@id)", source);
     }
+
+    [Fact]
+    public void SupplierOnlyWriteDoesNotRewriteInvoiceCostAndRejectsAmbiguousNames()
+    {
+        var source = Source("SqlServerProcurement.cs");
+        Assert.Contains("SELECT TOP(2) id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK)", source);
+        Assert.Contains("Несколько поставщиков с таким именем.", source);
+        Assert.Contains("var supplierOnly = supplier is not null", source);
+        Assert.Contains("? \"UPDATE dbo.procurement SET supplier_id=@supplier,source=@source,updated_at=SYSDATETIME(),updated_by=@user WHERE id=@id\"", source);
+        Assert.Contains("if (!supplierOnly)", source);
+    }
 }

@@ -368,16 +368,19 @@ public sealed class CellWriteBaselineTests
 
     private static CellWriteBaseline ProcurementBaseline(string first = "a", string second = "b",
         DateTime? due = null, long supplier = 1, bool locked = false,
-        double? firstCost = 12.34, double? secondCost = 20, string stage = "plan", string buySource = "buy")
+        double? firstCost = 12.34, double? secondCost = 20, string stage = "plan", string buySource = "buy",
+        string order = "", string invoice = "", DateTime? paid = null)
     {
         var source = Baseline(locked: locked);
         var tables = source.Snapshot.TableNames.ToDictionary(k => k, k => source.Snapshot.Rows(k).ToList());
         tables["procurement"] =
         [
             new() { ["id"] = 101L, ["position_id"] = 11L, ["note"] = first, ["due_date"] = due, ["supplier_id"] = supplier,
-                ["cost_price"] = firstCost, ["stage"] = stage, ["source"] = buySource },
+                ["cost_price"] = firstCost, ["stage"] = stage, ["source"] = buySource,
+                ["order_ref"] = order, ["invoice_ref"] = invoice, ["paid_date"] = paid },
             new() { ["id"] = 102L, ["position_id"] = 12L, ["note"] = second, ["due_date"] = null, ["supplier_id"] = 1L,
-                ["cost_price"] = secondCost, ["stage"] = "plan", ["source"] = "buy" }
+                ["cost_price"] = secondCost, ["stage"] = "plan", ["source"] = "buy",
+                ["order_ref"] = "", ["invoice_ref"] = "", ["paid_date"] = null }
         ];
         return new CellWriteBaseline(new UndoSnapshot(1, tables), "same");
     }
@@ -412,7 +415,7 @@ public sealed class CellWriteBaselineTests
         Assert.True(dateConflict);
         Assert.True(original.CanCompareProcurementInline(11, "cost_price"));
         Assert.False(original.CanCompareProcurementInline(11, "supplier"));
-        Assert.False(original.CanCompareProcurementInline(11, "order_ref"));
+        Assert.True(original.CanCompareProcurementInline(11, "order_ref"));
     }
 
     [Fact]
@@ -465,5 +468,59 @@ public sealed class CellWriteBaselineTests
             11, "stage", "ordered", out var isolatedStage);
         Assert.NotNull(stageConflict);
         Assert.True(isolatedStage);
+    }
+
+    [Theory]
+    [InlineData("", "ordered")]
+    [InlineData("skip", "ordered")]
+    [InlineData("plan", "ordered")]
+    [InlineData("paid", "paid")]
+    [InlineData("shop_work", "shop_work")]
+    public void ProcurementOrderAdvancesOnlyItsReferenceAndImplicitStage(string stage, string expectedStage)
+    {
+        var original = ProcurementBaseline(stage: stage);
+        var actual = original.WithProcurementInline(11, "order_ref", "A-10");
+        Assert.Equal("A-10", actual.Snapshot.Rows("procurement")[0]["order_ref"]);
+        Assert.Equal(expectedStage, actual.Snapshot.Rows("procurement")[0]["stage"]);
+        Assert.Equal(12.34d, actual.Snapshot.Rows("procurement")[0]["cost_price"]);
+        Assert.Equal(expectedStage, actual.WithProcurementInline(11, "order_ref", "").Snapshot.Rows("procurement")[0]["stage"]);
+        Assert.Null(original.ProcurementInlineConflict(actual, 12, "order_ref", "B-20", out var isolated));
+        Assert.False(isolated);
+        Assert.NotNull(original.ProcurementInlineConflict(actual, 11, "order_ref", "A-20", out isolated));
+        Assert.True(isolated);
+    }
+
+    [Fact]
+    public void ProcurementOrderGuardsStageInvoicePaymentAndOtherQueuedInputs()
+    {
+        var original = ProcurementBaseline(stage: "paid");
+        var live = ProcurementBaseline(stage: "paid", order: "colleague");
+        Assert.NotNull(original.ProcurementInlineConflict(live, 11, "order_ref", "mine", out var isolated));
+        Assert.True(isolated);
+        var queued = original.WithProcurementInline(12, "order_ref", "second");
+        var actual = live.WithProcurementInline(12, "order_ref", "second");
+        Assert.NotNull(queued.ProcurementInlineConflict(actual, 11, "order_ref", "mine", out isolated));
+        Assert.True(isolated);
+        foreach (var changed in new[] { ProcurementBaseline(stage: "ordered"),
+            ProcurementBaseline(stage: "paid", invoice: "I-20"),
+            ProcurementBaseline(stage: "paid", paid: new DateTime(2026, 12, 10)) })
+        {
+            Assert.NotNull(original.ProcurementInlineConflict(changed, 11, "order_ref", "mine", out isolated));
+            Assert.False(isolated);
+        }
+    }
+
+    [Fact]
+    public void ProcurementInlineReceiptRejectsRowCreationAndUnrelatedValues()
+    {
+        var before = ProcurementBaseline();
+        var order = SqlServerProcurement.InlineChange.Create(11, "order_ref", "A-10", null, null, "plan");
+        var after = before.WithProcurementInline(11, "order_ref", "A-10");
+        Assert.True(SqlServerProcurement.IsExistingInlineReceipt(order, before.Snapshot, after.Snapshot));
+        Assert.False(SqlServerProcurement.IsExistingInlineReceipt(order, Baseline().Snapshot, after.Snapshot));
+        Assert.False(SqlServerProcurement.IsExistingInlineReceipt(order, before.Snapshot,
+            after.WithProcurementInline(12, "note", "other").Snapshot));
+        Assert.False(SqlServerProcurement.IsExistingInlineReceipt(order, before.Snapshot,
+            after.WithProcurementInline(11, "cost_price", 90d).Snapshot));
     }
 }

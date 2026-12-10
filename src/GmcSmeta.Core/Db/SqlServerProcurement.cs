@@ -505,21 +505,23 @@ public static partial class SqlServerProcurement
         {
             var clean = supplier.Trim();
             using (var find = new SqlCommand(
-                "SELECT id FROM dbo.suppliers WHERE name=@name", conn, tx))
+                "SELECT TOP(2) id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@name ORDER BY id", conn, tx))
             {
                 find.Parameters.AddWithValue("@name", clean);
-                var value = find.ExecuteScalar();
-                if (value is not null and not DBNull)
-                    supplierId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+                using var r = find.ExecuteReader();
+                if (r.Read()) supplierId = SqlInteger.ReadInt64(r, 0);
+                if (r.Read())
+                    return SqlServerDatabase.SaveResult.Fail("Несколько поставщиков с таким именем. Требуется сверка справочника.", rev);
             }
             if (supplierId is null)
-                using (var all = new SqlCommand("SELECT id,name FROM dbo.suppliers", conn, tx))
+                using (var all = new SqlCommand("SELECT id,name FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) ORDER BY id", conn, tx))
                     using (var r = all.ExecuteReader())
                         while (r.Read())
                             if (string.Equals(r.GetString(1), clean, StringComparison.OrdinalIgnoreCase))
                             {
+                                if (supplierId is not null)
+                                    return SqlServerDatabase.SaveResult.Fail("Несколько поставщиков с таким именем. Требуется сверка справочника.", rev);
                                 supplierId = SqlInteger.ReadInt64(r, 0);
-                                break;
                             }
             if (supplierId is null)
                 using (var create = new SqlCommand(
@@ -531,6 +533,12 @@ public static partial class SqlServerProcurement
         }
 
         var changedAny = false;
+        // Supplier-only commands need not rewrite any unrelated value.
+        // In particular ExistingProcurement.CostPrice is rounded for display.
+        var supplierOnly = supplier is not null && stage is null && orderRef is null && invoiceRef is null &&
+            costPrice is null && !clearCostPrice && dueDate is null && !clearDueDate &&
+            replacement is null && note is null && directToSite is null && paidDate is null &&
+            !clearPaidDate && explicitSource is null && responsible is null;
         // Keep individual statement/trigger semantics and audit order, but send
         // up to 64 position changes per network round trip. A failed command
         // or unexpected affected-row count rolls back the WHOLE transaction.
@@ -582,31 +590,35 @@ public static partial class SqlServerProcurement
                     if (same.Source != source)
                         changes.Add($"source → {source}");
                     if (changes.Count == 0) continue;
-                    var update = new SqlBatchCommand(
-                        "UPDATE dbo.procurement SET supplier_id=@supplier, stage=@stage, order_ref=@order, " +
+                    var update = new SqlBatchCommand(supplierOnly
+                        ? "UPDATE dbo.procurement SET supplier_id=@supplier,source=@source,updated_at=SYSDATETIME(),updated_by=@user WHERE id=@id"
+                        : "UPDATE dbo.procurement SET supplier_id=@supplier, stage=@stage, order_ref=@order, " +
                         "invoice_ref=@invoice, cost_price=@cost, due_date=@due, replacement=@repl, " +
                         "note=@note, responsible=@responsible, direct_to_site=@direct, source=@source,paid_date=@paid,updated_at=SYSDATETIME(), " +
                         "updated_by=@user WHERE id=@id");
                     var updatedSupplierId = SupplierIdForUpdate(same.SupplierId, supplier, supplierId);
                     update.Parameters.AddWithValue("@supplier",
                         updatedSupplierId is null ? DBNull.Value : (object)updatedSupplierId.Value);
-                    update.Parameters.AddWithValue("@stage", stage ?? same.Stage);
-                    update.Parameters.AddWithValue("@order", orderRef ?? same.OrderRef);
-                    update.Parameters.AddWithValue("@invoice", invoiceRef ?? same.InvoiceRef);
-                    var updatedCost = CostPriceForUpdate(same.CostPrice, costPrice, clearCostPrice);
-                    var updatedDue = DueDateForUpdate(same.DueDate, dueDate, clearDueDate);
-                    update.Parameters.AddWithValue("@cost",
-                        updatedCost is null ? DBNull.Value : (object)(double)updatedCost.Value);
-                    update.Parameters.AddWithValue("@due",
-                        updatedDue is null ? DBNull.Value : (object)updatedDue.Value);
-                    update.Parameters.AddWithValue("@repl", replacement ?? same.Replacement);
-                    update.Parameters.AddWithValue("@note", note ?? same.Note);
-                    update.Parameters.AddWithValue("@responsible", responsible ?? same.Responsible);
-                    update.Parameters.AddWithValue("@direct",
-                        directToSite is null ? (same.Direct ? 1 : 0) : (directToSite.Value ? 1 : 0));
+                    if (!supplierOnly)
+                    {
+                        update.Parameters.AddWithValue("@stage", stage ?? same.Stage);
+                        update.Parameters.AddWithValue("@order", orderRef ?? same.OrderRef);
+                        update.Parameters.AddWithValue("@invoice", invoiceRef ?? same.InvoiceRef);
+                        var updatedCost = CostPriceForUpdate(same.CostPrice, costPrice, clearCostPrice);
+                        var updatedDue = DueDateForUpdate(same.DueDate, dueDate, clearDueDate);
+                        update.Parameters.AddWithValue("@cost",
+                            updatedCost is null ? DBNull.Value : (object)(double)updatedCost.Value);
+                        update.Parameters.AddWithValue("@due",
+                            updatedDue is null ? DBNull.Value : (object)updatedDue.Value);
+                        update.Parameters.AddWithValue("@repl", replacement ?? same.Replacement);
+                        update.Parameters.AddWithValue("@note", note ?? same.Note);
+                        update.Parameters.AddWithValue("@responsible", responsible ?? same.Responsible);
+                        update.Parameters.AddWithValue("@direct",
+                            directToSite is null ? (same.Direct ? 1 : 0) : (directToSite.Value ? 1 : 0));
+                        update.Parameters.AddWithValue("@paid", clearPaidDate ? DBNull.Value :
+                            paidDate is null ? (object?)same.PaidDate ?? DBNull.Value : paidDate.Value.Date);
+                    }
                     update.Parameters.AddWithValue("@source", source);
-                    update.Parameters.AddWithValue("@paid", clearPaidDate ? DBNull.Value :
-                        paidDate is null ? (object?)same.PaidDate ?? DBNull.Value : paidDate.Value.Date);
                     update.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                     update.Parameters.AddWithValue("@id", procurementId.Value);
                     pending.Add((update, true));

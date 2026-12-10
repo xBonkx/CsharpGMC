@@ -185,9 +185,15 @@ public partial class ProcurementPane
                         session.ForceFullReadback |= saved.MergedConcurrentChanges;
                         // Use only actual transaction receipts. Other database
                         // sessions must never enter this application's history.
-                        if (direct && saved.CellBefore is { } before && saved.CellAfter is { } after &&
+                        if (saved.CellBefore is { } before && saved.CellAfter is { } after &&
                             undo is not null && ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(_connectionString)))
-                            undo.RecordChange(_contractId, before, after);
+                            await Task.Run(() =>
+                            {
+                                if (SqlServerProcurement.IsExistingInlineReceipt(edit.Change, before, after))
+                                    undo.RecordChange(_contractId, before, after);
+                                else if (!before.Equals(after))
+                                    undo.ReconcilePublishedDocument(_contractId, saved.CommittedDocumentBaseline);
+                            });
                     }
                     catch
                     {

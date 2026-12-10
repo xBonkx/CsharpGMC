@@ -98,7 +98,12 @@ internal sealed partial class UndoCellPatch
             }
             // Validate every member of each affected dependency group BEFORE
             // projecting any changes. Colleague notes/other groups stay intact.
-            foreach (var fields in ProcurementGroups.Where(fields => group.Any(e => fields.Contains(e.Field))))
+            // An order reference can implicitly set stage. Even if that
+            // particular receipt did not change stage, replay must not detach
+            // the order from a later stage/source/supplier/cost decision.
+            var orderChanged = group.Any(e => e.Field == "order_ref");
+            foreach (var fields in ProcurementGroups.Where(fields => group.Any(e => fields.Contains(e.Field)) ||
+                orderChanged && fields.Contains("stage")))
                 foreach (var field in fields)
                 {
                     if (row.ContainsKey(field) != first.OriginalRow.ContainsKey(field) ||

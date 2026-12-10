@@ -214,7 +214,7 @@ internal static class ConcurrentCellChecks
             Refused(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyNote(buyQueueA, "still stale"),
                 buyQueueDue.Revision, buyQueueDue.CellBaseline, afterIsolatedConflict: true),
                 "Procurement baseline must not bless colleague note");
-            var buyQueueUndo = SqlServerUndo.Apply(cs, buyQueueDoc, buyQueueDue.CellBefore!, buyQueueDue.CellAfter!, true);
+            var buyQueueUndo = SqlServerUndo.ApplyLocal(cs, buyQueueDoc, buyQueueDue.CellBefore!, buyQueueDue.CellAfter!, true);
             Require(buyQueueUndo.Status == UndoApplyStatus.Applied, "Procurement due-date receipt supports local undo");
             Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND note=N'colleague') OR (position_id={buyQueueB} AND due_date IS NULL)") == 2,
                 "Undo preserves colleague procurement note");
@@ -243,7 +243,7 @@ internal static class ConcurrentCellChecks
                 BuyCost(buyQueueB, 100m), buyCostRev, buyCostBase, afterIsolatedConflict: true);
             Refused(staleGroup, "same-row stale stage/source/cost group");
             Require(!staleGroup.IsolatedCellConflict, "Dependent group change is a hard stop");
-            var buyShopUndo = SqlServerUndo.Apply(cs, buyQueueDoc, buyShop.CellBefore!, buyShop.CellAfter!, true);
+            var buyShopUndo = SqlServerUndo.ApplyLocal(cs, buyQueueDoc, buyShop.CellBefore!, buyShop.CellAfter!, true);
             Require(buyShopUndo.Status == UndoApplyStatus.Applied, "Stage/source receipt supports Undo");
             Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND cost_price=45.6789) OR (position_id={buyQueueB} AND source=N'buy' AND stage=N'' AND cost_price=12.34)") == 2,
                 "Local Undo restores own stage/source and keeps exact foreign cost");
@@ -253,6 +253,46 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE position_id={buyQueueB} AND cost_price IS NULL") == 1,
                 "Explicit clear remains SQL NULL");
             Console.WriteLine("PASS procurement cost/stage dependency groups / precise values / Undo / clear");
+
+            // Order reference + implicit stage, supplier-only update, exact
+            // existing cost and no duplicate supplier under the shared lock.
+            SqlServerProcurement.InlineChange BuyOrder(long row, string order, string stage) =>
+                SqlServerProcurement.InlineChange.Create(row, "order_ref", order, null, null, stage);
+            var orderBase = Baseline(buyQueueDoc); var orderRev = Rev();
+            Saved(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyOrder(buyQueueA, "A-10", ""), orderRev, orderBase));
+            var orderConflict = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyOrder(buyQueueA, "A-20", ""), orderRev, orderBase);
+            Refused(orderConflict, "stale implicit stage/order group");
+            Require(orderConflict.IsolatedCellConflict, "Reference and its implicit stage are a known row conflict");
+            var orderOther = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                BuyOrder(buyQueueB, "B-10", ""), orderRev, orderBase, afterIsolatedConflict: true);
+            Saved(orderOther);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND order_ref=N'A-10' AND stage=N'ordered') OR (position_id={buyQueueB} AND order_ref=N'B-10' AND stage=N'ordered')") == 2,
+                "Both independent order references and implicit stages preserved");
+            Saved(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, BuyNote(buyQueueA, "later colleague"),
+                Rev(), Baseline(buyQueueDoc)));
+            var orderUndo = SqlServerUndo.ApplyLocal(cs, buyQueueDoc, orderOther.CellBefore!, orderOther.CellAfter!, true);
+            Require(orderUndo.Status == UndoApplyStatus.Applied, "Selective Undo of order and implicit stage");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND order_ref=N'A-10' AND note=N'later colleague') OR (position_id={buyQueueB} AND order_ref=N'' AND stage=N'')") == 2,
+                "Order Undo keeps later colleague note");
+            var supplierBase = Baseline(buyQueueDoc); var supplierRev = Rev();
+            var supplierChange = SqlServerProcurement.InlineChange.Create(buyQueueA, "supplier", "F61 exact supplier", null, null, "ordered");
+            var supplierReceipt = SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc, supplierChange, supplierRev, supplierBase);
+            Saved(supplierReceipt);
+            Require(SqlServerProcurement.IsExistingInlineReceipt(supplierChange, supplierReceipt.CellBefore!, supplierReceipt.CellAfter!),
+                "Existing supplier receipt is selective");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE position_id={buyQueueA} AND cost_price=45.6789 AND note=N'later colleague' AND order_ref=N'A-10'") == 1,
+                "Supplier-only change does not round or rewrite fact cost");
+            Saved(SqlServerProcurement.SaveInlineChange(cs, buyQueueDoc,
+                SqlServerProcurement.InlineChange.Create(buyQueueB, "supplier", "F61 exact supplier", null, null, ""),
+                Rev(), Baseline(buyQueueDoc)));
+            Require(Scalar("SELECT COUNT(*) FROM dbo.suppliers WHERE name=N'F61 exact supplier'") == 1,
+                "Existing supplier reused rather than duplicated");
+            var supplierUndo = SqlServerUndo.ApplyLocal(cs, buyQueueDoc, supplierReceipt.CellBefore!, supplierReceipt.CellAfter!, true);
+            Require(supplierUndo.Status == UndoApplyStatus.Applied, "Supplier Undo restores only own row");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.procurement WHERE (position_id={buyQueueA} AND supplier_id IS NULL AND cost_price=45.6789) OR (position_id={buyQueueB} AND supplier_id IS NOT NULL)") == 2,
+                "Supplier Undo does not delete shared supplier or colleague assignment");
+            Console.WriteLine("PASS procurement orders / implicit stage / exact supplier-only update / selective Undo");
 
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));

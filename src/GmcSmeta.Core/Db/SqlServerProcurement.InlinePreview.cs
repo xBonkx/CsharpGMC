@@ -15,9 +15,12 @@ public static partial class SqlServerProcurement
             if (field is not ("supplier" or "stage" or "order_ref" or "cost_price" or "due_date" or "note"))
                 throw new ArgumentOutOfRangeException(nameof(field));
             var stage = field == "stage" ? (input == "none" ? "" : input) :
-                field == "order_ref" && input.Length > 0 && (originalStage is "" or "skip" or "plan") ? "ordered" : null;
+                field == "order_ref" ? StageForOrder(input, originalStage) : null;
             return new(id, field, input, cost, due?.Date, stage);
         }
+        internal static string? StageForOrder(string input, string originalStage) =>
+            input.Length > 0 && originalStage is "" or "skip" or "plan" ? "ordered" : null;
+
         public string? Supplier => Field == "supplier" ? Input : null;
         public string? Order => Field == "order_ref" ? Input : null;
         public string? Note => Field == "note" ? Input : null;
@@ -48,7 +51,9 @@ public static partial class SqlServerProcurement
         RequirePilotWrite(connection);
         if (contract <= 0 || edit.PositionId <= 0 ||
             !CellWriteBaseline.SupportsProcurementInline(edit.Field) ||
-            (edit.Field != "stage" && edit.Stage is not null) ||
+            (edit.Field is not ("stage" or "order_ref") && edit.Stage is not null) ||
+            (edit.Field == "order_ref" && (edit.Input.Length > 128 ||
+                edit.Stage != baseline.ProcurementOrderStage(edit.PositionId, edit.Input))) ||
             (edit.Field == "stage" && edit.Stage is not ("" or "plan" or "ordered" or "shop_queued" or
                 "shop_work" or "invoice" or "paid" or "fact" or "skip")) ||
             (edit.Field == "due_date" && !edit.ClearDue && edit.Due is null) ||
@@ -92,6 +97,7 @@ public static partial class SqlServerProcurement
             "due_date" => edit.ClearDue ? null : edit.Due?.Date,
             "cost_price" => edit.ClearCost ? null : (double?)edit.Cost,
             "stage" => edit.Stage,
+            "order_ref" => edit.Input,
             _ => throw new InvalidOperationException("Неизвестное поле закупки.")
         };
         var expected = before.WithProcurementInline(edit.PositionId, edit.Field, value);
@@ -102,7 +108,7 @@ public static partial class SqlServerProcurement
             // unrelated column (especially the invoice's exact raw price).
             var sourceUpdate = edit.Field == "stage"
                 ? ",source=CASE WHEN @value IN (N'shop_queued',N'shop_work') THEN N'shop' ELSE pr.source END"
-                : "";
+                : edit.Field == "order_ref" && edit.Stage is not null ? ",stage=@orderStage" : "";
             using var update = new SqlCommand(
                 $"UPDATE pr SET [{edit.Field}]=@value{sourceUpdate},updated_at=SYSDATETIME(),updated_by=@user " +
                 "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
@@ -112,10 +118,13 @@ public static partial class SqlServerProcurement
             {
                 "note" => update.Parameters.Add("@value", SqlDbType.NVarChar, -1),
                 "stage" => update.Parameters.Add("@value", SqlDbType.NVarChar, 16),
+                "order_ref" => update.Parameters.Add("@value", SqlDbType.NVarChar, 128),
                 "cost_price" => update.Parameters.Add("@value", SqlDbType.Float),
                 _ => update.Parameters.Add("@value", SqlDbType.Date)
             };
             param.Value = value ?? DBNull.Value;
+            if (edit.Field == "order_ref" && edit.Stage is not null)
+                update.Parameters.Add("@orderStage", SqlDbType.NVarChar, 16).Value = edit.Stage;
             update.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
             update.Parameters.Add("@position", SqlDbType.BigInt).Value = edit.PositionId;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
@@ -143,6 +152,20 @@ public static partial class SqlServerProcurement
         };
         tx.Commit();
         return receipt;
+    }
+
+    // Do not turn creation of a procurement row, or an unexpected side
+    // effect of a legacy writer, into an unscoped document Undo step.
+    public static bool IsExistingInlineReceipt(InlineChange edit, UndoSnapshot before, UndoSnapshot after)
+    {
+        if (UndoCellPatch.TryCreate(before, after) is not { } patch ||
+            UndoCellPatch.TryCreate(after, before) is null ||
+            patch.ProcurementEdits.Count == 0) return false;
+        return patch.ProcurementEdits.All(delta => delta.PositionId == edit.PositionId &&
+            (delta.Field == edit.Field ||
+             edit.Field == "supplier" && delta.Field is "supplier_id" or "source" ||
+             edit.Field == "stage" && delta.Field == "source" ||
+             edit.Field == "order_ref" && delta.Field == "stage"));
     }
 
     // Provisional row only, never a SQL receipt. Same status/flag rules as MapBuyRow.
