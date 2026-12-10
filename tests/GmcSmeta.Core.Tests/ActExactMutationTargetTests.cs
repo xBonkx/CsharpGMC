@@ -33,9 +33,9 @@ public sealed class ActExactMutationTargetTests
     [Theory]
     [InlineData("src/GmcSmeta.App/ActsEditorView.Adjustments.cs", "result.Mode,result.Value,target.Revision,target.ContractId")]
     [InlineData("src/GmcSmeta.App/ActsEditorView.Adjustments.cs", "result,target.Revision,target.ContractId")]
-    [InlineData("src/GmcSmeta.App/ActsEditorView.MoreCommands.cs", "value.Unit, value.Qty, value.Price, target.Revision, target.ContractId")]
-    [InlineData("src/GmcSmeta.App/ActsEditorView.ExtraMenu.cs", "revision, anchorId, expectedContractId: contractId")]
-    [InlineData("src/GmcSmeta.App/ActsEditorView.xaml.cs", "values.Name, values.Unit, values.Price, target.Revision, target.ContractId")]
+    [InlineData("src/GmcSmeta.App/ActsEditorView.MoreCommands.cs", "value.Unit, value.Qty, value.Price, target.Revision, target.ContractId, target.WriteBaseline")]
+    [InlineData("src/GmcSmeta.App/ActsEditorView.ExtraMenu.cs", "expectedContractId: contractId, documentBaseline: baseline")]
+    [InlineData("src/GmcSmeta.App/ActsEditorView.xaml.cs", "values.Name, values.Unit, values.Price, target.Revision, target.ContractId, target.WriteBaseline")]
     public void UiPassesConfirmedDocument(string path, string call) =>
         Assert.Contains(call, Source(path));
 
