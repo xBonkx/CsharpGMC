@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record SummaryCellEdit(Func<CostSummaryData, CostSummaryData> Preview,
+    private sealed record SummaryCellEdit(CostEditPreview<CostSummaryData> Preview,
         Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> Write,
         TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery,
         Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>>? ContinueAfterConflict);
@@ -50,10 +50,10 @@ public partial class EstimateView
         }
         try
         {
-            var preview = project(_costSummaryData);
+            var prepared = new CostEditPreview<CostSummaryData>(project, _costSummaryData, out var preview);
             if (!_summaryCellWorkerActive) _summaryConfirmedData = _costSummaryData;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _summaryCellQueue.Enqueue(new SummaryCellEdit(project, write, completion, recovery, continueAfterConflict));
+            _summaryCellQueue.Enqueue(new SummaryCellEdit(prepared, write, completion, recovery, continueAfterConflict));
             _costSummaryData = preview;
             ScheduleSummaryProjection();
             if (!_summaryCellWorkerActive)
@@ -170,7 +170,7 @@ public partial class EstimateView
                 acknowledged = true;
                 _serverRevision = _summaryRevision = revision = result.Revision;
                 message = scoped.Message;
-                _summaryConfirmedData = edit.Preview(_summaryConfirmedData!);
+                _summaryConfirmedData = edit.Preview.Apply(_summaryConfirmedData!);
                 var before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка записи.");
                 var after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка записи.");
                 cellBaseline = result.CellBaseline;
@@ -196,7 +196,9 @@ public partial class EstimateView
                         var head = SqlServerDatabase.Revision(conn);
                         if (string.IsNullOrWhiteSpace(head) || (head != expected && committedBaseline is null)) break;
                         var data = SqlServerCostSummary.Summary(conn, contract);
-                        var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
+                        var baseline = CostTabRevisionPolicy.CanReuseCommittedBaseline(contract, expected, head, committedBaseline)
+                            ? committedBaseline
+                            : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (baseline is null || (head != expected && committedBaseline?.MatchesDocument(baseline) != true)) break;
                         return (Data: data, Baseline: baseline, Revision: head);
@@ -217,7 +219,7 @@ public partial class EstimateView
                 _summaryConfirmedData = observed.Data;
                 var projection = observed.Data;
                 foreach (var pending in _summaryCellQueue)
-                    projection = pending.Preview(projection);
+                    projection = pending.Preview.Apply(projection);
                 _costSummaryData = projection;
                 ScheduleSummaryProjection();
             }

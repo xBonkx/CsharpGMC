@@ -26,4 +26,19 @@ public sealed class CostTabRevisionPolicyTests
         Assert.Equal(publish, CostTabRevisionPolicy.CanPublish(expected, current, observed, pending));
         Assert.Equal(reconcile, CostTabRevisionPolicy.NeedsParentReadback(expected, current, observed, pending));
     }
+
+    [Theory]
+    [InlineData(1, "r", "r", true, true)]
+    [InlineData(2, "r", "r", true, false)]
+    [InlineData(1, "r", "foreign", true, false)]
+    [InlineData(1, "", "", true, false)]
+    [InlineData(1, "r", "r", false, false)]
+    public void CommittedBaselineReuseRequiresSameDocumentAndRevision(
+        int contract, string expected, string observed, bool hasReceipt, bool reuse)
+    {
+        var receipt = hasReceipt
+            ? new CellWriteBaseline(new UndoSnapshot(1, new()), "same")
+            : null;
+        Assert.Equal(reuse, CostTabRevisionPolicy.CanReuseCommittedBaseline(contract, expected, observed, receipt));
+    }
 }

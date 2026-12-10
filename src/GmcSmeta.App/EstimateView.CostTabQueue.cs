@@ -14,9 +14,9 @@ public partial class EstimateView
     private delegate CostTabScopedReceipt CostTabCompareAndSave(
         string connection, int contract, string revision, CellWriteBaseline baseline);
 
-    private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, CostTabReceipt> Write,
+    private sealed record CostTabEdit<T>(CostEditPreview<T> Preview, Func<string, int, string, CostTabReceipt> Write,
         CellEditRecoveryLedger.Attempt Recovery, TaskCompletionSource<bool> Completion,
-        CostTabCompareAndSave? CompareAndSave, CostTabCompareAndSave? ContinueAfterConflict);
+        CostTabCompareAndSave? CompareAndSave, CostTabCompareAndSave? ContinueAfterConflict) where T : class;
 
     private string? _costTabSavingMode;
     private string? _costTabAfterSaveMode;
@@ -34,7 +34,7 @@ public partial class EstimateView
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
-        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null) =>
+        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null) where T : class =>
         QueueCostTabEdit(mode, caption, queue, current, preview,
             (connection, contract, revision) => new CostTabReceipt(write(connection, contract, revision)),
             recovery, publish, setRevision, read, compareAndSave, continueAfterConflict);
@@ -42,11 +42,11 @@ public partial class EstimateView
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery,
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
-        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null)
+        CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null) where T : class
     {
-        var projected = preview(current);
+        var prepared = new CostEditPreview<T>(preview, current, out var projected);
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        queue.Enqueue(new(preview, write, recovery, completion, compareAndSave, continueAfterConflict));
+        queue.Enqueue(new(prepared, write, recovery, completion, compareAndSave, continueAfterConflict));
         publish(projected);
         if (_costTabSavingMode is null)
         {
@@ -63,7 +63,7 @@ public partial class EstimateView
     }
 
     private async Task DrainCostTabEditsAsync<T>(string mode, string caption, Queue<CostTabEdit<T>> queue,
-        T confirmed, Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read)
+        T confirmed, Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read) where T : class
     {
         var acquired = false;
         var failed = false;
@@ -130,7 +130,7 @@ public partial class EstimateView
                         continue;
                     }
                 }
-                var projected = edit.Preview(confirmed);
+                var projected = edit.Preview.Apply(confirmed);
                 UndoSnapshot before;
                 UndoSnapshot? after = null;
                 var mergedReceipt = false;
@@ -213,9 +213,11 @@ public partial class EstimateView
                             (head != revisionBeforeReadback && receiptBaseline is null))
                             break;
                         var snapshot = read(conn, contract);
-                        var freshBaseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
+                        var freshBaseline = CostTabRevisionPolicy.CanReuseCommittedBaseline(contract, revisionBeforeReadback, head, receiptBaseline)
+                            ? receiptBaseline
+                            : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
-                        if (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true)
+                        if (freshBaseline is null || (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true))
                             break;
                         return (Data: snapshot, Baseline: freshBaseline, Revision: head);
                     }
@@ -246,7 +248,7 @@ public partial class EstimateView
                 committedBaseline = observed.Baseline;
                 confirmed = observed.Data;
                 var projection = confirmed;
-                foreach (var pending in queue) projection = pending.Preview(projection);
+                foreach (var pending in queue) projection = pending.Preview.Apply(projection);
                 publish(projection);
             }
             if (isolatedFailure is not null)
