@@ -238,6 +238,25 @@ public static partial class SqlServerUndo
             }
             else
             {
+                // SaveCellCore can propagate price/work to draft act lines.
+                // Reject damaged cross-document relationships before touching
+                // any cell; verification of our own snapshot alone would miss them.
+                using (var links = new SqlCommand("""
+                    SELECT TOP(1) p.id FROM dbo.positions p
+                    JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@id AND (
+                        EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                               WHERE al.position_id=p.id AND a.contract_id<>@id)
+                        OR EXISTS(SELECT 1 FROM dbo.positions par JOIN dbo.systems ps ON ps.id=par.system_id
+                                  WHERE par.id=p.parent_id AND ps.contract_id<>@id)
+                        OR EXISTS(SELECT 1 FROM dbo.positions child JOIN dbo.systems cs ON cs.id=child.system_id
+                                  WHERE child.parent_id=p.id AND cs.contract_id<>@id))
+                    """, conn, tx))
+                {
+                    links.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+                    if (links.ExecuteScalar() is not null)
+                        throw new InvalidOperationException("Есть связи с чужими строками. Выборочная отмена запрещена.");
+                }
                 foreach (var edit in patch.Edits)
                 {
                     var problem = SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
