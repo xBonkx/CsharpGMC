@@ -221,12 +221,14 @@ public static partial class EstimateReader
     }
 
     public static async Task<EstimateDocument> LoadSqlAsync(
-        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token)
+        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_begin");
         using var cmd = CreateLoadCommand(conn, contractId);
+        cmd.Transaction = transaction;
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if (!await r.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException($"нет документа {contractId}");

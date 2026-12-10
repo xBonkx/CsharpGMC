@@ -163,6 +163,46 @@ internal static class ConcurrentCellChecks
                     "F61 restore accepts unrelated revision");
             }
 
+            // A read-only SNAPSHOT on the owned disposable fixture stays
+            // coherent while another connection commits. The app itself
+            // never enables or changes database options.
+            {
+                var snapshotDoc = Create("F61 snapshot readback");
+                var snapshotSystem = SqlServerDatabase.AddSection(cs, snapshotDoc, "Snapshot", false, null, Rev()).SystemId!.Value;
+                var snapshotRow = SqlServerDatabase.AddPosition(cs, snapshotDoc, snapshotSystem, null, null, Rev()).PositionId!.Value;
+                Saved(Save(snapshotRow, "note", "before snapshot", Rev(), contract: snapshotDoc));
+                using (var enableSnapshot = new SqlCommand($"ALTER DATABASE [{database}] SET ALLOW_SNAPSHOT_ISOLATION ON", master))
+                    enableSnapshot.ExecuteNonQuery();
+                try
+                {
+                    using var read = SqlServerDatabase.Open(cs);
+                    using var snapshot = SqlServerDatabase.TryBeginSnapshotReadAsync(read, CancellationToken.None).GetAwaiter().GetResult()
+                        ?? throw new InvalidOperationException("F61 snapshot mode not enabled in synthetic fixture");
+                    var beforeRev = SqlServerDatabase.RevisionAsync(read, CancellationToken.None, snapshot).GetAwaiter().GetResult();
+                    var beforeBaseline = SqlServerDatabase.ReadCellWriteBaseline(read, snapshot, snapshotDoc)!;
+                    // Independent document and the same document both change
+                    // while the snapshot is open. No lock on meta.rev is taken by the reader.
+                    Saved(Save(otherId, "note", "during snapshot read", beforeRev, contract: other));
+                    Saved(Save(snapshotRow, "note", "after snapshot", Rev(), contract: snapshotDoc));
+                    var estimate = EstimateReader.LoadSqlAsync(read, snapshotDoc, CancellationToken.None, snapshot).GetAwaiter().GetResult();
+                    var metadata = Workspace.ReadDocumentMetadata(read, snapshotDoc, transaction: snapshot);
+                    _ = SqlServerSpecUpdate.LatestRevision(read, snapshot, snapshotDoc);
+                    var afterBaseline = SqlServerDatabase.ReadCellWriteBaseline(read, snapshot, snapshotDoc);
+                    var afterRev = SqlServerDatabase.RevisionAsync(read, CancellationToken.None, snapshot).GetAwaiter().GetResult();
+                    Require(beforeRev == afterRev && afterRev != Rev() && beforeBaseline.MatchesDocument(afterBaseline) &&
+                        metadata?.Id == snapshotDoc && estimate.Rows.Single(row => row.Kind == RowKind.Position && row.Id == snapshotRow).Note == "before snapshot",
+                        "F61 coherent readback while another connection writes");
+                    snapshot.Commit();
+                    Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={snapshotRow} AND note=N'after snapshot'") == 1,
+                        "F61 read-only snapshot does not overwrite later writes");
+                }
+                finally
+                {
+                    using var disableSnapshot = new SqlCommand($"ALTER DATABASE [{database}] SET ALLOW_SNAPSHOT_ISOLATION OFF", master);
+                    disableSnapshot.ExecuteNonQuery();
+                }
+            }
+
             // Structural section commands use the original document, not a fresh global revision.
             var sectionDoc = Create("F61 section changes");
             var sectionOther = Create("F61 section unrelated");

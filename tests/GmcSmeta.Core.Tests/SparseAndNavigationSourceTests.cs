@@ -72,7 +72,7 @@ public sealed class SparseAndNavigationSourceTests
             .Replace("\r\n", "\n");
         Assert.Contains("EstimateReader.ReadSparseSqlAsync(read, _contractId, sparseBase,", text);
         Assert.Contains("StartupTrace.Mark(\"estimate_sparse_fallback\");", text);
-        Assert.Contains("EstimateReader.LoadSqlAsync(read, _contractId, token)", text);
+        Assert.Contains("EstimateReader.LoadSqlAsync(read, _contractId, token, snapshotTx)", text);
         // Ревизионная ограда и гейт публикации не тронуты.
         Assert.Contains("estimate_revision_before_end", text);
         Assert.Contains("_reloadGate.CanApply(request,", text);

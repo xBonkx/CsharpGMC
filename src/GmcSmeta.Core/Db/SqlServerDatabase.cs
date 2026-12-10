@@ -103,10 +103,12 @@ public static partial class SqlServerDatabase
     }
 
     /// <summary>Read the same global revision, with cancellation of the SQL command.</summary>
-    public static async Task<string> RevisionAsync(DbConnection conn, System.Threading.CancellationToken token)
+    public static async Task<string> RevisionAsync(DbConnection conn, System.Threading.CancellationToken token,
+        DbTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
         var value = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

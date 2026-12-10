@@ -982,19 +982,26 @@ public partial class EstimateView : UserControl
                             opened = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                         using var read = opened;
                         StartupTrace.Mark("estimate_sql_open_end");
-                        // Read one coherent document revision: estimate, the cheap
-                        // spec-news check and comparison baseline share the
-                        // same SQL connection; Undo reuses the baseline image.
-                        for (var attempt = 0; attempt < 2; attempt++)
+                        // First use the existing cheap global revision fence.
+                        // If another writer overtakes it, prefer one coherent
+                        // SQL SNAPSHOT (only when already enabled). Otherwise
+                        // use bounded, cancellable backoff; never retry writes.
+                        for (var attempt = 0; attempt < 3; attempt++)
                         {
+                            if (attempt != 0)
+                                await Task.Delay(attempt == 1 ? 100 : 250, token).ConfigureAwait(false);
+                            using var snapshotTx = attempt == 1
+                                ? await SqlServerDatabase.TryBeginSnapshotReadAsync(read, token).ConfigureAwait(false)
+                                : null;
+                            if (snapshotTx is not null) StartupTrace.Mark("estimate_snapshot_readback");
                             StartupTrace.Mark("estimate_revision_before_begin");
                             string before;
                             using (StartupTrace.MeasureElapsed("estimate_revision_before"))
-                                before = await SqlServerDatabase.RevisionAsync(read, token).ConfigureAwait(false);
+                                before = await SqlServerDatabase.RevisionAsync(read, token, snapshotTx).ConfigureAwait(false);
                             StartupTrace.Mark("estimate_revision_before_end");
                             if (string.IsNullOrWhiteSpace(before))
                                 throw new InvalidOperationException("SQL Server не подтвердил ревизию сметы.");
-                            if (EstimateReloadGate.CanReusePublishedRevision(
+                            if (attempt == 0 && EstimateReloadGate.CanReusePublishedRevision(
                                 reusableRevision, localRevisionAtStart, before, needUndoCheckpoint))
                                 return (Estimate: (EstimateDocument?)null, Revision: before,
                                     Undo: (UndoSnapshot?)null, SpecHead: (SpecRevisionHead?)null, Metadata: (DocRow?)null, StageParent: (DocRow?)null,
@@ -1004,7 +1011,7 @@ public partial class EstimateView : UserControl
                             // read so a retry never builds on a partially stale base.
                             var sparseIds = TakeSparseEligibleEdits();
                             StartupTrace.Mark("estimate_read_begin");
-                            var sparseBase = before == localRevisionAtStart && sparseIds is { Count: > 0 }
+                            var sparseBase = snapshotTx is null && before == localRevisionAtStart && sparseIds is { Count: > 0 }
                                 ? _estimate : null;
                             var document = sparseBase is not null
                                 ? await EstimateReader.ReadSparseSqlAsync(read, _contractId, sparseBase,
@@ -1020,23 +1027,23 @@ public partial class EstimateView : UserControl
                             if (document is null)
                             {
                                 StartupTrace.Mark("estimate_sparse_fallback");
-                                document = await EstimateReader.LoadSqlAsync(read, _contractId, token).ConfigureAwait(false);
+                                document = await EstimateReader.LoadSqlAsync(read, _contractId, token, snapshotTx).ConfigureAwait(false);
                             }
                             StartupTrace.Mark("estimate_read_end");
                             token.ThrowIfCancellationRequested();
                             DocRow metadata;
                             using (StartupTrace.Measure("estimate_metadata_read"))
-                                metadata = Workspace.ReadDocumentMetadata(read, _contractId, token)
+                                metadata = Workspace.ReadDocumentMetadata(read, _contractId, token, snapshotTx)
                                     ?? throw new InvalidOperationException("Документ удалён. Обновите список.");
                             var stageParent = metadata.StageOf is int parentId
-                                ? Workspace.ReadDocumentMetadata(read, parentId, token)
+                                ? Workspace.ReadDocumentMetadata(read, parentId, token, snapshotTx)
                                 : null;
                             SpecRevisionHead? specHead;
                             using (StartupTrace.Measure("estimate_spec_head_read"))
-                                specHead = SqlServerSpecUpdate.LatestRevision(read, null, _contractId, token);
+                                specHead = SqlServerSpecUpdate.LatestRevision(read, snapshotTx, _contractId, token);
                             token.ThrowIfCancellationRequested();
                             UndoSnapshot? checkpoint = null;
-                            var cellBaseline = SqlServerDatabase.ReadCellWriteBaseline(read, null, _contractId, token);
+                            var cellBaseline = SqlServerDatabase.ReadCellWriteBaseline(read, snapshotTx, _contractId, token);
                             if (captureUndo)
                             {
                                 StartupTrace.Mark("estimate_undo_read_begin");
@@ -1052,13 +1059,20 @@ public partial class EstimateView : UserControl
                             StartupTrace.Mark("estimate_revision_after_begin");
                             string after;
                             using (StartupTrace.MeasureElapsed("estimate_revision_after"))
-                                after = await SqlServerDatabase.RevisionAsync(read, token).ConfigureAwait(false);
+                                after = await SqlServerDatabase.RevisionAsync(read, token, snapshotTx).ConfigureAwait(false);
                             StartupTrace.Mark("estimate_revision_after_end");
                             token.ThrowIfCancellationRequested();
                             if (before == after)
+                            {
+                                // All reads, including the revision and the
+                                // CAS/Undo baseline, came from this transaction.
+                                // It is read-only and ends before UI publication.
+                                if (snapshotTx is not null)
+                                    await snapshotTx.CommitAsync(token).ConfigureAwait(false);
                                 return (Estimate: (EstimateDocument?)document, Revision: after,
                                     Undo: checkpoint, SpecHead: specHead, Metadata: (DocRow?)metadata, StageParent: stageParent,
                                     CellBaseline: cellBaseline);
+                            }
                         }
                         throw new InvalidOperationException(
                             "Смета изменилась во время чтения. Повтори обновление.");

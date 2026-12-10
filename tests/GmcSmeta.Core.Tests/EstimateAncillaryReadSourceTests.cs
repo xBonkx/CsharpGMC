@@ -19,10 +19,27 @@ public sealed class EstimateAncillaryReadSourceTests
         Assert.ThrowsAny<OperationCanceledException>(() => SqlServerSpecUpdate.LatestRevision(connection, null, 1, token));
     }
 
+    [Fact]
+    public async Task PreCancelledSnapshotReadDoesNotAccessClosedConnection()
+    {
+        using var connection = new SqlConnection();
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SqlServerDatabase.TryBeginSnapshotReadAsync(connection, cancel.Token));
+    }
+
     [Theory]
-    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "Workspace.ReadDocumentMetadata(read, _contractId, token)")]
-    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "SqlServerSpecUpdate.LatestRevision(read, null, _contractId, token)")]
-    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "SqlServerUndo.Snapshot(read, null, _contractId, token)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "Workspace.ReadDocumentMetadata(read, _contractId, token, snapshotTx)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "SqlServerSpecUpdate.LatestRevision(read, snapshotTx, _contractId, token)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "SqlServerDatabase.ReadCellWriteBaseline(read, snapshotTx, _contractId, token)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "SqlServerDatabase.RevisionAsync(read, token, snapshotTx)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "snapshotTx.CommitAsync(token)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "snapshotTx is null && before == localRevisionAtStart")]
+    [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "Task.Delay(attempt == 1 ? 100 : 250, token)")]
+    [InlineData("src/GmcSmeta.Core/Db/SqlServerDatabase.SnapshotRead.cs", "snapshot_isolation_state")]
+    [InlineData("src/GmcSmeta.Core/Db/SqlServerDatabase.SnapshotRead.cs", "IsolationLevel.Snapshot")]
+    [InlineData("src/GmcSmeta.Core/Domain/Estimate.cs", "cmd.Transaction = transaction;")]
     [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "estimate_revision_before_begin")]
     [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "estimate_revision_after_end")]
     [InlineData("src/GmcSmeta.App/EstimateView.xaml.cs", "estimate_ui_row_reconcile")]
