@@ -15,7 +15,8 @@ public partial class ProcurementPane
         try
         {
             var snapshot = await Task.Run(() => ProcurementRequestPlanner.ReadReport(
-                _connectionString, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, operation.Revision));
+                _connectionString, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, operation.Revision,
+                documentBaseline: operation.WriteBaseline));
             if (!operation.IsCurrent()) return;
             var selectedSupplier = (GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow)?.Supplier ?? "";
             var dialog = new ProcurementRequestDialog(
