@@ -25,6 +25,13 @@ public sealed class CellWriteBaseline
 
     internal static bool Supports(string field) => Cells.Contains(field);
 
+    /// <summary>Strict comparison of this document and its related context,
+    /// independent of the database-wide revision. Used by commands whose
+    /// dependencies are wider than a single editable cell.</summary>
+    public bool MatchesDocument(CellWriteBaseline? now) =>
+        now is not null && ContractId == now.ContractId &&
+        Context == now.Context && Snapshot.Equals(now.Snapshot);
+
     private static Dictionary<string, object?>? Position(UndoSnapshot snapshot, long id) =>
         snapshot.Rows("positions").FirstOrDefault(row =>
             Convert.ToInt64(row["id"], CultureInfo.InvariantCulture) == id);
