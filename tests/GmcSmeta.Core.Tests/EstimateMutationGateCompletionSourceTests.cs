@@ -440,8 +440,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var spec = Source("EstimateView.SpecificationUpdate.cs");
         Assert.Contains("bool TargetCurrent() => _isKp && !_doc.IsStage && !_doc.StageRest", spec);
         Assert.Contains("ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision)", spec);
-        Assert.Contains("plan.ContractId != _contractId || plan.Revision != revision", spec);
-        Assert.Contains("expected => expected == plan.Revision", spec);
-        Assert.Contains("Выполняется сверка…\", TargetCurrent);", spec);
+        Assert.Contains("plan.ContractId != _contractId || !sameDocument", spec);
+        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", spec);
+        Assert.Contains("expected => expected == revision", spec);
+        Assert.Contains("Актуализация подтверждена. Выполняется сверка…\", TargetCurrent,", spec);
     }
 }

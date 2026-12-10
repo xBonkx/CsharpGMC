@@ -61,7 +61,7 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
         // Legacy fallback retains the fixed dialog revision. The normal route
         // accepts a visible selection and chains only confirmed SQL revisions.
         Assert.Contains("SqlServerDatabase.DeletePositions(", position);
-        Assert.Contains("positionIds, rev)", position);
+        Assert.Contains("positionIds, rev, baseline)", position);
         Assert.Contains("EnqueuePositionDeleteAsync(snapshot, positionIds, selected)", position);
         Assert.Contains("ReferenceEquals(displaySnapshot, _deletePreview ?? _estimate)", position);
         var queue = Source("GmcSmeta.App", "EstimateView.DeleteQueue.cs");

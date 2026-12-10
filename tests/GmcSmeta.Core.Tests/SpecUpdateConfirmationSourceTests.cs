@@ -24,6 +24,6 @@ public sealed class SpecUpdateConfirmationSourceTests
         Assert.Contains("if (selected.Length == 0) throw new InvalidOperationException", plan);
         var entry = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.SpecificationUpdate.cs"));
         Assert.Contains("preview.ShowDialog() != true || preview.Plan is not { } plan", entry);
-        Assert.Contains("!PreviewCurrent() || plan.ContractId != _contractId || plan.Revision != revision", entry);
+        Assert.Contains("!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument", entry);
     }
 }

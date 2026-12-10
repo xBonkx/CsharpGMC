@@ -70,7 +70,13 @@ public sealed class EstimateSqlMutationScopeTests
         foreach (var name in new[] { "EstimateMutationScope.cs", "SqlServerDatabase.cs",
             "SqlServerDatabase.SpecialColumns.cs", "SqlServerCostSummary.cs" })
             Assert.Contains("SqlServerWorkspace.KpArchiveExistsForContractSql", Read(name));
-        Assert.DoesNotContain("SqlServerWorkspace.IsKpArchived(conn, tx, contractId)", Read("SqlServerDatabase.cs"));
+        // The first-row insertion keeps its own HOLDLOCK marker read, but it must
+        // stay inside the same transaction after the document baseline is fixed.
+        var database = Read("SqlServerDatabase.cs");
+        var addPosition = database.IndexOf("private static InsertPositionResult AddPositionCore", StringComparison.Ordinal);
+        var baseline = database.IndexOf("RequireDocumentBaseline(conn, tx", addPosition, StringComparison.Ordinal);
+        var archiveCheck = database.IndexOf("IsKpArchived(conn, tx, contractId)", baseline, StringComparison.Ordinal);
+        Assert.True(addPosition >= 0 && baseline > addPosition && archiveCheck > baseline);
     }
 
 }

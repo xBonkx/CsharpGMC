@@ -28,7 +28,8 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("_isKp && !_doc.IsStage && !_doc.StageRest", entry);
         Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString)", entry);
         Assert.Contains("new[] { document }", entry);
-        Assert.Contains("plan.ContractId != _contractId || plan.Revision != revision", entry);
+        Assert.Contains("plan.ContractId != _contractId || !sameDocument", entry);
+        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", entry);
         Assert.Contains("preview.ShowDialog() != true", entry);
         Assert.Contains("RunEstimateMutationAsync(", entry);
         Assert.Contains("SqlServerExcelExistingUpdate.Apply(", entry);

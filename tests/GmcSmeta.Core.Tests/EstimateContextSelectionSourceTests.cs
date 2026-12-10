@@ -102,7 +102,8 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("targetCurrent: () => CommandWriteCurrent(snapshot, revision)", sections);
         Assert.Contains("!ActiveEstimateWriter()", sections);
         Assert.Contains("selected.IsPendingInsert && (anchorDraft is null || !CanUsePendingInsertAnchor(selected))", sections);
-        Assert.Contains("_saveError ??= \"Добавление не подтверждено: \" + ex.Message;", sections);
+        Assert.Contains("_saveError ??= (insertDispatched && !insertReceiptReceived", sections);
+        Assert.Contains(": \"Добавление не подтверждено: \") + ex.Message;", sections);
         Assert.Contains("var realAfterId = anchorDraft is null ? afterId : ResolvePendingAnchor(anchorDraft)", sections);
         var import = Source("EstimateView.Import.cs");
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !TargetCurrent()", import);
