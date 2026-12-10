@@ -160,7 +160,17 @@ public static partial class SqlServerUndo
 
     /// <summary>Отменить/повторить под одной транзакцией: сравнение снимка, восстановление, журнал, верификация.</summary>
     public static UndoApplyResult Apply(string connectionString, int contractId,
-        UndoSnapshot target, UndoSnapshot? expectedCurrent, bool undo)
+        UndoSnapshot target, UndoSnapshot? expectedCurrent, bool undo) =>
+        ApplyCore(connectionString, contractId, target, expectedCurrent, undo, selective: false);
+
+    // Only the explicit before/after pair of a confirmed local operation may
+    // use selective replay. Legacy checkpoints keep the strict restore route.
+    public static UndoApplyResult ApplyLocal(string connectionString, int contractId,
+        UndoSnapshot target, UndoSnapshot? expectedCurrent, bool undo) =>
+        ApplyCore(connectionString, contractId, target, expectedCurrent, undo, selective: true);
+
+    private static UndoApplyResult ApplyCore(string connectionString, int contractId,
+        UndoSnapshot target, UndoSnapshot? expectedCurrent, bool undo, bool selective)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (contractId <= 0 || target.ContractId != contractId ||
@@ -178,7 +188,9 @@ public static partial class SqlServerUndo
         var now = Snapshot(conn, tx, contractId);
         if (now is null)
             return new UndoApplyResult(UndoApplyStatus.Failed, null, null);
-        if (!now.Equals(expectedCurrent))
+        var patch = selective ? UndoCellPatch.TryCreate(expectedCurrent, target) : null;
+        var intended = patch is null ? target : patch.Project(now, expectedCurrent);
+        if (intended is null || (patch is null && !now.Equals(expectedCurrent)))
             return new UndoApplyResult(UndoApplyStatus.Moved, null, now);
 
         if (SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId).Groups
@@ -219,8 +231,23 @@ public static partial class SqlServerUndo
         bool commitAttempted = false;
         try
         {
-            Restore(conn, tx, contractId, target);
-            ReconcileStageUndo(conn, tx, contractId, target, now);
+            if (patch is null)
+            {
+                Restore(conn, tx, contractId, target);
+                ReconcileStageUndo(conn, tx, contractId, target, now);
+            }
+            else
+            {
+                foreach (var edit in patch.Edits)
+                {
+                    var problem = SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
+                        out var numeric, out var trimmed, out var value);
+                    if (problem is not null) throw new InvalidOperationException(problem);
+                    var saved = SqlServerDatabase.SaveCellCore(conn, tx, edit.Id, contractId,
+                        edit.Field, edit.Input, numeric, trimmed, value, rev, out _);
+                    if (!saved.Saved) throw new InvalidOperationException(saved.Error);
+                }
+            }
             using (var log = new SqlCommand(
                 "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details) " +
                 "VALUES (@ts,@user,N'contract',@id,@action,@details)", conn, tx))
@@ -233,10 +260,11 @@ public static partial class SqlServerUndo
                 log.ExecuteNonQuery();
             }
             var restored = Snapshot(conn, tx, contractId);
-            if (restored is null || !restored.Equals(target))
+            if (restored is null || (patch is null ? !restored.Equals(intended) :
+                    !UndoCellPatch.Equivalent(restored, intended)))
                 throw new InvalidOperationException(
-                    "Восстановленный документ не совпал со снимком: " +
-                    (restored is null ? "снимок пуст" : SnapshotDifference(target, restored)));
+                    "Восстановленный документ не совпал с ожидаемым результатом: " +
+                    (restored is null ? "снимок пуст" : SnapshotDifference(intended, restored)));
             var committedRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
             commitAttempted = true;
             tx.Commit();
