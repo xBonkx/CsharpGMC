@@ -373,4 +373,22 @@ public sealed class SummaryViewSourceTests
             .Where(e => (string?)e.Attribute("Style") == "{StaticResource SummaryTileFrame}").ToArray();
         Assert.Equal(new[] { "0", "2", "4", "6", "8" }, tiles.Select(e => (string?)e.Attribute("Grid.Column")).ToArray());
     }
+
+    [Fact]
+    public void SummaryPurchaseQueue_ContinuesOnlyDisjointPurchaseGroupsAndForcesRefresh()
+    {
+        var queue = SummarySource("EstimateView.CostSummary.Queue.cs");
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("continueAfterConflict: column == \"m_ucost\" && targets.Count > 0", queue);
+        Assert.Contains("afterIsolatedConflict: true", queue);
+        Assert.Contains("edit.Recovery.PositionIds.Any(conflictedRows.Contains)", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(edit.Recovery, false, error);", queue);
+        Assert.Contains("if (edit.ContinueAfterConflict is null)", queue);
+        Assert.Contains("if (_summaryCellQueue.Count > 0 || isolatedFailure is not null) continue;", queue);
+        Assert.Contains("if (failed) RequestRefresh();", queue);
+        Assert.Contains("if (_summaryCellWorkerActive && _saveError is not null)", queue);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, false", queue);
+        Assert.Contains("purchaseBaseline: baseline, afterIsolatedConflict: afterIsolatedConflict, preservePurchaseGrouping: true", source);
+        Assert.Contains("documentBaseline: baseline", source);
+    }
 }

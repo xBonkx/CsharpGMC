@@ -1211,8 +1211,12 @@ public partial class EstimateView
             : QueueSummaryCellAsync(column, ids, text, revision);
 
     private async Task<CostTabScopedReceipt> WriteSummaryCellSqlAsync(
-        string column, List<long> ids, string text, string expected, CellWriteBaseline baseline)
+        string column, List<long> ids, string text, string expected, CellWriteBaseline baseline,
+        bool afterIsolatedConflict = false)
     {
+            if (afterIsolatedConflict && (column != "m_ucost" || ids.Count == 0))
+                return new CostTabScopedReceipt(SqlServerDatabase.SaveResult.Fail(
+                    "Связанные правки требуют обновления перед сохранением.", expected));
             if (column == "supplier")
             {
                 return await Task.Run(() => ScopedCostBatch(() => SqlServerCostOperations.SetSupplierBatch(
@@ -1244,8 +1248,11 @@ public partial class EstimateView
             }
 
             var edits = ids.Select(id => (id, text.Trim())).ToArray();
-            var saved = await Task.Run(() => SqlServerCostSummary.SaveSummaryCells(
-                _sqlConnectionString, _contractId, edits, field, expected, documentBaseline: baseline));
+            var saved = await Task.Run(() => field == "purchase_price"
+                ? SqlServerCostSummary.SaveSummaryCells(_sqlConnectionString, _contractId, edits, field, expected,
+                    purchaseBaseline: baseline, afterIsolatedConflict: afterIsolatedConflict, preservePurchaseGrouping: true)
+                : SqlServerCostSummary.SaveSummaryCells(_sqlConnectionString, _contractId, edits, field, expected,
+                    documentBaseline: baseline));
             return new CostTabScopedReceipt(saved, $"Записано: {ids.Count} поз.");
     }
 

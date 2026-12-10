@@ -227,8 +227,16 @@ public sealed class CellWriteBaseline
     internal bool CanContinuePurchaseQueue(CellWriteBaseline now,
         IReadOnlyList<(long PositionId, string Input)> edits)
     {
+        if (!CanProjectReceipt("purchase_price") || !now.CanProjectReceipt("purchase_price")) return false;
+        return PurchaseGroupingMatches(now, edits);
+    }
+
+    // Summary grouping may include a currently singleton row; a rename on a
+    // different row can change its displayed membership as well.
+    internal bool PurchaseGroupingMatches(CellWriteBaseline now,
+        IReadOnlyList<(long PositionId, string Input)> edits)
+    {
         if (ContractId != now.ContractId || Context != now.Context ||
-            !CanProjectReceipt("purchase_price") || !now.CanProjectReceipt("purchase_price") ||
             edits.Count == 0 || !SameDependencies(Snapshot, now.Snapshot)) return false;
         var originals = Snapshot.Rows("positions").ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));

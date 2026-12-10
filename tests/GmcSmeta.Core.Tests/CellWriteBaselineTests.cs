@@ -343,4 +343,26 @@ public sealed class CellWriteBaselineTests
         Assert.False(conflict);
         Assert.False(before.CanContinuePurchaseQueue(renamed, [(11L, "40")]));
     }
+
+    [Fact]
+    public void SummarySingletonPurchaseCannotBlessRenamedGroupMember()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        now.Snapshot.Rows("positions")[1]["name"] = "changed";
+        Assert.Null(before.PurchaseConflict(now, [(11L, "40")]));
+        Assert.False(before.PurchaseGroupingMatches(now, [(11L, "40")]));
+    }
+
+    [Fact]
+    public void SummaryPurchaseGroupingAllowsIndependentNumericChangesButNotSupplierChange()
+    {
+        var before = Baseline();
+        var now = Baseline(qty: 10, price: 99);
+        Assert.True(before.PurchaseGroupingMatches(now, [(11L, "40")]));
+        var tables = now.Snapshot.TableNames.ToDictionary(k => k, k => now.Snapshot.Rows(k).ToList());
+        tables["procurement"] = [new() { ["position_id"] = 11L, ["supplier_id"] = 5L }];
+        Assert.False(before.PurchaseGroupingMatches(new CellWriteBaseline(new UndoSnapshot(1, tables), "same"),
+            [(11L, "40")]));
+    }
 }

@@ -184,10 +184,11 @@ public static partial class SqlServerCostSummary
     public static SqlServerDatabase.SaveResult SaveSummaryCells(string connectionString,
         int contractId, IReadOnlyList<(long PositionId, string Input)> edits, string field,
         string expectedRevision, CellWriteBaseline? purchaseBaseline = null,
-        CellWriteBaseline? documentBaseline = null, bool afterIsolatedConflict = false)
+        CellWriteBaseline? documentBaseline = null, bool afterIsolatedConflict = false,
+        bool preservePurchaseGrouping = false)
     {
         RequirePilotWrite(connectionString);
-        if (afterIsolatedConflict && (purchaseBaseline is null || field != "purchase_price"))
+        if ((afterIsolatedConflict || preservePurchaseGrouping) && (purchaseBaseline is null || field != "purchase_price"))
             return SqlServerDatabase.SaveResult.Fail("Нет исходных данных для продолжения закупа.", expectedRevision);
         if (purchaseBaseline is not null && (field != "purchase_price" || purchaseBaseline.ContractId != contractId || documentBaseline is not null))
             return SqlServerDatabase.SaveResult.Fail("Исходный снимок закупа не соответствует операции.", expectedRevision);
@@ -247,6 +248,8 @@ public static partial class SqlServerCostSummary
                     edits[0].PositionId, field);
             if (conflict is not null)
                 return SqlServerDatabase.SaveResult.Fail(conflict, revision) with { IsolatedCellConflict = isolated };
+            if (preservePurchaseGrouping && !purchaseBaseline.PurchaseGroupingMatches(before, edits))
+                return SqlServerDatabase.SaveResult.Fail("Мог измениться состав группы. Обновите сводную перед записью.", revision);
             if (afterIsolatedConflict && (!purchaseBaseline.CanContinuePurchaseQueue(before, edits) ||
                 !SqlServerDatabase.QueueCellScopeIsIndependent(conn, tx, before, edits[0].PositionId, field)))
                 return SqlServerDatabase.SaveResult.Fail("Состав или зависимости закупа требуют сверки.", revision);

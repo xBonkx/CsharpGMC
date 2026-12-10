@@ -9,7 +9,8 @@ public partial class EstimateView
 {
     private sealed record SummaryCellEdit(Func<CostSummaryData, CostSummaryData> Preview,
         Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> Write,
-        TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery);
+        TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery,
+        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>>? ContinueAfterConflict);
     private readonly Queue<SummaryCellEdit> _summaryCellQueue = new();
     private bool _summaryCellWorkerActive, _summaryProjectionScheduled, _summaryDocumentReadbackPending;
     private string? _summaryAfterSaveMode;
@@ -24,14 +25,26 @@ public partial class EstimateView
         return QueueSummaryEditAsync(revision,
             data => SqlServerCostSummary.PreviewCell(data, targets, column, text),
             async (expected, baseline) => await WriteSummaryCellSqlAsync(column, targets, text, expected, baseline), targets.Count > 0 ? _cellRecovery.Begin(targets, column, text, "Сводная")
-                : _cellRecovery.BeginContract(_contractId, column, text, "Транспорт в сводной"));
+                : _cellRecovery.BeginContract(_contractId, column, text, "Транспорт в сводной"),
+            continueAfterConflict: column == "m_ucost" && targets.Count > 0
+                ? (expected, baseline) => WriteSummaryCellSqlAsync(column, targets, text, expected, baseline,
+                    afterIsolatedConflict: true)
+                : null);
     }
 
     private Task QueueSummaryEditAsync(string revision, Func<CostSummaryData, CostSummaryData> project,
-        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> write, CellEditRecoveryLedger.Attempt recovery)
+        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>> write, CellEditRecoveryLedger.Attempt recovery,
+        Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>>? continueAfterConflict = null)
     {
         if (!SummaryWriteReady || revision != _summaryRevision || _costSummaryData is null)
         {
+            // An editor opened before the queue conflict can commit after
+            // admission closes. Preserve its exact input without dispatch.
+            if (_summaryCellWorkerActive && _saveError is not null)
+            {
+                _cellRecovery.RecordFailure(recovery, false, "Правка не отправлена: требуется сверка сводной.");
+                AttachSaveCloseGuard();
+            }
             SetStatus("Сводная ещё не подтверждена. Повторите ввод после обновления.", true);
             return Task.CompletedTask;
         }
@@ -40,7 +53,7 @@ public partial class EstimateView
             var preview = project(_costSummaryData);
             if (!_summaryCellWorkerActive) _summaryConfirmedData = _costSummaryData;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _summaryCellQueue.Enqueue(new SummaryCellEdit(project, write, completion, recovery));
+            _summaryCellQueue.Enqueue(new SummaryCellEdit(project, write, completion, recovery, continueAfterConflict));
             _costSummaryData = preview;
             ScheduleSummaryProjection();
             if (!_summaryCellWorkerActive)
@@ -100,22 +113,59 @@ public partial class EstimateView
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
         string? message = null;
+        string? isolatedFailure = null;
+        var conflictedRows = new HashSet<long>();
+
+        void RejectIsolated(SummaryCellEdit edit, string error)
+        {
+            foreach (var id in edit.Recovery.PositionIds) conflictedRows.Add(id);
+            _cellRecovery.RecordFailure(edit.Recovery, false, error);
+            _summaryCellQueue.Dequeue();
+            edit.Completion.TrySetResult(false);
+            isolatedFailure ??= error;
+            _saveError = "Сводная: " + isolatedFailure; // close admission, not the existing FIFO
+            writing = null;
+            SummaryUpdateTransferButton();
+        }
+
         try
         {
             await _writeLock.WaitWithoutBaselineAsync();
             acquired = true;
             while (_summaryCellQueue.Count > 0)
             {
-                if (_serverConflict || _detached || _contractId != contract || _serverRevision != revision ||
+                if (_serverConflict || _detached || _contractId != contract || _sqlConnectionString != connection ||
+                    _serverRevision != revision || _visibleEstimateMode != "summary" ||
                     !ActiveEstimateWriter() || !ReferenceEquals(undo, MainWindow.Undo))
                     throw new InvalidOperationException("Документ изменился до сохранения сводной.");
                 var edit = _summaryCellQueue.Peek();
                 writing = edit; sqlStarted = false; acknowledged = false;
                 if (cellBaseline is null) throw new CostTabWriteRejected("Нет исходного снимка сводной. Обновите документ.");
+                if (isolatedFailure is not null)
+                {
+                    if (edit.ContinueAfterConflict is null)
+                        throw new CostTabWriteRejected("Связанные правки требуют обновления перед сохранением.");
+                    if (edit.Recovery.PositionIds.Any(conflictedRows.Contains))
+                    {
+                        RejectIsolated(edit, "Группа не отправлена: содержит позицию из ранее отклонённой группы.");
+                        continue;
+                    }
+                }
                 sqlStarted = true;
-                var scoped = await edit.Write(revision, cellBaseline);
+                var scoped = isolatedFailure is null
+                    ? await edit.Write(revision, cellBaseline)
+                    : await edit.ContinueAfterConflict!(revision, cellBaseline);
                 var result = scoped.Result;
-                if (!result.Saved) throw new CostTabWriteRejected(result.Error ?? "Правка отклонена.");
+                if (!result.Saved)
+                {
+                    var error = result.Error ?? "Правка отклонена.";
+                    if (edit.ContinueAfterConflict is not null && result.IsolatedCellConflict)
+                    {
+                        RejectIsolated(edit, error);
+                        continue;
+                    }
+                    throw new CostTabWriteRejected(error);
+                }
                 if (string.IsNullOrWhiteSpace(result.Revision)) throw new InvalidOperationException("Нет подтверждения записи.");
                 acknowledged = true;
                 _serverRevision = _summaryRevision = revision = result.Revision;
@@ -132,7 +182,7 @@ public partial class EstimateView
                 _summaryCellQueue.Dequeue();
                 edit.Completion.TrySetResult(true);
                 writing = null;
-                if (_summaryCellQueue.Count > 0) continue;
+                if (_summaryCellQueue.Count > 0 || isolatedFailure is not null) continue;
 
                 // Reconcile in the worker without resetting ItemsSource. New input
                 // accepted during this read is overlaid on the confirmed result.
@@ -154,7 +204,8 @@ public partial class EstimateView
                     throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
                 });
                 if (_serverConflict || _detached || _contractId != contract || _sqlConnectionString != connection ||
-                    _serverRevision != revision || !ActiveEstimateWriter())
+                    _serverRevision != revision || _visibleEstimateMode != "summary" ||
+                    !ActiveEstimateWriter() || !ReferenceEquals(undo, MainWindow.Undo))
                     throw new InvalidOperationException("Документ изменился во время сверки сводной.");
                 if (_summaryCellQueue.Count == 0)
                 {
@@ -173,7 +224,18 @@ public partial class EstimateView
             _materialsRevision = "";
             _totalsRevision = "";
             _summaryDocumentReadbackPending = true;
-            SetStatus(message ?? "Изменения сводной сохранены и проверены.", false);
+            if (isolatedFailure is not null)
+            {
+                failed = true;
+                _costSummaryData = _summaryConfirmedData;
+                _summaryRevision = "";
+                _serverConflict = true;
+                _saveAwaitingReadback = true;
+                _saveError = "Сводная: часть правок не сохранена — " + isolatedFailure;
+                ScheduleSummaryProjection();
+                SetStatus(_saveError, true);
+            }
+            else SetStatus(message ?? "Изменения сводной сохранены и проверены.", false);
         }
         catch (Exception ex)
         {
