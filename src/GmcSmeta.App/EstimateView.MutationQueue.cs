@@ -49,6 +49,8 @@ public partial class EstimateView
                     _serverConflict = true;
                 return;
             }
+            if (result.CellBefore is not null && result.CellAfter is not null)
+                AcceptMoveReceipt(result);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             saved = true;
@@ -62,6 +64,7 @@ public partial class EstimateView
         {
             // A lost COMMIT acknowledgement is ambiguous; don't continue
             // using an old revision until authoritative reload succeeds.
+            MainWindow.Undo?.Forget(_contractId);
             _serverConflict = true;
             _saveError = ex.Message;
         }

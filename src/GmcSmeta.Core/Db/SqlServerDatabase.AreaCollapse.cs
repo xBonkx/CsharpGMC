@@ -17,13 +17,15 @@ public static partial class SqlServerDatabase
         int Skipped, int NoArea, string? Error, string Revision)
     {
         public bool ModeChanged { get; init; }
+        public SaveResult? WriteReceipt { get; init; }
 
         public static AreaTransformResult Fail(string message, string revision) =>
             new(false, 0, 0, 0, 0, message, revision);
     }
 
     public static AreaTransformResult CollapseArea(string connectionString,
-        long contractId, bool wholeContract, string expectedRevision, bool rectangularOnly = false)
+        long contractId, bool wholeContract, string expectedRevision, bool rectangularOnly = false,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0)
             return AreaTransformResult.Fail("Не выбран документ для сворачивания м².", expectedRevision);
@@ -35,8 +37,19 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx);
         if (revision is null) return AreaTransformResult.Fail("Нет meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return AreaTransformResult.Fail("Договор изменён другим сотрудником. Обнови смету.", revision);
+        CellWriteBaseline? before;
+        try
+        {
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                return AreaTransformResult.Fail("Исходный снимок относится к другому документу.", revision);
+            before = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, documentBaseline);
+            EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
+        }
+        catch (DBConcurrencyException ex)
+        {
+            return AreaTransformResult.Fail(ex.Message, revision);
+        }
 
         var (objectId, title, reject) = AreaGuard(conn, tx, contractId);
         if (reject is not null) return AreaTransformResult.Fail(reject, revision);
@@ -44,8 +57,10 @@ public static partial class SqlServerDatabase
         var result = CollapseAreaInTransaction(conn, tx, contractId, wholeContract, revision, objectId, title, rectangularOnly);
         if (!result.Saved) return result;
         var next = result.Rows == 0 && !result.ModeChanged ? revision : BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, next, before);
         tx.Commit();
-        return result with { Revision = next };
+        return result with { Revision = next, WriteReceipt = receipt };
     }
 
     // Shared by normal collapse and initial Excel import: the caller owns the
@@ -155,7 +170,8 @@ public static partial class SqlServerDatabase
     }
 
     public static AreaTransformResult ExpandArea(string connectionString,
-        long contractId, long? onlySummaryId, string expectedRevision)
+        long contractId, long? onlySummaryId, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         if (contractId <= 0 || onlySummaryId is <= 0)
             return AreaTransformResult.Fail("Недопустимая сводная строка м².", expectedRevision);
@@ -167,8 +183,19 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx);
         if (revision is null) return AreaTransformResult.Fail("Нет meta.rev.", expectedRevision);
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return AreaTransformResult.Fail("Смета изменена другим пользователем. Обнови её.", revision);
+        CellWriteBaseline? before;
+        try
+        {
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                return AreaTransformResult.Fail("Исходный снимок относится к другому документу.", revision);
+            before = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, documentBaseline);
+            EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
+        }
+        catch (DBConcurrencyException ex)
+        {
+            return AreaTransformResult.Fail(ex.Message, revision);
+        }
 
         var (objectId, title, reject) = AreaGuard(conn, tx, contractId);
         if (reject is not null) return AreaTransformResult.Fail(reject, revision);
@@ -208,9 +235,11 @@ public static partial class SqlServerDatabase
         {
             var changed = SetAreaMode(conn, tx, contractId, "");
             var nextRevision = changed ? BumpPositionRevision(conn, tx) : revision;
+            var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, nextRevision, before);
             tx.Commit();
             return new AreaTransformResult(true, 0, 0, 0, 0, null, nextRevision)
-                { ModeChanged = changed };
+                { ModeChanged = changed, WriteReceipt = receipt };
         }
 
         var originSystems = new HashSet<long>();
@@ -222,8 +251,18 @@ public static partial class SqlServerDatabase
                     "Сводная строка м² связана с актом, закупкой или выдачей.", revision);
             var children = new List<(long Id, string Json, long Home, int Order)>();
             using (var query = new SqlCommand(
-                "SELECT id,extra_json FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) " +
-                "WHERE parent_id=@summary ORDER BY [order],id", conn, tx))
+                """
+                SELECT p.id,p.extra_json,p.system_id,
+                    CASE WHEN EXISTS (SELECT 1 FROM dbo.act_lines WHERE position_id=p.id)
+                        OR EXISTS (SELECT 1 FROM dbo.shipment_lines WHERE position_id=p.id)
+                        OR EXISTS (SELECT 1 FROM dbo.movements WHERE position_id=p.id)
+                        OR EXISTS (SELECT 1 FROM dbo.procurement WHERE position_id=p.id)
+                        THEN 1 ELSE 0 END,
+                    CASE WHEN EXISTS (SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+                        THEN 1 ELSE 0 END
+                FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                WHERE p.parent_id=@summary ORDER BY p.[order],p.id
+                """, conn, tx))
             {
                 query.Parameters.Add("@summary", SqlDbType.BigInt).Value = summary.Id;
                 using var r = query.ExecuteReader();
@@ -231,6 +270,14 @@ public static partial class SqlServerDatabase
                 {
                     var id = SqlInteger.ReadInt64(r, 0);
                     var json = r.IsDBNull(1) ? "" : r.GetString(1);
+                    // Validate all children in one locked read, not two extra
+                    // SQL roundtrips for each row. Reject foreign system links.
+                    if (!allSystems.Contains(SqlInteger.ReadInt64(r, 2)) || SqlFlag.Read(r, 3))
+                        return AreaTransformResult.Fail(
+                            "Комплектующая сводной м² связана с актом/закупкой/выдачей или чужим договором.", revision);
+                    if (SqlFlag.Read(r, 4))
+                        return AreaTransformResult.Fail(
+                            "У вложенной строки появились собственные комплектующие.", revision);
                     var home = AreaCollapsePlan.OriginalLocation(json);
                     if (home is null || !allSystems.Contains(home.Value.System))
                         return AreaTransformResult.Fail(
@@ -240,18 +287,7 @@ public static partial class SqlServerDatabase
             }
             foreach (var child in children)
             {
-                if (AreaReferenced(conn, tx, child.Id))
-                    return AreaTransformResult.Fail(
-                        "Комплектующая сводной м² связана с актом/закупкой/выдачей.", revision);
-                // Reversible collapse is defined only for original root rows.
-                using (var descendants = new SqlCommand(
-                    "SELECT TOP(1) id FROM dbo.positions WHERE parent_id=@id", conn, tx))
-                {
-                    descendants.Parameters.Add("@id", SqlDbType.BigInt).Value = child.Id;
-                    if (descendants.ExecuteScalar() is not null)
-                        return AreaTransformResult.Fail(
-                            "У вложенной строки появились собственные комплектующие.", revision);
-                }
+                // The preceding serializable read already validated dependencies.
                 using var restore = new SqlCommand(
                     "UPDATE dbo.positions SET system_id=@home,parent_id=NULL,[order]=@order," +
                     "extra_json=@extra WHERE id=@id AND parent_id=@summary", conn, tx);
@@ -313,8 +349,11 @@ public static partial class SqlServerDatabase
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: м² развёрнуто обратно — {restored} строк");
         var next = BumpPositionRevision(conn, tx);
+        var finalReceipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, next, before);
         tx.Commit();
-        return new AreaTransformResult(true, restored, summaries.Count, 0, 0, null, next);
+        return new AreaTransformResult(true, restored, summaries.Count, 0, 0, null, next)
+            { WriteReceipt = finalReceipt };
     }
 
     private sealed record AreaSummaryRow(long Id, decimal Qty,

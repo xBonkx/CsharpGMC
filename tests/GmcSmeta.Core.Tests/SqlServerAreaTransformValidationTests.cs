@@ -43,6 +43,25 @@ public sealed class SqlServerAreaTransformValidationTests
     }
 
     [Fact]
+    public void AreaTransformsUseOriginalScopeAndBatchChildDependencyRead()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerDatabase.AreaCollapse.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerDatabase.AreaCollapse.cs"));
+        Assert.Equal(2, source.Split("before = RequireDocumentBaseline(conn, tx", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, source.Split("DocumentWriteReceipt(conn, tx", StringSplitOptions.None).Length - 1);
+        Assert.Contains("SELECT p.id,p.extra_json,p.system_id,", source);
+        Assert.Contains("SqlFlag.Read(r, 3)", source);
+        Assert.Contains("SqlFlag.Read(r, 4)", source);
+        Assert.DoesNotContain("AreaReferenced(conn, tx, child.Id)", source);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.AreaCollapse.cs"));
+        Assert.Contains("AcceptMoveReceipt(receipt)", ui);
+        Assert.Contains("_cellWriteBaselineRevision == revision", ui);
+    }
+
+    [Fact]
     public void InvalidConnectionStringCannotOpenConnection()
     {
         var result = SqlServerDatabase.ExpandArea("Invalid=This", 10, null, "rev");

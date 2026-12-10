@@ -69,15 +69,19 @@ public partial class EstimateView
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus(expand ? "Разворачивание м²…" : "Сворачивание м²…", false);
-        await _writeLock.WaitAsync();
+        await _writeLock.WaitWithoutBaselineAsync();
         var saved = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision) || _doc.IsStage)
                 throw new InvalidOperationException("Смета изменилась после подтверждения.");
+            var baseline = _cellWriteBaselineRevision == revision &&
+                _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
+            if (baseline is null)
+                throw new DBConcurrencyException("Не подтверждён исходный снимок м². Обновите смету.");
             var result = await Task.Run(() => expand
-                ? SqlServerDatabase.ExpandArea(_sqlConnectionString, _contractId, only, revision)
-                : SqlServerDatabase.CollapseArea(_sqlConnectionString, _contractId, whole, revision, rectangularOnly));
+                ? SqlServerDatabase.ExpandArea(_sqlConnectionString, _contractId, only, revision, baseline)
+                : SqlServerDatabase.CollapseArea(_sqlConnectionString, _contractId, whole, revision, rectangularOnly, baseline));
             if (!result.Saved)
             {
                 // A rejected mode switch is a normal validation error,
@@ -92,6 +96,8 @@ public partial class EstimateView
                 }
                 return;
             }
+            if (result.WriteReceipt is { } receipt)
+                AcceptMoveReceipt(receipt);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             _expandedAreaSummaries.Clear();
@@ -106,6 +112,7 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
+            MainWindow.Undo?.Forget(_contractId);
             _saveError = "Преобразование м² не подтверждено: " + ex.Message;
             SetStatus(_saveError, true);
         }

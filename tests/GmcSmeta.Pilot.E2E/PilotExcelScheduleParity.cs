@@ -215,7 +215,11 @@ internal static class PilotExcelScheduleParity
             var changed = SqlServerDatabase.CollapseArea(p.PilotConnection, id,
                 Area.IsWholeCollapseMode(mode), p.Revision());
             PilotRunner.Check(!changed.Saved, "Changing an existing collapse policy requires expansion");
-            var expanded = SqlServerDatabase.ExpandArea(p.PilotConnection, id, null, p.Revision());
+            var expandRevision = p.Revision();
+            var expandBaseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, checked((int)id))!;
+            var expanded = SqlServerDatabase.ExpandArea(p.PilotConnection, id, null, expandRevision, expandBaseline);
+            PilotRunner.Check(expanded.WriteReceipt?.CellBefore is not null && expanded.WriteReceipt.CellAfter is not null,
+                "Area expansion captures own transactional Undo evidence");
             PilotRunner.Check(expanded.Saved && expanded.Rows == (roundOnly ? 1 : 2),
                 "Only rectangular rows should be expanded");
             var final = SqlServerExcelExistingUpdate.Read(p.PilotConnection, id);

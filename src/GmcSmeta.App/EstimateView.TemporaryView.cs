@@ -461,13 +461,20 @@ public partial class EstimateView
         FillRowColorItems(items, async color =>
         {
             if (!CanApply()) return;
+            var baseline = _cellWriteBaselineRevision == revision &&
+                _cellWriteBaseline?.ContractId == contract ? _cellWriteBaseline : null;
+            if (baseline is null)
+            {
+                SetStatus("Не подтверждён исходный снимок цвета строк. Обновите смету.", true);
+                return;
+            }
             await RunEstimateMutationAsync("Сохранение цвета строк…", expected =>
             {
                 if (expected != revision)
                     return SqlServerDatabase.SaveResult.Fail("Смета изменилась. Повторите действие.", expected);
                 var result = SqlServerCostOperations.SetCostFormatting(connection, contract, ids,
-                    "cost_color", color, expected);
-                return new SqlServerDatabase.SaveResult(true, null, result.Revision);
+                    "cost_color", color, expected, baseline);
+                return result.WriteReceipt ?? new SqlServerDatabase.SaveResult(true, null, result.Revision);
             }, color.Length == 0 ? "Цвет снят" : "Цвет строк сохранён", Current);
         }, CanApply);
     }
