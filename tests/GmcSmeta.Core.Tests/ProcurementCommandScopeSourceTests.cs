@@ -27,7 +27,9 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("BuyGrid.IsReadOnly = !_snapshotCanWrite;", load);
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
         Assert.Contains("SystemChoicesQuery + \";\\n\" + writeScope", sql);
-        Assert.Contains("CanWrite = editable && SqlSchemaCompatibility.IsWritablePilot", sql);
+        Assert.Contains("var canWrite = editable && SqlSchemaCompatibility.IsWritablePilot", sql);
+        Assert.Contains("CanWrite = canWrite, WriteBaseline = baseline", sql);
+        Assert.Contains("captureWriteBaseline: true", load);
     }
 
     [Fact]
