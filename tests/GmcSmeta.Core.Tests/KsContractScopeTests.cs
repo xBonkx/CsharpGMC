@@ -12,6 +12,25 @@ public sealed class KsContractScopeTests
         new(3,10,"main","B-555","Другой договор",null,"",22m,"");
 
     [Fact]
+    public void GroupWriteIgnoresForeignRevisionButNotLocalActsOrAgreement()
+    {
+        var act = new SqlServerActs.ActInfo(101, "1", new DateTime(2026, 12, 10),
+            null, null, false, 1, 100m, ContractId: Main.Id);
+        var original = new SqlServerKsContractScope.Scope(Main.Id, Main.Number, [Main, Ds], [act])
+            { Revision = "first", LegalAgreementId = 50 };
+        Assert.True(SqlServerKsContractScope.MatchesGroupWrite(original,
+            original with { Revision = "unrelated" }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(original,
+            original with { Acts = [act with { Signed = true }] }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(original,
+            original with { Acts = [act with { Total = 101m }] }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(original,
+            original with { Documents = [Main], Revision = "new" }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(original,
+            original with { LegalAgreementId = 51 }));
+    }
+
+    [Fact]
     public void ExplicitBaseContractGroupsDsWithMain()
     {
         var all = new[] { Main, Ds, Other };
