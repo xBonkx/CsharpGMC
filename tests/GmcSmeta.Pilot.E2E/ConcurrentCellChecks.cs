@@ -983,6 +983,15 @@ internal static class ConcurrentCellChecks
             Require(!deleteBeforeArchive.MatchesDocument(Baseline(deleteDoc)), "Separate KP archive participates in CAS");
             Refused(SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteSecond], Rev(), Baseline(deleteDoc)),
                 "Archived KP deletion");
+            var archiveHead = Rev();
+            var archiveBaseline = Baseline(deleteDoc);
+            Refused(Save(deleteSecond, "qty", "123", archiveHead, archiveBaseline, deleteDoc),
+                "Archived KP ordinary cell");
+            Refused(SqlServerDatabase.SaveSpecialCell(cs, deleteSecond, "area_manual", "2",
+                archiveHead, deleteDoc, archiveBaseline), "Archived KP special cell");
+            var archivePaste = SqlServerDatabase.SaveNumericPasteAtomic(cs, deleteDoc, "price",
+                [new(deleteSecond, 123m)], archiveHead, archiveBaseline);
+            Require(!archivePaste.Saved && Rev() == archiveHead, "Archived KP bulk write rejected without revision change");
             Require(SqlServerWorkspace.SetKpArchived(cs, deleteDoc, false, Rev()), "Unarchive fixture");
             var confirmedDelete = SqlServerDatabase.DeletePositions(cs, deleteDoc, [deleteSecond], Rev(), Baseline(deleteDoc));
             Saved(confirmedDelete);

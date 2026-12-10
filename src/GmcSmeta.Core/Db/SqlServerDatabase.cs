@@ -344,7 +344,8 @@ public static partial class SqlServerDatabase
         changed = false;
         using var read = new SqlCommand(
             "SELECT p.qty, p.price, p.purchase_price, p.formulas, c.locked, c.id, c.object_id, " +
-            "       c.name, sy.name, p.name, p.unit, p.note, p.work_price, c.smr_mode " +
+            "       c.name, sy.name, p.name, p.unit, p.note, p.work_price, c.smr_mode, " +
+            "CASE WHEN " + SqlServerWorkspace.KpArchiveExistsForContractSql + " THEN 1 ELSE 0 END " +
             "FROM dbo.positions p WITH (UPDLOCK, HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id = p.system_id JOIN dbo.contracts c ON c.id = sy.contract_id " +
             "JOIN dbo.objects o ON o.id=c.object_id " +
@@ -352,7 +353,7 @@ public static partial class SqlServerDatabase
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
         decimal? oldNumber;
         string? oldFormulas;
-        bool locked;
+        bool locked, archivedKp;
         long contractId, objectId;
         string title, systemName, positionName, oldUnit, oldNote;
         using (var r = read.ExecuteReader())
@@ -370,10 +371,11 @@ public static partial class SqlServerDatabase
             positionName = r.IsDBNull(9) ? "" : r.GetString(9);
             oldUnit = r.IsDBNull(10) ? "" : r.GetString(10);
             oldNote = r.IsDBNull(11) ? "" : r.GetString(11);
+            archivedKp = SqlFlag.Read(r, 14);
         }
         if (expectedContractId.HasValue && contractId != expectedContractId.Value)
             return SaveResult.Fail("Позиция не принадлежит этому договору.", currentRev);
-        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+        if (archivedKp)
             return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", currentRev);
         if (locked && field != "purchase_price")
             return SaveResult.Fail("Документ подписан; менять цены и количество нельзя.", currentRev);

@@ -316,11 +316,11 @@ public static partial class SqlServerCostSummary
 
     internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)
     {
-        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId)) return false;
         using var guard = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx);
+            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND NOT " +
+            SqlServerWorkspace.KpArchiveExistsForContractSql, conn, tx);
         guard.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var result = guard.ExecuteScalar();
         return result is not null and not DBNull &&

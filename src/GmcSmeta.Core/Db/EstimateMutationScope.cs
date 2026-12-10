@@ -11,7 +11,8 @@ internal static class EstimateMutationScope
         using var cmd = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx);
+            "WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND NOT " +
+            SqlServerWorkspace.KpArchiveExistsForContractSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var locked = cmd.ExecuteScalar();
         if (locked is null or DBNull || (!allowLocked && Convert.ToBoolean(locked)))

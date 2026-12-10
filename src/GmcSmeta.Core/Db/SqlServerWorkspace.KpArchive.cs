@@ -11,6 +11,13 @@ public static partial class SqlServerWorkspace
     private static string KpArchiveKey(long id) =>
         "gmc_kp_archived:" + id.ToString(CultureInfo.InvariantCulture);
 
+    // For queries already joining dbo.contracts AS c, fold the marker
+    // check into the existing locked read. Preserve the NULL semantics of
+    // IsKpArchived, and take the same range lock on the marker key.
+    internal const string KpArchiveExistsForContractSql =
+        "EXISTS (SELECT 1 FROM dbo.meta AS km WITH (HOLDLOCK) " +
+        "WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)";
+
     internal static bool IsKpArchived(SqlConnection conn, SqlTransaction tx, long id)
     {
         using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=@key", conn, tx);

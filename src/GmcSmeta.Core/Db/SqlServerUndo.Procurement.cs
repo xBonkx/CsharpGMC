@@ -11,8 +11,6 @@ public static partial class SqlServerUndo
         if (!UndoCellPatch.IsProcurementField(edit.Field))
             throw new InvalidOperationException("Неподдерживаемое поле закупки.");
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
-        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
-            throw new DBConcurrencyException("КП архивировано.");
         if (edit.Field == "supplier_id" && edit.Target is not null)
         {
             using var supplier = new SqlCommand(

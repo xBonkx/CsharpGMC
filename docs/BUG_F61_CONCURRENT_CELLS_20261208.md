@@ -353,3 +353,7 @@ P0/PARTIAL. Existing ordinary procurement order_ref joins the shared scoped FIFO
 ## 10.12.2026 — очередь удаления и отдельный архив КП
 
 10.12.2026 — F61.01/.02/.03 PARTIAL: normal queued bulk position deletion compares the original full document baseline under the existing lock, returns its own transaction before/after, chains only acknowledged receipts and avoids legacy pre-write Undo read. Rejects partial/deeper/cross-document child closure and linked stage source, separately archived KP. Independent global revision no longer blocks this route. Separate KP archive marker participates in baseline and SQL Undo guard; legacy/draft-delete routes without baseline remain strict. Added source assertions and disposable Pilot scenario for unrelated revision, stale row, archive and Undo guard; not run. Remaining structural writers and actual SQL/WPF/performance acceptance open. No schema changes/release/working DB.
+
+## 10.12.2026 — общая проверка отдельного архива в существующем SQL-чтении
+
+10.12.2026 — F61.01/.02/.03 PARTIAL: shared locked KP archive-marker predicate reused by ordinary and special cell saves, summary permission and EstimateMutationScope; ordinary cell/summary no longer need separate archive SELECT, order/procurement Undo no longer duplicate shared guard per replay. Archived KP numeric bulk, ordinary and special writes rejected; source regression and SQL Pilot checks authored, not run. No measured latency claim, remaining writer audit and SQL/WPF acceptance open. No DDL/release/working DB.

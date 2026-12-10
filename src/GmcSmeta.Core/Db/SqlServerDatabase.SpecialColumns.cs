@@ -65,7 +65,8 @@ public static partial class SqlServerDatabase
             "JOIN dbo.contracts c ON c.id=sy.contract_id " +
             "JOIN dbo.objects o ON o.id=c.object_id " +
             "LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE p.id=@id " +
-            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
+            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND NOT " +
+            SqlServerWorkspace.KpArchiveExistsForContractSql, conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             using var r = cmd.ExecuteReader();

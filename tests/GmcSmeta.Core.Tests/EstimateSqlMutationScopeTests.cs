@@ -55,4 +55,22 @@ public sealed class EstimateSqlMutationScopeTests
         Assert.Contains("!allowLocked && Convert.ToBoolean(locked)", guard);
         Assert.Contains("id=@id AND contract_id=@contract", guard);
     }
+
+    [Fact]
+    public void SharedArchiveMarkerIsCheckedInsideExistingLockedRead()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        var archive = Read("SqlServerWorkspace.KpArchive.cs");
+        Assert.Contains("km.[value] IS NOT NULL", archive);
+        Assert.Contains("km WITH (HOLDLOCK)", archive);
+        foreach (var name in new[] { "EstimateMutationScope.cs", "SqlServerDatabase.cs",
+            "SqlServerDatabase.SpecialColumns.cs", "SqlServerCostSummary.cs" })
+            Assert.Contains("SqlServerWorkspace.KpArchiveExistsForContractSql", Read(name));
+        Assert.DoesNotContain("SqlServerWorkspace.IsKpArchived(conn, tx, contractId)", Read("SqlServerDatabase.cs"));
+    }
+
 }

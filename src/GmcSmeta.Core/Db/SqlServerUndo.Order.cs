@@ -10,8 +10,6 @@ public static partial class SqlServerUndo
     {
         if (edits.Count == 0) return;
         EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
-        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
-            throw new DBConcurrencyException("КП архивировано.");
         // The entire topology was compared under meta.rev. Only update order,
         // never the row's price, content, parent, or system membership.
         // Set-based updates use the same statement semantics as drag-and-drop.
