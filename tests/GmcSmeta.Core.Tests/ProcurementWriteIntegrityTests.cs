@@ -76,6 +76,39 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void MovementWritersCompareOriginalDocumentAndCaptureReceiptBeforeCommit()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var markers = new[]
+        {
+            "public static SqlServerDatabase.SaveResult AddMovements(",
+            "public static SqlServerDatabase.SaveResult EditMovement(",
+            "public static (long ShipmentId, SqlServerDatabase.SaveResult Receipt) IssueViaListBatch("
+        };
+        for (var i = 0; i < markers.Length; i++)
+        {
+            var start = source.IndexOf(markers[i], StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var end = i + 1 < markers.Length
+                ? source.IndexOf(markers[i + 1], start, StringComparison.Ordinal) : source.Length;
+            Assert.True(end > start);
+            var method = source[start..end];
+            var locked = method.IndexOf("LockRevision(conn, tx)", StringComparison.Ordinal);
+            var compare = method.IndexOf("RequireDocumentBaseline(conn, tx", StringComparison.Ordinal);
+            var bump = method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+            var receipt = method.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
+            var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
+            Assert.True(locked >= 0 && compare > locked && bump > compare && receipt > bump && commit > receipt);
+        }
+        var delete = Source("SqlServerProcurement.cs");
+        var deletion = delete[delete.IndexOf("public static SqlServerDatabase.SaveResult DeleteMovement(", StringComparison.Ordinal)..];
+        Assert.Contains("RequireDocumentBaseline(conn, tx", deletion);
+        Assert.Contains("AND shipment_id IS NULL", deletion);
+        Assert.True(deletion.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal) <
+            deletion.IndexOf("tx.Commit();", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ReusedFixedShipmentMustHaveConsistentCompleteLedger()
     {
         var source = Source("SqlServerProcurement.Movements.cs");
