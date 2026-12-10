@@ -166,14 +166,23 @@ public static class KpPdfForms
         }
 
         void DrawCell(string value, double x, double width, double height,
-            XFont font, XStringFormat format, XBrush? fill = null)
+            XFont font, XStringFormat format, XBrush? fill = null, bool singleLine = false)
         {
             if (fill is not null)
                 gfx!.DrawRectangle(fill, x, y, width, height);
             gfx!.DrawRectangle(GridPen, x, y, width, height);
-            DrawText(value, font,
-                new XRect(x + 3, y + 1, Math.Max(1, width - 6), Math.Max(1, height - 2)),
-                format);
+            var rect = new XRect(x + 3, y + 1, Math.Max(1, width - 6), Math.Max(1, height - 2));
+            if (singleLine && !string.IsNullOrEmpty(value))
+            {
+                // A monetary value is atomic, including grouping separators and
+                // currency. Never split the digits across several printed lines.
+                var measured = gfx!.MeasureString(value, font).Width;
+                var fitted = measured > rect.Width
+                    ? new XFont(font.Name, font.Size * rect.Width / measured * 0.99, font.Style)
+                    : font;
+                gfx.DrawString(value, fitted, XBrushes.Black, rect, format);
+            }
+            else DrawText(value, font, rect, format);
         }
 
         void DrawGrid(IReadOnlyList<string> values, double height,
@@ -196,7 +205,8 @@ public static class KpPdfForms
                 else
                     format = XStringFormats.Center;
 
-                DrawCell(values[column], x, widths[column], height, font, format, fill);
+                DrawCell(values[column], x, widths[column], height, font, format, fill,
+                    singleLine: !headerRow && !systemRow && column >= 3);
                 x += widths[column];
             }
             y += height;
@@ -303,7 +313,9 @@ public static class KpPdfForms
         {
             var font = italic ? Italic : Normal;
             var lines = 1;
-            for (var column = 0; column < values.Count; column++)
+            // Numeric cells are fitted on one line by DrawCell. Only the
+            // position number, description and unit can contribute wrapped lines.
+            for (var column = 0; column < Math.Min(3, values.Count); column++)
                 lines = Math.Max(lines, Wrap(values[column],
                     Math.Max(1, widths[column] - 8), font).Count);
             return Math.Max(rowHeight, lines * rowHeight);
@@ -325,8 +337,6 @@ public static class KpPdfForms
         double TotalHeight(IReadOnlyList<string> values, XFont font)
         {
             var lines = Wrap(values[1], totalLabelWidth - 6, font).Count;
-            for (var column = labelEnd + 1; column < widths.Length; column++)
-                lines = Math.Max(lines, Wrap(values[column], widths[column] - 6, font).Count);
             return Math.Max(totalRowHeight, lines * rowHeight + 2);
         }
 
@@ -343,7 +353,7 @@ public static class KpPdfForms
             for (var column = labelEnd + 1; column < widths.Length; column++)
             {
                 DrawCell(values[column], x, widths[column], height, font,
-                    XStringFormats.CenterRight);
+                    XStringFormats.CenterRight, singleLine: true);
                 x += widths[column];
             }
 

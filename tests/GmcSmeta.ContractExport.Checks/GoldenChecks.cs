@@ -294,7 +294,9 @@ internal static class GoldenChecks
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
-                ArgumentList = { "-enc", "UTF-8", temp, "-" },
+                // The default reading order groups separated numeric columns
+                // into independent text blocks. Preserve physical rows.
+                ArgumentList = { "-layout", "-enc", "UTF-8", temp, "-" },
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -312,7 +314,8 @@ internal static class GoldenChecks
             var compact = Compact(output);
             foreach (var expected in requiredText)
                 Expect(compact.Contains(Compact(expected), StringComparison.Ordinal),
-                    name + " PDF text missing: " + expected);
+                    name + " PDF text missing: " + expected +
+                    "\nExtracted synthetic PDF text:\n" + output);
             if (name != "golden-shipment.pdf")
             {
                 Expect(!compact.Contains("Подрядчик", StringComparison.Ordinal) &&
