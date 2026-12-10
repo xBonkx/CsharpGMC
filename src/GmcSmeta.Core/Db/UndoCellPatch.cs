@@ -60,6 +60,8 @@ internal sealed class UndoCellPatch
         try
         {
             if (expected.ContractId != target.ContractId ||
+                expected.Rows("contract").Any(row => row.GetValueOrDefault("stage_of") is not null) ||
+                expected.Rows("stage_context").Count != 0 ||
                 !expected.TableNames.ToHashSet().SetEquals(target.TableNames) ||
                 expected.TableNames.Any(t => t != "positions" && !SameRows(expected.Rows(t), target.Rows(t))))
                 return null;
