@@ -104,7 +104,7 @@ public partial class ActsEditorView
             var details = id == 0 ? null : SqlServerActs.ReadDetails(conn, id, token);
             var sharedExtras = sheet is not null && sheet.Positions.Any(p => p.OutOfKp)
                 ? ReadSharedExtras(conn, id, token) : new HashSet<long>();
-            var writeBaseline = id != 0 && contractCanWrite
+            var writeBaseline = contractCanWrite
                 ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;
             var after = Revision();
             token.ThrowIfCancellationRequested();
