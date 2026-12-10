@@ -1,0 +1,131 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Exact local delta for independent position cells. All other changes
+/// remain on the strict snapshot path until their dependencies are supported.</summary>
+internal sealed class UndoCellPatch
+{
+    private static readonly HashSet<string> Fields = ["qty", "price", "purchase_price", "work_price", "note"];
+    internal sealed record Edit(long Id, string Field, object? Expected, object? Target,
+        string? ExpectedFormula, string? TargetFormula, Dictionary<string, object?> OriginalRow)
+    {
+        internal string Input => TargetFormula ?? Convert.ToString(Target, CultureInfo.InvariantCulture) ?? "";
+    }
+
+    internal IReadOnlyList<Edit> Edits { get; }
+    private UndoCellPatch(List<Edit> edits) => Edits = edits;
+
+    private static JsonObject Formulas(Dictionary<string, object?> row)
+    {
+        var raw = Convert.ToString(row.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
+        return string.IsNullOrWhiteSpace(raw) ? new JsonObject() :
+            JsonNode.Parse(raw) as JsonObject ?? throw new FormatException("Некорректные формулы.");
+    }
+
+    private static string? Formula(JsonObject formulas, string field) =>
+        formulas[field]?.GetValue<string>();
+
+    private static bool SameRow(Dictionary<string, object?> a, Dictionary<string, object?> b,
+        bool ignoreCells = false, bool normalizeFormulas = false)
+    {
+        foreach (var key in a.Keys.Union(b.Keys))
+        {
+            if (ignoreCells && Fields.Contains(key)) continue;
+            if (key == "formulas" && (ignoreCells || normalizeFormulas))
+            {
+                var af = Formulas(a);
+                var bf = Formulas(b);
+                if (ignoreCells)
+                    foreach (var field in Fields) { af.Remove(field); bf.Remove(field); }
+                if (!JsonNode.DeepEquals(af, bf)) return false;
+                continue;
+            }
+            if (!a.ContainsKey(key) || !b.ContainsKey(key) || !Equals(a[key], b[key])) return false;
+        }
+        return true;
+    }
+
+    private static bool SameRows(IReadOnlyList<Dictionary<string, object?>> a,
+        IReadOnlyList<Dictionary<string, object?>> b, bool normalizeFormulas = false) =>
+        a.Count == b.Count && a.Zip(b).All(pair => SameRow(pair.First, pair.Second, normalizeFormulas: normalizeFormulas));
+
+    internal static bool Equivalent(UndoSnapshot a, UndoSnapshot b) =>
+        a.ContractId == b.ContractId && a.TableNames.ToHashSet().SetEquals(b.TableNames) &&
+        a.TableNames.All(table => SameRows(a.Rows(table), b.Rows(table), table == "positions"));
+
+    internal static UndoCellPatch? TryCreate(UndoSnapshot expected, UndoSnapshot target)
+    {
+        try
+        {
+            if (expected.ContractId != target.ContractId ||
+                !expected.TableNames.ToHashSet().SetEquals(target.TableNames) ||
+                expected.TableNames.Any(t => t != "positions" && !SameRows(expected.Rows(t), target.Rows(t))))
+                return null;
+            var from = expected.Rows("positions");
+            var to = target.Rows("positions");
+            if (from.Count != to.Count) return null;
+            var edits = new List<Edit>();
+            for (var i = 0; i < from.Count; i++)
+            {
+                var old = from[i];
+                var next = to[i];
+                if (!SameRow(old, next, ignoreCells: true)) return null;
+                var id = Convert.ToInt64(old["id"], CultureInfo.InvariantCulture);
+                var oldFormulas = Formulas(old);
+                var newFormulas = Formulas(next);
+                foreach (var field in Fields)
+                {
+                    if (!old.TryGetValue(field, out var before) || !next.TryGetValue(field, out var after))
+                    {
+                        if (old.ContainsKey(field) != next.ContainsKey(field)) return null;
+                        continue;
+                    }
+                    var beforeFormula = Formula(oldFormulas, field);
+                    var afterFormula = Formula(newFormulas, field);
+                    if (Equals(before, after) && beforeFormula == afterFormula) continue;
+                    if (field == "note" && (before is not string || after is not string ||
+                        beforeFormula is not null || afterFormula is not null)) return null;
+                    edits.Add(new Edit(id, field, before, after, beforeFormula, afterFormula, old));
+                }
+            }
+            return edits.Count == 0 ? null : new UndoCellPatch(edits);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
+        { return null; }
+    }
+
+    // Build the expected result from the live document, not a stale whole
+    // snapshot. Check every affected cell and row identity before any write.
+    internal UndoSnapshot? Project(UndoSnapshot current, UndoSnapshot expected)
+    {
+        try
+        {
+            if (current.ContractId != expected.ContractId ||
+                !SameRows(current.Rows("contract"), expected.Rows("contract"))) return null;
+            var tables = current.TableNames.ToDictionary(table => table,
+                table => current.Rows(table).Select(row => new Dictionary<string, object?>(row)).ToList());
+            if (!tables.TryGetValue("positions", out var positions)) return null;
+            var byId = positions.ToDictionary(row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+            foreach (var edit in Edits)
+            {
+                if (!byId.TryGetValue(edit.Id, out var row) ||
+                    !SameRow(row, edit.OriginalRow, ignoreCells: true) ||
+                    !row.TryGetValue(edit.Field, out var actual) || !Equals(actual, edit.Expected)) return null;
+                var formulas = Formulas(row);
+                if (Formula(formulas, edit.Field) != edit.ExpectedFormula) return null;
+                row[edit.Field] = edit.Target;
+                if (edit.Field != "note")
+                {
+                    if (edit.TargetFormula is null) formulas.Remove(edit.Field);
+                    else formulas[edit.Field] = edit.TargetFormula;
+                    row["formulas"] = formulas.ToJsonString();
+                }
+            }
+            return new UndoSnapshot(current.ContractId, tables);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
+        { return null; }
+    }
+}
