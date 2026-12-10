@@ -73,6 +73,54 @@ public sealed class DesignClosureSourceTests
     }
 
     [Fact]
+    public void ModuleStylesAreReferencedAndBasedOnResolves()
+    {
+        var app = App();
+        var files = Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly).ToArray();
+        IEnumerable<XElement> Styles(string path) => XDocument.Load(path).Descendants(W + "Style");
+        var globalKeys = new[] { Path.Combine(app, "App.xaml") }
+            .Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"))
+            .SelectMany(Styles)
+            .Select(style => (string?)style.Attribute(X + "Key")).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        var moduleStyles = files
+            .Where(path => Path.GetFileName(path) != "App.xaml")
+            .SelectMany(path => Styles(path).Select(style => (path, style)))
+            .Select(item => (File: Path.GetFileName(item.path), Key: (string?)item.style.Attribute(X + "Key")))
+            .Where(item => item.Key is not null && !globalKeys.Contains(item.Key))
+            .Select(item => (File: item.File, Key: item.Key!))
+            .ToArray();
+        Assert.NotEmpty(moduleStyles);
+
+        // Every module style must still be consumed: by markup or by code.
+        var sources = files.Concat(Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly))
+            .Select(File.ReadAllText)
+            .ToArray();
+        var dead = moduleStyles
+            .Where(item => sources.Sum(source => Regex.Matches(source, Regex.Escape(item.Key)).Count) < 2)
+            .Select(item => item.File + ": " + item.Key)
+            .ToArray();
+        Assert.True(dead.Length == 0,
+            "Module styles are defined but never used:" + Environment.NewLine + string.Join(Environment.NewLine, dead));
+
+        // BasedOn must point at a real keyed style, never a silently missing resource.
+        var styleKeys = files.Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"))
+            .SelectMany(Styles).Select(style => (string?)style.Attribute(X + "Key"))
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var missing = files.Concat(Directory.EnumerateFiles(Path.Combine(app, "Theme"), "*.xaml"))
+            .SelectMany(path => Styles(path).Select(style => (Path: path, Style: style)))
+            .SelectMany(item => ((string?)item.Style.Attribute("BasedOn") is { } basedOn
+                    ? Regex.Matches(basedOn, @"\{StaticResource\s+([A-Za-z_][\w.]*)\s*\}").Cast<Match>()
+                        .Select(match => match.Groups[1].Value.Trim())
+                    : Enumerable.Empty<string>())
+                .Where(key => !styleKeys.Contains(key))
+                .Select(key => Path.GetFileName(item.Path) + ": " + key))
+            .ToArray();
+        Assert.True(missing.Length == 0,
+            "BasedOn points at a missing style:" + Environment.NewLine + string.Join(Environment.NewLine, missing));
+    }
+
+    [Fact]
     public void CodeCreatedSpacingRolesReferToExistingThicknessResources()
     {
         var app = App();

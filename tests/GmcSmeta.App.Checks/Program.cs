@@ -290,6 +290,13 @@ internal static class Program
                 finally { fitApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length is 1 or 2 && args[0] == "--style-override-check")
+            {
+                var styleApp = CreateApplication();
+                try { StyleOverrideChecks.Run(args.Length == 2 ? args[1] : null); }
+                finally { styleApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--procurement-grid-check")
             {
                 var procurementGridApp = CreateApplication();
@@ -689,6 +696,7 @@ internal static class Program
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ShadowLayoutChecks.Run(null, writeEvidence: false);
         WindowFitChecks.Run(null, writeEvidence: false);
+        StyleOverrideChecks.Run(null, writeEvidence: false);
         ProcurementGridDesignChecks.Run(null, writeEvidence: false);
         ProcurementBadgeChecks.Run(null, writeEvidence: false);
         ProcurementHistoryCompactChecks.Run(null, writeEvidence: false);
