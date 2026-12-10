@@ -1,11 +1,51 @@
 using System.Threading;
 using System.Threading.Tasks;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private sealed record MaterialsProjectionOptions(int Contract, string Mode, string Sort,
+        long OrderVersion, MaterialsOrder Order);
+
+    private MaterialsProjectionOptions CaptureMaterialsProjectionOptions() =>
+        new(_contractId, _materialsMode, _materialsSort, _materialsOrderVersion, _materialsOrder.Fork());
+
+    private sealed record MaterialsPreparedProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
+        Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
+        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows,
+        MaterialsProjectionOptions Options);
+
+    private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
+        MaterialsProjectionOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var top = new List<CostMaterialsPosition>();
+        var byId = new Dictionary<long, CostMaterialsPosition>();
+        foreach (var p in data.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (p.ParentId is null) top.Add(p);
+            byId[p.Id] = p;
+        }
+        var labels = MaterialsProjection.SystemLabels(data.Systems);
+        if (options.Mode == "kp" && options.Sort == "kp")
+        {
+            var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+            var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
+            return new(data, top, byId, labels, grouped.Total, rows, options);
+        }
+
+        var counts = MaterialsTileTotals.Count(data.Positions);
+        var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
+        var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
+        token.ThrowIfCancellationRequested();
+        return new(data, top, byId, labels, counts, built, options);
+    }
+
     private CancellationTokenSource? _materialsSearchProjection;
     private sealed record MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
 

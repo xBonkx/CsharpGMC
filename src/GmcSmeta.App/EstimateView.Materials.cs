@@ -97,13 +97,14 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ state
     private CostMaterialsData? _materialsData;
-    private MaterialsKpProjection? _materialsPreparedKp;
+    private MaterialsPreparedProjection? _materialsPreparedProjection;
     private List<CostMaterialsPosition> _materialsTop = new();
     private Dictionary<long, CostMaterialsPosition> _materialsById = new();
     private List<MaterialsRow> _materialsBuilt = new();
     private MaterialsVisibleRows _materialsVisibleRows = new(Array.Empty<MaterialsRow>());
     private bool _materialsUpdatingSystemFilter;
-    private readonly GmcSmeta.Core.Domain.MaterialsOrder _materialsOrder = new();
+    private GmcSmeta.Core.Domain.MaterialsOrder _materialsOrder = new();
+    private long _materialsOrderVersion;
     private string _materialsMode = "kp";
     private string _materialsSort = "kp";
     private bool _materialsLoading;
@@ -179,14 +180,14 @@ public partial class EstimateView
         try
         {
             EnsureMaterialsView();
-            var prepareKp = _materialsMode == "kp" && _materialsSort == "kp";
+            var options = CaptureMaterialsProjectionOptions();
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
-                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsKpProjection?)null);
+                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsPreparedProjection?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.MaterialsData(conn, _contractId, token);
                 var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
@@ -196,7 +197,7 @@ public partial class EstimateView
                     throw new InvalidOperationException("Данные изменились во время чтения материалов. Повторите обновление.");
                 token.ThrowIfCancellationRequested();
                 return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline,
-                    Prepared: prepareKp ? PrepareMaterialsKp(data, token) : null);
+                    Prepared: (MaterialsPreparedProjection?)PrepareMaterialsProjection(data, options, token));
             }, token);
             if (token.IsCancellationRequested || version != _materialsLoadVersion ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
@@ -209,7 +210,7 @@ public partial class EstimateView
             }
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
-            _materialsPreparedKp = snapshot.Prepared;
+            _materialsPreparedProjection = snapshot.Prepared;
             _materialsCellBaseline = snapshot.baseline;
             _materialsCellBaselineRevision = snapshot.revision;
             MaterialsPrepareCache();
@@ -238,13 +239,13 @@ public partial class EstimateView
     private void MaterialsPrepareCache()
     {
         var data = _materialsData!;
-        if (_materialsPreparedKp is { } prepared && ReferenceEquals(prepared.Data, data))
+        if (_materialsPreparedProjection is { } prepared && ReferenceEquals(prepared.Data, data))
         {
             _materialsTop = prepared.Top;
             _materialsById = prepared.ById;
             return;
         }
-        _materialsPreparedKp = null;
+        _materialsPreparedProjection = null;
         var top = new List<CostMaterialsPosition>();
         // A reload replaces the snapshot; deleted rows must not remain rooted
         // or be found by a stale material/group lookup.
@@ -263,17 +264,30 @@ public partial class EstimateView
         var data = _materialsData;
         if (data is null || MaterialsGrid is null) return;
         using var timing = StartupTrace.Measure("embedded_materials_group_format_bind");
-        var prepared = _materialsPreparedKp;
-        _materialsPreparedKp = null;
+        var prepared = _materialsPreparedProjection;
+        _materialsPreparedProjection = null;
         var isKp = _materialsMode == "kp" && _materialsSort == "kp";
-        if (!isKp || !ReferenceEquals(prepared?.Data, data)) prepared = null;
+        if (prepared is not null && (!ReferenceEquals(prepared.Data, data) ||
+            prepared.Options.Contract != _contractId || prepared.Options.Mode != _materialsMode ||
+            prepared.Options.Sort != _materialsSort || prepared.Options.OrderVersion != _materialsOrderVersion))
+            prepared = null;
         var groupedCounts = isKp && prepared is null ? MaterialsTileTotals.CountBySystem(data.Positions) : null;
         var counts = prepared?.Counts ?? groupedCounts?.Total ?? MaterialsTileTotals.Count(data.Positions);
         List<MaterialsRow> built;
-        if (isKp)
+        if (prepared is not null)
         {
-            _materialsLabels = prepared?.Labels ?? MaterialsProjection.SystemLabels(data.Systems);
-            built = prepared?.Rows ?? MaterialsBuildKp(data, _materialsTop, _materialsLabels,
+            _materialsLabels = prepared.Labels;
+            built = prepared.Rows;
+            if (!isKp)
+            {
+                _materialsOrder = prepared.Options.Order;
+                ++_materialsOrderVersion;
+            }
+        }
+        else if (isKp)
+        {
+            _materialsLabels = MaterialsProjection.SystemLabels(data.Systems);
+            built = MaterialsBuildKp(data, _materialsTop, _materialsLabels,
                 groupedCounts!.BySystem, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
@@ -382,28 +396,6 @@ public partial class EstimateView
         };
     }
 
-    private sealed record MaterialsKpProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
-        Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
-        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows);
-
-    private static MaterialsKpProjection PrepareMaterialsKp(CostMaterialsData data, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var top = new List<CostMaterialsPosition>();
-        var byId = new Dictionary<long, CostMaterialsPosition>();
-        foreach (var p in data.Positions)
-        {
-            token.ThrowIfCancellationRequested();
-            if (p.ParentId is null) top.Add(p);
-            byId[p.Id] = p;
-        }
-        var labels = MaterialsProjection.SystemLabels(data.Systems);
-        var counts = MaterialsTileTotals.CountBySystem(data.Positions);
-        var rows = MaterialsBuildKp(data, top, labels, counts.BySystem, token);
-        token.ThrowIfCancellationRequested();
-        return new(data, top, byId, labels, counts.Total, rows);
-    }
-
     private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
         List<CostMaterialsPosition> top, Dictionary<long, string> labels,
         IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
@@ -459,21 +451,32 @@ public partial class EstimateView
 
     private List<MaterialsRow> MaterialsBuildView(CostMaterialsData data)
     {
-        var rows = new List<MaterialsRow>();
         MaterialsComputeSystemLabels();
+        ++_materialsOrderVersion;
         var top = MaterialsOrderedTop(data);
-        var labels = _materialsLabels;
-        if (_materialsMode == "kp")
+        return MaterialsBuildOrderedRows(top, _materialsLabels, _materialsMode, CancellationToken.None);
+    }
+
+    private static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
+        Dictionary<long, string> labels, string mode, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var rows = new List<MaterialsRow>();
+        if (mode == "kp")
         {
             var number = 1;
             foreach (var p in top)
+            {
+                token.ThrowIfCancellationRequested();
                 rows.Add(MaterialsPositionRow(p, (number++).ToString(Ru), labels.GetValueOrDefault(p.SystemId)));
+            }
             return rows;
         }
-        if (_materialsMode is "sup" or "sup_same")
+        if (mode is "sup" or "sup_same")
         {
             foreach (var g in MaterialsProjection.SupplierGroups(top))
             {
+                token.ThrowIfCancellationRequested();
                 var members = g.Members;
                 var cost = g.Cost;
                 var header = new MaterialsRow
@@ -486,28 +489,33 @@ public partial class EstimateView
                     MemberIds = members.Select(p => p.Id).ToArray(),
                 };
                 rows.Add(header);
-                if (_materialsMode == "sup")
+                if (mode == "sup")
                 {
                     foreach (var p in members)
+                    {
+                        token.ThrowIfCancellationRequested();
                         rows.Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header));
+                    }
                 }
                 else
                 {
-                    rows.AddRange(MaterialsMergedRows(members, labels, header));
+                    rows.AddRange(MaterialsMergedRows(members, labels, token, header));
                 }
             }
             return rows;
         }
         // «Одинаковые вместе» (same): имя+ед. на одной строке, сумма количеств.
-        rows.AddRange(MaterialsMergedRows(top, labels));
+        rows.AddRange(MaterialsMergedRows(top, labels, token));
         return rows;
     }
 
-    private List<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top, Dictionary<long, string> labels, MaterialsRow? parent = null)
+    private static List<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
+        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null)
     {
         var rows = new List<MaterialsRow>();
         foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
         {
+            token.ThrowIfCancellationRequested();
             if (ps.Count == 1)
             {
                 rows.Add(MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent));
@@ -546,7 +554,10 @@ public partial class EstimateView
             };
             rows.Add(group);
             foreach (var p in ps)
+            {
+                token.ThrowIfCancellationRequested();
                 rows.Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group));
+            }
         }
         return rows;
     }
@@ -886,6 +897,7 @@ public partial class EstimateView
         // Python cost_view._set_view clears frozen keys even when the same
         // sort is chosen again. Ordinary edits/rebuilds still keep row order.
         _materialsOrder.Reset();
+        ++_materialsOrderVersion;
         _materialsMode = mode;
         _materialsSort = sort;
         MaterialsRebuild(preserveRows: true);

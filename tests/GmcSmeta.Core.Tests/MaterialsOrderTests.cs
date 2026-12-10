@@ -30,6 +30,24 @@ public sealed class MaterialsOrderTests
     }
 
     [Fact]
+    public void ForkPreservesFrozenRanksButCannotChangeLiveOrder()
+    {
+        var original = new MaterialsOrder();
+        var rows = new[] { Row(1, "A", 10), Row(2, "B", 20) };
+        original.Order(7, "sup", "cost_up", rows, Colors);
+        rows[0] = rows[0] with { Plan = 30 };
+        var worker = original.Fork();
+        Assert.Equal(new long[] { 1, 2 }, Ids(worker.Order(7, "sup", "cost_up", rows, Colors)));
+        worker.Reset();
+        Assert.Equal(new long[] { 2, 1 }, Ids(worker.Order(7, "sup", "cost_up", rows, Colors)));
+        Assert.Equal(new long[] { 1, 2 }, Ids(original.Order(7, "sup", "cost_up", rows, Colors)));
+        original.Reset();
+        rows[0] = rows[0] with { Plan = 1 };
+        Assert.Equal(new long[] { 1, 2 }, Ids(original.Order(7, "sup", "cost_up", rows, Colors)));
+        Assert.Equal(new long[] { 2, 1 }, Ids(worker.Order(7, "sup", "cost_up", rows, Colors)));
+    }
+
+    [Fact]
     public void ChangingDocumentModeOrSortResetsFrozenKeys()
     {
         var order = new MaterialsOrder();

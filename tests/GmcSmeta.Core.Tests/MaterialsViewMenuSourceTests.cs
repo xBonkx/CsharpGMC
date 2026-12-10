@@ -24,7 +24,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("if (_materialsFrozenDoc != doc)", order);
         Assert.Contains("_materialsFrozenDoc = null;", order);
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
-        Assert.Contains("data.Positions.ToLookup(p => p.SystemId)", code);
+        Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", code);
         Assert.Contains("top.ToLookup(p => p.SystemId)", code);
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", code);
         var grouped = File.ReadAllText(Path.Combine(app, "EstimateView.Groups.cs"));
@@ -64,7 +64,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("Items.Contains(row)", hierarchy);
         Assert.DoesNotContain("SqlServer", hierarchy);
         var view = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
-        Assert.Contains("MaterialsMergedRows(members, labels, header)", view);
+        Assert.Contains("MaterialsMergedRows(members, labels, token, header)", view);
         Assert.Contains("MaterialsPositionRow(p, \"\", labels.GetValueOrDefault(p.SystemId), group)", view);
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);

@@ -32,25 +32,38 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     }
 
     [Fact]
-    public void MaterialsStandardViewUsesDetachedProjectionOnlyForExactAcceptedData()
+    public void MaterialsAllViewsUseDetachedProjectionOnlyForExactAcceptedDataAndOrder()
     {
         var queue = Source("EstimateView.CostTabQueue.cs");
-        Assert.Contains("prepareKp && snapshot is CostMaterialsData materials", queue);
-        Assert.Contains("PrepareMaterialsKp(materials, CancellationToken.None)", queue);
+        Assert.Contains("materialsOptions is not null && snapshot is CostMaterialsData materials", queue);
+        Assert.Contains("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", queue);
         Assert.Contains("queue.Count == 0 ? observed.Prepared : null", queue);
         var materials = Source("EstimateView.Materials.cs");
-        Assert.Contains("Prepared: prepareKp ? PrepareMaterialsKp(data, token) : null", materials);
+        Assert.Contains("PrepareMaterialsProjection(data, options, token)", materials);
         Assert.Contains("ReferenceEquals(prepared.Data, data)", materials);
-        Assert.Contains("if (!isKp || !ReferenceEquals(prepared?.Data, data)) prepared = null;", materials);
-        Assert.Contains("private static MaterialsKpProjection PrepareMaterialsKp", materials);
+        foreach (var guard in new[] { "!ReferenceEquals(prepared.Data, data)",
+            "prepared.Options.Contract != _contractId", "prepared.Options.Mode != _materialsMode",
+            "prepared.Options.Sort != _materialsSort", "prepared.Options.OrderVersion != _materialsOrderVersion" })
+            Assert.Contains(guard, materials);
+        var preparation = Source("EstimateView.Materials.Projection.cs");
+        Assert.Contains("_materialsOrder.Fork()", preparation);
+        Assert.Contains("_materialsOrder = prepared.Options.Order;", materials);
+        Assert.Contains("private static MaterialsPreparedProjection PrepareMaterialsProjection", preparation);
         Assert.Contains("private static List<MaterialsRow> MaterialsBuildKp", materials);
         Assert.Contains("private static MaterialsRow MaterialsPositionRow", materials);
-        var start = materials.IndexOf("private static MaterialsKpProjection PrepareMaterialsKp", StringComparison.Ordinal);
-        var end = materials.IndexOf("private void MaterialsComputeSystemLabels", start, StringComparison.Ordinal);
+        var start = preparation.IndexOf("private static MaterialsPreparedProjection PrepareMaterialsProjection", StringComparison.Ordinal);
+        var end = preparation.IndexOf("private CancellationTokenSource? _materialsSearchProjection", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
-        var worker = materials[start..end];
+        var worker = preparation[start..end];
         foreach (var forbidden in new[] { "MaterialsGrid", "Dispatcher", "_materials", "ItemsSource" })
             Assert.DoesNotContain(forbidden, worker);
         Assert.Contains("token.ThrowIfCancellationRequested();", worker);
+        var groupedStart = materials.IndexOf("private static List<MaterialsRow> MaterialsBuildOrderedRows", StringComparison.Ordinal);
+        var groupedEnd = materials.IndexOf("// ------------------------------------------------------------------ sorting", groupedStart, StringComparison.Ordinal);
+        Assert.True(groupedStart >= 0 && groupedEnd > groupedStart);
+        var grouped = materials[groupedStart..groupedEnd];
+        foreach (var forbidden in new[] { "MaterialsGrid", "Dispatcher", "_materials", "ItemsSource" })
+            Assert.DoesNotContain(forbidden, grouped);
+        Assert.Contains("MaterialsMergedRows(members, labels, token, header)", grouped);
     }
 }

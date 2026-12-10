@@ -49,6 +49,16 @@ public sealed class MaterialsOrder
     private readonly Dictionary<long, MatSortKey> _materialsFrozenKeys = new();
     private (int ContractId, string Mode, string Sort)? _materialsFrozenDoc;
 
+    /// <summary>Independent frozen keys for a detached view calculation.
+    /// The caller owns publication and must reject a superseded fork.</summary>
+    public MaterialsOrder Fork()
+    {
+        var copy = new MaterialsOrder { _materialsFrozenDoc = _materialsFrozenDoc };
+        foreach (var pair in _materialsFrozenKeys)
+            copy._materialsFrozenKeys.Add(pair.Key, pair.Value);
+        return copy;
+    }
+
     public void Reset()
     {
         _materialsFrozenKeys.Clear();
