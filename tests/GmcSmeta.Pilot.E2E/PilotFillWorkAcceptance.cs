@@ -42,7 +42,10 @@ internal static class PilotFillWorkAcceptance
         var revision = p.Revision();
         UndoSnapshot before;
         using (var c = p.Conn()) before = SqlServerUndo.Snapshot(c, null, doc)!;
-        var result = SqlServerCatalog.FillWorkFromCatalogWithRevision(cs, doc, true, revision);
+        var receiptResult = SqlServerCatalog.FillWorkFromCatalogWithReceipt(cs, doc, true, revision);
+        var result = (receiptResult.Processed, receiptResult.Changed, receiptResult.Revision);
+        PilotRunner.Check(receiptResult.WriteReceipt?.CellBefore?.Equals(before) == true &&
+            receiptResult.WriteReceipt.CellAfter is not null, "Fill receipt has exact transaction before/after");
         PilotRunner.Check(result.Changed == 2 && result.Processed == 2 && result.Revision == p.Revision() &&
             result.Revision != revision, "Exact counts and own committed revision");
         using (var c = p.Conn())
@@ -67,7 +70,9 @@ internal static class PilotFillWorkAcceptance
         PilotRunner.Check(result.Changed == 0 && result.Processed == 0 && State(p) == stable, "Repeat preserves revision and journal");
         UndoSnapshot after;
         using (var c = p.Conn()) after = SqlServerUndo.Snapshot(c, null, doc)!;
-        var undoResult = SqlServerUndo.Apply(cs, doc, before, after, true);
+        PilotRunner.Check(receiptResult.WriteReceipt!.CellAfter!.Equals(after), "Fill receipt matches SQL readback");
+        var undoResult = SqlServerUndo.Apply(cs, doc, receiptResult.WriteReceipt.CellBefore!,
+            receiptResult.WriteReceipt.CellAfter, true);
         PilotRunner.Check(undoResult.Status == UndoApplyStatus.Applied, "Undo fill: " + undoResult.Status + " / " + undoResult.Error);
         using (var c = p.Conn())
         {

@@ -37,6 +37,25 @@ public sealed class SqlServerNumericPasteTests
     }
 
     [Fact]
+    public void ReceiptIsPreparedBeforeCommitAndOnlyOriginalBaselineAllowsScopedPaste()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerNumericPaste.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerNumericPaste.cs"));
+        Assert.Contains("RequireDocumentBaseline(conn, tx", source);
+        Assert.Contains("EstimateMutationScope.RequireDocument(conn, tx", source);
+        var receipt = source.IndexOf("var receipt = DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && source.IndexOf("tx.Commit();", receipt, StringComparison.Ordinal) > receipt);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Work.cs"));
+        Assert.Contains("_cellWriteBaselineRevision == revision", ui);
+        Assert.Contains("edits, revision, baseline", ui);
+        Assert.Contains("AcceptMoveReceipt(receipt)", ui);
+        Assert.Contains("FillWorkFromCatalogWithReceipt", ui);
+    }
+
+    [Fact]
     public void ProductionConnection_CannotReachBatchSql()
     {
         Assert.Throws<InvalidOperationException>(() =>

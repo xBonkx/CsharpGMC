@@ -184,6 +184,22 @@ public static class SqlServerCatalog
     public static (int Processed, int Changed, string Revision) FillWorkFromCatalogWithRevision(
         string connectionString, long contractId, bool onlyEmpty, string expectedRevision)
     {
+        var result = FillWorkCore(connectionString, contractId, onlyEmpty, expectedRevision, false);
+        return (result.Processed, result.Changed, result.Revision);
+    }
+
+    public sealed record FillWorkReceipt(int Processed, int Changed, string Revision,
+        SqlServerDatabase.SaveResult? WriteReceipt);
+
+    // Catalog history is a cross-document input, so retain the strict
+    // original global revision. Only the Undo evidence is changed here.
+    public static FillWorkReceipt FillWorkFromCatalogWithReceipt(string connectionString,
+        int contractId, bool onlyEmpty, string expectedRevision) =>
+        FillWorkCore(connectionString, contractId, onlyEmpty, expectedRevision, true);
+
+    private static FillWorkReceipt FillWorkCore(string connectionString, long contractId,
+        bool onlyEmpty, string expectedRevision, bool captureReceipt)
+    {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -204,6 +220,11 @@ public static class SqlServerCatalog
                 throw new InvalidOperationException("Архивный объект нельзя изменять.");
         }
         if (locked) throw new InvalidOperationException("Документ подписан.");
+        EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: false);
+        var before = captureReceipt
+            ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, checked((int)contractId))
+                ?? throw new DBConcurrencyException("Не прочитан исходный снимок для отмены СМР.")
+            : null;
 
         // Последняя по id запись каталога с работой > 0 для каждого элемента.
         var lastWork = new Dictionary<long, double>();
@@ -312,8 +333,13 @@ public static class SqlServerCatalog
         }
         SqlServerDatabase.SyncActWork(conn, tx, touchedActs);
         var revision = changed > 0 ? SqlServerDatabase.BumpPositionRevision(conn, tx) : expectedRevision;
+        var receipt = captureReceipt && changed > 0
+            ? SqlServerDatabase.DocumentWriteReceipt(conn, tx, checked((int)contractId),
+                expectedRevision, expectedRevision, revision, before)
+            : null;
+        var result = new FillWorkReceipt(processed, changed, revision, receipt);
         tx.Commit();
-        return (processed, changed, revision);
+        return result;
     }
 
     private static void LogCatalog(SqlConnection conn, SqlTransaction tx, long itemId,

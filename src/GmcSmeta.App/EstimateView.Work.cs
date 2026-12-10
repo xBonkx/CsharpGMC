@@ -139,8 +139,12 @@ public partial class EstimateView
                 return;
             }
 
+            var baseline = _cellWriteBaselineRevision == revision &&
+                _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
+            if (baseline is null)
+                throw new DBConcurrencyException("Не подтверждён исходный снимок вставки. Обновите смету.");
             var result = await Task.Run(() => SqlServerDatabase.SaveNumericPasteAtomic(
-                _sqlConnectionString, _contractId, field, edits, revision));
+                _sqlConnectionString, _contractId, field, edits, revision, baseline));
             if (!result.Saved)
             {
                 _serverConflict = true;
@@ -149,6 +153,8 @@ public partial class EstimateView
             }
             else
             {
+                if (result.WriteReceipt is { } receipt)
+                    AcceptMoveReceipt(receipt);
                 _serverRevision = result.Revision;
                 _saveAwaitingReadback = true;
                 SetStatus($"SQL Server подтвердил транзакцию: {result.Changed} изменённых " +
@@ -158,6 +164,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             // The connection might drop AFTER SQL committed: reconciliation only.
+            MainWindow.Undo?.Forget(_contractId);
             _serverConflict = true;
             _saveAwaitingReadback = false;
             _saveError = "Исход COMMIT неизвестен: " + ex.Message +
@@ -252,8 +259,10 @@ public partial class EstimateView
         {
             if (!CommandWriteCurrent(snapshot, revision))
                 throw new InvalidOperationException("Смета изменилась до заполнения цен.");
-            var result = await Task.Run(() => SqlServerCatalog.FillWorkFromCatalogWithRevision(
+            var result = await Task.Run(() => SqlServerCatalog.FillWorkFromCatalogWithReceipt(
                 _sqlConnectionString, _contractId, onlyEmpty: true, revision));
+            if (result.WriteReceipt is { } receipt)
+                AcceptMoveReceipt(receipt);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             successText = $"Цены работ: изменено {result.Changed}, обработано {result.Processed}. Выполняется сверка…";
@@ -267,6 +276,7 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
+            MainWindow.Undo?.Forget(_contractId);
             _saveError = "Заполнение цен не подтверждено: " + ex.Message;
         }
         finally

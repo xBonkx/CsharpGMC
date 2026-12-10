@@ -13,6 +13,8 @@ public sealed record NumericPasteEdit(long PositionId, decimal Value);
 public sealed record NumericPasteResult(
     bool Saved, int Requested, int Changed, string Revision, string? Error)
 {
+    public SqlServerDatabase.SaveResult? WriteReceipt { get; init; }
+
     public static NumericPasteResult Fail(int requested, string revision, string error) =>
         new(false, requested, 0, revision, error);
 }
@@ -47,7 +49,8 @@ public static partial class SqlServerDatabase
     /// </summary>
     public static NumericPasteResult SaveNumericPasteAtomic(
         string connectionString, long contractId, string field,
-        IReadOnlyList<NumericPasteEdit> edits, string expectedRevision)
+        IReadOnlyList<NumericPasteEdit> edits, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         if (ValidateNumericPaste(contractId, field, edits) is { } invalid)
@@ -59,9 +62,19 @@ public static partial class SqlServerDatabase
         var revision = LockRevision(conn, tx);
         if (revision is null)
             return NumericPasteResult.Fail(edits.Count, expectedRevision, "Отсутствует meta.rev.");
-        if (!string.Equals(revision, expectedRevision, StringComparison.Ordinal))
-            return NumericPasteResult.Fail(edits.Count, revision,
-                "Смету изменили с другого компьютера. Обнови документ.");
+        CellWriteBaseline? before;
+        try
+        {
+            if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+                return NumericPasteResult.Fail(edits.Count, revision, "Исходный снимок относится к другому документу.");
+            before = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
+                expectedRevision, revision, documentBaseline);
+            EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: field == "purchase_price");
+        }
+        catch (DBConcurrencyException ex)
+        {
+            return NumericPasteResult.Fail(edits.Count, revision, ex.Message);
+        }
 
         bool locked;
         string smrMode, title;
@@ -163,8 +176,17 @@ public static partial class SqlServerDatabase
                 "Часть позиций удалена или не принадлежит этому договору. Вставка отменена.");
         if (changes.Rows.Count == 0)
         {
+            var unchanged = new NumericPasteResult(true, edits.Count, 0, revision, null)
+            {
+                WriteReceipt = before is null ? null : new SaveResult(true, null, revision)
+                {
+                    CellBefore = before.Snapshot, CellAfter = before.Snapshot,
+                    CellBaseline = before, CommittedDocumentBaseline = before,
+                    MergedConcurrentChanges = revision != expectedRevision
+                }
+            };
             tx.Commit();
-            return new NumericPasteResult(true, edits.Count, 0, revision, null);
+            return unchanged;
         }
 
         using (var create = new SqlCommand(
@@ -246,7 +268,11 @@ public static partial class SqlServerDatabase
 
         SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, changedPrices);
         var nextRevision = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, nextRevision, before);
+        var result = new NumericPasteResult(true, edits.Count, changes.Rows.Count, nextRevision, null)
+        { WriteReceipt = receipt };
         tx.Commit();
-        return new NumericPasteResult(true, edits.Count, changes.Rows.Count, nextRevision, null);
+        return result;
     }
 }

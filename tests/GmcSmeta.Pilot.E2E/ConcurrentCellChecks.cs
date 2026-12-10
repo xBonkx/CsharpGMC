@@ -320,6 +320,30 @@ internal static class ConcurrentCellChecks
                 "Explicit cost equal to rounded display still changes the raw value");
             Console.WriteLine("PASS bulk procurement exact field updates / unrelated document / no-op / explicit precise cost");
 
+            // Numeric paste uses the original full document baseline and
+            // captures actual transaction images, rather than a later read.
+            var pasteDoc = Create("F61 numeric paste");
+            var pasteSystem = SqlServerDatabase.AddSection(cs, pasteDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var pasteRowA = SqlServerDatabase.AddPosition(cs, pasteDoc, pasteSystem, null, null, Rev()).PositionId!.Value;
+            var pasteRowB = SqlServerDatabase.AddPosition(cs, pasteDoc, pasteSystem, null, null, Rev()).PositionId!.Value;
+            var pasteBaseline = Baseline(pasteDoc); var pasteRevision = Rev();
+            Saved(Save(otherId, "price", "782", pasteRevision, contract: other));
+            var pasteResult = SqlServerDatabase.SaveNumericPasteAtomic(cs, pasteDoc, "price",
+                [new(pasteRowA, 100m), new(pasteRowB, 200m)], pasteRevision, pasteBaseline);
+            Require(pasteResult.Saved && pasteResult.WriteReceipt?.MergedConcurrentChanges == true &&
+                pasteResult.WriteReceipt.CellBefore is not null && pasteResult.WriteReceipt.CellAfter is not null,
+                "Numeric paste confirmed across unrelated revision");
+            Saved(Save(pasteRowA, "note", "foreign note", Rev(), contract: pasteDoc));
+            Require(!SqlServerDatabase.SaveNumericPasteAtomic(cs, pasteDoc, "price",
+                [new(pasteRowA, 999m), new(pasteRowB, 999m)], pasteRevision, pasteBaseline).Saved,
+                "Stale bulk baseline rejects all values");
+            var pasteUndo = SqlServerUndo.ApplyLocal(cs, pasteDoc, pasteResult.WriteReceipt!.CellBefore!,
+                pasteResult.WriteReceipt.CellAfter!, true);
+            Require(pasteUndo.Status == UndoApplyStatus.Applied, "Numeric paste selective local undo");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={pasteRowA} AND note=N'foreign note'") == 1,
+                "Numeric paste Undo preserves colleague note");
+            Console.WriteLine("PASS numeric paste document scope / atomic receipt / stale rejection / local undo");
+
             var initial = Baseline(); var head = Rev();
             Saved(Save(otherId, "qty", "7", head, contract: other));
             Refused(Save(id, "qty", "25", head), "legacy strict revision");
