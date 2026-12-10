@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 
 /// <summary>
 /// Python PosTree drag & drop for normal "Как в КП" view only.
-/// Drag the № cell: rows (including multiselection) move as roots with
+/// Drag a display cell: rows (including multiselection) move as roots with
 /// components; systems retain subsections; subsections may switch parents.
 /// Cursor displays a blue insertion edge. SQL revalidates and commits once.
 /// </summary>
@@ -144,8 +144,9 @@ public partial class EstimateView
             return;
         var cell = VisualAncestor<DataGridCell>(hit);
         var row = VisualAncestor<DataGridRow>(hit);
-        if (row?.Item is not EditableEstimateRow item || !IsLiveDragRow(item) ||
-            cell?.Column?.Header?.ToString() != "№") return;
+        if (row?.Item is not EditableEstimateRow item || !IsLiveDragRow(item) || cell is null ||
+            e.ClickCount != 1 || cell.IsEditing || GridEditInteraction.IsEditorInput(hit) ||
+            Keyboard.Modifiers != ModifierKeys.None) return;
         _dragStart = e.GetPosition(EstimateGrid);
         _dragStartRow = item;
         // WPF can collapse Extended selection on a plain mouse-down on the
@@ -227,6 +228,8 @@ public partial class EstimateView
             if (payload.Preview is not null)
                 _queuedDragCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var dragData = new DataObject(DragFormat, payload);
+            SetStatus("Тяните к синей линии: перед строкой или после неё. Esc — отмена.", false);
+            using var scrolling = new RowDragAutoScroll(EstimateGrid);
             DragDrop.DoDragDrop(EstimateGrid, dragData, DragDropEffects.Move);
         }
         finally
@@ -382,7 +385,7 @@ public partial class EstimateView
             _dragMarker = new EstimateInsertionAdorner(EstimateGrid);
             _dragMarkerLayer.Add(_dragMarker);
         }
-        _dragMarker.Show(row, before);
+        _dragMarker.Show(row, before, before ? "Вставить перед строкой" : "Вставить после строки / в раздел");
     }
 
     private void ClearDragMarker()

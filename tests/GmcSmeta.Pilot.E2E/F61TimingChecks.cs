@@ -13,7 +13,7 @@ internal static class F61TimingChecks
 {
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase, double Ms);
 
-    internal static int Run()
+    internal static int Run(bool materialsDrag = false)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_F61_" + nonce[..12];
@@ -92,7 +92,8 @@ internal static class F61TimingChecks
                     throw new InvalidOperationException("Authoritative value mismatch");
             }
             // One warmup per shape; eight measured operations per client, no unbounded load.
-            foreach (var scenario in new[] { "single", "different_documents", "same_document_different_rows" })
+            if (materialsDrag) RunMaterialsWpf(cs, nonce, docs[0], rows[0], docs[1], rows[1]);
+            foreach (var scenario in materialsDrag ? Array.Empty<string>() : new[] { "single", "different_documents", "same_document_different_rows" })
             {
                 var clients = scenario == "single" ? 1 : 2;
                 using var barrier = new Barrier(clients);
@@ -121,12 +122,15 @@ internal static class F61TimingChecks
                 Task.WaitAll(tasks);
                 Console.WriteLine("PASS " + scenario);
             }
+            if (!materialsDrag)
+            {
             var stale = Baseline(docs[0]);
             var first = SqlServerCostSummary.SaveSummaryCells(cs, docs[0], [(rows[0], "900")], "purchase_price", stale.Revision, purchaseBaseline: stale.Baseline);
             var second = SqlServerCostSummary.SaveSummaryCells(cs, docs[0], [(rows[0], "901")], "purchase_price", stale.Revision, purchaseBaseline: stale.Baseline);
             if (!first.Saved || second.Saved) throw new InvalidOperationException("Same cell conflict not protected");
             Verify(docs[0], rows[0], 900);
             Console.WriteLine("PASS same_cell_conflict");
+            }
             status = "PASS";
         }
         catch (Exception ex) { failure = ex.GetType().Name; Console.Error.WriteLine("FAIL " + failure); }
@@ -161,14 +165,34 @@ internal static class F61TimingChecks
             File.WriteAllText(Path.Combine(directory, "evidence.json"), JsonSerializer.Serialize(new
             {
                 Status = status, FailureType = failure, Cleaned = cleaned, Topology = "LOCAL_PRIVATE_LOCALDB",
-                RowsPerDocument = 2501, IterationsPerClient = 8, MaxClients = 2,
+                RowsPerDocument = 2501, IterationsPerClient = materialsDrag ? 0 : 8, MaxClients = materialsDrag ? 1 : 2,
+                Mode = materialsDrag ? "materials_drag_wpf" : "sql_timing",
                 SourceSha = Environment.GetEnvironmentVariable("GMC_F61_TIMING_SHA") ?? "unspecified",
-                Note = "SQL API timings include client computation; baseline serializable; full readback is EstimateReader, not UI FIFO readback. No WPF, LAN, server wait attribution or physical COMMIT fault coverage. Failed phase durations remain in raw samples; summary is diagnostic only.",
+                Note = materialsDrag ? "Targeted WPF material move lifecycle on isolated desktop. No physical mouse injection or LAN/COMMIT fault coverage. See outputs/materials-drag-wpf.log." : "SQL API timings include client computation; baseline serializable; full readback is EstimateReader, not UI FIFO readback. No WPF, LAN, server wait attribution or physical COMMIT fault coverage. Failed phase durations remain in raw samples; summary is diagnostic only.",
                 Summary = summary, Samples = samples.OrderBy(s => s.Scenario).ThenBy(s => s.Client).ThenBy(s => s.Iteration).ToArray()
             }, new JsonSerializerOptions { WriteIndented = true }));
             foreach (var s in summary) Console.WriteLine($"{s.Scenario}/{s.Phase}: median={s.MedianMs:F1} max={s.MaxMs:F1} ms n={s.Count}");
             Console.WriteLine("Evidence: " + directory);
         }
         return status == "PASS" && cleaned ? 0 : 1;
+    }
+
+    private static void RunMaterialsWpf(string cs, string nonce, int doc, long row, int other, long otherRow)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(root!.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--materials-drag-check", "-Log", "materials-drag-wpf.log" })
+            start.ArgumentList.Add(arg);
+        start.Environment["GMC_MATERIAL_DRAG_CONNECTION"] = cs;
+        start.Environment["GMC_MATERIAL_DRAG_NONCE"] = nonce;
+        start.Environment["GMC_MATERIAL_DRAG_DOCUMENT"] = doc.ToString();
+        start.Environment["GMC_MATERIAL_DRAG_POSITION"] = row.ToString();
+        start.Environment["GMC_MATERIAL_DRAG_OTHER"] = other.ToString();
+        start.Environment["GMC_MATERIAL_DRAG_OTHER_ROW"] = otherRow.ToString();
+        using var process = Process.Start(start)!;
+        if (!process.WaitForExit(170000)) { process.Kill(entireProcessTree: true); process.WaitForExit(); throw new TimeoutException("Owned WPF child"); }
+        if (process.ExitCode != 0) throw new InvalidOperationException("Materials WPF acceptance failed");
     }
 }

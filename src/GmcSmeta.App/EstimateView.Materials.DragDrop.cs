@@ -1,0 +1,198 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private const string MaterialsDragFormat = "GMC-Smeta-MaterialsRows/v1";
+    private Point? _materialsDragStart;
+    private MaterialsRow? _materialsDragRow;
+    private DataGridCellInfo[]? _materialsDragCells;
+    private sealed record MaterialsDrag(CostMaterialsData Snapshot, int Contract, string Revision, long[] Roots)
+    {
+        internal HashSet<long> RootSet { get; } = Roots.ToHashSet();
+        internal Dictionary<long, long?> Before { get; } = BuildBefore(Snapshot, Roots);
+        internal HashSet<long> SourceSystems { get; } = BuildSourceSystems(Snapshot, Roots);
+        private static HashSet<long> BuildSourceSystems(CostMaterialsData snapshot, long[] roots)
+        {
+            var moving = roots.ToHashSet();
+            return snapshot.Positions.Where(p => moving.Contains(p.Id)).Select(p => p.SystemId).ToHashSet();
+        }
+        private static Dictionary<long, long?> BuildBefore(CostMaterialsData snapshot, long[] roots)
+        {
+            var moving = roots.ToHashSet();
+            var previous = new Dictionary<long, long?>();
+            var result = new Dictionary<long, long?>();
+            foreach (var p in snapshot.Positions)
+            {
+                if (p.ParentId is not null) continue;
+                result[p.Id] = previous.GetValueOrDefault(p.SystemId);
+                if (!moving.Contains(p.Id)) previous[p.SystemId] = p.Id;
+            }
+            return result;
+        }
+    }
+    private MaterialsDrag? _materialsDrag;
+    private EstimateInsertionAdorner? _materialsDragMarker;
+    private AdornerLayer? _materialsDragLayer;
+
+    private bool MaterialsCanMove => MaterialsSnapshotReady && !MaterialsLocked && IsDragPilot() &&
+        _materialsMode == "kp" && _materialsSort == "kp" &&
+        string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
+        !MaterialsNoCostToggle.IsChecked.GetValueOrDefault() && !MaterialsNoPriceToggle.IsChecked.GetValueOrDefault() &&
+        !HasGridEdit(MaterialsGrid) && _materialsData is not null;
+
+    private void MaterialsDragMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _materialsDragStart = null;
+        _materialsDragRow = null;
+        if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None ||
+            e.OriginalSource is not DependencyObject hit || GridEditInteraction.IsEditorInput(hit) ||
+            VisualAncestor<System.Windows.Controls.Primitives.ButtonBase>(hit) is not null) return;
+        var cell = VisualAncestor<DataGridCell>(hit);
+        if (cell is null || VisualAncestor<DataGrid>(cell) != MaterialsGrid || cell.IsEditing ||
+            cell.DataContext is not MaterialsRow { IsGroup: false, IsSub: false, IsSystemHeader: false, PositionId: > 0 } row) return;
+        if (!MaterialsCanMove)
+        {
+            if (cell.Column.Header?.ToString() == "№")
+                SetStatus(!IsDragPilot() ? "Перетаскивание пока доступно только на тестовом стенде." :
+                    "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за № или наименование.", false);
+            return;
+        }
+        _materialsDragStart = e.GetPosition(MaterialsGrid);
+        _materialsDragRow = row;
+        _materialsDragCells = GridSelectionScope.Rows(MaterialsGrid!).Contains(row)
+            ? MaterialsGrid!.SelectedCells.ToArray() : null;
+    }
+
+    private void MaterialsDragMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        _materialsDragStart = null;
+        _materialsDragRow = null;
+        _materialsDragCells = null;
+    }
+
+    private void MaterialsDragMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_materialsDragStart is not Point start || _materialsDragRow is not { } row ||
+            e.LeftButton != MouseButtonState.Pressed || !MaterialsCanMove || _materialsDrag is not null) return;
+        var point = e.GetPosition(MaterialsGrid);
+        if (Math.Abs(point.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(point.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        _materialsDragStart = null;
+        _materialsDragRow = null;
+        var cells = _materialsDragCells;
+        _materialsDragCells = null;
+        if (cells is { Length: > 0 } && cells.All(c => MaterialsGrid!.Items.Contains(c.Item) && MaterialsGrid.Columns.Contains(c.Column)))
+        {
+            MaterialsGrid!.SelectedCells.Clear();
+            foreach (var cell in cells) MaterialsGrid.SelectedCells.Add(cell);
+        }
+        var selection = GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>().ToArray();
+        if (!selection.Contains(row) || selection.Any(r => r.IsGroup || r.IsSub || r.IsSystemHeader || r.PositionId <= 0))
+            return;
+        var selected = selection.Select(r => r.PositionId).ToHashSet();
+        var roots = _materialsData!.Positions.Where(p => p.ParentId is null && selected.Contains(p.Id)).Select(p => p.Id).ToArray();
+        if (roots.Length != selected.Count || roots.Length == 0 || roots.Length > EstimateDragPlan.MaxPositions) return;
+        _materialsDrag = new(_materialsData, _contractId, _materialsRevision, roots);
+        try
+        {
+            SetStatus($"Перенос {roots.Length} строк: синяя линия показывает место вставки. Esc — отмена.", false);
+            using var scrolling = new RowDragAutoScroll(MaterialsGrid!, point =>
+            {
+                if (_materialsDrag is { } current) DrawMaterialsDrop(current, point);
+            });
+            DragDrop.DoDragDrop(MaterialsGrid!, new DataObject(MaterialsDragFormat, _materialsDrag), DragDropEffects.Move);
+        }
+        finally { _materialsDrag = null; ClearMaterialsDragMarker(); }
+        e.Handled = true;
+    }
+
+    private bool MaterialsDragCurrent(MaterialsDrag source) => ReferenceEquals(source, _materialsDrag) &&
+        MaterialsCanMove && ReferenceEquals(source.Snapshot, _materialsData) && source.Contract == _contractId &&
+        source.Revision == _materialsRevision && GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>()
+            .Select(r => r.PositionId).ToHashSet().SetEquals(source.Roots);
+
+    private bool TryMaterialsDrop(MaterialsDrag source, Point point, out long system, out long? after,
+        out DataGridRow? visual, out bool before)
+    {
+        system = 0; after = null; before = true; visual = null;
+        if (!MaterialsDragCurrent(source) || MaterialsGrid!.InputHitTest(point) is not DependencyObject hit ||
+            VisualAncestor<DataGrid>(hit) != MaterialsGrid) return false;
+        visual = VisualAncestor<DataGridRow>(hit);
+        if (visual?.Item is not MaterialsRow on || on.IsSub || (on.IsGroup && !on.IsSystemHeader) || on.SystemId <= 0)
+            return false;
+        system = on.SystemId;
+        if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;
+        before = on.IsSystemHeader || point.Y < visual.TranslatePoint(new Point(0, visual.ActualHeight / 2), MaterialsGrid).Y;
+        if (on.IsSystemHeader) { before = false; return true; }
+        if (source.RootSet.Contains(on.PositionId)) return false;
+        if (!before) { after = on.PositionId; return true; }
+        return source.Before.TryGetValue(on.PositionId, out after);
+    }
+
+    private void MaterialsDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(MaterialsDragFormat)) return;
+        e.Effects = e.Data.GetData(MaterialsDragFormat) is MaterialsDrag source &&
+            DrawMaterialsDrop(source, e.GetPosition(MaterialsGrid)) ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private bool DrawMaterialsDrop(MaterialsDrag source, Point point)
+    {
+        if (TryMaterialsDrop(source, point, out _, out _, out var row, out var before))
+        {
+            if (_materialsDragMarker is null)
+            {
+                _materialsDragLayer = AdornerLayer.GetAdornerLayer(MaterialsGrid!);
+                if (_materialsDragLayer is not null)
+                {
+                    _materialsDragMarker = new EstimateInsertionAdorner(MaterialsGrid!);
+                    _materialsDragLayer.Add(_materialsDragMarker);
+                }
+            }
+            _materialsDragMarker?.Show(row!, before, row!.Item is MaterialsRow { IsSystemHeader: true }
+                ? "В начало раздела" : before ? "Вставить перед строкой" : "Вставить после строки");
+            return true;
+        }
+        ClearMaterialsDragMarker();
+        return false;
+    }
+
+    private void ClearMaterialsDragMarker()
+    {
+        if (_materialsDragMarker is not null) _materialsDragLayer?.Remove(_materialsDragMarker);
+        _materialsDragMarker = null;
+        _materialsDragLayer = null;
+    }
+
+    private async void MaterialsDrop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(MaterialsDragFormat)) return;
+        e.Handled = true;
+        ClearMaterialsDragMarker();
+        if (e.Data.GetData(MaterialsDragFormat) is not MaterialsDrag source ||
+            !TryMaterialsDrop(source, e.GetPosition(MaterialsGrid), out var system, out var after, out _, out _)) return;
+        try { await MoveMaterialsRowsAsync(source, system, after); }
+        catch (Exception ex) { SetStatus("Перенос не подтверждён: " + ex.Message + ". Проверьте данные перед повтором.", true); }
+    }
+
+    private Task MoveMaterialsRowsAsync(MaterialsDrag source, long system, long? after)
+    {
+        if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
+        // Same ordered gate, original baseline, transactional receipt, local Undo
+        // and mandatory readback as other material writers. No optimistic reorder.
+        return QueueMaterialsChange(data => data,
+            (connection, contract, revision) => RequireCostTabSaved(SqlServerDatabase.DragPositions(
+                connection, contract, source.Roots, system, after, revision)),
+            _cellRecovery.Begin(source.Roots, "order", "", "Перемещение материалов"),
+            (connection, contract, revision, baseline) => new CostTabScopedReceipt(SqlServerDatabase.DragPositions(
+                connection, contract, source.Roots, system, after, revision, baseline), "Строки перемещены; порядок сметы обновлён."));
+    }
+}

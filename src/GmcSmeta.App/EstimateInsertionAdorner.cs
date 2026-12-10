@@ -12,6 +12,7 @@ internal sealed class EstimateInsertionAdorner : Adorner
     private FrameworkElement? _row;
     private object? _item;
     private bool _before;
+    private string _description = "";
     private static readonly Pen Line = CreatePen();
 
     private static Pen CreatePen()
@@ -28,11 +29,12 @@ internal sealed class EstimateInsertionAdorner : Adorner
         SnapsToDevicePixels = true;
     }
 
-    public void Show(DataGridRow row, bool before)
+    public void Show(DataGridRow row, bool before, string description = "")
     {
         _row = row;
         _item = row.Item;
         _before = before;
+        _description = description;
         InvalidateVisual();
     }
 
@@ -44,6 +46,7 @@ internal sealed class EstimateInsertionAdorner : Adorner
         _row = header;
         _item = header.DataContext;
         _before = before;
+        _description = "";
         InvalidateVisual();
     }
 
@@ -69,6 +72,18 @@ internal sealed class EstimateInsertionAdorner : Adorner
         var y = Math.Clamp(edge, bounds.Top + 1, bounds.Bottom - 1);
         dc.PushClip(new RectangleGeometry(bounds));
         dc.DrawLine(Line, new Point(bounds.Left, y), new Point(bounds.Right, y));
+        if (_description.Length > 0 && bounds.Height >= 26 && bounds.Width >= 80)
+        {
+            var text = new FormattedText(_description, System.Globalization.CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight, new Typeface("Segoe UI"), 12, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            text.MaxTextWidth = Math.Max(1, bounds.Width - 24);
+            text.MaxLineCount = 1;
+            text.Trimming = TextTrimming.CharacterEllipsis;
+            var top = y + 3 + text.Height + 6 <= bounds.Bottom ? y + 3 : y - text.Height - 9;
+            var label = new Rect(bounds.Left + 8, Math.Clamp(top, bounds.Top, bounds.Bottom - text.Height - 6), text.Width + 12, text.Height + 6);
+            dc.DrawRoundedRectangle(Brushes.DodgerBlue, null, label, 3, 3);
+            dc.DrawText(text, new Point(label.Left + 6, label.Top + 3));
+        }
         dc.Pop();
     }
 }

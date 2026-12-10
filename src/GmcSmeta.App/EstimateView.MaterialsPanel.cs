@@ -49,6 +49,17 @@ public partial class EstimateView
                 new Action(FlushMaterialsCellFilter));
         view.MaterialsGrid.ContextMenuOpening += MaterialsGrid_ContextMenuOpening;
         view.MaterialsGrid.PreviewKeyDown += MaterialsGrid_PreviewKeyDown;
+        view.MaterialsGrid.AllowDrop = true;
+        view.MaterialsGrid.PreviewMouseLeftButtonDown += MaterialsDragMouseDown;
+        view.MaterialsGrid.PreviewMouseLeftButtonUp += MaterialsDragMouseUp;
+        view.MaterialsGrid.PreviewMouseMove += MaterialsDragMouseMove;
+        view.MaterialsGrid.DragOver += MaterialsDragOver;
+        view.MaterialsGrid.Drop += MaterialsDrop;
+        view.MaterialsGrid.DragLeave += (_, e) =>
+        {
+            if (!new System.Windows.Rect(view.MaterialsGrid.RenderSize).Contains(e.GetPosition(view.MaterialsGrid)))
+                ClearMaterialsDragMarker();
+        };
         view.MatTileTrans.Click += MatTileTrans_Click;
         MaterialsPanel.Child = view;
     }

@@ -127,7 +127,8 @@
             <Viewbox Style="{StaticResource SvgGlyphViewbox}" Margin="0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphDownload}" Stroke="#2563EB"/></Canvas></Viewbox>
         </Button>
     </WrapPanel>
-    <DataGrid local:TableColumnMenu.Key="estimate-materials" x:Name="MaterialsGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="False"
+    <AdornerDecorator Grid.Row="1">
+    <DataGrid local:TableColumnMenu.Key="estimate-materials" x:Name="MaterialsGrid" AutoGenerateColumns="False" IsReadOnly="False"
               CellStyle="{StaticResource CompactCostCell}"
               RowStyle="{StaticResource MaterialsCostRow}"
               ColumnHeaderStyle="{StaticResource CompactCostHeader}" local:AdaptiveGridRowHeight.Enabled="True"
@@ -165,8 +166,15 @@
         </DataGrid.Resources>
         <DataGrid.Columns>
             <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Num" Header="№" Binding="{Binding Num}" Width="56"
-                                IsReadOnly="True" CellStyle="{StaticResource MaterialsCell}"
-                                ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}"/>
+                                IsReadOnly="True"
+                                ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource CompactCostHeader}">
+                <DataGridTextColumn.CellStyle>
+                    <Style TargetType="DataGridCell" BasedOn="{StaticResource MaterialsCell}">
+                        <Setter Property="Cursor" Value="SizeAll"/>
+                        <Setter Property="ToolTip" Value="Потяните строку за № или наименование к синей линии. Порядок изменится и в смете. Esc — отмена."/>
+                    </Style>
+                </DataGridTextColumn.CellStyle>
+            </DataGridTextColumn>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding Name}" Header="Наименование" Width="*" MinWidth="220"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
@@ -362,6 +370,7 @@
             </DataGridTemplateColumn>
         </DataGrid.Columns>
     </DataGrid>
+    </AdornerDecorator>
     <UniformGrid Grid.Row="2" Columns="4" Margin="0,10,0,0">
         <Border Style="{StaticResource PythonTile}" Margin="0,0,10,0">
             <StackPanel>
