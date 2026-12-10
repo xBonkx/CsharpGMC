@@ -74,10 +74,27 @@ public sealed class UndoManager
     /// <summary>Снимки до/после подтверждённой правки, снятые в одной транзакции с ней.</summary>
     public void RecordChange(int contractId, UndoSnapshot before, UndoSnapshot after)
     {
+        if (contractId <= 0 || before.ContractId != contractId || after.ContractId != contractId)
+            throw new ArgumentException("Undo receipt belongs to a different contract.");
+        // A global revision change is not a history discontinuity. Only the
+        // actual transaction's before snapshot may break the chain.
         if (!_current.TryGetValue(contractId, out var cur) || !cur.Equals(before))
             Forget(contractId);
         _current[contractId] = before;
         Remember(contractId, after);
+    }
+
+    /// <summary>Validate a read-only refresh without turning a colleague's write into our own Undo step.</summary>
+    public bool ReconcilePublishedDocument(int contractId, CellWriteBaseline? observed) =>
+        ReconcileSnapshot(contractId, observed?.Snapshot);
+
+    internal bool ReconcileSnapshot(int contractId, UndoSnapshot? observed)
+    {
+        if (observed is not null && observed.ContractId == contractId &&
+            _current.TryGetValue(contractId, out var current) && current.Equals(observed))
+            return true;
+        Forget(contractId);
+        return false;
     }
 
     /// <summary>Кто-то другой изменил документ: наши шаги перезаписали бы его правки.</summary>
