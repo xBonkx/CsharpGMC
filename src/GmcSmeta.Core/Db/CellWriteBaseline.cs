@@ -16,6 +16,8 @@ public sealed class CellWriteBaseline
     internal UndoSnapshot Snapshot { get; }
     internal string Context { get; }
     public int ContractId => Snapshot.ContractId;
+    public bool IsAgreementDocument => Snapshot.Rows("contract").Any(row =>
+        Convert.ToString(row.GetValueOrDefault("kind"), CultureInfo.InvariantCulture) is "main" or "dop");
 
     internal CellWriteBaseline(UndoSnapshot snapshot, string context)
     {
