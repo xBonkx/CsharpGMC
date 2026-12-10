@@ -68,6 +68,31 @@ internal static class ConcurrentCellChecks
                 Console.WriteLine("PASS guard: " + label);
             }
 
+            // Structural section commands use the original document, not a fresh global revision.
+            var sectionDoc = Create("F61 section changes");
+            var sectionOther = Create("F61 section unrelated");
+            var sectionBase = Baseline(sectionDoc); var sectionRev = Rev();
+            Require(SqlServerDatabase.AddSection(cs, sectionOther, "Other", false, null, Rev()).Saved, "Unrelated section");
+            var sectionAdded = SqlServerDatabase.AddSection(cs, sectionDoc, "Original", false, null, sectionRev, sectionBase);
+            Require(sectionAdded.Saved && sectionAdded.SystemId.HasValue &&
+                sectionAdded.WriteReceipt is { MergedConcurrentChanges: true, CellBefore: not null, CellAfter: not null },
+                "F61 section add ignores unrelated revision and returns receipt");
+            var sectionId = sectionAdded.SystemId!.Value;
+            var renameBase = Baseline(sectionDoc); var renameRev = Rev();
+            Require(SqlServerDatabase.AddSection(cs, sectionOther, "Other 2", false, null, Rev()).Saved, "Unrelated section 2");
+            var sectionRenamed = SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Renamed", renameRev, renameBase);
+            Saved(sectionRenamed);
+            Require(sectionRenamed.MergedConcurrentChanges && sectionRenamed.CellBefore is not null &&
+                sectionRenamed.CellAfter is not null, "F61 rename receipt");
+            Refused(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Stale", renameRev, renameBase), "stale section rename");
+            Require(!SqlServerDatabase.AddSection(cs, sectionDoc, "Stale", false, null, renameRev, renameBase).Saved,
+                "F61 stale section add rejected");
+            var sectionNoopRev = Rev();
+            Saved(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Renamed", sectionNoopRev, Baseline(sectionDoc)));
+            Require(Rev() == sectionNoopRev && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={sectionId} AND name=N'Renamed'") == 1,
+                "F61 rename no-op leaves revision and name unchanged");
+            Refused(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Wrong", Rev(), Baseline(sectionOther)), "wrong section baseline");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");

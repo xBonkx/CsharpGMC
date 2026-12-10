@@ -39,6 +39,12 @@ public partial class EstimateView
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites) return;
+        var baseline = MoveWriteBaseline(revision);
+        if (baseline is null)
+        {
+            SetStatus("Дождись сверки сметы с SQL Server.", true);
+            return;
+        }
         var primary = EstimateGrid.SelectedItem;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
@@ -76,6 +82,7 @@ public partial class EstimateView
         var count = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Создание раздела… ({count})", false);
+        var dispatched = false;
         await _writeLock.WaitAsync();
         try
         {
@@ -84,13 +91,16 @@ public partial class EstimateView
                 !EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) ||
                 (selected is not null && !IsRealCommandRow(selected)))
                 throw new InvalidOperationException("Смета или выделение изменились.");
+            dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.AddSection(
-                _sqlConnectionString, _contractId, name, subsection, anchorId, revision));
+                _sqlConnectionString, _contractId, name, subsection, anchorId, revision, baseline));
+            dispatched = false; // SQL returned a definite receipt
             if (!result.Saved)
             {
                 _serverConflict = true;
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил создание раздела.");
             }
+            if (result.WriteReceipt is { } receipt) AcceptMoveReceipt(receipt);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             _focusSystemAfterReload = checked((int)result.SystemId!.Value);
@@ -100,7 +110,9 @@ public partial class EstimateView
         {
             _serverConflict = true;
             _saveAwaitingReadback = true;
-            _saveError = ex.Message;
+            if (dispatched) MainWindow.Undo?.Forget(_contractId);
+            _saveError = $"Раздел «{name}»: {ex.Message}" +
+                (dispatched ? " Результат SQL неизвестен; не повторяй до сверки." : "");
         }
         finally
         {
@@ -128,6 +140,12 @@ public partial class EstimateView
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites) return;
+        var baseline = MoveWriteBaseline(revision);
+        if (baseline is null)
+        {
+            SetStatus("Дождись сверки сметы с SQL Server.", true);
+            return;
+        }
         var primary = EstimateGrid.SelectedItem;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         if (EstimateGrid.SelectedItem is not EditableEstimateRow selected ||
@@ -179,12 +197,14 @@ public partial class EstimateView
                 throw new InvalidOperationException("Смета изменилась до переименования.");
             dispatched = true;
             var result = await Task.Run(() => SqlServerDatabase.RenameSection(
-                _sqlConnectionString, _contractId, systemId, name, revision));
+                _sqlConnectionString, _contractId, systemId, name, revision, baseline));
             if (!result.Saved)
             {
                 dispatched = false; // explicit server rejection, not an unknown COMMIT
                 throw new InvalidOperationException(result.Error ?? "Сервер отклонил переименование.");
             }
+            dispatched = false;
+            AcceptMoveReceipt(result);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
             if (ReferenceEquals(EstimateGrid.SelectedItem, selected))
@@ -197,9 +217,9 @@ public partial class EstimateView
             // Restore confirmed presentation, never mutate the authoritative
             // source or retry an uncertain commit. Readback resolves the outcome.
             selected.Name = previousName;
-            _saveError ??= dispatched
-                ? "Переименование не подтверждено SQL; требуется сверка: " + ex.Message
-                : ex.Message;
+            if (dispatched) MainWindow.Undo?.Forget(_contractId);
+            _saveError ??= $"Переименование «{previousName}» → «{name}»: " +
+                (dispatched ? "результат SQL неизвестен; требуется сверка: " : "") + ex.Message;
             InvalidateCellMoneyPreview();
         }
         finally

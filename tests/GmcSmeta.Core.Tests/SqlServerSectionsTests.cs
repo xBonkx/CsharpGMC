@@ -44,6 +44,23 @@ public sealed class SqlServerSectionsTests
     }
 
     [Fact]
+    public void SectionWritersUseOriginalDocumentAndOwnTransactionReceipt()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"));
+        Assert.Equal(2, sql.Split("RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRev, documentBaseline)").Length - 1);
+        Assert.Equal(2, sql.Split("SqlServerWorkspace.KpArchiveExistsForContractSql").Length - 1);
+        Assert.Equal(2, sql.Split("var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);\n        tx.Commit();").Length - 1);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));
+        Assert.Contains("name, subsection, anchorId, revision, baseline", ui);
+        Assert.Contains("systemId, name, revision, baseline", ui);
+        Assert.Contains("if (result.WriteReceipt is { } receipt) AcceptMoveReceipt(receipt);", ui);
+        Assert.Contains("AcceptMoveReceipt(result);", ui);
+    }
+
+    [Fact]
     public void RenameSection_RejectsLongNameBeforeNetwork()
     {
         var result = SqlServerDatabase.RenameSection("not-a-connection-string", 1,
