@@ -19,6 +19,7 @@ public partial class ProcurementPane
     private ObservableCollection<ProcurementPreviewRow>? _buyDisplay;
     private bool _buyDisplayGrouped;
     private BuyDisplayKey[] _buyDisplayKeys = Array.Empty<BuyDisplayKey>();
+    private HashSet<long> _buyVisibleIds = new();
     private Dictionary<long, int>? _buyRowIndex;
 
     private sealed record BuyFilterKey(string Category, string Systems, string? Supplier,
@@ -43,7 +44,7 @@ public partial class ProcurementPane
         old.OriginalIndex == next.OriginalIndex && old.FlagItems.SequenceEqual(next.FlagItems) &&
         (!hasSearch || (old.OrderRef == next.OrderRef && old.InvoiceRef == next.InvoiceRef &&
             old.Replacement == next.Replacement)) &&
-        (!missingCost || (old.CostValue is null) == (next.CostValue is null)) &&
+        (!missingCost || string.IsNullOrWhiteSpace(old.CostPrice) == string.IsNullOrWhiteSpace(next.CostPrice)) &&
         (sort is not ("cost_up" or "cost_down") || old.CostValue == next.CostValue);
 
     private bool TryReuseBuyPlan(IReadOnlyList<(int Index, ProcurementPreviewRow Row)> replacements)
@@ -53,10 +54,10 @@ public partial class ProcurementPane
             BuyGrid.ItemsSource is not ListCollectionView view ||
             !ReferenceEquals(view.SourceCollection, _buyDisplay)) return false;
         var filter = _publishedBuyFilter;
+        var hasSearch = ProcurementScopeFilter.PrepareSearch(filter.Search).Length > 0;
         if (!replacements.All(x => SameBuyPlanInputs(_allRows[x.Index], x.Row,
-            ProcurementScopeFilter.PrepareSearch(filter.Search).Length > 0, filter.MissingCost, filter.Sort)))
+            hasSearch, filter.MissingCost, filter.Sort)))
             return false;
-        var next = replacements.ToDictionary(x => x.Row.PositionId, x => x.Row);
         foreach (var (i, row) in replacements)
         {
             var old = _allRows[i];
@@ -66,6 +67,13 @@ public partial class ProcurementPane
             row.GroupIdentity = old.GroupIdentity;
             _allRows[i] = row;
         }
+        // An update to filtered-out IDs cannot change an otherwise identical plan.
+        if (!replacements.Any(x => _buyVisibleIds.Contains(x.Row.PositionId)))
+        {
+            StartupTrace.Sample("procurement_delta_hidden_plan", replacements.Count, _buyDisplay.Count);
+            return true;
+        }
+        var next = replacements.ToDictionary(x => x.Row.PositionId, x => x.Row);
         ApplyBuyDisplay(_buyDisplay.Select(row => next.GetValueOrDefault(row.PositionId, row)).ToList(),
             _buyDisplayGrouped);
         StartupTrace.Sample("procurement_delta_reused_plan", replacements.Count, _buyDisplay.Count);
@@ -134,6 +142,7 @@ public partial class ProcurementPane
                 BuyGrid.ItemsSource = view;
             }
             _buyDisplayKeys = keys;
+            if (!canReplace) _buyVisibleIds = keys.Select(key => key.Id).ToHashSet();
             GridSelectionScope.RestoreCells(BuyGrid, display, selected, row => row.PositionId);
             if (column is not null && BuyGrid.Columns.Contains(column) &&
                 display.FirstOrDefault(r => r.PositionId == currentId) is { } current)

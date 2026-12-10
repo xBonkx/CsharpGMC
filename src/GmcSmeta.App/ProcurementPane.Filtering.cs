@@ -48,7 +48,7 @@ public partial class ProcurementPane
         filterTiming?.Dispose();
         using var groupTiming = StartupTrace.Measure("procurement_group_plan");
         token.ThrowIfCancellationRequested();
-        var plan = ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort);
+        var plan = ProcurementViewPlanner.Build(visible, filter.Mode, filter.Sort, token);
         token.ThrowIfCancellationRequested();
         return plan;
     }

@@ -59,6 +59,11 @@ internal static class GridSelectionScopeChecks
         GridSelectionScope.RestoreCells(grid, new[] { replacement, duplicate, c }, captured, _ => 2L);
         Require(grid.SelectedCells.Count == 0, "Ambiguous identity must not restore any cell.");
         grid.ItemsSource = new[] { a, b, c };
+        grid.SelectedCells.Add(new DataGridCellInfo(a, first));
+        var mustNotEnumerate = Enumerable.Range(0, 1).Select<int, Row>(_ =>
+            throw new InvalidOperationException("Empty capture must not scan visible rows."));
+        GridSelectionScope.RestoreCells(grid, mustNotEnumerate, [], _ => 1L);
+        Require(grid.SelectedCells.Count == 0, "Empty capture must clear the rebound selection.");
         Require(GridSelectionScope.SelectRows(grid, new[] { a, b }), "Group selection failed.");
         Require(grid.SelectedCells.Count == 4 &&
             GridSelectionScope.Rows(grid).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),

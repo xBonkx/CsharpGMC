@@ -69,6 +69,12 @@ internal static class GridSelectionScope
     internal static void RestoreCells<T>(DataGrid grid, IEnumerable<T> visible,
         (long Id, DataGridColumn Column)[] cells, Func<T, long> identity) where T : class
     {
+        // Empty capture needs no identity lookup in the refreshed table.
+        if (cells.Length == 0)
+        {
+            ReplaceCells(grid, Array.Empty<DataGridCellInfo>());
+            return;
+        }
         var wanted = cells.Select(cell => cell.Id).ToHashSet();
         var rows = new Dictionary<long, T>();
         var ambiguous = new HashSet<long>();

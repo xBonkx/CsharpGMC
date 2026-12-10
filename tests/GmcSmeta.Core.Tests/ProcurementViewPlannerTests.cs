@@ -112,6 +112,18 @@ public sealed class ProcurementViewPlannerTests
     }
 
     [Fact]
+    public void CancelledPlanStopsInEveryModeAndSort()
+    {
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        cancellation.Cancel();
+        var rows = new[] { Row(1, 0, "П1", "Труба") };
+        foreach (var mode in ProcurementViewPlanner.Modes)
+        foreach (var sort in ProcurementViewPlanner.Sorts)
+            Assert.Throws<OperationCanceledException>(() =>
+                ProcurementViewPlanner.Build(rows, mode.Code, sort.Code, cancellation.Token));
+    }
+
+    [Fact]
     public void InvalidModeOrSort_ThrowsWithoutMutation()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => ProcurementViewPlanner.Build([], "unknown", "kp"));
