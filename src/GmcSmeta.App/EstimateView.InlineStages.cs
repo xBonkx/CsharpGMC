@@ -22,7 +22,8 @@ public partial class EstimateView
         SqlServerStages.StageInfo? Rest,
         Dictionary<long, decimal> DocumentTotals, string Revision,
         ILookup<long, long> SourcesBySystem, StageAllocationPresentation.Metrics Metrics,
-        string? FullMutationProblem, IReadOnlyList<decimal> AllocationAmounts);
+        string? FullMutationProblem, IReadOnlyList<decimal> AllocationAmounts,
+        CellWriteBaseline? WriteBaseline = null);
 
     private bool _inlineStagesOn;
     private bool _requestInlineStages;
@@ -183,6 +184,10 @@ public partial class EstimateView
                     if (rest is not null)
                         totals[rest.Id] = allTotals.GetValueOrDefault(rest.Id);
 
+                    var baseline = fullMutationProblem is null
+                        ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, checked((int)full), token) : null;
+                    if (fullMutationProblem is null && baseline is null)
+                        throw new InvalidOperationException("Не прочитан исходный снимок полного КП.");
                     if (string.IsNullOrWhiteSpace(revisionBefore) || revisionBefore != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                         throw new InvalidOperationException(
                             "Распределение изменилось во время чтения. Обнови смету.");
@@ -194,7 +199,7 @@ public partial class EstimateView
                     return new InlineStagesSnapshot(stages,
                         rows.ToDictionary(r => checked((int)r.SrcId)),
                         rest, totals, revisionBefore, index, metrics, fullMutationProblem,
-                        StageQuantityPreview.AllocationAmounts(stages.Count, rows));
+                        StageQuantityPreview.AllocationAmounts(stages.Count, rows), baseline);
                 }
                 finally { _inlineStagesReadGate.Release(); }
             }, token);
