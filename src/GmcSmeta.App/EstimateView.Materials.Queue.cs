@@ -11,6 +11,8 @@ public partial class EstimateView
 {
     private bool MaterialsCellReady => MaterialsRevisionReady && CostTabCanQueue("materials");
     private bool _materialsProjectionScheduled, _materialsFilterDeferred;
+    private CellWriteBaseline? _materialsCellBaseline;
+    private string _materialsCellBaselineRevision = "";
 
     private Task MaterialsCommitAsync(string column, MaterialsRow row, List<long> ids, string text)
     {
@@ -65,7 +67,11 @@ public partial class EstimateView
             "cost_price" => RequireCostTabSaved(SqlServerProcurement.SetProc(connection, contract, ids,
                 null, null, null, null, number, null, null, null, null, revision, clearCostPrice: number is null)),
             _ => RequireCostTabSaved(SqlServerCostSummary.SaveSummaryCells(connection, contract, edits, field, revision))
-        }, _cellRecovery.Begin(ids, field, input, "Материалы"));
+        }, _cellRecovery.Begin(ids, field, input, "Материалы"),
+            field == "purchase_price"
+                ? (connection, contract, revision, baseline) => SqlServerCostSummary.SaveSummaryCells(
+                    connection, contract, edits, field, revision, baseline)
+                : null);
     }
 
     private static Func<CostMaterialsData, CostMaterialsData> ProjectMaterialsRows(IEnumerable<long> ids,
@@ -79,11 +85,12 @@ public partial class EstimateView
     }
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
-        Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery)
+        Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
+        CostTabCompareAndSave? compareAndSave = null)
     {
         return QueueCostTabEdit("materials", "Материалы", _materialEdits, _materialsData!,
             preview, write, recovery, PublishMaterialsCellProjection, revision => _materialsRevision = revision,
-            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract));
+            (conn, contract) => SqlServerCostSummary.MaterialsData(conn, contract), compareAndSave);
     }
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,
