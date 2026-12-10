@@ -264,6 +264,47 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT CONVERT(bigint,transport_amount) FROM dbo.contracts WHERE id={foreignDoc}") == 120,
                 "Real conflict must preserve colleague's amount");
             Console.WriteLine("PASS summary/transfer/no-op/100 sequential totals writes with independent estimate and local conflict");
+            // Procurement starts with the published buy rows, not a freshly
+            // invented revision after another user changes the database.
+            var buy = SqlServerProcurement.ReadBuySnapshotIfChanged(cs, foreignDoc, "", null,
+                captureWriteBaseline: true)!;
+            Require(buy.CanWrite && buy.WriteBaseline is not null, "Writable procurement snapshot lacks baseline");
+            Saved(Save(ksPos, "price", "401", buy.Revision, contract: ksDoc));
+            var request = ProcurementRequestPlanner.ReadReport(cs, foreignDoc,
+                ProcurementRequestPlanner.ReportKind.Supplier, buy.Revision,
+                documentBaseline: buy.WriteBaseline);
+            Require(request.Rows.Any(row => row.PositionId == foreignPos), "Unrelated revision blocked request report");
+            var supplierEdit = SqlServerProcurement.InlineChange.Create(foreignPos,
+                "supplier", "F61 procurement supplier", null, null, "");
+            var buyLast = SqlServerProcurement.SaveInlineChange(cs, foreignDoc, supplierEdit,
+                buy.Revision, buy.WriteBaseline);
+            Saved(buyLast);
+            for (var n = 1; n <= 20; n++)
+            {
+                if (n % 5 == 0) Saved(Save(ksPos, "price", (410+n).ToString(), buyLast.Revision, contract: ksDoc));
+                var change = SqlServerProcurement.InlineChange.Create(foreignPos,
+                    "cost_price", n.ToString(), n, null, "");
+                buyLast = SqlServerProcurement.SaveInlineChange(cs, foreignDoc, change,
+                    buyLast.Revision, buyLast.CellBaseline);
+                Saved(buyLast);
+                Require(buyLast.CellBaseline is not null, "Procurement FIFO lost its receipt");
+            }
+            var ordered = SqlServerProcurement.SetProc(cs, foreignDoc, [foreignPos], null, "ordered",
+                "F61 order", null, null, null, null, null, null, buyLast.Revision,
+                documentBaseline: buyLast.CellBaseline);
+            Saved(ordered);
+            Require(ordered.CommittedDocumentBaseline?.MatchesDocument(Baseline(foreignDoc)) == true &&
+                Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={foreignPos}") == 20,
+                "Procurement actual price or confirmed baseline mismatch");
+            var external = SqlServerProcurement.SetProc(cs, foreignDoc, [foreignPos], null, null,
+                null, null, 25m, null, null, null, null, Rev());
+            Saved(external);
+            Refused(SqlServerProcurement.SaveInlineChange(cs, foreignDoc,
+                SqlServerProcurement.InlineChange.Create(foreignPos, "cost_price", "30", 30m, null, "ordered"),
+                ordered.Revision, ordered.CellBaseline), "real procurement conflict");
+            Require(Scalar($"SELECT CONVERT(bigint,cost_price) FROM dbo.procurement WHERE position_id={foreignPos}") == 25,
+                "Procurement conflict must preserve colleague's price");
+            Console.WriteLine("PASS procurement report / inline FIFO / bulk order / independent document / local conflict");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
