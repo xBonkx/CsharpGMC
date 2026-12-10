@@ -128,16 +128,29 @@ public sealed class CellWriteBaseline
         return JsonSerializer.Serialize(formulas.Where(pair => !Cells.Contains(pair.Key)).OrderBy(pair => pair.Key));
     }
 
-    internal string? Conflict(CellWriteBaseline now, long id, string field, string input)
+    internal string? Conflict(CellWriteBaseline now, long id, string field, string input) =>
+        Conflict(now, id, field, input, out _);
+
+    internal string? Conflict(CellWriteBaseline now, long id, string field, string input, out bool isolated)
     {
+        isolated = false;
         if (ContractId != now.ContractId || !Supports(field)) return "Нет исходных данных для безопасного сравнения.";
         var before = Position(Snapshot, id);
         var current = Position(now.Snapshot, id);
         if (before is null || current is null) return "Позиция удалена или перенесена. Правка не записана.";
         if (Cell(before, field) != Cell(current, field))
+        {
+            // A cell mismatch alone is insufficient: reject continuation if
+            // the document, scope, identity or dependent data changed as well.
+            isolated = CanProjectReceipt(field) && now.CanProjectReceipt(field) &&
+                Context == now.Context && SameDependencies(Snapshot, now.Snapshot) &&
+                Cell(before, "name") == Cell(current, "name") &&
+                Cell(before, "unit") == Cell(current, "unit") &&
+                Equals(before.GetValueOrDefault("catalog_item_id"), current.GetValueOrDefault("catalog_item_id"));
             return $"Эту ячейку изменили. Исходное: «{Display(before, field)}». " +
                 $"Сейчас на сервере: «{Display(current, field)}». Ваш ввод: «{input}». " +
                 "Правка не записана. После обновления можно оставить серверное значение или ввести своё заново.";
+        }
         // A renamed/reclassified item is not independent of its quantity or
         // price: name/unit also determine catalog identity and area rules.
         if (Cell(before, "name") != Cell(current, "name") || Cell(before, "unit") != Cell(current, "unit") ||

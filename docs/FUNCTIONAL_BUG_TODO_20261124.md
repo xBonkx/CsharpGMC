@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03 PARTIAL: narrow FIFO continuation after proven pre-write CAS conflict (note/purchase_price, different rows, contiguous reservations, original baseline); conflicted rows preserved in recovery, no new input until full readback, unknown COMMIT still hard stop. 5 unit cases authored, not run; other fields/writers, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
+
 10.12.2026 — BUG-F61.02/.03 PARTIAL: synchronized shared UndoManager state; per-document restore flight, no state lock across SQL, duplicate same-document restore rejected; ambiguous concurrent same-document publication clears only its history, preserves actual commit status/revision. 3 unit regressions authored, not run; legacy provenance, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
 
 09.12.2026 — FIN-COLUMNS-01 PARTIAL: материалы/СМР считаются по столбцам без переклассификации по названию; общие суммы Сводной включают отдельные расходы. Сборка 0 ошибок, 112 профильных xUnit PASS, SQL-суммы ДЕМО-КП-1 совпали. WPF/Excel-приёмка не завершена; без релиза. [Отчёт](FINANCIAL_COLUMNS_FIX_20261209.md).

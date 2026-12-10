@@ -28,6 +28,7 @@ public static partial class SqlServerDatabase
         public UndoSnapshot? CellBefore { get; init; }
         public UndoSnapshot? CellAfter { get; init; }
         public bool MergedConcurrentChanges { get; init; }
+        public bool IsolatedCellConflict { get; init; }
         // Populated only by a confirmed batch insert, in source row/child order.
         public IReadOnlyList<long> InsertedPositionIds { get; init; } = Array.Empty<long>();
         public static SaveResult Fail(string error, string revision) => new(false, error, revision);

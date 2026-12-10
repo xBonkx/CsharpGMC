@@ -1,3 +1,5 @@
+10.12.2026 — BUG-F61.02/.03 PARTIAL: narrow FIFO continuation after proven pre-write CAS conflict (note/purchase_price, different rows, contiguous reservations, original baseline); conflicted rows preserved in recovery, no new input until full readback, unknown COMMIT still hard stop. 5 unit cases authored, not run; other fields/writers, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
+
 10.12.2026 — BUG-F61.02/.03 PARTIAL: synchronized shared UndoManager state; per-document restore flight, no state lock across SQL, duplicate same-document restore rejected; ambiguous concurrent same-document publication clears only its history, preserves actual commit status/revision. 3 unit regressions authored, not run; legacy provenance, SQL/WPF/perf acceptance remain. No release/DDL/working DB.
 
 10.12.2026 — KP-SPEC-IDENTITY-01 PARTIAL: явное закрепление исходной маркировки старых строк без изменения количества, защита от сопоставления одинаковой площади при разных сечениях. Приёмка открыта.

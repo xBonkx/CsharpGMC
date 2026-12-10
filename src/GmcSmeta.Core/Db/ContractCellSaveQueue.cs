@@ -5,16 +5,22 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>
 /// A user edit remains unconfirmed until its SQL writer returns success.
-/// Each queue is FIFO, has one consumer, and stops after the first rejection
-/// or ambiguous COMMIT. It NEVER retries an edit automatically.
+/// FIFO, one consumer. A proven isolated cell conflict may drain contiguous
+/// independent direct edits already queued; all other failures stop the burst.
+/// It NEVER retries an edit automatically.
 /// The queue is an ordering layer, NOT an atomic multi-cell SQL transaction.
 /// </summary>
 public sealed class ContractCellSaveQueue
 {
-    public readonly record struct Edit(long PositionId, string Field, string Input);
+    public readonly record struct Edit(long PositionId, string Field, string Input)
+    {
+        public bool AfterIsolatedConflict { get; internal init; }
+        internal bool IsIndependentDirect => Field is "note" or "purchase_price";
+    }
 
     public readonly record struct Receipt(bool Saved, string Revision, string? Error, bool UnknownCommit = false)
     {
+        public bool IsolatedConflict { get; init; }
         public static Receipt Success(string revision) => new(true, revision, null);
         public static Receipt Reject(string error, string revision = "", bool unknownCommit = false) =>
             new(false, revision, error, unknownCommit);
@@ -50,8 +56,8 @@ public sealed class ContractCellSaveQueue
     public int PendingCount { get { lock (_sync) return _outstanding; } }
     public bool Blocked { get { lock (_sync) return _blocked; } }
     public string? LastError { get { lock (_sync) return _firstFailure?.Error; } }
-    // The initiating failure is shared by the whole stopped burst. Later
-    // continuations may complete in any order, but cannot change its cause.
+    // Preserve the first failure, except a later hard stop takes precedence
+    // over an isolated conflict (especially an unknown COMMIT).
     public Receipt? FirstFailure { get { lock (_sync) return _firstFailure; } }
 
     public Task<Receipt> Enqueue(Edit edit, OrderedWriteGate.Ticket? reservation = null)
@@ -67,7 +73,7 @@ public sealed class ContractCellSaveQueue
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            _items.Enqueue(new Entry(edit, completion, reservation));
+            _items.Enqueue(new Entry(edit with { AfterIsolatedConflict = false }, completion, reservation));
             _outstanding++;
             _idle ??= new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -108,6 +114,8 @@ public sealed class ContractCellSaveQueue
         // Distinct cells remain separate SaveCell transactions until a
         // verified atomic SQL batch API exists; no unsafe pseudo-batching.
         await Task.Delay(_debounce).ConfigureAwait(false);
+        var conflictedRows = new HashSet<long>();
+        OrderedWriteGate.Ticket? previous = null;
         while (true)
         {
             Entry entry;
@@ -125,7 +133,19 @@ public sealed class ContractCellSaveQueue
             Receipt receipt;
             try
             {
-                receipt = await _write(entry.Edit, entry.Reservation).ConfigureAwait(false);
+                var isolating = conflictedRows.Count != 0;
+                // Do not cross a reserved non-cell operation, even if it later
+                // gets rejected. The original FIFO proof would be lost.
+                var contiguous = previous is null ? entry.Reservation is null :
+                    entry.Reservation?.ImmediatelyFollows(previous) == true;
+                if (isolating && (!contiguous || !entry.Edit.IsIndependentDirect))
+                    receipt = Receipt.Reject("Правка не отправлена: после конфликта требуется сверка зависимых операций.");
+                else if (isolating && conflictedRows.Contains(entry.Edit.PositionId))
+                    receipt = Receipt.Reject("Правка не отправлена: эта строка уже имеет конфликт.") with
+                        { IsolatedConflict = true };
+                else
+                    receipt = await _write(entry.Edit with { AfterIsolatedConflict = isolating },
+                        entry.Reservation).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -134,22 +154,29 @@ public sealed class ContractCellSaveQueue
                 receipt = Receipt.Reject(ex.Message, unknownCommit: true);
             }
             finally { entry.Reservation?.Dispose(); }
+            previous = entry.Reservation;
 
             lock (_sync)
             {
+                // Only a positively classified direct conflict can continue.
+                // Unknown COMMIT always wins, even if a writer mislabels it.
+                var isolated = !receipt.Saved && !receipt.UnknownCommit &&
+                    receipt.IsolatedConflict && entry.Edit.IsIndependentDirect;
                 if (!receipt.Saved)
                 {
-                    _blocked = true;
-                    _firstFailure = receipt with
-                    {
-                        Error = receipt.Error ?? "SQL Server отклонил запись."
-                    };
+                    _blocked = true; // reject new submissions until full readback
+                    if (isolated) conflictedRows.Add(entry.Edit.PositionId);
+                    if (_firstFailure is null || (_firstFailure.Value.IsolatedConflict && !isolated))
+                        _firstFailure = receipt with
+                        {
+                            Error = receipt.Error ?? "SQL Server отклонил запись."
+                        };
                 }
                 // Publish the failure under the same lock before waking any
                 // UI continuation, including the first failed entry.
                 entry.Completion.TrySetResult(receipt);
                 _outstanding--;
-                if (!receipt.Saved)
+                if (!receipt.Saved && !isolated)
                 {
                     while (_items.TryDequeue(out var skipped))
                     {

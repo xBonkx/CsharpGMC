@@ -113,7 +113,9 @@ public static partial class SqlServerDatabase
         if (contractId != baseline.ContractId)
             return SaveResult.Fail("Исходный снимок относится к другому документу.", revision);
         now = ReadCellWriteBaseline(conn, tx, baseline.ContractId);
-        var problem = now is null ? "Документ удалён." : baseline.Conflict(now, positionId, field, input);
-        return problem is null ? null : SaveResult.Fail(problem, revision);
+        var isolated = false;
+        var problem = now is null ? "Документ удалён." : baseline.Conflict(now, positionId, field, input, out isolated);
+        // Only this pre-write CAS rejection may authorize a narrow FIFO continuation.
+        return problem is null ? null : SaveResult.Fail(problem, revision) with { IsolatedCellConflict = isolated };
     }
 }

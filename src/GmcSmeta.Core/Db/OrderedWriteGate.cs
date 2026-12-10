@@ -28,6 +28,7 @@ public sealed class OrderedWriteGate
 
         internal Ticket(Task predecessor) => _predecessor = predecessor;
         internal Task Completion => _done.Task;
+        internal bool ImmediatelyFollows(Ticket previous) => ReferenceEquals(_predecessor, previous.Completion);
 
         public Task WaitAsync()
         {

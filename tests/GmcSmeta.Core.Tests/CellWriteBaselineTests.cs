@@ -249,4 +249,29 @@ public sealed class CellWriteBaselineTests
     public void MalformedFormulaFailsClosed() =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
             Baseline().Conflict(Baseline(formulas: "broken"), 11, "qty", "25"));
+
+    [Fact]
+    public void IsolatedConflictRequiresDirectFieldAndUnchangedDependencies()
+    {
+        var before = Baseline(note: "old");
+        Assert.NotNull(before.Conflict(Baseline(note: "colleague"), 11, "note", "mine", out var isolated));
+        Assert.True(isolated);
+        foreach (var now in new[] { Baseline(note: "colleague", locked: true),
+            Baseline(note: "colleague", context: "changed"), Baseline(note: "colleague", system: 20) })
+        {
+            Assert.NotNull(before.Conflict(now, 11, "note", "mine", out isolated));
+            Assert.False(isolated);
+        }
+        var renamed = Baseline(note: "colleague");
+        renamed.Snapshot.Rows("positions")[0]["name"] = "new name";
+        Assert.NotNull(before.Conflict(renamed, 11, "note", "mine", out isolated));
+        Assert.False(isolated);
+        Assert.NotNull(before.Conflict(Baseline(qty: 3), 11, "qty", "4", out isolated));
+        Assert.False(isolated);
+        before.Snapshot.Rows("contract")[0]["stage_of"] = 99L;
+        var stage = Baseline(note: "colleague");
+        stage.Snapshot.Rows("contract")[0]["stage_of"] = 99L;
+        Assert.NotNull(before.Conflict(stage, 11, "note", "mine", out isolated));
+        Assert.False(isolated);
+    }
 }

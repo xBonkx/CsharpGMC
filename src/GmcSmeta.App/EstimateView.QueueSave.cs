@@ -51,7 +51,13 @@ public partial class EstimateView
     // buffered edits can use this without recursively enqueueing behind themselves.
     private ContractCellSaveQueue.Receipt WriteCellUnderLock(ContractCellSaveQueue.Edit edit)
     {
-        if (_serverConflict)
+        // Only the queue may authorize a contiguous, already submitted
+        // direct edit after a proven conflict. Never bypass via a legacy writer
+        // or fall back to a revision-only write.
+        if (edit.AfterIsolatedConflict && ((edit.Field is not ("note" or "purchase_price")) ||
+            _cellWriteBaseline is null || _cellWriteBaselineRevision != _serverRevision))
+            return ContractCellSaveQueue.Receipt.Reject("Нет исходного снимка для продолжения очереди.");
+        if (_serverConflict && !edit.AfterIsolatedConflict)
             return ContractCellSaveQueue.Receipt.Reject(
                 "Смета устарела. Обнови документ прежде чем повторять правку.");
         SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
@@ -63,7 +69,8 @@ public partial class EstimateView
             _serverConflict = true; // publish before releasing any next reservation
             InvalidateSparseReadback(); // unknown outcome: mandatory full readback
             return ContractCellSaveQueue.Receipt.Reject(
-                result.Error ?? "Сервер отказал в сохранении ячейки.", result.Revision);
+                result.Error ?? "Сервер отказал в сохранении ячейки.", result.Revision) with
+                { IsolatedConflict = result.IsolatedCellConflict };
         }
         _serverRevision = result.Revision;
         _cellWriteBaseline = result.CellBaseline;
@@ -93,7 +100,8 @@ public partial class EstimateView
 
     /// <summary>
     /// UI never displays a SQL success before its receipt; a second authoritative
-    /// read completes reconciliation. Errors stop subsequent queued writes.
+    /// read completes reconciliation. Only proven isolated direct conflicts
+    /// allow already queued independent writes; all require full readback.
     /// </summary>
     private void QueueSave(int rowId, string field, string input) =>
         _ = QueueSaveAsync(rowId, field, input);
@@ -132,9 +140,11 @@ public partial class EstimateView
                 _saveAwaitingReadback = false;
                 InvalidateSparseReadback();
                 var failure = _cellSaveQueue.FirstFailure ?? receipt;
-                _saveError ??= failure.UnknownCommit
-                    ? "Исход SQL COMMIT неизвестен: " + failure.Error
-                    : failure.Error ?? "Сервер отказал в записи.";
+                if (receipt.UnknownCommit || failure.UnknownCommit)
+                    _saveError = "Исход SQL COMMIT неизвестен: " +
+                        (receipt.UnknownCommit ? receipt.Error : failure.Error);
+                else
+                    _saveError ??= failure.Error ?? "Сервер отказал в записи.";
             }
             else
             {

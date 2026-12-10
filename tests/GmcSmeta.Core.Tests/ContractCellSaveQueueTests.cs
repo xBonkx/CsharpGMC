@@ -254,4 +254,92 @@ public sealed class ContractCellSaveQueueTests
         Assert.False(queue.Blocked);
         Assert.Equal(0, queue.PendingCount);
     }
+
+    [Fact]
+    public async Task IsolatedConflict_OnlyIndependentQueuedRowsContinue_AndNewEditsBlocked()
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempted = new List<ContractCellSaveQueue.Edit>();
+        var gate = new OrderedWriteGate();
+        var queue = new ContractCellSaveQueue(async edit =>
+        {
+            attempted.Add(edit);
+            if (edit.PositionId == 1)
+            {
+                entered.TrySetResult(true);
+                await release.Task;
+                return ContractCellSaveQueue.Receipt.Reject("same cell", "remote") with { IsolatedConflict = true };
+            }
+            return ContractCellSaveQueue.Receipt.Success("own");
+        }, TimeSpan.Zero);
+        var a = queue.Enqueue(Edit(1), gate.Reserve());
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var b = queue.Enqueue(new(1, "purchase_price", "10"), gate.Reserve());
+        var c = queue.Enqueue(Edit(2), gate.Reserve());
+        release.TrySetResult(true);
+        var results = await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(results[0].Saved);
+        Assert.False(results[1].Saved);
+        Assert.True(results[2].Saved);
+        Assert.Equal(new long[] { 1, 2 }, attempted.Select(e => e.PositionId));
+        Assert.True(attempted[1].AfterIsolatedConflict);
+        Assert.True(queue.Blocked);
+        Assert.False((await queue.Enqueue(Edit(3), gate.Reserve())).Saved);
+        await queue.WhenIdleAsync();
+        queue.ResumeAfterReadback();
+        Assert.True((await queue.Enqueue(Edit(4), gate.Reserve())).Saved);
+        Assert.False(attempted[^1].AfterIsolatedConflict);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IsolatedConflict_DoesNotCrossStructuralReservationOrDependentCell(bool structuralGap)
+    {
+        var gate = new OrderedWriteGate();
+        var attempted = new List<long>();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new ContractCellSaveQueue(async edit =>
+        {
+            attempted.Add(edit.PositionId);
+            await release.Task;
+            return ContractCellSaveQueue.Receipt.Reject("same cell", "remote") with { IsolatedConflict = true };
+        }, TimeSpan.Zero);
+        var a = queue.Enqueue(Edit(1), gate.Reserve());
+        using var structural = structuralGap ? gate.Reserve() : null;
+        var b = queue.Enqueue(new(2, structuralGap ? "note" : "qty", "10"), gate.Reserve());
+        var c = queue.Enqueue(Edit(3), gate.Reserve());
+        release.TrySetResult(true);
+        var results = await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(results, r => Assert.False(r.Saved));
+        Assert.Equal(new long[] { 1 }, attempted);
+        Assert.True(queue.Blocked);
+        await queue.WhenIdleAsync();
+    }
+
+    [Fact]
+    public async Task UnknownCommitAfterIsolatedConflict_StopsAndTakesPrecedence()
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempted = new List<long>();
+        var queue = new ContractCellSaveQueue(async edit =>
+        {
+            attempted.Add(edit.PositionId);
+            await release.Task;
+            if (edit.PositionId == 2) throw new IOException("lost COMMIT");
+            return ContractCellSaveQueue.Receipt.Reject("same cell", "remote") with { IsolatedConflict = true };
+        }, TimeSpan.Zero);
+        var a = queue.Enqueue(Edit(1));
+        var b = queue.Enqueue(Edit(2));
+        var c = queue.Enqueue(Edit(3));
+        release.TrySetResult(true);
+        var results = await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(results[0].IsolatedConflict);
+        Assert.True(results[1].UnknownCommit);
+        Assert.False(results[2].Saved);
+        Assert.Equal(new long[] { 1, 2 }, attempted);
+        Assert.True(queue.FirstFailure!.Value.UnknownCommit);
+        await queue.WhenIdleAsync();
+    }
 }
