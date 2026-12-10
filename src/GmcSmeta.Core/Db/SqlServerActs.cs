@@ -1164,7 +1164,8 @@ public static partial class SqlServerActs
     /// Возвращает id новой позиции.
     /// </summary>
     public static long AddExtraLine(string connectionString, long actId, long systemId,
-        string name, string unit, decimal qty, decimal price, string expectedRevision, long? expectedContractId = null)
+        string name, string unit, decimal qty, decimal price, string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         name = (name ?? "").Trim();
         unit = (unit ?? "").Trim();
@@ -1178,8 +1179,8 @@ public static partial class SqlServerActs
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) throw new InvalidOperationException("Отсутствует meta.rev.");
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            throw new InvalidOperationException("Данные изменены другим сотрудником. Обнови КС.");
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) throw new DBConcurrencyException(conflict.Error);
 
         long contractId;
         string actNumber = "", objectName = "";
