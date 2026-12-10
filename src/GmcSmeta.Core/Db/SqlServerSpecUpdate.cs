@@ -353,10 +353,10 @@ public static class SqlServerSpecUpdate
             log.ExecuteNonQuery();
         }
         cancellationToken.ThrowIfCancellationRequested();
-        SqlServerWorkspace.BumpRevision(conn, tx);
+        var appliedRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
         // Unknown outcome is deliberately propagated, never automatically retried.
         tx.Commit();
-        return new SpecSqlApplyResult(SqlServerDatabase.Revision(conn), historyId,
+        return new SpecSqlApplyResult(appliedRevision, historyId,
             title, totalBefore, totalAfter);
     }
 

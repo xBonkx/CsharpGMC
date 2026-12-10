@@ -89,8 +89,10 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
         Assert.Contains("CanChangeHeader(estimate, baselineRevision, false)", cells);
         var spec = Source("EstimateView.SpecificationUpdate.cs");
-        Assert.Contains("plan.Revision != revision", spec);
-        Assert.Contains("expected == plan.Revision", spec);
+        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", spec);
+        Assert.Contains("!sameDocument", spec);
+        Assert.Contains("expected == revision", spec);
+        Assert.Contains("invalidateLocalHistory: true", spec);
         Assert.Contains("SqlServerExcelExistingUpdate.Apply(_sqlConnectionString, path, plan", spec);
     }
 

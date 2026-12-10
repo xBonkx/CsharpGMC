@@ -13,6 +13,7 @@ public sealed record ExcelExistingSnapshot(
     IReadOnlyList<ExcelExistingDbRow> Rows, IReadOnlyList<string> UniqueSystems)
 {
     public Func<ExcelExistingSourceRow, string?>? AdditionBlocker { get; init; }
+    public CellWriteBaseline? DocumentBaseline { get; init; }
 }
 
 public sealed class ExcelExistingCommitUncertainException : Exception
@@ -78,11 +79,11 @@ public static partial class SqlServerExcelExistingUpdate
     }
 
     public static ExcelExistingSnapshot Read(string connectionString, long contractId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool captureBaseline = false)
     {
         token.ThrowIfCancellationRequested();
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        if (contractId is <= 0 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var conn = SqlReadCancellation.Open(connectionString, token);
         VerifyConnectedWritableTarget(conn, connectionString, token);
         token.ThrowIfCancellationRequested();
@@ -118,25 +119,30 @@ public static partial class SqlServerExcelExistingUpdate
                 SqlFlag.Read(r, 3);
         }
 
+        protection |= SqlServerWorkspace.IsKpArchived(conn, tx, contractId);
         var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
+        var baseline = captureBaseline
+            ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, token)
+                ?? throw new DBConcurrencyException("Не прочитан исходный снимок КП.")
+            : null;
         token.ThrowIfCancellationRequested();
         tx.Commit();
         token.ThrowIfCancellationRequested();
         return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
-            projection.Rows, projection.InsertionSystems) { AdditionBlocker = projection.AdditionIssue };
+            projection.Rows, projection.InsertionSystems) { AdditionBlocker = projection.AdditionIssue, DocumentBaseline = baseline };
     }
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,
         string filePath, IReadOnlyList<ExcelImportBlock> blocks, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var snapshot = Read(connectionString, contractId, token);
+        var snapshot = Read(connectionString, contractId, token, captureBaseline: true);
         return ExcelExistingUpdatePlan.Build(contractId, snapshot.Revision,
             FileFingerprint(filePath, token), snapshot.Rows,
             ExcelExistingUpdatePlan.Flatten(blocks, token), snapshot.UniqueSystems,
             snapshot.Protected, string.Join(";", blocks.Select(x =>
                 x.Sheet + ":" + x.FirstRow + "-" + x.LastRow)), token: token,
-            additionBlocker: snapshot.AdditionBlocker);
+            additionBlocker: snapshot.AdditionBlocker, documentBaseline: snapshot.DocumentBaseline);
     }
 
     public static bool WasCommitted(string connectionString, long contractId, string operationId)
@@ -217,8 +223,11 @@ public static partial class SqlServerExcelExistingUpdate
             // as the revision of the old Excel transaction.
             return new SqlServerDatabase.SaveResult(true, null, evidence.AfterRevision);
         }
-        if (!string.Equals(lockedRevision, plan.Revision, StringComparison.Ordinal))
-            throw new DBConcurrencyException("Смета изменилась после предпросмотра. Построй план заново.");
+        if (plan.ContractId is <= 0 or > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(plan.ContractId));
+        SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)plan.ContractId,
+            plan.Revision, lockedRevision, plan.DocumentBaseline);
+        SqlServerWorkspace.RequireKpActive(conn, tx, plan.ContractId);
 
         long objectId;
         string areaMode;
@@ -536,7 +545,10 @@ public static partial class SqlServerExcelExistingUpdate
         }
         // Use the revision observed in the committed transaction. A second
         // network read after COMMIT could fail and falsely look like a failed write.
-        return new SqlServerDatabase.SaveResult(true, null, appliedRevision);
+        // Excel has its own persistent, dependency-checked quantity Undo.
+        // Do not publish a generic full-document Undo receipt for this operation.
+        return new SqlServerDatabase.SaveResult(true, null, appliedRevision)
+        { MergedConcurrentChanges = lockedRevision != plan.Revision };
     }
 
     private static void CommonParams(SqlCommand cmd, long contractId, long objectId, string planId)

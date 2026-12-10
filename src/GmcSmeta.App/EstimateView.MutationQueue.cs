@@ -12,7 +12,8 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private async Task RunEstimateMutationAsync(string working,
-        Func<string, SqlServerDatabase.SaveResult> writer, string success, Func<bool> targetCurrent)
+        Func<string, SqlServerDatabase.SaveResult> writer, string success, Func<bool> targetCurrent,
+        bool invalidateLocalHistory = false)
     {
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CommandWriteCurrent(snapshot, revision) ||
@@ -49,7 +50,8 @@ public partial class EstimateView
                     _serverConflict = true;
                 return;
             }
-            if (result.CellBefore is not null && result.CellAfter is not null)
+            if (invalidateLocalHistory) ForgetAmbiguousDraftHistory();
+            else if (result.CellBefore is not null && result.CellAfter is not null)
                 AcceptMoveReceipt(result);
             _serverRevision = result.Revision;
             _saveAwaitingReadback = true;
@@ -64,7 +66,7 @@ public partial class EstimateView
         {
             // A lost COMMIT acknowledgement is ambiguous; don't continue
             // using an old revision until authoritative reload succeeds.
-            MainWindow.Undo?.Forget(_contractId);
+            ForgetAmbiguousDraftHistory();
             _serverConflict = true;
             _saveError = ex.Message;
         }

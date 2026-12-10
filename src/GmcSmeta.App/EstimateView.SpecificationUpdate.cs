@@ -35,6 +35,9 @@ public partial class EstimateView
 
         var document = _doc;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
+        if (baseline is null || baseline.ContractId != _contractId)
+        { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         bool TargetCurrent() => _isKp && !_doc.IsStage && !_doc.StageRest &&
             ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision);
         bool PreviewCurrent() => TargetCurrent() && CanTransferDocument && CanAppendImport(revision);
@@ -77,16 +80,20 @@ public partial class EstimateView
                 SetStatus("Актуализация отменена.", false);
                 return;
             }
-            if (!PreviewCurrent() || plan.ContractId != _contractId || plan.Revision != revision)
+            // The preview may have observed a newer global revision from an
+            // unrelated estimate. Compare the actual original document off UI.
+            var sameDocument = await Task.Run(() => baseline.MatchesDocument(plan.DocumentBaseline));
+            if (!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument)
                 throw new InvalidOperationException("КП изменилось после сравнения. Обновите его и повторите актуализацию.");
 
             // Reuse the normal writer gate and authoritative document readback.
             // Apply revalidates the file, revision, row locks and plan inside SQL.
             await RunEstimateMutationAsync("Актуализация объёмов…",
-                expected => expected == plan.Revision
+                expected => expected == revision
                     ? SqlServerExcelExistingUpdate.Apply(_sqlConnectionString, path, plan, CancellationToken.None)
                     : throw new InvalidOperationException("Ревизия КП изменилась."),
-                "Актуализация подтверждена. Выполняется сверка…", TargetCurrent);
+                "Актуализация подтверждена. Выполняется сверка…", TargetCurrent,
+                invalidateLocalHistory: true);
         }
         catch (Exception ex)
         {

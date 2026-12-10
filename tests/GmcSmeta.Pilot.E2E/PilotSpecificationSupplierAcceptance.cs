@@ -25,13 +25,14 @@ internal static class PilotSpecificationSupplierAcceptance
 
             ExcelExistingUpdatePlan Plan(decimal qty)
             {
-                var snapshot = SqlServerExcelExistingUpdate.Read(cs, contract);
+                var snapshot = SqlServerExcelExistingUpdate.Read(cs, contract, captureBaseline: true);
                 var row = snapshot.Rows.Single(r => r.Id == id);
                 var incoming = new ExcelExistingSourceRow(1, null, row.SectionPath, row.ParentName,
                     row.Number, row.Name, row.Unit, qty, 999, 888, 777, "Excel note", 15, id);
                 return ExcelExistingUpdatePlan.Build(contract, snapshot.Revision,
                     SqlServerExcelExistingUpdate.FileFingerprint(file), snapshot.Rows,
-                    new[] { incoming }, snapshot.UniqueSystems, snapshot.Protected, "supplier-test");
+                    new[] { incoming }, snapshot.UniqueSystems, snapshot.Protected, "supplier-test",
+                    documentBaseline: snapshot.DocumentBaseline);
             }
 
             void Verify(decimal quantity, string stage)
@@ -49,12 +50,34 @@ internal static class PilotSpecificationSupplierAcceptance
             var change = plan.Differences.Single(d => d.Existing?.Id == id);
             PilotRunner.Check(change.SafeToApply, "Supplier-only planning record must not block quantity");
             change.Apply = true;
+            // Advance only the global revision by writing an independent document.
+            var independent = SqlServerWorkspace.CreateEmptyContract(cs, p.ObjectId,
+                new SqlServerWorkspace.NewContractData("kp", "F61-SPEC-OTHER", "",
+                    "F61 independent specification", null, null), p.Revision());
+            var independentSection = SqlServerDatabase.AddSection(cs, independent, "Rows", false, null, p.Revision());
+            PilotRunner.Check(independentSection.Saved && p.Revision() != plan.Revision,
+                "F61 unrelated write advances global revision");
             var saved = SqlServerExcelExistingUpdate.Apply(cs, file, plan);
-            PilotRunner.Check(saved.Saved, "Quantity update with supplier: " + saved.Error);
+            PilotRunner.Check(saved.Saved && saved.MergedConcurrentChanges && saved.Revision == p.Revision(),
+                "Quantity update with supplier and unrelated revision: " + saved.Error);
             Verify(3, "plan");
 
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
             PilotRunner.Check(undone.Saved, "Quantity undo with supplier: " + undone.Error);
+            Verify(2, "plan");
+
+            // A real change in this KP must still invalidate the original plan.
+            File.WriteAllText(file, "F61 stale specification");
+            var stale = Plan(5);
+            stale.Differences.Single(d => d.Existing?.Id == id).Apply = true;
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Коллега' WHERE id=@id", ("@id", id));
+            var staleRejected = false;
+            try { SqlServerExcelExistingUpdate.Apply(cs, file, stale); }
+            catch (DBConcurrencyException) { staleRejected = true; }
+            PilotRunner.Check(staleRejected, "F61 changed own document rejected even without rev bump");
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Ручное примечание' WHERE id=@id", ("@id", id));
             Verify(2, "plan");
 
             // The supplier can be assigned through different screens:

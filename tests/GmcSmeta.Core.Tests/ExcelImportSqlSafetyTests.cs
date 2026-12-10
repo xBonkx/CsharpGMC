@@ -53,6 +53,27 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ExistingUpdatePinsPreviewScopeAndPreservesDedicatedUndo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerExcelExistingUpdate.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var update = File.ReadAllText(Path.Combine(db, "SqlServerExcelExistingUpdate.cs"));
+        Assert.Contains("captureBaseline: true", update);
+        Assert.Contains("documentBaseline: snapshot.DocumentBaseline", update);
+        Assert.Contains("plan.Revision, lockedRevision, plan.DocumentBaseline", update);
+        Assert.Contains("RequireKpActive(conn, tx, plan.ContractId)", update);
+        Assert.DoesNotContain("DocumentWriteReceipt(", update);
+        var plan = File.ReadAllText(Path.Combine(db, "ExcelExistingUpdatePlan.cs"));
+        Assert.Contains("token, _additionBlocker, DocumentBaseline);", plan);
+        Assert.Contains("DocumentBaseline = documentBaseline", plan);
+        var legacy = File.ReadAllText(Path.Combine(db, "SqlServerSpecUpdate.cs"));
+        Assert.Contains("return new SpecSqlApplyResult(appliedRevision", legacy);
+    }
+
+    [Fact]
     public void NegativeValues_AreRejectedBeforeOpeningPilotConnection()
     {
         var block = new ExcelImportBlock { Sheet = "Смета", FirstRow = 2, LastRow = 4 };

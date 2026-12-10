@@ -80,6 +80,7 @@ public sealed class ExcelExistingUpdatePlan
     public string ScopeKey { get; }
     public string PlanId { get; }
     public IReadOnlyList<ExcelExistingDifference> Differences { get; }
+    public CellWriteBaseline? DocumentBaseline { get; private init; }
 
     // Only for rebuilding independently reviewed mappings; SQL always validates live state.
     private IReadOnlyList<ExcelExistingDbRow> _originalRows = Array.Empty<ExcelExistingDbRow>();
@@ -203,7 +204,7 @@ public sealed class ExcelExistingUpdatePlan
             throw new InvalidOperationException("ID не является безопасным кандидатом этого договора.");
         var mappings = new Dictionary<int, long>(_manualMappings) { [sourceOrdinal] = existingId };
         return Build(ContractId, Revision, FileSha256, _originalRows,
-            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token, _additionBlocker);
+            _sourceRows, _availableSystems, _contractLocked, _originalScope, mappings, token, _additionBlocker, DocumentBaseline);
     }
 
     public static IReadOnlyList<ExcelExistingSourceRow> Flatten(IReadOnlyList<ExcelImportBlock> blocks,
@@ -256,12 +257,15 @@ public sealed class ExcelExistingUpdatePlan
         IReadOnlyList<ExcelExistingSourceRow> incoming,
         IReadOnlyCollection<string> availableSystems, bool contractLocked = false,
         string scopeKey = "", IReadOnlyDictionary<int, long>? explicitMappings = null,
-        CancellationToken token = default, Func<ExcelExistingSourceRow, string?>? additionBlocker = null)
+        CancellationToken token = default, Func<ExcelExistingSourceRow, string?>? additionBlocker = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0 || string.IsNullOrWhiteSpace(revision) ||
             fileSha256.Length != 64 || !fileSha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Нет корректного договора, ревизии или SHA-256 Excel.");
+        if (documentBaseline is not null && documentBaseline.ContractId != contractId)
+            throw new ArgumentException("Снимок относится к другому договору.", nameof(documentBaseline));
         if (incoming.Count > 100_000 || incoming.Count == 0)
             throw new ArgumentException("Выбери непустой Excel до 100 000 позиций.");
         var sourceByOrdinal = new Dictionary<int, ExcelExistingSourceRow>(incoming.Count);
@@ -472,6 +476,7 @@ public sealed class ExcelExistingUpdatePlan
         var plan = new ExcelExistingUpdatePlan(contractId, revision, fileSha256.ToLowerInvariant(),
             scopeHash, id, diffs)
         {
+            DocumentBaseline = documentBaseline,
             _originalRows = existing.ToArray(),
             _sourceRows = incoming.ToArray(),
             _availableSystems = availableSystems.ToArray(),
