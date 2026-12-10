@@ -243,6 +243,7 @@ public static partial class SqlServerProcurement
         IReadOnlyList<SystemChoice> Systems, string Revision, DateTime Day)
     {
         public bool CanWrite { get; init; }
+        public CellWriteBaseline? WriteBaseline { get; init; }
     }
 
     /// <summary>
@@ -267,7 +268,7 @@ public static partial class SqlServerProcurement
     /// </summary>
     public static BuySnapshot? ReadBuySnapshotIfChanged(string connectionString, int contractId,
         string publishedRevision, DateTime? publishedDay, CancellationToken token = default,
-        bool? publishedCanWrite = null)
+        bool? publishedCanWrite = null, bool captureWriteBaseline = false)
     {
         token.ThrowIfCancellationRequested();
         using var conn = token.CanBeCanceled
@@ -327,6 +328,11 @@ public static partial class SqlServerProcurement
                 editable = SqlFlag.Read(reader, 0);
             }
             token.ThrowIfCancellationRequested();
+            var canWrite = editable && SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource);
+            var baseline = captureWriteBaseline && canWrite
+                ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;
+            if (captureWriteBaseline && canWrite && baseline is null)
+                throw new InvalidOperationException("Не прочитан исходный снимок закупок.");
             var confirmed = Revision();
             token.ThrowIfCancellationRequested();
             // Retry read-only work once on the same connection. Never publish
@@ -334,7 +340,7 @@ public static partial class SqlServerProcurement
             if (!CanReuseBuySnapshot(revision, confirmed, day, DateTime.Today)) continue;
             return new BuySnapshot(rows, systems, revision, day)
             {
-                CanWrite = editable && SqlSchemaCompatibility.IsWritablePilot(conn.Database, conn.DataSource)
+                CanWrite = canWrite, WriteBaseline = baseline
             };
         }
         throw new InvalidOperationException("Данные изменились при чтении закупок. Обновите таблицу.");
