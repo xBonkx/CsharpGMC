@@ -37,17 +37,38 @@ internal static class KsRequisitesChecks
                 Require(ks3.Cell("G" + summaryRow).GetString() == "01" && ks3.Cell("I" + summaryRow).GetString() == "2026",
                     "Customer KS-3 base date parts incorrect: " + form);
             }
-            Require(ks2.CellsUsed().Any(c => c.GetString().Contains("4")), "DS number absent: " + form);
-            Require(!ks2.CellsUsed().Any(c => c.GetString().Contains("Неверный подрядчик ДС")), "DS contractor replaced main: " + form);
+            // Requisites are literal captions/values; do not ask ClosedXML
+            // to recalculate every unrelated financial formula in a text search.
+            Require(ks2.CellsUsed().Any(c => !c.HasFormula && c.GetString().Contains("4")), "DS number absent: " + form);
+            Require(!ks2.CellsUsed().Any(c => !c.HasFormula && c.GetString().Contains("Неверный подрядчик ДС")), "DS contractor replaced main: " + form);
             if (form == "dns")
             {
                 Require(ks2.Cell("F13").GetString() == "4" && ks2.Cell("F14").GetString() == "11" &&
                     ks2.Cell("G14").GetString() == "08", "DNS DS fields not separate from main date.");
                 Require(ks3.Cell("G15").GetString() == "4" && ks3.Cell("G16").GetString() == "11", "DNS KS-3 lost DS.");
+                // A two-line act has its totals immediately after the heading
+                // and two item rows (26..28). Every formula is regenerated,
+                // including the template's carry-through G28.
+                Require(ks2.Cell("H27").HasFormula && ks2.Cell("H28").HasFormula &&
+                    ks2.Cell("H29").HasFormula && ks2.Cell("H30").HasFormula && ks2.Cell("H31").HasFormula,
+                    "DNS rebuilt act formulas missing");
+                Require(ks3.Cell("G28").FormulaA1 == "G29" && ks3.Cell("G29").FormulaA1 == "G30",
+                    "DNS rebuilt summary links missing");
+                Require(ks3.CellsUsed().Count(c => c.HasFormula) == 9,
+                    "DNS summary contains unexpected historical formula cells");
+                var reference = "'" + ks2.Name.Replace("'", "''") + "'!";
+                Require(ks3.Cell("G30").FormulaA1.Contains(reference + "H29", StringComparison.Ordinal) &&
+                    ks3.Cell("G31").FormulaA1.Contains(reference + "H30", StringComparison.Ordinal) &&
+                    ks3.Cell("G32").FormulaA1.Contains(reference + "H31", StringComparison.Ordinal),
+                    "DNS summary must point to the newly built act");
+                Require(Math.Abs(ks2.Cell("H29").GetDouble() - (double)act.Ks3Net) < .011 &&
+                    Math.Abs(ks2.Cell("H30").GetDouble() - (double)act.Vat) < .011 &&
+                    Math.Abs(ks2.Cell("H31").GetDouble() - (double)act.Total) < .011,
+                    "DNS rebuilt act financial totals differ from source");
             }
             if (form == "r4")
                 Require(!ks2.CellsUsed().Where(c => c.Address.ToString() != "A1").Concat(ks3.CellsUsed()).Any(c =>
-                    c.GetString().Contains("Цурупий") || c.GetString().Contains("Фактория")), "R4 leaked template requisites.");
+                    !c.HasFormula && (c.GetString().Contains("Цурупий") || c.GetString().Contains("Фактория"))), "R4 leaked template requisites.");
             var originalGross = p.Report.PeriodGross;
             var gross = ks3.Cell(form == "dns" ? "G32" : "G29").GetDouble();
             Require(Math.Abs(gross - (double)originalGross) < .011, "Requisites changed a financial total: " + form);
@@ -70,10 +91,10 @@ internal static class KsRequisitesChecks
             using var extraBook = KsCustomerForms.Create(p with { Report = p.Report with { Acts = new[] { extra } } });
             if (form == "r4")
                 Require(!extraBook.Worksheets.SelectMany(sheet => sheet.CellsUsed()).Any(c =>
-                    c.GetString().Contains("№6 от 10.10.2026") || c.GetString().Contains("№7 от 11.11.2026")),
+                    !c.HasFormula && (c.GetString().Contains("№6 от 10.10.2026") || c.GetString().Contains("№7 от 11.11.2026"))),
                     "R4 must omit supplements per owner-approved form");
             else
-                Require(extraBook.Worksheets.First().CellsUsed().Any(c => c.GetString().Contains("№6 от 10.10.2026")),
+                Require(extraBook.Worksheets.First().CellsUsed().Any(c => !c.HasFormula && c.GetString().Contains("№6 от 10.10.2026")),
                     "Additional DS lines lost: " + form);
             Console.WriteLine("PASS legal/DS requisites, extra lines and unchanged totals: " + form);
         }

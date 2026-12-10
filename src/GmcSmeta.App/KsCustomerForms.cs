@@ -132,6 +132,18 @@ public static class KsCustomerForms
         {
             var ks2 = form == Form.Dns ? book.Worksheet("KS2") : book.Worksheet(1);
             var ks3 = form == Form.Dns ? book.Worksheet("KS3") : book.Worksheet(2);
+            if (form == Form.Dns)
+            {
+                // DNS contains 26 historical KS-2 formulas and 9 KS-3
+                // formulas, including references to a previous act sheet
+                // that does not exist in this workbook. ClosedXML can retain
+                // invalid calculation dependencies through CopyTo/row shifts.
+                // Keep all formatting and static captions, but discard that
+                // obsolete formula graph BEFORE any copy or row resizing.
+                // FillDnsAct and FillDnsSummary recreate every monetary formula.
+                ClearTemplateFormulas(ks2);
+                ClearTemplateFormulas(ks3);
+            }
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var package in packages)
             {
@@ -195,6 +207,12 @@ public static class KsCustomerForms
         // exported sheets; formulas here are direct cell references.
         RemoveTemplateDefinedNames(workbook);
         return workbook;
+    }
+
+    private static void ClearTemplateFormulas(IXLWorksheet sheet)
+    {
+        foreach (var cell in sheet.CellsUsed().Where(cell => cell.HasFormula).ToArray())
+            cell.Clear(XLClearOptions.Contents);
     }
 
     private static void RemoveTemplateDefinedNames(XLWorkbook workbook)
@@ -449,6 +467,7 @@ public static class KsCustomerForms
         ws.Cell("G31").FormulaA1=FormulaSum(refs.Select(x=>SheetRef(x.Name)+"H"+x.Vat));
         ws.Cell("G32").FormulaA1=FormulaSum(refs.Select(x=>SheetRef(x.Name)+"H"+x.Total));
         ws.Cell("G29").FormulaA1="G30";
+        ws.Cell("G28").FormulaA1="G29";
         for(int i=0;i<g.Previous.Count;i++)
         {
             var prior=g.Previous[i];

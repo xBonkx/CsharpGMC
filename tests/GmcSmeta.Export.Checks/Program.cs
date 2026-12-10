@@ -38,11 +38,11 @@ internal static class Program
                         Assert(ks.Worksheets.Any(w=>w.Name.StartsWith("кс-3",StringComparison.OrdinalIgnoreCase)),
                             "KS-3 missing");
                         var act=ks.Worksheets.First(w=>w.Name.StartsWith("кс-2",StringComparison.OrdinalIgnoreCase));
-                        Assert(act.CellsUsed().Any(c=>c.GetString().Contains("Заказчик")),
+                        Assert(act.CellsUsed().Any(c=>!c.HasFormula && c.GetString().Contains("Заказчик")),
                             "Customer requisites missing: "+form);
-                        Assert(act.CellsUsed().Any(c=>c.GetString().Contains("Система В1")),
+                        Assert(act.CellsUsed().Any(c=>!c.HasFormula && c.GetString().Contains("Система В1")),
                             "Section heading missing: "+form);
-                        Assert(act.CellsUsed().Any(c=>c.GetString().Contains("Изделие")),
+                        Assert(act.CellsUsed().Any(c=>!c.HasFormula && c.GetString().Contains("Изделие")),
                             "Act lines missing: "+form);
                         if(form=="dns"||form=="r4")
                             Assert(act.CellsUsed().Any(c=>!string.IsNullOrEmpty(c.FormulaA1)),
