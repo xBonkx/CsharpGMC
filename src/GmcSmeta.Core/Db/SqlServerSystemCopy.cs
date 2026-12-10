@@ -43,7 +43,8 @@ public static class SqlServerSystemCopy
         CopySystemTo(connectionString, contractId, sourceSystemId, contractId, newName, expectedRevision).Save;
 
     public static CopyResult CopySystemTo(string connectionString, long sourceContractId,
-        long sourceSystemId, long targetContractId, string newName, string expectedRevision)
+        long sourceSystemId, long targetContractId, string newName, string expectedRevision,
+        CellWriteBaseline? sourceBaseline = null, CellWriteBaseline? targetBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         newName = (newName ?? "").Trim();
@@ -54,8 +55,34 @@ public static class SqlServerSystemCopy
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         CopyResult Fail(string message) => new(SqlServerDatabase.SaveResult.Fail(message, rev ?? expectedRevision), null);
-        if (string.IsNullOrWhiteSpace(rev) || !string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return Fail("Данные изменились. Обновите смету.");
+        if (string.IsNullOrWhiteSpace(rev))
+            return Fail("Нет метки ревизии в SQL Server.");
+        var same = sourceContractId == targetContractId;
+        CellWriteBaseline? targetBefore = null;
+        if (sourceBaseline is null && targetBaseline is null)
+        {
+            if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+                return Fail("Данные изменились. Обновите смету.");
+        }
+        else
+        {
+            // Require both original scopes for cross-document copies.
+            if (sourceBaseline is null || (!same && targetBaseline is null) ||
+                (same && targetBaseline is not null) ||
+                sourceContractId > int.MaxValue || targetContractId > int.MaxValue)
+                return Fail("Нет исходных снимков источника и назначения.");
+            try
+            {
+                var sourceBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx,
+                    (int)sourceContractId, expectedRevision, rev, sourceBaseline);
+                targetBefore = same ? sourceBefore : SqlServerDatabase.RequireDocumentBaseline(conn, tx,
+                    (int)targetContractId, expectedRevision, rev, targetBaseline);
+            }
+            catch (DBConcurrencyException ex) { return Fail(ex.Message); }
+        }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, sourceContractId) ||
+            (!same && SqlServerWorkspace.IsKpArchived(conn, tx, targetContractId)))
+            return Fail("КП в архиве. Сначала верните его в работу.");
 
         // One database and one object only. Destination stages are managed by
         // their allocation editor, not by inserting unlinked copied positions.
@@ -75,7 +102,6 @@ public static class SqlServerSystemCopy
 
         var (srcId, srcParent, _, _, srcLabel, srcSmr) = ReadSystem(conn, tx, sourceSystemId, sourceContractId);
         if (srcId < 0) return Fail("Исходный раздел не найден в выбранном документе.");
-        var same = sourceContractId == targetContractId;
         var subsection = same && srcParent is not null;
         var existing = ReadSectionOrder(conn, tx, targetContractId);
         var children = srcParent is null ? SubsectionsOf(conn, tx, sourceSystemId, sourceContractId) : new();
@@ -118,8 +144,12 @@ public static class SqlServerSystemCopy
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = targetBefore is null
+            ? new SqlServerDatabase.SaveResult(true, null, updated)
+            : SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)targetContractId,
+                expectedRevision, rev, updated, targetBefore);
         tx.Commit();
-        return new(new SqlServerDatabase.SaveResult(true, null, updated), newId);
+        return new(receipt, newId);
     }
 
     private static List<SystemCopySource.Section> ReadSectionOrder(SqlConnection conn, SqlTransaction tx, long contractId)

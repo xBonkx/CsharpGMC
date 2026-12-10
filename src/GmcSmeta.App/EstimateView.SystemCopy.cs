@@ -12,6 +12,12 @@ public partial class EstimateView
         if (_estimate is not { Locked: false } snapshot ||
             Window.GetWindow(this) is not MainWindow main || _doc.StageRest) return;
         var displayedRevision = _serverRevision;
+        var sourceBaseline = MoveWriteBaseline(displayedRevision);
+        if (sourceBaseline is null || sourceBaseline.ContractId != _contractId)
+        {
+            SetStatus("Дождитесь сверки исходной сметы с SQL Server.", true);
+            return;
+        }
         var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var source = CopySourceSystem(selected);
@@ -32,11 +38,8 @@ public partial class EstimateView
             destinations = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.Open(_sqlConnectionString);
-                if (SqlServerDatabase.Revision(conn) != displayedRevision)
-                    throw new InvalidOperationException("Смета изменилась. Обновите её.");
+                // Advisory list: the actual scopes are checked again before writing.
                 var docs = Workspace.ReadObjectDocumentMetadata(conn, _objectId);
-                if (SqlServerDatabase.Revision(conn) != displayedRevision)
-                    throw new InvalidOperationException("Документы изменились при чтении.");
                 return docs.Where(d => SystemCopySource.CanReceive(d, _objectId)).ToArray();
             });
         }
@@ -51,6 +54,34 @@ public partial class EstimateView
         if (dialog.ShowDialog() != true || dialog.Target is not { } target) return;
         if (!Current() || !main.CanReceiveSystemCopy(target, _contractId, _objectId)) return;
         var newName = dialog.NewName;
+        CellWriteBaseline? targetBaseline = null;
+        if (target.Id != _contractId)
+        {
+            try
+            {
+                var targetScope = await Task.Run(() =>
+                {
+                    using var conn = SqlServerDatabase.Open(_sqlConnectionString);
+                    var revision = SqlServerDatabase.Revision(conn);
+                    var metadata = Workspace.ReadDocumentMetadata(conn, target.Id);
+                    var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, target.Id);
+                    if (metadata is null || baseline is null || string.IsNullOrWhiteSpace(revision) ||
+                        SqlServerDatabase.Revision(conn) != revision)
+                        throw new InvalidOperationException("Не удалось сверить назначение. Повторите выбор.");
+                    return (Metadata: metadata, Baseline: baseline);
+                });
+                if (!Current() || !main.CanReceiveSystemCopy(targetScope.Metadata, _contractId, _objectId))
+                    return;
+                // Pin the destination before final confirmation, not afterwards.
+                targetBaseline = targetScope.Baseline;
+                if (MessageBox.Show(main, $"Скопировать систему «{source.Name}» в «{targetScope.Metadata.Title}» как «{newName}»?",
+                    "Подтверждение копирования", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                if (!Current() || !main.CanReceiveSystemCopy(targetScope.Metadata, _contractId, _objectId))
+                    return;
+            }
+            catch (Exception ex) { SetStatus("Назначение недоступно: " + ex.Message, true); return; }
+        }
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);
@@ -58,6 +89,8 @@ public partial class EstimateView
         SetStatus("Копирование системы…", false);
         await _writeLock.WaitAsync();
         var saved = false;
+        var dispatched = false;
+        var receiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, displayedRevision) || !ReferenceEquals(selected, EstimateGrid.SelectedItem) ||
@@ -66,21 +99,41 @@ public partial class EstimateView
                 !main.CanEditEstimateHeader(_contractId, _objectId) ||
                 (target.Id != _contractId && !main.CanReceiveSystemCopy(target, _contractId, _objectId)))
                 throw new InvalidOperationException("Выбор или документ изменились.");
+            dispatched = true;
             var result = await Task.Run(() => SqlServerSystemCopy.CopySystemTo(_sqlConnectionString,
-                _contractId, systemId, target.Id, newName, displayedRevision));
+                _contractId, systemId, target.Id, newName, displayedRevision, sourceBaseline, targetBaseline));
+            receiptReceived = true;
             if (!result.Save.Saved || result.SystemId is not long newId)
                 throw new InvalidOperationException(result.Save.Error ?? "Копирование не подтверждено.");
-            _serverRevision = result.Save.Revision;
             _saveAwaitingReadback = true;
             if (target.Id == _contractId)
             {
+                AcceptMoveReceipt(result.Save);
                 _focusSystemAfterReload = checked((int)newId);
                 if (!_detached && !string.IsNullOrEmpty(EstimateSearch.Text)) EstimateSearch.Clear();
+            }
+            else
+            {
+                // Destination writer is not reserved; do not manufacture Undo.
+                MainWindow.Undo?.Forget(target.Id);
+                _cellWriteBaseline = null;
+                _serverRevision = result.Save.Revision;
             }
             saved = true;
         }
         catch (Exception ex)
         {
+            if (dispatched && !receiptReceived)
+            {
+                ForgetAmbiguousDraftHistory();
+                if (target.Id != _contractId)
+                {
+                    MainWindow.Undo?.Forget(target.Id);
+                    try { main.RefreshSystemCopyTarget(target.Id); }
+                    catch (Exception refreshError)
+                    { System.Diagnostics.Debug.WriteLine(refreshError); }
+                }
+            }
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Копирование не подтверждено: " + ex.Message;

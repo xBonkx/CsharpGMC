@@ -93,6 +93,42 @@ internal static class ConcurrentCellChecks
                 "F61 rename no-op leaves revision and name unchanged");
             Refused(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Wrong", Rev(), Baseline(sectionOther)), "wrong section baseline");
 
+            // Whole-system copy checks source and destination independently of global rev.
+            {
+                var copyRow = SqlServerDatabase.AddPosition(cs, sectionDoc, sectionId, null, null, Rev());
+                Require(copyRow.Saved && copyRow.PositionId.HasValue, "F61 copy source fixture");
+                Saved(Save(copyRow.PositionId!.Value, "name", "F61 copied row", Rev(), contract: sectionDoc));
+                var sourceBase = Baseline(sectionDoc); var copyRevision = Rev();
+                Saved(Save(otherId, "note", "before same-document copy", copyRevision, contract: other));
+                var copy = SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, sectionDoc, "Same copy", copyRevision, sourceBase);
+                Require(copy.Save.Saved && copy.SystemId.HasValue && copy.Save.MergedConcurrentChanges &&
+                    copy.Save.CellBefore is not null && copy.Save.CellAfter is not null &&
+                    Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={copy.SystemId} AND name=N'F61 copied row'") == 1,
+                    "F61 same-document copy / receipt");
+                Refused(SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, sectionDoc, "Stale", copyRevision, sourceBase).Save,
+                    "stale same-document copy");
+                var destination = Create("F61 system copy destination");
+                sourceBase = Baseline(sectionDoc); var destinationBase = Baseline(destination); copyRevision = Rev();
+                Saved(Save(otherId, "note", "before cross-document copy", copyRevision, contract: other));
+                Refused(SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, destination, "Missing baseline", copyRevision, sourceBase).Save,
+                    "missing destination baseline");
+                copy = SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, destination, "Cross copy", copyRevision, sourceBase, destinationBase);
+                Require(copy.Save.Saved && copy.SystemId.HasValue && copy.Save.CommittedDocumentBaseline?.ContractId == destination &&
+                    Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE system_id={copy.SystemId} AND name=N'F61 copied row'") == 1,
+                    "F61 cross-document copy receipt belongs to destination");
+                Refused(SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, destination, "Stale target", copyRevision, sourceBase, destinationBase).Save,
+                    "stale destination copy");
+                destinationBase = Baseline(destination);
+                Saved(Save(copyRow.PositionId!.Value, "note", "changed source", Rev(), contract: sectionDoc));
+                Refused(SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, destination, "Stale source", copyRevision, sourceBase, destinationBase).Save,
+                    "stale source copy");
+                Require(SqlServerWorkspace.SetKpArchived(cs, destination, true, Rev()), "F61 copy archive fixture");
+                Refused(SqlServerSystemCopy.CopySystemTo(cs, sectionDoc, sectionId, destination, "Archived", Rev(), Baseline(sectionDoc), Baseline(destination)).Save,
+                    "archived destination copy");
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE contract_id={destination}") == 1,
+                    "F61 refused copies leave target unchanged");
+            }
+
             // First insertion and section deletion compare their own original document.
             var structuralDoc = Create("F61 structural receipts");
             var firstInsertBase = Baseline(structuralDoc); var firstInsertRev = Rev();

@@ -23,13 +23,27 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("OUTPUT INSERTED.id\n                  SELECT", code);
         Assert.Contains("WHERE p.id=@src AND p.system_id=@source", code);
         Assert.Contains("SystemCopySource.InsertCopyOrder", code);
+        Assert.Contains("sourceBaseline is null && targetBaseline is null", code);
+        Assert.Contains("(!same && targetBaseline is null)", code);
+        Assert.Contains("SqlServerDatabase.RequireDocumentBaseline(conn, tx,", code);
+        Assert.Contains("SqlServerWorkspace.IsKpArchived(conn, tx, targetContractId)", code);
+        Assert.True(code.IndexOf("SqlServerDatabase.DocumentWriteReceipt", StringComparison.Ordinal) <
+            code.IndexOf("tx.Commit()", StringComparison.Ordinal));
     }
 
     [Fact]
     public void CopyDialogCapturesSelectionAndRechecksDestinationBeforeWrite()
     {
         var code = Source("GmcSmeta.App", "EstimateView.SystemCopy.cs");
-        Assert.Contains("SqlServerDatabase.Revision(conn) != displayedRevision", code);
+        Assert.Contains("MoveWriteBaseline(displayedRevision)", code);
+        Assert.Contains("SqlServerDatabase.Revision(conn) != revision", code);
+        Assert.Contains("ReadCellWriteBaseline(conn, null, target.Id)", code);
+        Assert.True(code.IndexOf("targetBaseline = targetScope.Baseline", StringComparison.Ordinal) <
+            code.IndexOf("Подтверждение копирования", StringComparison.Ordinal));
+        Assert.Contains("displayedRevision, sourceBaseline, targetBaseline", code);
+        Assert.Contains("AcceptMoveReceipt(result.Save)", code);
+        Assert.Contains("MainWindow.Undo?.Forget(target.Id)", code);
+        Assert.Contains("if (dispatched && !receiptReceived)", code);
         Assert.Contains("main.CanReceiveSystemCopy(target, _contractId, _objectId)", code);
         Assert.Contains("await _writeLock.WaitAsync()", code);
         // Проверка актуальности перенесена в общие политики: CanChangeHeader и
