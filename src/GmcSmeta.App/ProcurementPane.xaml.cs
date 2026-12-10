@@ -142,6 +142,11 @@ public partial class ProcurementPane : UserControl
     private readonly string _connectionString;
     private readonly int _contractId;
     private string _revision = "";
+    private CellWriteBaseline? _buyWriteBaseline;
+    private string _buyWriteBaselineRevision = "";
+    private CellWriteBaseline? BuyBaselineAt(string revision) =>
+        _buyWriteBaselineRevision == revision && _buyWriteBaseline?.ContractId == _contractId
+            ? _buyWriteBaseline : null;
     // Mutable WPF bindings can change a row even before an edit is committed.
     // Only a full authoritative publication clears this conservative guard.
     private bool _buySnapshotMayReuse;
@@ -228,6 +233,7 @@ public partial class ProcurementPane : UserControl
         private readonly bool _hadSelection;
         private bool _writeStarted;
         public string Revision { get; }
+        public CellWriteBaseline? WriteBaseline { get; }
         public OperationLease(ProcurementPane owner, string revision)
         {
             _owner = owner;
@@ -238,6 +244,7 @@ public partial class ProcurementPane : UserControl
             _primary = GridSelectionScope.Primary(owner.BuyGrid);
             _hadSelection = GridSelectionScope.HasSelection(owner.BuyGrid);
             Revision = revision;
+            WriteBaseline = owner.BuyBaselineAt(revision);
         }
         public bool IsCurrent() => !_writeStarted && _owner.IsLoaded && _owner.IsVisible &&
             _owner._batchBusy && !_owner._needsReloadAfterAttach &&
@@ -709,14 +716,20 @@ public partial class ProcurementPane : UserControl
         SetStatus($"Сохранение {ids.Count} позиций…");
         string message;
         string? committedRevision = null;
+        CellWriteBaseline? committedBaseline = null;
         try
         {
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.SetProc(
                 _connectionString, _contractId, ids, supplier, stage,
-                null, null, null, due, null, null, null, revision, clearDueDate: clearDue));
+                null, null, null, due, null, null, null, revision, clearDueDate: clearDue,
+                documentBaseline: operation.WriteBaseline));
 
-            if (result.Saved) committedRevision = result.Revision;
+            if (result.Saved)
+            {
+                committedRevision = result.Revision;
+                committedBaseline = result.CommittedDocumentBaseline;
+            }
             message = result.Saved
                 ? $"{description} — {ids.Count} позиций сохранено одной SQL-транзакцией."
                 : "Изменения не сохранены: " + result.Error;
@@ -729,7 +742,8 @@ public partial class ProcurementPane : UserControl
         finally { BuyGrid.IsReadOnly = !_snapshotCanWrite; }
         try
         {
-            if (committedRevision is not null) await RefreshCommittedBuyRowsAsync(ids, committedRevision);
+            if (committedRevision is not null) await RefreshCommittedBuyRowsAsync(ids, committedRevision,
+                committedBaseline: committedBaseline);
             else await ReloadAsync(preserveStatus: true);
         }
         catch (Exception ex) { message += " · Ошибка перечитывания: " + ex.Message; }
