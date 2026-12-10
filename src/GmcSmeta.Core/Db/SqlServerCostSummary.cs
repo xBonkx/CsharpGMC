@@ -59,7 +59,10 @@ public sealed record CostSummaryData(
 
 /// <summary>Результат переноса СМР; Changed=false означает штатный отказ без записи и без новой ревизии.</summary>
 public sealed record CostSummarySmrTransferOutcome(
-    bool Changed, int Systems, decimal Total, string Revision, string Message);
+    bool Changed, int Systems, decimal Total, string Revision, string Message)
+{
+    public SqlServerDatabase.SaveResult? WriteReceipt { get; init; }
+}
 
 /// <summary>
 /// Себестоимость документа — перенос cost_summary_view.summary: по каждой верхней
@@ -120,12 +123,14 @@ public static partial class SqlServerCostSummary
     /// как в эталоне, но с meta.rev. Поле transport_cost — реквизит договора.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveSummaryCell(string connectionString,
-        int contractId, long positionId, string field, string input, string expectedRevision)
+        int contractId, long positionId, string field, string input, string expectedRevision,
+        CellWriteBaseline? documentBaseline = null)
     {
         switch (field)
         {
             case "work_cost" or "work_sell":
-                return SaveSummaryCells(connectionString, contractId, new[] { (positionId, input) }, field, expectedRevision);
+                return SaveSummaryCells(connectionString, contractId, new[] { (positionId, input) }, field, expectedRevision,
+                    documentBaseline: documentBaseline);
             case "transport_cost":
             {
                 var value = input.Trim().Length == 0
@@ -136,8 +141,9 @@ public static partial class SqlServerCostSummary
                 using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
                 var rev = SqlServerDatabase.LockRevision(conn, tx);
                 if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-                if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-                    return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови сводную.", rev);
+                CellWriteBaseline? documentBefore;
+                try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+                catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
                 if (!SummaryDocumentWritable(conn, tx, contractId, "transport_cost"))
                     return SqlServerDatabase.SaveResult.Fail("Документ архивирован, является остатком или недоступен.", rev);
                 using (var update = new SqlCommand(
@@ -162,11 +168,13 @@ public static partial class SqlServerCostSummary
                     log.ExecuteNonQuery();
                 }
                 var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+                var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
                 tx.Commit();
-                return new SqlServerDatabase.SaveResult(true, null, updated);
+                return receipt;
             }
             case "name" or "unit" or "qty" or "price" or "purchase_price":
-                return SaveSummaryCells(connectionString, contractId, new[] { (positionId, input) }, field, expectedRevision);
+                return SaveSummaryCells(connectionString, contractId, new[] { (positionId, input) }, field, expectedRevision,
+                    documentBaseline: documentBaseline);
             default:
                 return SqlServerDatabase.SaveResult.Fail("Эта колонка не редактируется в сводной.", expectedRevision);
         }
@@ -324,6 +332,14 @@ public static partial class SqlServerCostSummary
     public static (int Changed, int Skipped, string Revision) ApplySmrMarkupWithRevision(
         string connectionString, int contractId, IReadOnlyList<long> positionIds, decimal percent, string expectedRevision)
     {
+        var result = ApplySmrMarkupWithRevision(connectionString, contractId, positionIds, percent, expectedRevision, null);
+        return (result.Changed, result.Skipped, result.Revision);
+    }
+
+    public static SqlServerCostOperations.BatchResult ApplySmrMarkupWithRevision(
+        string connectionString, int contractId, IReadOnlyList<long> positionIds, decimal percent,
+        string expectedRevision, CellWriteBaseline? documentBaseline)
+    {
         WorkPriceBatchPolicy.ValidateSelection(contractId, positionIds, 0m);
         if (percent < -100m || percent > 10000m)
             throw new ArgumentOutOfRangeException(nameof(percent), "Наценка должна быть от −100 до 10000 %.");
@@ -332,8 +348,8 @@ public static partial class SqlServerCostSummary
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) throw new InvalidOperationException("Отсутствует meta.rev.");
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            throw new InvalidOperationException("Данные изменены другим сотрудником. Обнови сводную.");
+        var documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId,
+            expectedRevision, rev, documentBaseline);
 
         using (var guard = new SqlCommand(
             "SELECT TOP(1) 1 FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
@@ -414,8 +430,9 @@ public static partial class SqlServerCostSummary
             }
         }
         var committedRevision = changed > 0 ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, committedRevision, documentBefore);
         tx.Commit();
-        return (changed, skipped, committedRevision);
+        return new SqlServerCostOperations.BatchResult(changed, skipped, committedRevision) { WriteReceipt = receipt };
     }
 
     /// <summary>
@@ -443,15 +460,26 @@ public static partial class SqlServerCostSummary
     }
 
     public static CostSummarySmrTransferOutcome TransferSmrToSystemsWithOutcome(
-        string connectionString, int contractId, string expectedRevision)
+        string connectionString, int contractId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) throw new InvalidOperationException("Отсутствует meta.rev.");
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            throw new InvalidOperationException("Данные изменены другим сотрудником. Обнови сводную.");
+        var documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId,
+            expectedRevision, rev, documentBaseline);
+
+        CostSummarySmrTransferOutcome NoChange(string message) =>
+            new(false, 0, 0m, rev, message)
+            {
+                WriteReceipt = new SqlServerDatabase.SaveResult(true, null, rev)
+                {
+                    CellBefore = documentBefore?.Snapshot, CellAfter = documentBefore?.Snapshot,
+                    CellBaseline = documentBefore, CommittedDocumentBaseline = documentBefore,
+                    MergedConcurrentChanges = expectedRevision != rev
+                }
+            };
 
         bool locked; int? stageOf; string smrMode;
         using (var read = new SqlCommand(
@@ -466,7 +494,7 @@ public static partial class SqlServerCostSummary
             smrMode = r.IsDBNull(2) ? "sum" : r.GetString(2);
         }
         if (locked)
-            return new(false, 0, 0m, rev, "СМР сметы заблокирован или рассчитывается по этапам");
+            return NoChange("СМР сметы заблокирован или рассчитывается по этапам");
 
         bool fromStages;
         using (var stages = new SqlCommand(
@@ -477,7 +505,7 @@ public static partial class SqlServerCostSummary
             fromStages = stages.ExecuteScalar() is not null;
         }
         if (stageOf is null && fromStages)
-            return new(false, 0, 0m, rev, "СМР сметы заблокирован или рассчитывается по этапам");
+            return NoChange("СМР сметы заблокирован или рассчитывается по этапам");
 
         // Python: сумма розницы СМР по всем верхним позициям системы,
         // включая строки вне текущего фильтра, с округлением суммы системы.
@@ -498,7 +526,7 @@ public static partial class SqlServerCostSummary
                         Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture), 2))));
         }
         if (amounts.Count == 0)
-            return new(false, 0, 0m, rev, "В «Сводной» нет рассчитанных цен СМР для переноса");
+            return NoChange("В «Сводной» нет рассчитанных цен СМР для переноса");
 
         // Python: повторный перенос совпадающих сумм — понятное сообщение, без новой записи.
         if (smrMode == "systems")
@@ -517,7 +545,7 @@ public static partial class SqlServerCostSummary
                     if (!current.TryGetValue(systemId, out var value) || value != amount) same = false;
             }
             if (same)
-                return new(false, 0, 0m, rev, "Суммы СМР в смете уже совпадают со «Сводной»");
+                return NoChange("Суммы СМР в смете уже совпадают со «Сводной»");
         }
 
         foreach (var (systemId, amount) in amounts)
@@ -551,9 +579,10 @@ public static partial class SqlServerCostSummary
             log.ExecuteNonQuery();
         }
         var committedRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, committedRevision, documentBefore);
         tx.Commit();
         return new(true, amounts.Count, total, committedRevision,
-            $"СМР перенесены в смету: {amounts.Count} систем.");
+            $"СМР перенесены в смету: {amounts.Count} систем.") { WriteReceipt = receipt };
     }
 
     /// <summary>
