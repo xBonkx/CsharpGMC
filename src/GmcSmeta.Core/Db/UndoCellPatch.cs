@@ -7,7 +7,12 @@ namespace GmcSmeta.Core.Db;
 /// remain on the strict snapshot path until their dependencies are supported.</summary>
 internal sealed class UndoCellPatch
 {
-    private static readonly HashSet<string> Fields = ["qty", "price", "purchase_price", "work_price", "note"];
+    private static readonly HashSet<string> FormulaFields = ["qty", "price", "purchase_price", "work_price"];
+    private static readonly HashSet<string> Fields = [.. FormulaFields, "note",
+        "work_cost", "work_sell", "cost_color", "cost_note"];
+    internal static bool IsDirectCostField(string field) =>
+        field is "work_cost" or "work_sell" or "cost_color" or "cost_note";
+    internal static bool IsDirectCostText(string field) => field is "cost_color" or "cost_note";
     // Only direct articles; SMR mode/system amounts and discount are coupled.
     private static readonly HashSet<string> TotalsFields = ["pnr_cost", "transport_cost", "consumables_cost",
         "other_cost", "reserve_cost", "pnr_amount", "transport_amount"];
@@ -51,7 +56,7 @@ internal sealed class UndoCellPatch
                 var af = Formulas(a);
                 var bf = Formulas(b);
                 if (ignoreCells)
-                    foreach (var field in Fields) { af.Remove(field); bf.Remove(field); }
+                    foreach (var field in FormulaFields) { af.Remove(field); bf.Remove(field); }
                 if (!JsonNode.DeepEquals(af, bf)) return false;
                 continue;
             }
@@ -115,6 +120,14 @@ internal sealed class UndoCellPatch
                     if (Equals(before, after) && beforeFormula == afterFormula) continue;
                     if (field == "note" && (before is not string || after is not string ||
                         beforeFormula is not null || afterFormula is not null)) return null;
+                    if (IsDirectCostField(field))
+                    {
+                        // Direct cost writers do not touch the formula dictionary.
+                        // Refuse unknown formula dependencies rather than replay them.
+                        if (beforeFormula is not null || afterFormula is not null ||
+                            !ValidDirectCostValue(field, before) || !ValidDirectCostValue(field, after))
+                            return null;
+                    }
                     edits.Add(new Edit(id, field, before, after, beforeFormula, afterFormula, old));
                 }
             }
@@ -122,6 +135,16 @@ internal sealed class UndoCellPatch
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException or InvalidOperationException or ArgumentException or OverflowException)
         { return null; }
+    }
+
+    private static bool ValidDirectCostValue(string field, object? value)
+    {
+        if (value is null) return true;
+        if (IsDirectCostText(field))
+            return value is string text && (field != "cost_color" || text.Length == 0 ||
+                System.Text.RegularExpressions.Regex.IsMatch(text, @"^#[0-9A-Fa-f]{6}$"));
+        return value is double d && double.IsFinite(d) || value is decimal ||
+            value is float f && float.IsFinite(f) || value is int || value is long;
     }
 
     // Build the expected result from the live document, not a stale whole
@@ -153,7 +176,7 @@ internal sealed class UndoCellPatch
                 var formulas = Formulas(row);
                 if (Formula(formulas, edit.Field) != edit.ExpectedFormula) return null;
                 row[edit.Field] = edit.Target;
-                if (edit.Field != "note")
+                if (FormulaFields.Contains(edit.Field))
                 {
                     if (edit.TargetFormula is null) formulas.Remove(edit.Field);
                     else formulas[edit.Field] = edit.TargetFormula;

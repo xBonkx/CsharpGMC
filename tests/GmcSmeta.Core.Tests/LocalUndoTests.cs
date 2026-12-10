@@ -166,6 +166,49 @@ public sealed class LocalUndoTests
         Assert.Null(UndoCellPatch.TryCreate(expected, Financial(200, 10, mode: "percent")));
     }
 
+    private static UndoSnapshot Cost(double? workCost, double? workSell,
+        string color, string memo, double price = 500, string formulas = "{}")
+    {
+        var snap = Snap(10, price, formulas: formulas);
+        var row = snap.Rows("positions").Single();
+        row["work_cost"] = workCost;
+        row["work_sell"] = workSell;
+        row["cost_color"] = color;
+        row["cost_note"] = memo;
+        return snap;
+    }
+
+    [Fact]
+    public void OwnCostPriceAndFormattingUndoPreserveForeignCellsAndFormulas()
+    {
+        var before = Cost(null, 10, "", "");
+        var own = Cost(20, 10, "#112233", "mine");
+        var server = new Server(own);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, own);
+        server.State = Cost(20, 30, "#112233", "mine", 700, "{\"price\":\"=350*2\"}");
+        manager.ReconcileSnapshot(1, server.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.True(UndoCellPatch.Equivalent(Cost(null, 30, "", "", 700, "{\"price\":\"=350*2\"}"), server.State));
+        server.State = Cost(null, 40, "", "", 800, "{\"price\":\"=400*2\"}");
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.True(UndoCellPatch.Equivalent(Cost(20, 40, "#112233", "mine", 800, "{\"price\":\"=400*2\"}"), server.State));
+        Assert.Equal(0, server.StrictCalls);
+    }
+
+    [Fact]
+    public void SameCostColorConflictRejectsWholeLocalBatch()
+    {
+        var expected = Cost(20, 10, "#112233", "mine");
+        var target = Cost(null, 10, "", "");
+        var patch = UndoCellPatch.TryCreate(expected, target)!;
+        Assert.Equal(3, patch.Edits.Count);
+        Assert.Null(patch.Project(Cost(20, 10, "#445566", "mine"), expected));
+        Assert.Null(UndoCellPatch.TryCreate(
+            Cost(20, 10, "", "", formulas: "{\"work_cost\":\"=20\"}"),
+            Cost(10, 10, "", "", formulas: "{\"work_cost\":\"=20\"}")));
+    }
+
     [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {

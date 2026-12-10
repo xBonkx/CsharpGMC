@@ -615,6 +615,39 @@ internal static class ConcurrentCellChecks
                 "Undo same article conflict must preserve colleague's expense");
             Console.WriteLine("PASS selective totals Undo/Redo / independent expense / same article conflict");
 
+            // Cost-only edits have their own transactional receipts. Undoing
+            // the owner's work cost or color must not restore a stale price.
+            var costUndo = new UndoManager(_ => SqlServerUndo.ReadConsistent(cs, undoDoc),
+                (cid, target, expected, undoing) => SqlServerUndo.Apply(cs, cid, target, expected, undoing),
+                (cid, target, expected, undoing) => SqlServerUndo.ApplyLocal(cs, cid, target, expected, undoing));
+            Saved(SqlServerCostSummary.SaveSummaryCell(cs, undoDoc, undoRow, "work_cost", "", Rev()));
+            Saved(SqlServerCostOperations.SetCostFormatting(cs, undoDoc, [undoRow],
+                "cost_color", "", Rev(), Baseline(undoDoc)).WriteReceipt!);
+            var ownWork = SqlServerCostSummary.SaveSummaryCell(cs, undoDoc, undoRow,
+                "work_cost", "20", Rev(), Baseline(undoDoc));
+            Saved(ownWork);
+            costUndo.RecordChange(undoDoc, ownWork.CellBefore!, ownWork.CellAfter!);
+            var ownColor = SqlServerCostOperations.SetCostFormatting(cs, undoDoc, [undoRow],
+                "cost_color", "#112233", Rev(), Baseline(undoDoc)).WriteReceipt!;
+            Saved(ownColor);
+            costUndo.RecordChange(undoDoc, ownColor.CellBefore!, ownColor.CellAfter!);
+            Saved(SqlServerCostSummary.SaveSummaryCell(cs, undoDoc, undoRow, "work_sell", "30", Rev()));
+            Saved(Save(undoRow, "price", "=45*2", Rev(), contract: undoDoc));
+            costUndo.ReconcilePublishedDocument(undoDoc, Baseline(undoDoc));
+            Require(costUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied &&
+                costUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective cost Undo");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND work_cost IS NULL AND ISNULL(cost_color,N'')=N'' AND work_sell=30 AND price=90 AND JSON_VALUE(formulas,'$.price')=N'=45*2') THROW 51000,'Cost Undo lost colleague cells',1");
+            Require(costUndo.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied &&
+                costUndo.DoRedo(undoDoc) == UndoManager.ApplyStatus.Applied, "Selective cost Redo");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND work_cost=20 AND cost_color=N'#112233' AND work_sell=30 AND price=90) THROW 51000,'Cost Redo lost colleague cells',1");
+            Saved(SqlServerCostOperations.SetCostFormatting(cs, undoDoc, [undoRow],
+                "cost_color", "#445566", Rev(), Baseline(undoDoc)).WriteReceipt!);
+            Require(costUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Moved &&
+                costUndo.DoUndo(undoDoc) == UndoManager.ApplyStatus.Applied,
+                "Conflicting color must reject just that action");
+            Execute($"IF NOT EXISTS(SELECT 1 FROM dbo.positions WHERE id={undoRow} AND cost_color=N'#445566' AND work_cost IS NULL AND work_sell=30 AND price=90) THROW 51000,'Cost conflict lost colleague cells',1");
+            Console.WriteLine("PASS selective cost Undo/Redo / own work cost and color / colleague sale and price");
+
             // Extra KS rows use the original act document across independent writes.
             var extraAct = SqlServerActs.Create(cs, ksDoc, Rev());
             var extraBase = Baseline(ksDoc); head = Rev();

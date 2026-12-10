@@ -290,6 +290,11 @@ public static partial class SqlServerUndo
                 }
                 foreach (var edit in patch.Edits)
                 {
+                    if (UndoCellPatch.IsDirectCostField(edit.Field))
+                    {
+                        RestoreDirectCostCell(conn, tx, contractId, edit);
+                        continue;
+                    }
                     var problem = SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
                         out var numeric, out var trimmed, out var value);
                     if (problem is not null) throw new InvalidOperationException(problem);
