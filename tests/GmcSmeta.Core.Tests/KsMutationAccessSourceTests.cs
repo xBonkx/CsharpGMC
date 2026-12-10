@@ -24,6 +24,7 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("IsStable(before, after)", source);
         Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", source);
         Assert.Contains("sharedExtras, contractCanWrite", source);
+        Assert.Contains("var writeBaseline = contractCanWrite", source);
     }
 
     [Fact]
@@ -78,7 +79,10 @@ public sealed class KsMutationAccessSourceTests
     {
         var source = Source("ActsEditorView.xaml.cs");
         var create = Source("ActsEditorView.CreateAct.cs");
-        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision, period)", create);
+        Assert.Contains("SqlServerActs.Create(connectionString, contractId, revision, period,", create);
+        Assert.Contains("baseline, originalScope", create);
+        Assert.Contains("MatchesGroupWrite(originalScope, current)", create);
+        Assert.Contains("StillCurrent, target.Scope", Source("ContractActsWorkspace.CreateAct.cs"));
         Assert.DoesNotContain("SqlServerActs.Create(", source);
         Assert.DoesNotContain("SqlServerActs.Create(\n                _connectionString, _contractId, ServerRevision())", create);
         Assert.Contains("string doneMessage, ActCommandTarget target)", source);
