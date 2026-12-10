@@ -755,7 +755,7 @@ public static partial class SqlServerProcurement
     /// </summary>
     public static SqlServerDatabase.SaveResult DeleteMovement(
         string connectionString, int contractId, long positionId,
-        long movementId, string expectedRevision)
+        long movementId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -763,9 +763,9 @@ public static partial class SqlServerProcurement
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail(
             "Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail(
-                "Данные изменены другим сотрудником. Обновите закупки.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
         MovementHistoryRow? movement = null;
         string name = "";
@@ -818,8 +818,9 @@ public static partial class SqlServerProcurement
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     private static string PositionName(SqlConnection conn, SqlTransaction tx, long positionId)
