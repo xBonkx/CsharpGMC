@@ -1742,7 +1742,7 @@ public partial class ActsEditorView : UserControl
         {
             savedId = await RunActWriteAsync(() => SqlServerActs.UpdateExtraLine(
                 target.ConnectionString, target.ActId, positionId,
-                values.Name, values.Unit, values.Price, target.Revision, target.ContractId));
+                values.Name, values.Unit, values.Price, target.Revision, target.ContractId, target.WriteBaseline));
         }
         catch (Exception ex)
         {
