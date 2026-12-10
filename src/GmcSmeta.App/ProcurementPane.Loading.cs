@@ -76,6 +76,7 @@ public partial class ProcurementPane
         using var operationTiming = StartupTrace.BeginOperation();
         var generation = ++_reloadGeneration;
         var cachedRevision = allowUnchanged && _buySnapshotMayReuse && !_batchBusy &&
+            (!_snapshotCanWrite || BuyBaselineAt(_revision) is not null) &&
             !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
             BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: false }
             ? _revision : "";
@@ -90,7 +91,7 @@ public partial class ProcurementPane
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
             var snapshot = await Task.Run(() =>
                 SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
-                    cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite), token);
+                    cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token);
             if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
@@ -101,7 +102,7 @@ public partial class ProcurementPane
                 if (_batchBusy || _needsReloadAfterAttach || cachedDay != DateTime.Today)
                 {
                     snapshot = await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(
-                        _connectionString, _contractId, "", null, token), token);
+                        _connectionString, _contractId, "", null, token, captureWriteBaseline: true), token);
                     if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
                     if (snapshot is null) throw new InvalidOperationException("Не получен снимок закупок.");
                     if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
@@ -141,6 +142,8 @@ public partial class ProcurementPane
                 ApplyProcurementFilters();
                 _snapshotDay = accepted.Day;
                 _revision = accepted.Revision;
+                _buyWriteBaseline = accepted.WriteBaseline;
+                _buyWriteBaselineRevision = accepted.Revision;
                 _buySnapshotMayReuse = true;
                 _needsReloadAfterAttach = false;
             }
