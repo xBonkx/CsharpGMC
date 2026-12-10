@@ -342,18 +342,7 @@ public sealed class CellWriteBaseline
             Convert.ToInt64(rowId, CultureInfo.InvariantCulture) != id ||
             !old.Keys.SequenceEqual(row.Keys, StringComparer.Ordinal) || !old.ContainsKey(field))
             return null;
-        foreach (var pair in old)
-        {
-            if (pair.Key == field) continue;
-            if (pair.Key == "formulas" && field is "qty" or "price" or "work_price" or "purchase_price")
-            {
-                // SQL writes may alter the target formula, not a different one.
-                // Any surprising result forces a full authoritative snapshot.
-                if (!SameUntouchedReceiptFormulas(pair.Value, row[pair.Key], field)) return null;
-                continue;
-            }
-            if (!SameDependencyValue(pair.Value, row[pair.Key])) return null;
-        }
+        if (!ReceiptRowMatches(old, row, field)) return null;
 
         // Snapshot rows are read-only by convention, as for the original
         // receipt pairs. Copy lists and the changed row, not every dictionary.
@@ -363,6 +352,50 @@ public sealed class CellWriteBaseline
         if (index < 0) return null;
         positions[index] = new Dictionary<string, object?>(row);
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
+    }
+
+    private static bool ReceiptRowMatches(Dictionary<string, object?> old,
+        Dictionary<string, object?> row, string field)
+    {
+        if (!old.Keys.SequenceEqual(row.Keys, StringComparer.Ordinal) || !old.ContainsKey(field)) return false;
+        foreach (var pair in old)
+        {
+            if (pair.Key == field) continue;
+            if (pair.Key == "formulas" && field is "qty" or "price" or "work_price" or "purchase_price")
+            {
+                if (!SameUntouchedReceiptFormulas(pair.Value, row[pair.Key], field)) return false;
+                continue;
+            }
+            if (!SameDependencyValue(pair.Value, row[pair.Key])) return false;
+        }
+        return true;
+    }
+
+    // One projection for the complete batch, based on the actual locked
+    // before-image. Never advance a client baseline with unverified rows.
+    internal CellWriteBaseline? ProjectPurchaseReceipt(IReadOnlySet<long> ids,
+        IReadOnlyList<Dictionary<string, object?>> rows)
+    {
+        if (!CanProjectReceipt("purchase_price") || ids.Count == 0 || ids.Count != rows.Count) return null;
+        var replacements = new Dictionary<long, Dictionary<string, object?>>(ids.Count);
+        foreach (var row in rows)
+        {
+            if (!row.TryGetValue("id", out var rawId) || rawId is null) return null;
+            var id = Convert.ToInt64(rawId, CultureInfo.InvariantCulture);
+            if (!ids.Contains(id) || !replacements.TryAdd(id, row)) return null;
+        }
+        var tables = Snapshot.TableNames.ToDictionary(key => key, key => Snapshot.Rows(key).ToList());
+        var positions = tables["positions"];
+        for (var i = 0; i < positions.Count; i++)
+        {
+            var old = positions[i];
+            var id = Convert.ToInt64(old["id"], CultureInfo.InvariantCulture);
+            if (!replacements.Remove(id, out var row)) continue;
+            if (!ReceiptRowMatches(old, row, "purchase_price")) return null;
+            positions[i] = new Dictionary<string, object?>(row);
+        }
+        return replacements.Count == 0
+            ? new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context) : null;
     }
 
     private static bool SameUntouchedReceiptFormulas(object? before, object? after, string field)

@@ -305,7 +305,9 @@ public static partial class SqlServerCostSummary
             revisionTrace?.CommitConfirmed();
             return new SqlServerDatabase.SaveResult(true, null, committedRevision);
         }
-        var after = changed ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId) : before;
+        var after = !changed ? before : field == "purchase_price"
+            ? SqlServerDatabase.ReadPurchaseReceiptBaseline(conn, tx, before, edits.Select(e => e.PositionId).ToHashSet())
+            : SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
         var advanced = purchaseBaseline is null || purchaseBaseline.MatchesDocument(before)
             ? after : purchaseBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);

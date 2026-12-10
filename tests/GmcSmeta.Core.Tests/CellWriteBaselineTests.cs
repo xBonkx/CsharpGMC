@@ -597,4 +597,43 @@ public sealed class CellWriteBaselineTests
         Assert.False(SqlServerProcurement.IsExistingInlineReceipt(order, before.Snapshot,
             after.WithProcurementInline(11, "cost_price", 90d).Snapshot));
     }
+
+    [Fact]
+    public void PurchaseBatchReceiptMatchesFullSnapshotAndPreservesUnchangedValues()
+    {
+        var before = Baseline(price: 123, second: 42, formulas: "{\"price\":\"=100+23\"}");
+        foreach (var row in before.Snapshot.Rows("positions")) row["purchase_price"] = 10d;
+        var rows = before.Snapshot.Rows("positions")
+            .Select(row => new Dictionary<string, object?>(row)).ToArray();
+        rows[0]["purchase_price"] = 15d;
+        rows[1]["purchase_price"] = null;
+        var projected = before.ProjectPurchaseReceipt(new HashSet<long> { 11, 12 }, rows.Reverse().ToArray());
+        var tables = before.Snapshot.TableNames.ToDictionary(k => k, k =>
+            k == "positions" ? rows.ToList() : before.Snapshot.Rows(k).ToList());
+        Assert.NotNull(projected);
+        Assert.True(projected!.MatchesDocument(new CellWriteBaseline(new UndoSnapshot(1, tables), before.Context)));
+        Assert.Equal(10d, before.Snapshot.Rows("positions")[0]["purchase_price"]);
+        Assert.Equal(123d, projected.Snapshot.Rows("positions")[0]["price"]);
+    }
+
+    [Fact]
+    public void PurchaseBatchReceiptRejectsPartialDuplicateAndUnexpectedSideEffects()
+    {
+        var before = Baseline();
+        foreach (var row in before.Snapshot.Rows("positions")) row["purchase_price"] = 10d;
+        var rows = before.Snapshot.Rows("positions")
+            .Select(row => new Dictionary<string, object?>(row)).ToArray();
+        var ids = new HashSet<long> { 11, 12 };
+        Assert.Null(before.ProjectPurchaseReceipt(ids, [rows[0]]));
+        Assert.Null(before.ProjectPurchaseReceipt(ids, [rows[0], rows[0]]));
+        rows[1]["qty"] = 99d;
+        Assert.Null(before.ProjectPurchaseReceipt(ids, rows));
+        rows[1]["qty"] = 3d;
+        rows[0]["formulas"] = "{\"price\":\"=10\"}";
+        Assert.Null(before.ProjectPurchaseReceipt(ids, rows));
+        rows[0]["formulas"] = "{\"purchase_price\":\"=10+5\"}";
+        Assert.NotNull(before.ProjectPurchaseReceipt(ids, rows));
+        before.Snapshot.Rows("contract")[0]["stage_of"] = 7L;
+        Assert.Null(before.ProjectPurchaseReceipt(ids, rows));
+    }
 }

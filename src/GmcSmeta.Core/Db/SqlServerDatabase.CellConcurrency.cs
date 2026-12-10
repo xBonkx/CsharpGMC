@@ -109,6 +109,21 @@ public static partial class SqlServerDatabase
             ?? throw new DBConcurrencyException("Не прочитан результат изменения документа.");
     }
 
+    // Cost-tab purchase batches share the same audited field and metadata
+    // guard. A single bounded read replaces the full after-image only when
+    // every requested row is present and all untouched fields match.
+    internal static CellWriteBaseline? ReadPurchaseReceiptBaseline(SqlConnection conn, SqlTransaction tx,
+        CellWriteBaseline before, IReadOnlySet<long> ids)
+    {
+        if (before.CanProjectReceipt("purchase_price"))
+        {
+            var rows = SqlServerUndo.ReadPurchaseReceiptRows(conn, tx, before.ContractId, ids);
+            if (rows is not null && before.ProjectPurchaseReceipt(ids, rows) is { } projected)
+                return projected;
+        }
+        return ReadCellWriteBaseline(conn, tx, before.ContractId);
+    }
+
     // All checks use the same serializable transaction as the proposed write.
     // A snapshot alone cannot establish the absence of cross-document links or
     // nonstandard schema side effects. Keep the original receipt optimization

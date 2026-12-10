@@ -712,6 +712,13 @@ internal static class ConcurrentCellChecks
                 [(groupC, "80"), (groupD, "=4*20")], "purchase_price", groupRev,
                 purchaseBaseline: groupBase, afterIsolatedConflict: true);
             Saved(nextGroup);
+            Require(nextGroup.CommittedDocumentBaseline!.MatchesDocument(Baseline(groupDoc)),
+                "Projected purchase batch receipt equals the full SQL image");
+            Require(ReferenceEquals(nextGroup.CellBefore!.Rows("systems")[0],
+                nextGroup.CellAfter!.Rows("systems")[0]), "Purchase group used the bounded after-image");
+            Require(nextGroup.CellBefore.Rows("positions").Any(row =>
+                Convert.ToInt64(row["id"]) == groupB && Convert.ToDecimal(row["purchase_price"]) == 51m),
+                "Actual before-image preserves the colleague's purchase");
             Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={groupB} AND purchase_price=51) OR (id IN ({groupC},{groupD}) AND purchase_price=80)") == 3,
                 "Independent group saved, colleague kept");
             Refused(SqlServerCostSummary.SaveSummaryCells(cs, groupDoc, [(groupB, "90")], "purchase_price",
