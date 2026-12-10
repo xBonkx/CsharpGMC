@@ -41,8 +41,11 @@ public partial class MainWindow
 
         var agreement = id is int groupId
             ? AgreementPresentation.Resolve(Workspace.ReadObjectDocumentMetadata(_serverConn, groupId)) : null;
+        var originalTags = SqlServerWorkspace.ObjectTags(_serverConn, previous?.Form ?? "");
+        var original = id is int originalId && previous is not null
+            ? new SqlServerWorkspace.ObjectHeaderScope(originalId, revision, previous, originalTags) : null;
         var dialog = new ObjectDialog(
-            SqlServerWorkspace.ObjectTags(_serverConn, previous?.Form ?? ""), previous, agreement, CurrentMode)
+            originalTags, previous, agreement, CurrentMode)
             { Owner = this };
         if (string.IsNullOrWhiteSpace(revision) || revision != SqlServerDatabase.Revision(_serverConn))
             throw new InvalidOperationException("Данные изменились во время чтения свойств.");
@@ -50,19 +53,19 @@ public partial class MainWindow
             !SqlWritesEnabled || connection != _sqlConnectionString || mode != CurrentMode ||
             (targetObject is not null && !_objects.Any(o => Equals(o, targetObject)))) return;
 
-        var saved = SaveSqlServerObjectProperties(values, id, revision);
+        var saved = SaveSqlServerObjectProperties(values, id, revision, original);
         ReloadAndSelect(saved);
     }
 
     private int SaveSqlServerObjectProperties(ObjectProperties values, int? id,
-        string? expectedRevision = null)
+        string? expectedRevision = null, SqlServerWorkspace.ObjectHeaderScope? original = null)
     {
         if (_serverConn is null || _sqlConnectionString is null || !SqlWritesEnabled)
             throw new InvalidOperationException("Доступна только тестовая SQL Server база GmcSmetaPilot_*.");
         var revision = expectedRevision ?? SqlServerDatabase.Revision(_serverConn);
         if (id is int existing)
         {
-            SqlServerWorkspace.UpdateObject(_sqlConnectionString, existing, values, revision);
+            SqlServerWorkspace.UpdateObject(_sqlConnectionString, existing, values, revision, original);
             return existing;
         }
         return checked((int)SqlServerWorkspace.CreateObject(_sqlConnectionString, values, revision));
@@ -507,7 +510,11 @@ public partial class MainWindow
                 tags, mains, makeContract, agreement,
                 metadata.Where(d => !d.IsStage && (d.Kind is "main" or "kp"))
                     .ToDictionary(d => (long)d.Id, d => d.CompanyId)) { Owner = this };
-            dialog.ConfigureAgreements(SqlServerAgreements.Read(_serverConn,doc.ObjectId),SqlServerAgreements.DocumentAgreementId(_serverConn,doc.Id),SqlServerAgreements.AnnexNumber(_serverConn,doc.Id));
+            var legalCards = SqlServerAgreements.Read(_serverConn, doc.ObjectId);
+            var legalId = SqlServerAgreements.DocumentAgreementId(_serverConn, doc.Id);
+            var annexNumber = SqlServerAgreements.AnnexNumber(_serverConn, doc.Id);
+            dialog.ConfigureAgreements(legalCards, legalId, annexNumber);
+            var original = new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber);
             if (revision != SqlServerDatabase.Revision(_serverConn))
                 throw new InvalidOperationException("Данные изменились во время чтения договоров.");
             if (dialog.ShowDialog() != true || dialog.Result is not { } value ||
@@ -518,7 +525,7 @@ public partial class MainWindow
             var kind = makeContract && value.Kind == "kp" ? "main" : value.Kind;
             var changed = SqlServerWorkspace.UpdateContract(captured.Connection, doc.Id,
                 new ContractProperties(kind, value.Number, value.Date, value.Name, value.CompanyId,
-                    value.BaseContractId, value.VatRate, value.Note, value.Form) { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber }, revision);
+                    value.BaseContractId, value.VatRate, value.Note, value.Form) { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber }, revision, original);
 
             if (!changed) return;      // как в эталоне: без изменений страница не перечитывается
             ReloadAndSelect(doc.ObjectId);

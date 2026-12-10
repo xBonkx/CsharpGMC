@@ -130,13 +130,14 @@ public static partial class SqlServerWorkspace
     }
 
     public static bool UpdateObject(string connectionString, long objectId,
-        ObjectProperties values, string expectedRevision)
+        ObjectProperties values, string expectedRevision, ObjectHeaderScope? original = null)
     {
         var v = ValidateObject(values);
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        CheckRevision(conn, tx, expectedRevision);
+        if (original is null) CheckRevision(conn, tx, expectedRevision);
+        else LockHeaderRevision(conn, tx, expectedRevision, original.Revision);
 
         using var previous = new SqlCommand(
             "SELECT name,customer,address,folder,note,form,archived FROM dbo.objects " +
@@ -150,6 +151,12 @@ public static partial class SqlServerWorkspace
             if (!r.IsDBNull(6) && Convert.ToBoolean(r.GetValue(6), CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("Архивный объект нельзя изменять.");
             old = new ObjectProperties(Get(0), Get(1), Get(2), Get(3), Get(4), Get(5));
+        }
+        if (original is not null)
+        {
+            if (original.ObjectId != objectId || original.Properties != old)
+                throw new DBConcurrencyException("Свойства этого объекта изменились. Откройте их заново.");
+            RequireOriginalTags(conn, tx, old.Form, v.Form, original.Tags);
         }
         if (old == v) return false;
 
@@ -581,7 +588,7 @@ public static partial class SqlServerWorkspace
     /// по организации. Возвращает true, если что-то изменилось.
     /// </summary>
     public static bool UpdateContract(string connectionString, long id,
-        ContractProperties properties, string expectedRevision)
+        ContractProperties properties, string expectedRevision, ContractHeaderScope? original = null)
     {
         if (properties is null) throw new ArgumentNullException(nameof(properties));
         if (properties.Kind is not ("kp" or "main" or "dop"))
@@ -598,7 +605,11 @@ public static partial class SqlServerWorkspace
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        CheckRevision(conn, tx, expectedRevision);
+        // Only ordinary title/note/tag edits have a narrow scope. Changes
+        // to legal/financial identity retain the strict global guard.
+        var scoped = original is not null && IsOrdinaryContractHeaderEdit(original, value);
+        if (scoped) LockHeaderRevision(conn, tx, expectedRevision, original!.Revision);
+        else CheckRevision(conn, tx, expectedRevision);
         RequireKpActive(conn, tx, id);
 
         ContractInfo old;
@@ -627,6 +638,15 @@ public static partial class SqlServerWorkspace
             throw new InvalidOperationException("Это этап другого документа. Реквизиты меняются у полного КП.");
         if (ReadObjectName(conn, tx, old.ObjectId).Archived)
             throw new InvalidOperationException("Архивный объект нельзя изменять.");
+
+        if (original is not null)
+        {
+            if (original.Revision != expectedRevision || original.Info != old ||
+                original.Document.Id != id || original.Document.ObjectId != old.ObjectId)
+                throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
+            RequireOriginalDocumentMetadata(conn, tx, original.Document);
+            RequireOriginalTags(conn, tx, old.Form, value.Form, original.Tags);
+        }
 
         // Preserve legacy unlinked DS when editing unrelated properties, but
         // never create a new broken link or change an existing link to null.

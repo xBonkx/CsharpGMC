@@ -31,12 +31,20 @@ public static partial class SqlServerWorkspace
             throw new InvalidOperationException("КП в архиве. Сначала верните его в работу.");
     }
 
-    public static bool SetKpArchived(string connectionString, long documentId, bool archived, string expectedRevision)
+    public static bool SetKpArchived(string connectionString, long documentId, bool archived, string expectedRevision,
+        KpArchiveScope? original = null)
     {
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        CheckRevision(conn, tx, expectedRevision);
+        if (original is null) CheckRevision(conn, tx, expectedRevision);
+        else
+        {
+            LockHeaderRevision(conn, tx, expectedRevision, original.Revision);
+            if (original.Document.Id != documentId)
+                throw new DBConcurrencyException("Исходный снимок относится к другому КП.");
+            RequireOriginalDocumentMetadata(conn, tx, original.Document);
+        }
 
         long objectId;
         string name;

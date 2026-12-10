@@ -20,6 +20,7 @@ public partial class MainWindow
         {
             if (!DocumentMatchesServer(doc, captured.Revision))
                 throw new InvalidOperationException("КП изменилось. Обновите список.");
+            var original = new SqlServerWorkspace.KpArchiveScope(captured.Revision, doc);
             var archive = !doc.IsKpArchived;
             if (archive && (doc.BaseContractId is not null ||
                 _docs.Any(d => d.StageOf == doc.Id || d.BaseContractId == doc.Id)))
@@ -31,9 +32,9 @@ public partial class MainWindow
             if (MessageBox.Show(this, prompt, title, MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
-                !CanStartDocumentMutation(doc) || !DocumentMatchesServer(doc, captured.Revision))
+                !CanStartDocumentMutation(doc))
                 throw new InvalidOperationException("КП или состояние сохранения изменилось. Повторите операцию.");
-            if (!SqlServerWorkspace.SetKpArchived(captured.Connection, doc.Id, archive, captured.Revision)) return;
+            if (!SqlServerWorkspace.SetKpArchived(captured.Connection, doc.Id, archive, captured.Revision, original)) return;
 
             // Prevent the old editor from remaining usable while the navigation
             // refresh runs. Its writes are settled before we discard the cache.

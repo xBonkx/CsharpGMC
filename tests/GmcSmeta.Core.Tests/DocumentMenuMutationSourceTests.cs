@@ -29,6 +29,27 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void HeaderAndArchiveWritersUseOriginalScopesWithoutRemovingLegacyGuard()
+    {
+        var scope = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.HeaderScope.cs");
+        Assert.Contains("expected != original", scope);
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, original.Id, transaction: tx)", scope);
+        Assert.Contains("old.Number == value.Number", scope);
+        Assert.Contains("old.CompanyId == value.CompanyId", scope);
+        Assert.Contains("old.BaseContractId == value.BaseContractId", scope);
+        var writer = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs");
+        Assert.Contains("original.Properties != old", writer);
+        Assert.Contains("original.Info != old", writer);
+        Assert.Contains("else CheckRevision(conn, tx, expectedRevision)", writer);
+        var archive = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.KpArchive.cs");
+        Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", archive);
+        Assert.Contains("WHERE stage_of=@id OR base_contract_id=@id", archive);
+        var ui = Source("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        Assert.Contains("new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber)", ui);
+        Assert.Contains("SaveSqlServerObjectProperties(values, id, revision, original)", ui);
+    }
+
+    [Fact]
     public void RatePreviewDoesNotReadNewRevisionAtApply()
     {
         var code = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");

@@ -117,6 +117,52 @@ internal static class ConcurrentCellChecks
                 Require(rejected, "F61 archived card rejected");
             }
 
+            // Object / ordinary document headers and KP archive use captured metadata.
+            {
+                var headerObject = checked((int)SqlServerWorkspace.CreateObject(cs,
+                    new ObjectProperties("F61 header object"), Rev()));
+                var headerId = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, headerObject,
+                    new("kp", "F61", "", "Header", null, null), Rev()));
+                var properties = SqlServerWorkspace.ReadObject(sql, headerObject);
+                var objectScope = new SqlServerWorkspace.ObjectHeaderScope(headerObject, Rev(),
+                    properties, SqlServerWorkspace.ObjectTags(sql, properties.Form));
+                Saved(Save(otherId, "note", "before object header", Rev(), contract: other));
+                Require(SqlServerWorkspace.UpdateObject(cs, headerObject, properties with { Note = "Local" },
+                    objectScope.Revision, objectScope), "F61 independent object header");
+                var rejected = false;
+                try { SqlServerWorkspace.UpdateObject(cs, headerObject, properties with { Note = "Stale" },
+                    objectScope.Revision, objectScope); }
+                catch (DBConcurrencyException) { rejected = true; }
+                Require(rejected && SqlServerWorkspace.ReadObject(sql, headerObject).Note == "Local", "F61 stale object header");
+                var info = SqlServerWorkspace.ReadContract(sql, headerId);
+                var docScope = new SqlServerWorkspace.ContractHeaderScope(Rev(), info,
+                    Workspace.ReadDocumentMetadata(sql, headerId)!, SqlServerWorkspace.ObjectTags(sql, info.Form),
+                    SqlServerAgreements.DocumentAgreementId(sql, headerId), SqlServerAgreements.AnnexNumber(sql, headerId));
+                var proposed = new ContractProperties(info.Kind, info.Number, info.Date, info.Name,
+                    info.CompanyId, info.BaseContractId, (decimal)info.VatRate, "Local document note", info.Form);
+                Saved(Save(otherId, "note", "before document header", Rev(), contract: other));
+                Require(SqlServerWorkspace.UpdateContract(cs, headerId, proposed, docScope.Revision, docScope),
+                    "F61 ordinary header accepts unrelated revision");
+                rejected = false;
+                try { SqlServerWorkspace.UpdateContract(cs, headerId, proposed with { Note = "Stale" }, docScope.Revision, docScope); }
+                catch (DBConcurrencyException) { rejected = true; }
+                Require(rejected && SqlServerWorkspace.ReadContract(sql, headerId).Note == proposed.Note, "F61 stale document header");
+                var archiveDoc = Workspace.ReadDocumentMetadata(sql, headerId)!;
+                var archiveRev = Rev();
+                Saved(Save(otherId, "note", "before KP archive", Rev(), contract: other));
+                Require(SqlServerWorkspace.SetKpArchived(cs, headerId, true, archiveRev, new SqlServerWorkspace.KpArchiveScope(archiveRev, archiveDoc)),
+                    "F61 archive accepts unrelated revision");
+                rejected = false;
+                try { SqlServerWorkspace.SetKpArchived(cs, headerId, false, archiveRev, new SqlServerWorkspace.KpArchiveScope(archiveRev, archiveDoc)); }
+                catch (DBConcurrencyException) { rejected = true; }
+                Require(rejected && Workspace.ReadDocumentMetadata(sql, headerId)!.IsKpArchived, "F61 stale restore rejected");
+                var restoreDoc = Workspace.ReadDocumentMetadata(sql, headerId)!;
+                var restoreRev = Rev();
+                Saved(Save(otherId, "note", "before KP restore", Rev(), contract: other));
+                Require(SqlServerWorkspace.SetKpArchived(cs, headerId, false, restoreRev, new SqlServerWorkspace.KpArchiveScope(restoreRev, restoreDoc)),
+                    "F61 restore accepts unrelated revision");
+            }
+
             // Structural section commands use the original document, not a fresh global revision.
             var sectionDoc = Create("F61 section changes");
             var sectionOther = Create("F61 section unrelated");

@@ -149,12 +149,16 @@ public static class Workspace
         ReadDocuments(conn, objectId, false);
 
     /// <summary>Single print header, without unrelated contract totals.</summary>
-    public static DocRow? ReadDocumentMetadata(DbConnection conn, int contractId, CancellationToken token = default)
+    public static DocRow? ReadDocumentMetadata(DbConnection conn, int contractId, CancellationToken token = default,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = DocumentQuery(null, contractId, LegalMetadataEnabled(conn, token), conn is Microsoft.Data.SqlClient.SqlConnection);
+        cmd.Transaction = transaction;
+        var legal = transaction is null ? LegalMetadataEnabled(conn, token) :
+            SqlServerAgreements.Enabled((Microsoft.Data.SqlClient.SqlConnection)conn, transaction, token);
+        cmd.CommandText = DocumentQuery(null, contractId, legal, conn is Microsoft.Data.SqlClient.SqlConnection);
         var parameter = cmd.CreateParameter();
         parameter.ParameterName = "@contract";
         parameter.DbType = System.Data.DbType.Int32;
