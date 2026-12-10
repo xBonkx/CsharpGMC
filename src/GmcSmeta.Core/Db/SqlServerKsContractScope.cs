@@ -33,6 +33,23 @@ public static class SqlServerKsContractScope
         public IReadOnlySet<long> OptionalDeductionsActIds { get; init; } = new HashSet<long>();
     }
 
+    // Group mutations depend on the displayed legal scope, not every estimate
+    // in the database. Compare the original scope (including ledger and order)
+    // to the current transaction's scope before allowing a stale global revision.
+    internal static bool MatchesGroupWrite(Scope original, Scope current) =>
+        original.SelectedDocumentId == current.SelectedDocumentId &&
+        original.LegalAgreementId == current.LegalAgreementId &&
+        original.AgreementNumber == current.AgreementNumber &&
+        original.Documents.SequenceEqual(current.Documents) &&
+        original.Acts.SequenceEqual(current.Acts) &&
+        original.OptionalDeductionsActIds.SetEquals(current.OptionalDeductionsActIds) &&
+        System.Text.Json.JsonSerializer.Serialize(original.ExplicitGroups) ==
+            System.Text.Json.JsonSerializer.Serialize(current.ExplicitGroups) &&
+        System.Text.Json.JsonSerializer.Serialize(original.Opening) ==
+            System.Text.Json.JsonSerializer.Serialize(current.Opening) &&
+        System.Text.Json.JsonSerializer.Serialize(original.InitialCosts) ==
+            System.Text.Json.JsonSerializer.Serialize(current.InitialCosts);
+
     public static string EffectiveNumber(Document doc, IReadOnlyList<Document> documents)
     {
         if (doc.Kind != "dop") return doc.Number.Trim();
