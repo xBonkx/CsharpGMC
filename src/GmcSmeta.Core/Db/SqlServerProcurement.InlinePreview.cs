@@ -22,11 +22,11 @@ public static partial class SqlServerProcurement
     }
 
     public static SqlServerDatabase.SaveResult SaveInlineChange(string connection, int contract,
-        InlineChange edit, string revision) =>
+        InlineChange edit, string revision, CellWriteBaseline? documentBaseline = null) =>
         SetProc(connection, contract, new[] { edit.PositionId }, edit.Supplier, edit.Stage,
             edit.Order, null, edit.Field == "cost_price" ? edit.Cost : null,
             edit.Field == "due_date" ? edit.Due : null, null, edit.Note, null, revision,
-            clearCostPrice: edit.ClearCost, clearDueDate: edit.ClearDue);
+            clearCostPrice: edit.ClearCost, clearDueDate: edit.ClearDue, documentBaseline: documentBaseline);
 
     // Provisional row only, never a SQL receipt. Same status/flag rules as MapBuyRow.
     public static BuyRow PreviewInlineChange(BuyRow old, InlineChange edit, DateTime day)
