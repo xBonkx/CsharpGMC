@@ -24,6 +24,27 @@ public sealed class ShipmentInlineEditScopeSourceTests
     }
 
     [Fact]
+    public void ShipmentQuantityAndBatchWritesUseDisplayedEvidenceAndFullReadbackAfterMerge()
+    {
+        var source = Source("ShipmentsPane.xaml.cs");
+        Assert.Contains("WriteEvidence = new(row, line)", source);
+        Assert.Contains("CaptureShipmentRowScope(current, selected)", source);
+        Assert.Contains("CaptureShipmentRowScope(current, candidates.Where", source);
+        Assert.Equal(2, source.Split("CaptureShipmentRowScope(current, new[] { row })").Length - 1);
+        Assert.Contains("changedPositions is not null && !saved.MergedConcurrentChanges", source);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerShipments.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerShipments.cs"));
+        Assert.Equal(3, db.Split("scope is not null && !MatchesRowWriteScope(").Length - 1);
+        Assert.Contains("original.Candidate != candidate || original.Line != byId.GetValueOrDefault", db);
+        Assert.Contains("positionIds.Chunk(MaxIncrementalRows)", db);
+        Assert.Contains("ShipmentsOf(conn, scope.ObjectId, shipmentId, transaction: tx)", db);
+        Assert.Contains("current with { Lines = 0 }", db);
+    }
+
+    [Fact]
     public void DetailEditorRespectsReadOnlySnapshot()
     {
         Assert.Contains("_snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row)", Source("ProcurementPane.xaml.cs"));

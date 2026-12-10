@@ -46,6 +46,7 @@ public sealed class ShipmentPreviewRow
     public decimal Stock { get; init; }
     public decimal Suggested { get; init; }
     public decimal RecordedQty { get; init; }
+    public SqlServerShipments.RowWriteEvidence? WriteEvidence { get; init; }
     public bool StockOverrun { get; init; }
     public bool Planned { get; init; }
     public bool FullyIssued { get; init; }
@@ -344,6 +345,7 @@ public partial class ShipmentsPane : UserControl
             InShipment = line is not null,
             CanChange = editable,
             RecordedQty = now,
+            WriteEvidence = new(row, line),
             StockOverrun = !current.Fixed && ShipmentQuantityPolicy.ExceedsStock(row.Received, row.Issued, now),
             Remaining = remaining,
             Stock = stock,
@@ -651,6 +653,10 @@ public partial class ShipmentsPane : UserControl
     private async void AddRows_Click(object sender, RoutedEventArgs e) => await AddVisibleRows(false);
     private async void StockRows_Click(object sender, RoutedEventArgs e) => await AddVisibleRows(true);
 
+    private SqlServerShipments.RowWriteScope CaptureShipmentRowScope(
+        SqlServerShipments.ShipmentInfo current, IEnumerable<ShipmentPreviewRow> rows) =>
+        new(_objectId, current, rows.Select(row => row.WriteEvidence).OfType<SqlServerShipments.RowWriteEvidence>().ToArray());
+
     private async void RemoveRows_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() || Current is not { } current) return;
@@ -668,8 +674,9 @@ public partial class ShipmentsPane : UserControl
             return;
         }
         var revision = ServerRevision();
+        var scope = CaptureShipmentRowScope(current, selected);
         await WriteQuantityAsync(() => SqlServerShipments.RemoveRowsBatch(
-            _connectionString, current.Id, ids, revision, current.Fixed, _objectId),
+            _connectionString, current.Id, ids, revision, current.Fixed, _objectId, scope),
             $"Убрано {ids.Length} строк одной транзакцией.",
             confirm: () => Ask("Удаление строк",
                 $"Убрать {ids.Length} поз. из ведомости {SqlServerShipments.TitleOf(current.Number)}?" +
@@ -693,8 +700,8 @@ public partial class ShipmentsPane : UserControl
         IEnumerable<ShipmentPreviewRow> source = selected.Length > 0 ? selected :
             (LinesGrid.ItemsSource as ListCollectionView)?.OfType<ShipmentPreviewRow>().Where(RowVisible)
                 ?? Enumerable.Empty<ShipmentPreviewRow>();
-        var entries = source.Where(r => r.CanChange && !r.InShipment)
-            .Select(r => (PositionId: r.PositionId,
+        var candidates = source.Where(r => r.CanChange && !r.InShipment).ToArray();
+        var entries = candidates.Select(r => (PositionId: r.PositionId,
                 Qty: onlyStock ? Math.Min(r.Stock, r.Remaining) : r.Suggested))
             .Where(r => r.Qty > 0.000001m).ToList();
         if (entries.Count == 0)
@@ -703,8 +710,10 @@ public partial class ShipmentsPane : UserControl
             return;
         }
         var revision = ServerRevision();
+        var entryIds = entries.Select(r => r.PositionId).ToHashSet();
+        var scope = CaptureShipmentRowScope(current, candidates.Where(row => entryIds.Contains(row.PositionId)));
         await WriteQuantityAsync(() => SqlServerShipments.AddRowsBatch(
-            _connectionString, current.Id, entries, revision, current.Fixed, _objectId), $"Добавлено {entries.Count} строк одной транзакцией.",
+            _connectionString, current.Id, entries, revision, current.Fixed, _objectId, scope), $"Добавлено {entries.Count} строк одной транзакцией.",
             confirm: () => selected.Length > 0 || Ask("Добавление в ведомость",
                 $"Добавить {entries.Count} позиций из всех отфильтрованных строк?"),
             changedPositions: entries.Select(entry => entry.PositionId).ToArray(),
@@ -726,8 +735,9 @@ public partial class ShipmentsPane : UserControl
             return;
         }
         var revision = ServerRevision();
+        var scope = CaptureShipmentRowScope(current, new[] { row });
         await WriteQuantityAsync(() => SqlServerShipments.SetQty(
-            _connectionString, current.Id, row.PositionId, qty, false, revision, current.Fixed, _objectId),
+            _connectionString, current.Id, row.PositionId, qty, false, revision, current.Fixed, _objectId, scope),
             row.InShipment ? "Позиция убрана из ведомости." : "Позиция добавлена в ведомость.",
             changedPositions: new[] { row.PositionId }, targetCurrent: () => CurrentShipmentRow(row));
     }
@@ -780,8 +790,9 @@ public partial class ShipmentsPane : UserControl
         var revision = ServerRevision();
         var allowOver = ShipmentQuantityPolicy.ExceedsRemaining(row.Remaining, qty);
         // Reserve the operation synchronously, then let WPF finish the edit transaction.
+        var scope = CaptureShipmentRowScope(current, new[] { row });
         await WriteQuantityAsync(() => SqlServerShipments.SetQty(
-            _connectionString, current.Id, row.PositionId, qty, allowOver, revision, current.Fixed, _objectId),
+            _connectionString, current.Id, row.PositionId, qty, allowOver, revision, current.Fixed, _objectId, scope),
             "Количество сохранено.",
             confirm: () => !allowOver || Ask("Больше, чем по смете",
                 $"По смете осталось выдать {Num(row.Remaining)}.\nВыдать {Num(qty)} — больше сметы?"),
@@ -831,7 +842,7 @@ public partial class ShipmentsPane : UserControl
             if (!CurrentTarget()) return new OperationOutcome("Ведомость или выбор изменились. Запись не начата.");
             var saved = await Task.Run(write);
             if (!saved.Saved) return new OperationOutcome("Ошибка: " + saved.Error);
-            if (changedPositions is not null)
+            if (changedPositions is not null && !saved.MergedConcurrentChanges)
             {
                 // Never retry a committed write just because a read or UI patch failed.
                 try

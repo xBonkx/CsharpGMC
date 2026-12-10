@@ -35,6 +35,42 @@ public static class SqlServerShipments
 
     public sealed record ShipmentDocument(long Id, string Title);
 
+    // Immutable evidence from the displayed candidate and recorded line, not
+    // from a fresh read at dispatch. Shipment line count is not a dependency
+    // of editing distinct material rows; all header fields are.
+    public sealed record RowWriteEvidence(IssuableRow Candidate, ShipmentLineRow? Line);
+    public sealed record RowWriteScope(long ObjectId, ShipmentInfo Shipment,
+        IReadOnlyList<RowWriteEvidence> Rows);
+
+    private static bool MatchesRowWriteScope(SqlConnection conn, SqlTransaction tx,
+        long shipmentId, long? expectedObjectId, IReadOnlyList<long> positionIds, RowWriteScope scope)
+    {
+        if (scope.ObjectId <= 0 || scope.ObjectId != expectedObjectId || scope.Shipment.Id != shipmentId ||
+            scope.Rows.Count != positionIds.Count || positionIds.Count == 0 ||
+            !positionIds.ToHashSet().SetEquals(scope.Rows.Select(r => r.Candidate.PositionId)) ||
+            scope.Rows.Select(r => r.Candidate.PositionId).Distinct().Count() != scope.Rows.Count)
+            return false;
+        var current = ShipmentsOf(conn, scope.ObjectId, shipmentId, transaction: tx).SingleOrDefault();
+        if (current is null || (current with { Lines = 0 }) != (scope.Shipment with { Lines = 0 }))
+            return false;
+        var expected = scope.Rows.ToDictionary(r => r.Candidate.PositionId);
+        foreach (var chunk in positionIds.Chunk(MaxIncrementalRows))
+        {
+            var candidates = IssuableRows(conn, scope.ObjectId, chunk, transaction: tx);
+            var lines = LinesOf(conn, shipmentId, chunk, transaction: tx);
+            if (candidates.Count != chunk.Length ||
+                candidates.Select(r => r.PositionId).Distinct().Count() != candidates.Count ||
+                lines.Select(r => r.PositionId).Distinct().Count() != lines.Count)
+                return false;
+            var byId = lines.ToDictionary(r => r.PositionId);
+            foreach (var candidate in candidates)
+                if (!expected.TryGetValue(candidate.PositionId, out var original) ||
+                    original.Candidate != candidate || original.Line != byId.GetValueOrDefault(candidate.PositionId))
+                    return false;
+        }
+        return true;
+    }
+
     // Keep targeted queries well below SQL Server's 2100-parameter limit.
     public const int MaxIncrementalRows = 256;
     public sealed record ShipmentChanges(ShipmentInfo Shipment,
@@ -114,7 +150,7 @@ public static class SqlServerShipments
 
     /// <summary>Ведомости объекта (старые последними, как o.shipments).</summary>
     public static List<ShipmentInfo> ShipmentsOf(SqlConnection conn, long objectId, long? shipmentId = null,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var list = new List<ShipmentInfo>();
@@ -125,6 +161,7 @@ public static class SqlServerShipments
             (shipmentId.HasValue ? " AND sh.id=@shipment" : "") + " ORDER BY id", conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
         if (shipmentId.HasValue) cmd.Parameters.Add("@shipment", SqlDbType.BigInt).Value = shipmentId.Value;
+        cmd.Transaction = transaction;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
@@ -146,11 +183,12 @@ public static class SqlServerShipments
 
     /// <summary>Строки ведомости с данными позиций (для окна выдачи).</summary>
     public static List<ShipmentLineRow> LinesOf(SqlConnection conn, long shipmentId, IReadOnlyList<long>? positionIds = null,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var list = new List<ShipmentLineRow>();
         using var cmd = CreateLinesReadCommand(conn, shipmentId, positionIds);
+        cmd.Transaction = transaction;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
@@ -191,11 +229,12 @@ public static class SqlServerShipments
     /// <summary>Строки объекта, которые можно выдавать (shipments.object_positions):
     /// договоры/ДС, верхние строки и комплектующие первого уровня, не работы; вне КП тоже берутся.</summary>
     public static List<IssuableRow> IssuableRows(SqlConnection conn, long objectId, IReadOnlyList<long>? positionIds = null,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var list = new List<IssuableRow>();
         using var cmd = CreateIssuableReadCommand(conn, objectId, positionIds);
+        cmd.Transaction = transaction;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
@@ -362,7 +401,7 @@ public static class SqlServerShipments
     /// нельзя (allow_over — для фиксированных перепроведений); пусто — убрать строку.</summary>
     public static SqlServerDatabase.SaveResult SetQty(string connectionString, long shipmentId,
         long positionId, decimal qty, bool allowOver, string expectedRevision, bool? expectedFixed = null,
-        long? expectedObjectId = null)
+        long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         if (!ShipmentQuantityPolicy.IsValidEdit(qty))
             return SqlServerDatabase.SaveResult.Fail("Недопустимое количество: 0 или больше 0,000001, до 1 млрд, точность до 6 знаков.", expectedRevision);
@@ -371,10 +410,12 @@ public static class SqlServerShipments
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+        if (scope is null && !string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesRowWriteScope(conn, tx, shipmentId, expectedObjectId, new[] { positionId }, scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились выбранные материалы или реквизиты ведомости. Перечитайте данные.", rev);
         bool fixedList;
         string number = "", objectName = "";
         long objectId;
@@ -449,7 +490,8 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>
@@ -460,7 +502,7 @@ public static class SqlServerShipments
     public static SqlServerDatabase.SaveResult AddRowsBatch(
         string connectionString, long shipmentId,
         IReadOnlyList<(long PositionId, decimal Qty)> rows, string expectedRevision, bool expectedFixed = false,
-        long? expectedObjectId = null)
+        long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         if (rows is null || rows.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нет строк для добавления.", expectedRevision);
@@ -474,10 +516,12 @@ public static class SqlServerShipments
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null)
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+        if (scope is null && !string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите выдачу.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesRowWriteScope(conn, tx, shipmentId, expectedObjectId, rows.Select(r => r.PositionId).ToArray(), scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились выбранные материалы или реквизиты ведомости. Перечитайте данные.", rev);
 
         long objectId;
         bool fixedList;
@@ -534,14 +578,15 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>Убрать выбранные позиции из черновика одной транзакцией.
     /// Не затрагивает смету и движения; любое нарушение откатывает весь пакет.</summary>
     public static SqlServerDatabase.SaveResult RemoveRowsBatch(
         string connectionString, long shipmentId,
-        IReadOnlyList<long> positionIds, string expectedRevision, bool expectedFixed = false, long? expectedObjectId = null)
+        IReadOnlyList<long> positionIds, string expectedRevision, bool expectedFixed = false, long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         if (positionIds is null || positionIds.Count == 0 ||
             positionIds.Any(id => id <= 0) || positionIds.Distinct().Count() != positionIds.Count)
@@ -552,10 +597,12 @@ public static class SqlServerShipments
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null)
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+        if (scope is null && !string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите выдачу.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesRowWriteScope(conn, tx, shipmentId, expectedObjectId, positionIds, scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились выбранные материалы или реквизиты ведомости. Перечитайте данные.", rev);
 
         long objectId;
         bool fixedList;
@@ -608,7 +655,8 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>Провести ведомость (shipments.fix): каждая строка становится «выдано на объект».</summary>

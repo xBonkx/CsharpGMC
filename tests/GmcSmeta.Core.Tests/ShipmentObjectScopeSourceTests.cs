@@ -36,9 +36,9 @@ public sealed class ShipmentObjectScopeSourceTests
     [InlineData("SaveDetails", "current.Fixed, revision, _objectId)")]
     [InlineData("Fix", "current.Id, revision, _objectId)")]
     [InlineData("Unfix", "current.Id, revision, _objectId)")]
-    [InlineData("AddRowsBatch", "entries, revision, current.Fixed, _objectId)")]
-    [InlineData("SetQty", "qty, false, revision, current.Fixed, _objectId)")]
-    [InlineData("SetQty", "qty, allowOver, revision, current.Fixed, _objectId)")]
+    [InlineData("AddRowsBatch", "entries, revision, current.Fixed, _objectId, scope)")]
+    [InlineData("SetQty", "qty, false, revision, current.Fixed, _objectId, scope)")]
+    [InlineData("SetQty", "qty, allowOver, revision, current.Fixed, _objectId, scope)")]
     public void UiPassesItsObjectToSqlMutation(string method, string target)
     {
         var source = Source("GmcSmeta.App/ShipmentsPane.xaml.cs").Replace("\r\n", "\n");

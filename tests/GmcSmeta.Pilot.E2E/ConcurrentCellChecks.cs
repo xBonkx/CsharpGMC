@@ -264,6 +264,53 @@ internal static class ConcurrentCellChecks
                 [new SqlServerDatabase.ReplaceUpdate(replaceScopeRow, "Archived", null, null, null, null)],
                 [], [], Rev(), Baseline(replaceScopeDoc)), "F61 archived replace");
 
+            // Shipment row CAS uses only original material/line/header evidence.
+            var shipmentScopeObject = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("F61 shipment scope"), Rev());
+            var shipmentScopeDoc = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, shipmentScopeObject,
+                new("main", "F61-ISSUE", "10.12.2026", "F61 shipment", null, null), Rev()));
+            var shipmentScopeSystem = SqlServerDatabase.AddSection(cs, shipmentScopeDoc, "Materials", false, null, Rev()).SystemId!.Value;
+            var shipmentScopeA = SqlServerDatabase.AddPosition(cs, shipmentScopeDoc, shipmentScopeSystem, null, null, Rev()).PositionId!.Value;
+            var shipmentScopeB = SqlServerDatabase.AddPosition(cs, shipmentScopeDoc, shipmentScopeSystem, shipmentScopeA, null, Rev()).PositionId!.Value;
+            Saved(Save(shipmentScopeA, "name", "F61 material A", Rev(), contract: shipmentScopeDoc));
+            Saved(Save(shipmentScopeB, "name", "F61 material B", Rev(), contract: shipmentScopeDoc));
+            Saved(Save(shipmentScopeA, "qty", "10", Rev(), contract: shipmentScopeDoc));
+            Saved(Save(shipmentScopeB, "qty", "10", Rev(), contract: shipmentScopeDoc));
+            var shipmentScopeId = SqlServerShipments.Create(cs, shipmentScopeObject, Rev());
+            SqlServerShipments.RowWriteScope ShipmentEvidence(params long[] ids)
+            {
+                var header = SqlServerShipments.ShipmentsOf(sql, shipmentScopeObject, shipmentScopeId).Single();
+                var candidates = SqlServerShipments.IssuableRows(sql, shipmentScopeObject, ids);
+                var lines = SqlServerShipments.LinesOf(sql, shipmentScopeId, ids).ToDictionary(r => r.PositionId);
+                return new(shipmentScopeObject, header, candidates.Select(r =>
+                    new SqlServerShipments.RowWriteEvidence(r, lines.GetValueOrDefault(r.PositionId))).ToArray());
+            }
+            var shipmentScopeRev = Rev(); var shipmentScopeBefore = ShipmentEvidence(shipmentScopeA);
+            Saved(Save(otherId, "note", "before shipment add", shipmentScopeRev, contract: other));
+            var shipmentScopeAdd = SqlServerShipments.AddRowsBatch(cs, shipmentScopeId,
+                [(shipmentScopeA, 2m)], shipmentScopeRev, false, shipmentScopeObject, shipmentScopeBefore);
+            Saved(shipmentScopeAdd);
+            Require(shipmentScopeAdd.MergedConcurrentChanges, "F61 shipment add merges unrelated revision");
+            var shipmentScopeARev = Rev(); var shipmentScopeABefore = ShipmentEvidence(shipmentScopeA);
+            Saved(SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeB, 3m, false, Rev(), false, shipmentScopeObject));
+            var shipmentScopeEdit = SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeA, 4m,
+                false, shipmentScopeARev, false, shipmentScopeObject, shipmentScopeABefore);
+            Saved(shipmentScopeEdit);
+            Require(shipmentScopeEdit.MergedConcurrentChanges, "F61 independent row in same shipment");
+            Refused(SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeA, 5m,
+                false, shipmentScopeARev, false, shipmentScopeObject, shipmentScopeABefore), "F61 stale shipment row");
+            var shipmentScopeRemoveRev = Rev(); var shipmentScopeRemoveBefore = ShipmentEvidence(shipmentScopeA);
+            Saved(Save(otherId, "note", "before shipment remove", shipmentScopeRemoveRev, contract: other));
+            var shipmentScopeRemove = SqlServerShipments.RemoveRowsBatch(cs, shipmentScopeId,
+                [shipmentScopeA], shipmentScopeRemoveRev, false, shipmentScopeObject, shipmentScopeRemoveBefore);
+            Saved(shipmentScopeRemove);
+            Require(shipmentScopeRemove.MergedConcurrentChanges &&
+                Scalar($"SELECT COUNT(*) FROM dbo.shipment_lines WHERE shipment_id={shipmentScopeId} AND position_id={shipmentScopeB} AND qty=3") == 1,
+                "F61 shipment removal leaves colleague row intact");
+            var shipmentScopeStaleRev = Rev(); var shipmentScopeStale = ShipmentEvidence(shipmentScopeB);
+            Saved(Save(shipmentScopeB, "qty", "8", Rev(), contract: shipmentScopeDoc));
+            Refused(SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeB, 4m,
+                false, shipmentScopeStaleRev, false, shipmentScopeObject, shipmentScopeStale), "F61 changed planned quantity");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");
