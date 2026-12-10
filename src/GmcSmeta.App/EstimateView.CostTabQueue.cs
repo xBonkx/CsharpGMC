@@ -10,7 +10,8 @@ public partial class EstimateView
 {
     private sealed record CostTabReceipt(string Revision, string? Message = null);
 
-    private delegate SqlServerDatabase.SaveResult CostTabCompareAndSave(
+    private sealed record CostTabScopedReceipt(SqlServerDatabase.SaveResult Result, string? Message = null);
+    private delegate CostTabScopedReceipt CostTabCompareAndSave(
         string connection, int contract, string revision, CellWriteBaseline baseline);
 
     private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, CostTabReceipt> Write,
@@ -79,6 +80,7 @@ public partial class EstimateView
         var cellBaseline = mode == "materials" && _materialsCellBaselineRevision == revision
             ? _materialsCellBaseline : null;
         var mergedSinceReadback = false;
+        CellWriteBaseline? committedBaseline = null;
 
         void CheckContext()
         {
@@ -108,14 +110,16 @@ public partial class EstimateView
                     // The original baseline is compared inside the very same SQL
                     // transaction that writes every selected cell. No fresh-rev retry.
                     sqlStarted = true;
-                    var result = await Task.Run(() => compare(connection, contract, revision, baseline));
+                    var scoped = await Task.Run(() => compare(connection, contract, revision, baseline));
+                    var result = scoped.Result;
                     if (!result.Saved)
                         throw new CostTabWriteRejected(result.Error ?? "Закуп не записан.");
                     acknowledged = true;
-                    receipt = new CostTabReceipt(result.Revision);
+                    receipt = new CostTabReceipt(result.Revision, scoped.Message);
                     before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка закупа.");
                     after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка закупа.");
                     cellBaseline = result.CellBaseline;
+                    committedBaseline = result.CommittedDocumentBaseline;
                     mergedReceipt = result.MergedConcurrentChanges;
                     mergedSinceReadback |= mergedReceipt;
                 }
@@ -134,6 +138,7 @@ public partial class EstimateView
                     receipt = await Task.Run(() => edit.Write(connection, contract, revision));
                     // A legacy writer does not return a comparison baseline.
                     cellBaseline = null;
+                    committedBaseline = null;
                 }
                 if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил запись.");
@@ -158,20 +163,25 @@ public partial class EstimateView
                 if (queue.Count > 0) continue;
 
                 var revisionBeforeReadback = revision;
+                var receiptBaseline = committedBaseline;
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
-                    void CheckRevision()
+                    for (var attempt = 0; attempt < 3; attempt++)
                     {
-                        if (SqlServerDatabase.Revision(conn) != revisionBeforeReadback)
-                            throw new InvalidOperationException("Документ изменился во время сверки.");
+                        var head = SqlServerDatabase.Revision(conn);
+                        if (string.IsNullOrWhiteSpace(head) ||
+                            (head != revisionBeforeReadback && receiptBaseline is null))
+                            break;
+                        var snapshot = read(conn, contract);
+                        var freshBaseline = mode == "materials"
+                            ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract) : null;
+                        if (head != SqlServerDatabase.Revision(conn)) continue;
+                        if (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true)
+                            break;
+                        return (Data: snapshot, Baseline: freshBaseline, Revision: head);
                     }
-                    CheckRevision();
-                    var snapshot = read(conn, contract);
-                    var freshBaseline = mode == "materials"
-                        ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract) : null;
-                    CheckRevision();
-                    return (Data: snapshot, Baseline: freshBaseline);
+                    throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
                 });
                 CheckContext();
                 // Do not bless changed values for edits entered while the read was
@@ -179,10 +189,15 @@ public partial class EstimateView
                 if (mode == "materials" && queue.Count == 0)
                 {
                     _materialsCellBaseline = observed.Baseline;
-                    _materialsCellBaselineRevision = revisionBeforeReadback;
+                    _materialsCellBaselineRevision = observed.Revision;
                     cellBaseline = observed.Baseline;
                     mergedSinceReadback = false;
                 }
+                // A coherent snapshot with an unchanged committed document may
+                // have a newer global revision. Keep already queued baselines.
+                _serverRevision = revision = observed.Revision;
+                setRevision(revision);
+                committedBaseline = observed.Baseline;
                 confirmed = observed.Data;
                 var projection = confirmed;
                 foreach (var pending in queue) projection = pending.Preview(projection);
@@ -238,6 +253,20 @@ public partial class EstimateView
     }
 
     private sealed class CostTabWriteRejected(string message) : InvalidOperationException(message);
+
+    private static CostTabScopedReceipt ScopedCostBatch(Func<SqlServerCostOperations.BatchResult> write,
+        string revision, Func<SqlServerCostOperations.BatchResult, string?>? message = null)
+    {
+        SqlServerCostOperations.BatchResult batch;
+        try { batch = write(); }
+        catch (System.Data.DBConcurrencyException ex)
+        {
+            // These batch writers throw this exception before COMMIT; the
+            // transaction has been disposed/rolled back, not an unknown ACK.
+            return new(SqlServerDatabase.SaveResult.Fail(ex.Message, revision));
+        }
+        return new(batch.WriteReceipt ?? throw new InvalidOperationException("Нет квитанции записи."), message?.Invoke(batch));
+    }
 
     private static string RequireCostTabSaved(SqlServerDatabase.SaveResult result) =>
         result.Saved ? result.Revision : throw new CostTabWriteRejected(result.Error ?? "Запись отклонена.");
