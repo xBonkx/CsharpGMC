@@ -90,21 +90,23 @@ public static partial class SqlServerCostSummary
 
     public static IReadOnlyList<CostSummaryRow> FinalizeRows(IEnumerable<CostSummaryRow> source)
     {
-        return source.Select(row =>
+        return source.Select(FinalizeRow).ToList();
+    }
+
+    private static CostSummaryRow FinalizeRow(CostSummaryRow row)
+    {
+        var mSell = row.Qty * row.UPrice;
+        return row with
         {
-            var mSell = row.Qty * row.UPrice;
-            return row with
-            {
-                MCost = decimal.Round(row.MCost + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
-                MSell = decimal.Round(mSell, 2),
-                WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
-                WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,
-                NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,
-                NoPrice = row.UPrice == 0m,
-                NowCost = row.UWcost is null,
-                NowSell = row.UWsell is null,
-            };
-        }).ToList();
+            MCost = decimal.Round(row.MCost + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
+            MSell = decimal.Round(mSell, 2),
+            WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
+            WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,
+            NoCost = row.UCost is null && mSell != 0m,
+            NoPrice = row.UPrice == 0m,
+            NowCost = row.UWcost is null,
+            NowSell = row.UWsell is null,
+        };
     }
 
     private static decimal? CostOf(SqlDataReader r, int factIndex, int planIndex)

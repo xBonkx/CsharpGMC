@@ -29,6 +29,21 @@ public sealed class CostSummaryPreviewTests
     { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},field,value); Assert.Equal(data.TotalSell,next.TotalSell); Assert.Equal(data.TotalCost,next.TotalCost); }
     [Fact] public void TransportChangesDoNotOverwriteOtherExtras()
     { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,Array.Empty<long>(),"t_sell","99"); Assert.Equal(99,next.Extra[0].Sell); Assert.Equal(5,next.Extra[0].Cost); }
+    [Fact] public void UnchangedPreviewKeepsSnapshotButChangedRowKeepsOtherIdentity()
+    {
+        var data = Data();
+        data = data with { Rows = Enumerable.Range(1, 2501)
+            .Select(i => data.Rows[0] with { Id = i }).ToArray() };
+        Assert.Same(data, SqlServerCostSummary.PreviewCell(data, [1L], "m_ucost", "10"));
+        Assert.Same(data, SqlServerCostSummary.PreviewCell(data, [9999L], "m_ucost", "15"));
+        var next = SqlServerCostSummary.PreviewCell(data, [2501L], "m_ucost", "15");
+        Assert.NotSame(data, next);
+        Assert.Same(data.Rows[0], next.Rows[0]);
+        Assert.Same(data.Rows[2499], next.Rows[2499]);
+        Assert.Equal(33m, next.Rows[2500].MCost);
+        Assert.Equal(23m, data.Rows[2500].MCost);
+    }
+
     [Fact] public void SeveralPendingEditsOverlayInOrder()
     { var a=SqlServerCostSummary.PreviewCell(Data(),new long[]{1},"m_ucost","15"); var b=SqlServerCostSummary.PreviewCell(a,new long[]{1},"m_uprice","50"); var c=SqlServerCostSummary.PreviewCell(b,new long[]{1},"w_usell","9"); Assert.Equal(33,c.Rows[0].MCost); Assert.Equal(100,c.Rows[0].MSell); Assert.Equal(18,c.Rows[0].WSell); }
 }

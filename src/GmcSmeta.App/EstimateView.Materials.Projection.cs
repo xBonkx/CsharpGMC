@@ -17,7 +17,7 @@ public partial class EstimateView
     private sealed record MaterialsPreparedProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
         Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows,
-        MaterialsProjectionOptions Options);
+        MaterialsProjectionOptions Options, MaterialsTileTotals.GroupedCounts? KpCounts = null);
 
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token)
@@ -36,7 +36,7 @@ public partial class EstimateView
         {
             var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
             var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
-            return new(data, top, byId, labels, grouped.Total, rows, options);
+            return new(data, top, byId, labels, grouped.Total, rows, options, grouped);
         }
 
         var counts = MaterialsTileTotals.Count(data.Positions);

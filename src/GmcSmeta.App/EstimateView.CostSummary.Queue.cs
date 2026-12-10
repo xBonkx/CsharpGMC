@@ -54,8 +54,11 @@ public partial class EstimateView
             if (!_summaryCellWorkerActive) _summaryConfirmedData = _costSummaryData;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _summaryCellQueue.Enqueue(new SummaryCellEdit(prepared, write, completion, recovery, continueAfterConflict));
-            _costSummaryData = preview;
-            ScheduleSummaryProjection();
+            if (!ReferenceEquals(_costSummaryData, preview))
+            {
+                _costSummaryData = preview;
+                ScheduleSummaryProjection();
+            }
             if (!_summaryCellWorkerActive)
             {
                 _summaryCellWorkerActive = true;

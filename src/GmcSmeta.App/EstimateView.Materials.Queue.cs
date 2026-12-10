@@ -118,6 +118,7 @@ public partial class EstimateView
 
     private void PublishMaterialsCellProjection(CostMaterialsData data)
     {
+        if (ReferenceEquals(_materialsData, data) && _materialsPreparedProjection is null) return;
         _materialsData = data;
         MaterialsPrepareCache();
         if (_materialsProjectionScheduled) return;

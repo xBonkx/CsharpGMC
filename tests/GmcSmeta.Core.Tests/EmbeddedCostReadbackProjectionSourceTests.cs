@@ -66,4 +66,18 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
             Assert.DoesNotContain(forbidden, grouped);
         Assert.Contains("MaterialsMergedRows(members, labels, token, header)", grouped);
     }
+    [Fact]
+    public void SparseMaterialsKeepsExistingPublicationAndFullFallback()
+    {
+        var main = Source("EstimateView.Materials.cs");
+        Assert.Contains("preserveRows && isKp && prepared is null && TryPatchMaterialsKp", main);
+        Assert.Contains("PublishMaterialsRows(patchedCounts, preserveRows)", main);
+        var sparse = Source("EstimateView.Materials.KpPatch.cs");
+        Assert.Contains("matched.Count != plan.Changed.Count", sparse);
+        Assert.Contains("plan.FinancialSystems.Count == 0", sparse);
+        Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", sparse);
+        Assert.Contains("row.ApplyPresentation(next)", sparse);
+        Assert.Contains("RememberMaterialsKp(data, totals)", sparse);
+        Assert.DoesNotContain("SqlServer", sparse);
+    }
 }

@@ -271,7 +271,13 @@ public partial class EstimateView
             prepared.Options.Contract != _contractId || prepared.Options.Mode != _materialsMode ||
             prepared.Options.Sort != _materialsSort || prepared.Options.OrderVersion != _materialsOrderVersion))
             prepared = null;
-        var groupedCounts = isKp && prepared is null ? MaterialsTileTotals.CountBySystem(data.Positions) : null;
+        if (preserveRows && isKp && prepared is null && TryPatchMaterialsKp(data, out var patchedCounts))
+        {
+            PublishMaterialsRows(patchedCounts, preserveRows);
+            return;
+        }
+
+        var groupedCounts = isKp ? prepared?.KpCounts ?? MaterialsTileTotals.CountBySystem(data.Positions) : null;
         var counts = prepared?.Counts ?? groupedCounts?.Total ?? MaterialsTileTotals.Count(data.Positions);
         List<MaterialsRow> built;
         if (prepared is not null)
@@ -292,6 +298,13 @@ public partial class EstimateView
         }
         else built = MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
+        RememberMaterialsKp(isKp ? data : null, groupedCounts);
+        PublishMaterialsRows(counts, preserveRows);
+    }
+
+    private void PublishMaterialsRows((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts,
+        bool preserveRows)
+    {
         _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
@@ -411,18 +424,8 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             var members = topBySystem[id];
-            var (sRev, sCost, sCov, _, _) = countsBySystem.GetValueOrDefault(id);
-            var header = new MaterialsRow
-            {
-                IsSystemHeader = true,
-                SystemId = id,
-                Num = name != "Без системы" ? num.ToString(Ru) : "",
-                Name = labels.GetValueOrDefault(id, name),
-                AmountText = MatMoney(sRev),
-                CostSumText = sCost != 0m ? MatMoney(Money.Round2(sCost)) : "",
-                MarginText = sCost != 0m ? MatMoney(Money.Round2(sCov - sCost)) : "",
-                RowBackground = isSub ? "#E8F5FC" : "#F1F4F9",
-            };
+            var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
+                labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
             rows.Add(header);
             if (name != "Без системы") num++;
             foreach (var p in members)
