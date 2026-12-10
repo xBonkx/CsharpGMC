@@ -160,6 +160,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("button.IsEnabled = pilot && _estimate?.Locked == false && SummaryWriteReady && !_summaryCellWorkerActive;", source);
         Assert.Contains("if (!SummaryWriteReady || _summaryCellWorkerActive || revision != _summaryRevision)", source);
         Assert.Contains("TransferSmrToSystemsWithOutcome", source);
+        var queue = SummarySource("EstimateView.CostSummary.Queue.cs").ReplaceLineEndings("\n");
         Assert.Contains("new CostTabScopedReceipt(result.WriteReceipt", source);
         Assert.Contains("result.CommittedDocumentBaseline", queue);
         Assert.Contains("await edit.Write(revision, cellBaseline)", queue);
@@ -167,7 +168,6 @@ public sealed class SummaryViewSourceTests
         Assert.DoesNotContain("var before = await Task.Run(() => SqlServerUndo.ReadConsistent", queue);
         Assert.Contains("if (result.Changed)", source);
         Assert.Contains("A clean no-op", source);
-        var queue = SummarySource("EstimateView.CostSummary.Queue.cs").ReplaceLineEndings("\n");
         Assert.Contains("_summaryCellWorkerActive = false;\n            Interlocked.Decrement(ref _pendingWrites);\n            SummaryUpdateTransferButton();", queue);
     }
 
