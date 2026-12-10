@@ -70,35 +70,35 @@ internal static class ConcurrentCellChecks
 
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
-            var groupDoc = Create("F61 grouped rows");
-            var groupSystem = SqlServerDatabase.AddSection(cs, groupDoc, "Rows", false, null, Rev()).SystemId!.Value;
-            var groupA = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
-            var groupB = SqlServerDatabase.AddPosition(cs, groupDoc, groupSystem, null, null, Rev()).PositionId!.Value;
-            Execute($"UPDATE dbo.positions SET name=N'F61 group',unit=N'шт',price=10 WHERE id IN ({groupA},{groupB})");
-            var groupKey = EstimateGroups.Key("F61 group", "шт");
-            var groupBase = Baseline(groupDoc); var groupRev = Rev();
-            Saved(Save(otherId, "note", "F61 other document", groupRev, contract: other));
-            var groupSaved = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA, groupB],
-                "price", "51", groupRev, groupBase);
-            Require(groupSaved.Saved && groupSaved.Changed == 2 &&
-                groupSaved.WriteReceipt?.MergedConcurrentChanges == true &&
-                groupSaved.WriteReceipt.CellBefore is not null &&
-                groupSaved.WriteReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(groupDoc)),
+            var estimateGroupDoc = Create("F61 grouped rows");
+            var estimateGroupSystem = SqlServerDatabase.AddSection(cs, estimateGroupDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var estimateGroupA = SqlServerDatabase.AddPosition(cs, estimateGroupDoc, estimateGroupSystem, null, null, Rev()).PositionId!.Value;
+            var estimateGroupB = SqlServerDatabase.AddPosition(cs, estimateGroupDoc, estimateGroupSystem, null, null, Rev()).PositionId!.Value;
+            Execute($"UPDATE dbo.positions SET name=N'F61 group',unit=N'шт',price=10 WHERE id IN ({estimateGroupA},{estimateGroupB})");
+            var estimateGroupKey = EstimateGroups.Key("F61 group", "шт");
+            var estimateGroupBase = Baseline(estimateGroupDoc); var estimateGroupRev = Rev();
+            Saved(Save(otherId, "note", "F61 other document", estimateGroupRev, contract: other));
+            var estimateGroupSaved = SqlServerDatabase.SaveGroup(cs, estimateGroupDoc, estimateGroupKey, [estimateGroupA, estimateGroupB],
+                "price", "51", estimateGroupRev, estimateGroupBase);
+            Require(estimateGroupSaved.Saved && estimateGroupSaved.Changed == 2 &&
+                estimateGroupSaved.WriteReceipt?.MergedConcurrentChanges == true &&
+                estimateGroupSaved.WriteReceipt.CellBefore is not null &&
+                estimateGroupSaved.WriteReceipt.CommittedDocumentBaseline!.MatchesDocument(Baseline(estimateGroupDoc)),
                 "Group accepts unrelated revision and returns actual receipt");
-            Saved(Save(groupA, "price", "52", Rev(), contract: groupDoc));
-            var staleGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA, groupB],
-                "price", "99", groupSaved.Revision, groupSaved.WriteReceipt!.CellBaseline);
-            Require(!staleGroup.Saved &&
-                Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={groupA} AND price=52) OR (id={groupB} AND price=51)") == 2,
+            Saved(Save(estimateGroupA, "price", "52", Rev(), contract: estimateGroupDoc));
+            var staleEstimateGroup = SqlServerDatabase.SaveGroup(cs, estimateGroupDoc, estimateGroupKey, [estimateGroupA, estimateGroupB],
+                "price", "99", estimateGroupSaved.Revision, estimateGroupSaved.WriteReceipt!.CellBaseline);
+            Require(!staleEstimateGroup.Saved &&
+                Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE (id={estimateGroupA} AND price=52) OR (id={estimateGroupB} AND price=51)") == 2,
                 "Stale group rejects all rows and preserves colleague");
-            var unchangedGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA,groupB],
-                "price", "51", Rev(), Baseline(groupDoc));
-            Require(unchangedGroup.Saved && unchangedGroup.Changed == 1, "Group only changes differing values");
-            var stableGroupRev = Rev();
-            var repeatGroup = SqlServerDatabase.SaveGroup(cs, groupDoc, groupKey, [groupA,groupB],
-                "price", "51", stableGroupRev, Baseline(groupDoc));
-            Require(repeatGroup.Saved && repeatGroup.Changed == 0 && Rev() == stableGroupRev &&
-                repeatGroup.WriteReceipt!.CellBefore!.Equals(repeatGroup.WriteReceipt.CellAfter),
+            var changedEstimateGroup = SqlServerDatabase.SaveGroup(cs, estimateGroupDoc, estimateGroupKey, [estimateGroupA,estimateGroupB],
+                "price", "51", Rev(), Baseline(estimateGroupDoc));
+            Require(changedEstimateGroup.Saved && changedEstimateGroup.Changed == 1, "Group only changes differing values");
+            var stableEstimateGroupRev = Rev();
+            var repeatEstimateGroup = SqlServerDatabase.SaveGroup(cs, estimateGroupDoc, estimateGroupKey, [estimateGroupA,estimateGroupB],
+                "price", "51", stableEstimateGroupRev, Baseline(estimateGroupDoc));
+            Require(repeatEstimateGroup.Saved && repeatEstimateGroup.Changed == 0 && Rev() == stableEstimateGroupRev &&
+                repeatEstimateGroup.WriteReceipt!.CellBefore!.Equals(repeatEstimateGroup.WriteReceipt.CellAfter),
                 "No-op group does not advance revision or create Undo delta");
             Console.WriteLine("PASS grouped edit original scope / stale rejection / receipts / no-op");
 
