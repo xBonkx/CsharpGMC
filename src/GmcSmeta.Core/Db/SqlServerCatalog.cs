@@ -226,17 +226,31 @@ public static class SqlServerCatalog
                 ?? throw new DBConcurrencyException("Не прочитан исходный снимок для отмены СМР.")
             : null;
 
-        // Последняя по id запись каталога с работой > 0 для каждого элемента.
+        // Return only the latest positive historical value for catalog IDs
+        // present in this document. Keep the existing latest-id precedence
+        // across ALL documents, but don't transfer their entire price history.
         var lastWork = new Dictionary<long, double>();
-        using (var history = new SqlCommand(
-            "SELECT catalog_item_id, work_price FROM dbo.positions " +
-            "WHERE catalog_item_id IS NOT NULL AND work_price > 0 ORDER BY id DESC", conn, tx))
+        using (var history = new SqlCommand("""
+            WITH wanted AS (
+                SELECT DISTINCT p.catalog_item_id
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@contract AND p.catalog_item_id IS NOT NULL
+            ), latest AS (
+                SELECT p.catalog_item_id, MAX(p.id) AS position_id
+                FROM dbo.positions p JOIN wanted w ON w.catalog_item_id=p.catalog_item_id
+                WHERE p.work_price>0
+                GROUP BY p.catalog_item_id
+            )
+            SELECT l.catalog_item_id,p.work_price
+            FROM latest l JOIN dbo.positions p ON p.id=l.position_id
+            """, conn, tx))
         {
+            history.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var r = history.ExecuteReader();
             while (r.Read())
             {
                 var catalogId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                lastWork.TryAdd(catalogId, Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                lastWork.Add(catalogId, Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
             }
         }
 

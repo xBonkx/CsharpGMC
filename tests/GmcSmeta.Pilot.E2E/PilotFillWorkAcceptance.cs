@@ -21,6 +21,9 @@ internal static class PilotFillWorkAcceptance
         {
             PilotRunner.Execute(c, "UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id=@id", ("@id", doc));
             var catalog = PilotRunner.Long(c, "INSERT dbo.catalog_items([key],name,unit) OUTPUT inserted.id VALUES(N'fill-work',N'Fill work',N'шт')");
+            var unrelatedCatalog = PilotRunner.Long(c, "INSERT dbo.catalog_items([key],name,unit) OUTPUT inserted.id VALUES(N'fill-work-unrelated',N'Other work',N'шт')");
+            PilotRunner.Execute(c, "INSERT dbo.positions(system_id,name,catalog_item_id,work_price,qty) VALUES(@sys,N'Unrelated rate',@cat,999,1)",
+                ("@sys", PilotRunner.Long(c, "SELECT TOP(1) id FROM dbo.systems WHERE contract_id=@id ORDER BY id", ("@id", p.LargeContract))), ("@cat", unrelatedCatalog));
             PilotRunner.Execute(c, "UPDATE dbo.positions SET catalog_item_id=@cat,work_price=42.125 WHERE id=@id",
                 ("@cat", catalog), ("@id", p.FirstPosition));
             long Add(string name, object value, long? parent = null, bool extra = false) => PilotRunner.Long(c,

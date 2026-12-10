@@ -341,3 +341,7 @@ P0/PARTIAL. Existing ordinary procurement order_ref joins the shared scoped FIFO
 ## 10.12.2026 — м², цвет строк и сокращение SQL-запросов
 
 10.12.2026 — F61.02/.03 PARTIAL: collapse/expand m² use original document baseline, transactional before/after, archive guard; UI receives receipt and retains strict structural Undo when no selective patch exists. Expansion validates all child references/descendants/system scope per group in the existing locked SELECT (removes two reads per child), no schema change. Estimate row color uses displayed baseline and existing transaction receipt via common mutation queue; unconfirmed write clears local history. Source and disposable Pilot receipt tests added, not run. SQL lock/latency/2500-row measurements and remaining legacy writers open; no release or working DB.
+
+## 10.12.2026 — исключение повторных снимков и ограничение истории расценок
+
+10.12.2026 — F61.01/.02/.03 PARTIAL: remove duplicate full Undo SQL read during estimate reload by reusing the already revision-fenced CellWriteBaseline image; first-edit checkpoint reuses matching local baseline with existing fallback, and receipt-backed numeric paste/catalog fill bypass obsolete pre-write checkpoint SQL. Catalog fill transfers only latest positive history row per catalog ID present in target document via grouped MAX(id), preserving global CAS and precedence. Source regression and Pilot unrelated catalog fixture authored, not run; no measured latency claim, remaining writer audit and SQL/WPF acceptance open. No DDL/release/working DB.

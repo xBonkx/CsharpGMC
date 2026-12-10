@@ -130,7 +130,7 @@ public partial class EstimateView
         var tookLock = false;
         try
         {
-            await _writeLock.WaitAsync();
+            await _writeLock.WaitWithoutBaselineAsync();
             tookLock = true;
             if (!CommandWriteCurrent(snapshot, revision) || !TargetsCurrent())
             {
@@ -254,7 +254,7 @@ public partial class EstimateView
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Заполнение… ({pending})", false);
         string? successText = null;
-        await _writeLock.WaitAsync();
+        await _writeLock.WaitWithoutBaselineAsync();
         try
         {
             if (!CommandWriteCurrent(snapshot, revision))

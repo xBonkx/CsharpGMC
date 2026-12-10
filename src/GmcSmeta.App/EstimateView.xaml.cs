@@ -983,8 +983,8 @@ public partial class EstimateView : UserControl
                         using var read = opened;
                         StartupTrace.Mark("estimate_sql_open_end");
                         // Read one coherent document revision: estimate, the cheap
-                        // spec-news check and (only after a local edit) the undo
-                        // baseline all use the same SQL connection.
+                        // spec-news check and comparison baseline share the
+                        // same SQL connection; Undo reuses the baseline image.
                         for (var attempt = 0; attempt < 2; attempt++)
                         {
                             StartupTrace.Mark("estimate_revision_before_begin");
@@ -1040,7 +1040,7 @@ public partial class EstimateView : UserControl
                             if (captureUndo)
                             {
                                 StartupTrace.Mark("estimate_undo_read_begin");
-                                checkpoint = SqlServerUndo.Snapshot(read, null, _contractId, token);
+                                checkpoint = cellBaseline?.ReadbackSnapshot;
                                 token.ThrowIfCancellationRequested();
                                 if (checkpoint is not null)
                                 {

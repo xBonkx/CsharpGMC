@@ -63,4 +63,24 @@ public sealed class SqlServerNumericPasteTests
                 "Server=.;Database=GmcSmetaProduction;Trusted_Connection=True",
                 1, "price", [new NumericPasteEdit(1, 12m)], "rev"));
     }
+
+    [Fact]
+    public void ReceiptBackedWritesAndReloadDoNotReadDuplicateUndoSnapshot()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        var reload = Read("EstimateView.xaml.cs");
+        Assert.Contains("checkpoint = cellBaseline?.ReadbackSnapshot;", reload);
+        Assert.DoesNotContain("checkpoint = SqlServerUndo.Snapshot(read", reload);
+        var undo = Read("EstimateView.Undo.cs");
+        Assert.Contains("_cellWriteBaselineRevision == expectedRevision", undo);
+        Assert.Contains("baseline?.ReadbackSnapshot ??", undo);
+        Assert.Contains("SqlServerUndo.ReadConsistent", undo);
+        var work = Read("EstimateView.Work.cs");
+        Assert.Equal(2, work.Split("await _writeLock.WaitWithoutBaselineAsync();", StringSplitOptions.None).Length - 1);
+    }
+
 }

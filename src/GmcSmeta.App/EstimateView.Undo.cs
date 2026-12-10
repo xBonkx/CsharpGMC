@@ -44,10 +44,15 @@ public partial class EstimateView
         {
             var expectedRevision = _serverRevision;
             if (string.IsNullOrWhiteSpace(expectedRevision)) return;
+            var baseline = _cellWriteBaselineRevision == expectedRevision &&
+                _cellWriteBaseline?.ContractId == _contractId ? _cellWriteBaseline : null;
             var snapshot = await Task.Run(() =>
             {
                 using var timing = StartupTrace.Measure("undo_first_edit_baseline");
-                return SqlServerUndo.ReadConsistent(_sqlConnectionString, _contractId, expectedRevision);
+                // The published image is sufficient for history reconciliation;
+                // the writer must still perform its own SQL comparison.
+                return baseline?.ReadbackSnapshot ??
+                    SqlServerUndo.ReadConsistent(_sqlConnectionString, _contractId, expectedRevision);
             }).ConfigureAwait(false);
             if (snapshot is not null && _serverRevision == expectedRevision &&
                 ReferenceEquals(undo, MainWindow.Undo))

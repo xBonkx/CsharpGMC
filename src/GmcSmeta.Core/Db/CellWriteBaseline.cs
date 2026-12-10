@@ -16,6 +16,10 @@ public sealed class CellWriteBaseline
     internal UndoSnapshot Snapshot { get; }
     internal string Context { get; }
     public int ContractId => Snapshot.ContractId;
+
+    // The full document image already belongs to this revision-fenced read.
+    // Reuse it for history reconciliation, never as proof of a local write.
+    public UndoSnapshot ReadbackSnapshot => Snapshot;
     public bool IsAgreementDocument => Snapshot.Rows("contract").Any(row =>
         Convert.ToString(row.GetValueOrDefault("kind"), CultureInfo.InvariantCulture) is "main" or "dop");
 
