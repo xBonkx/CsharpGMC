@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.App/GmcSmeta.App.csproj" />
+    <!-- Test-only independent PDF text/geometry parser; no installed CLI required. -->
+    <PackageReference Include="PdfPig" Version="0.1.11" />
   </ItemGroup>
 </Project>

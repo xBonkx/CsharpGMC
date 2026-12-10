@@ -17,11 +17,33 @@ function Run-Dotnet([string[]]$Arguments) {
     & dotnet @Arguments
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($Arguments -join ' ') failed: $LASTEXITCODE" }
 }
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-IsolatedWpf.ps1 -Mode '--offline-check' -Log 'release-offline-wpf.log' -TimeoutSeconds 240
-if ($LASTEXITCODE -ne 0) { throw 'Offline WPF acceptance failed' }
-Run-Dotnet @('run','--project','tests/GmcSmeta.Export.Checks/GmcSmeta.Export.Checks.csproj','-c','Release','--no-build')
-Run-Dotnet @('run','--project','tests/GmcSmeta.Procurement.Checks/GmcSmeta.Procurement.Checks.csproj','-c','Release')
-Run-Dotnet @('run','--project','tests/GmcSmeta.ContractExport.Checks/GmcSmeta.ContractExport.Checks.csproj','-c','Release')
+# Independent checks must all report their result in the same CI run.
+# Any failure still blocks publication; never turn a failed check into PASS.
+$failures = [System.Collections.Generic.List[string]]::new()
+function Invoke-Gate([string]$Name,[scriptblock]$Action) {
+    Write-Host "BEGIN $Name"
+    try {
+        & $Action
+        Write-Host "PASS $Name"
+    } catch {
+        $failures.Add("$Name : $($_.Exception.Message)")
+        Write-Host "FAIL $Name : $_"
+    }
+}
+Invoke-Gate 'Offline WPF' {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-IsolatedWpf.ps1 -Mode '--offline-check' -Log 'release-offline-wpf.log' -TimeoutSeconds 240
+    if ($LASTEXITCODE -ne 0) { throw 'Offline WPF acceptance failed' }
+}
+Invoke-Gate 'KS and VOR exports' {
+    Run-Dotnet @('run','--project','tests/GmcSmeta.Export.Checks/GmcSmeta.Export.Checks.csproj','-c','Release','--no-build')
+}
+Invoke-Gate 'Procurement exports' {
+    Run-Dotnet @('run','--project','tests/GmcSmeta.Procurement.Checks/GmcSmeta.Procurement.Checks.csproj','-c','Release')
+}
+Invoke-Gate 'Contract exports' {
+    Run-Dotnet @('run','--project','tests/GmcSmeta.ContractExport.Checks/GmcSmeta.ContractExport.Checks.csproj','-c','Release')
+}
+Invoke-Gate 'Isolated SQL acceptance' {
 $pilotProject = 'tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj'
 Run-Dotnet @('build',$pilotProject,'-c','Release','--nologo')
 
@@ -43,8 +65,14 @@ try {
     $admin = "Data Source=(localdb)\$instance;Initial Catalog=master;Integrated Security=True;Encrypt=False;Connect Timeout=15"
     $env:GMC_PILOT_E2E_ADMIN = $admin
     $env:GMC_F61_ADMIN = $admin
-    Run-Dotnet @('run','--project',$pilotProject,'-c','Release','--no-build')
-    Run-Dotnet @('run','--project',$pilotProject,'-c','Release','--no-build','--','--concurrent-cell-check','--wpf')
+    $beforeSqlFailures = $failures.Count
+    Invoke-Gate 'General SQL Pilot' {
+        Run-Dotnet @('run','--project',$pilotProject,'-c','Release','--no-build')
+    }
+    Invoke-Gate 'BUG-F61 SQL and two WPF clients' {
+        Run-Dotnet @('run','--project',$pilotProject,'-c','Release','--no-build','--','--concurrent-cell-check','--wpf')
+    }
+    if ($failures.Count -ne $beforeSqlFailures) { throw 'One or more SQL checks failed' }
 } finally {
     $env:GMC_PILOT_E2E_ADMIN = $null
     $env:GMC_F61_ADMIN = $null
@@ -55,4 +83,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Unable to delete owned LocalDB' }
     }
 }
+}
+if ($failures.Count -gt 0) {
+    throw ("Release acceptance failed (" + $failures.Count + "): " + ($failures -join "; "))
+}
+# Successful gates may follow a failed native process; report the aggregate
+# outcome rather than a stale LASTEXITCODE from an earlier tool.
+$global:LASTEXITCODE = 0
 Write-Host 'PASS release SQL Pilot, BUG-F61 two-client WPF and export acceptance'

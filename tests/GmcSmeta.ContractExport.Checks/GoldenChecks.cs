@@ -1,6 +1,4 @@
 using System.IO;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -283,125 +281,75 @@ internal static class GoldenChecks
         }
         SaveSample(name, bytes);
 
-        // PDFsharp opens pages but does not extract printable text. Test that
-        // separately with real Poppler pdftotext when installed; never fake PASS.
-        var configured = Environment.GetEnvironmentVariable("GMC_CONTRACT_EXPORT_PDFTOTEXT");
-        var exe = string.IsNullOrWhiteSpace(configured) ? "pdftotext" : configured;
-        var temp = Path.Combine(Path.GetTempPath(),
-            "gmc-contract-golden-" + Guid.NewGuid().ToString("N") + ".pdf");
-        File.WriteAllBytes(temp, bytes);
-        try
+        // Independently decode actual glyphs from the generated PDF. Unlike
+        // external pdftotext builds, the parser and API are pinned in NuGet.
+        using var parsed = UglyToad.PdfPig.PdfDocument.Open(bytes);
+        var rows = parsed.GetPages().SelectMany(page => PdfCoordinateRows(
+            page.Letters.Where(letter => !string.IsNullOrWhiteSpace(letter.Value))
+                .Select(letter => (Text: letter.Value, X: letter.StartBaseLine.X,
+                    Y: letter.StartBaseLine.Y)))).ToArray();
+        Expect(rows.Length > 0, name + " PDF extraction produced no glyphs");
+        var extracted = string.Join("\n", rows);
+        var compact = Compact(extracted);
+        foreach (var expected in requiredText)
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = exe,
-                // Use real glyph coordinates, not Poppler's inferred reading
-                // order, which can move totals into neighboring text lines.
-                ArgumentList = { "-bbox", "-enc", "UTF-8", temp, "-" },
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            }) ?? throw new InvalidOperationException("pdftotext did not start");
-            var output = process.StandardOutput.ReadToEnd();
-            var error = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit(30000))
-            {
-                process.Kill(entireProcessTree: true);
-                throw new InvalidDataException("pdftotext timeout: " + name);
-            }
-            Expect(process.ExitCode == 0,
-                "pdftotext failed: " + name + " " + error);
-            var rows = PdfCoordinateRows(output);
-            var extracted = string.Join("\n", rows);
-            var compact = Compact(extracted);
-            foreach (var expected in requiredText)
-            {
-                // For system totals verify the exact label and number on the
-                // SAME physical row, including the currency suffix. General
-                // text may span multiple lines (e.g. company requisites).
-                var isAmountRow = name.StartsWith("golden-systems", StringComparison.Ordinal) &&
-                    expected.Contains(": ", StringComparison.Ordinal);
-                var found = isAmountRow
-                    ? rows.Any(row => Compact(row).Contains(Compact(expected) + "₽", StringComparison.Ordinal))
-                    : compact.Contains(Compact(expected), StringComparison.Ordinal);
-                Expect(found, name + " PDF text missing or not on the same row: " + expected +
-                    "\nExtracted synthetic PDF rows:\n" + extracted);
-            }
-            if (name != "golden-shipment.pdf")
-            {
-                Expect(!compact.Contains("Подрядчик", StringComparison.Ordinal) &&
-                    !compact.Contains("Заказчик", StringComparison.Ordinal),
-                    name + " must not contain the removed bottom signer block");
-            }
-            if (name == "golden-internal-cents.pdf")
-            {
-                // Both the material row and the summary must carry each total.
-                Expect(Occurrences(compact, "33,21") >= 2,
-                    "internal PDF purchase subtotal missing");
-                Expect(Occurrences(compact, "18,36") >= 2,
-                    "internal PDF margin subtotal missing");
-            }
-            Console.WriteLine("PASS PDF text/cyrillic: " + name);
+            // System totals must have their exact label and number on the
+            // same physical row. Never accept a number from another row.
+            var isAmountRow = name.StartsWith("golden-systems", StringComparison.Ordinal) &&
+                expected.Contains(": ", StringComparison.Ordinal);
+            var found = isAmountRow
+                ? rows.Any(row => Compact(row).Contains(Compact(expected) + "₽", StringComparison.Ordinal))
+                : compact.Contains(Compact(expected), StringComparison.Ordinal);
+            Expect(found, name + " PDF text missing or not on the same row: " + expected +
+                "\nExtracted synthetic PDF rows:\n" + extracted);
         }
-        catch (Win32Exception) when (string.IsNullOrWhiteSpace(configured))
+        if (name != "golden-shipment.pdf")
         {
-            Console.WriteLine("SKIP PDF text extraction: pdftotext not installed; " + name);
+            Expect(!compact.Contains("Подрядчик", StringComparison.Ordinal) &&
+                !compact.Contains("Заказчик", StringComparison.Ordinal),
+                name + " must not contain the removed bottom signer block");
         }
-        finally
+        if (name == "golden-internal-cents.pdf")
         {
-            File.Delete(temp);
+            Expect(Occurrences(compact, "33,21") >= 2,
+                "internal PDF purchase subtotal missing");
+            Expect(Occurrences(compact, "18,36") >= 2,
+                "internal PDF margin subtotal missing");
         }
+        Console.WriteLine("PASS PDF text/cyrillic/coordinates: " + name);
     }
 
-    private static string[] PdfCoordinateRows(string xml)
+    private static string[] PdfCoordinateRows(IEnumerable<(string Text, double X, double Y)> glyphs)
     {
-        var document = XDocument.Parse(xml);
+        // PDF coordinates increase upwards. Use baselines rather than glyph
+        // bounding box centers, which vary for digits, capitals and Cyrillic.
+        // Fitted numbers can have smaller fonts; adjacent body rows are at
+        // least 15.75pt apart, so a 4pt tolerance cannot merge them.
+        const double tolerance = 4;
+        var ordered = glyphs.OrderByDescending(glyph => glyph.Y).ToArray();
         var rows = new List<string>();
-        double Coord(XElement word, string attribute) => double.Parse(
-            (string?)word.Attribute(attribute) ?? throw new InvalidDataException("Missing PDF coordinate: " + attribute),
-            CultureInfo.InvariantCulture);
-        foreach (var page in document.Descendants().Where(element => element.Name.LocalName == "page"))
+        var index = 0;
+        while (index < ordered.Length)
         {
-            // The body uses 12pt fonts and >=15.75pt row spacing. Fitted
-            // large numbers can have a smaller font; allow a few points of
-            // center difference, but never merge adjacent printed rows.
-            const double tolerance = 4;
-            var words = page.Descendants().Where(element => element.Name.LocalName == "word")
-                .Select(word => (Text: word.Value, X: Coord(word, "xMin"),
-                    Y: (Coord(word, "yMin") + Coord(word, "yMax")) / 2))
-                .OrderBy(word => word.Y).ToArray();
-            var index = 0;
-            while (index < words.Length)
-            {
-                var first = index++;
-                while (index < words.Length && words[index].Y - words[first].Y <= tolerance)
-                    index++;
-                rows.Add(string.Join(" ", words[first..index].OrderBy(word => word.X).Select(word => word.Text)));
-            }
+            var first = index++;
+            while (index < ordered.Length && ordered[first].Y - ordered[index].Y <= tolerance)
+                index++;
+            rows.Add(string.Join(" ", ordered[first..index].OrderBy(glyph => glyph.X).Select(glyph => glyph.Text)));
         }
-        Expect(rows.Count > 0, "PDF coordinate extraction produced no words");
         return rows.ToArray();
     }
 
     private static void CheckPdfCoordinateRows()
     {
-        const string scrambled = """
-            <html xmlns="http://www.w3.org/1999/xhtml"><body><doc><page>
-              <word xMin="500" yMin="111" yMax="121">150,00</word>
-              <word xMin="540" yMin="111" yMax="121">₽</word>
-              <word xMin="500" yMin="130" yMax="140">20,00</word>
-              <word xMin="540" yMin="130" yMax="140">₽</word>
-              <word xMin="350" yMin="110" yMax="122">МАТЕРИАЛ:</word>
-              <word xMin="350" yMin="129" yMax="141">СМР:</word>
-            </page><page>
-              <word xMin="350" yMin="110" yMax="122">ИТОГО:</word>
-              <word xMin="500" yMin="111" yMax="121">170,00</word>
-            </page></doc></body></html>
-            """;
+        var scrambled = new (string Text, double X, double Y)[]
+        {
+            ("150,00", 500, 301), ("₽", 540, 301),
+            ("20,00", 500, 280), ("₽", 540, 280),
+            ("МАТЕРИАЛ:", 350, 302), ("СМР:", 350, 281)
+        };
         Expect(PdfCoordinateRows(scrambled).SequenceEqual(new[]
-            { "МАТЕРИАЛ: 150,00 ₽", "СМР: 20,00 ₽", "ИТОГО: 170,00" }),
-            "PDF coordinate row grouping must retain amount associations, despite shuffled text order");
+            { "МАТЕРИАЛ: 150,00 ₽", "СМР: 20,00 ₽" }),
+            "PDF coordinate row grouping must retain amount associations despite shuffled glyphs");
     }
 
     private static int Occurrences(string text, string term)
