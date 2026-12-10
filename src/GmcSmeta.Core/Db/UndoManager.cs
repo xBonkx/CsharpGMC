@@ -93,6 +93,14 @@ public sealed class UndoManager
         _current[contractId] = after;
     }
 
+    /// <summary>Establish a verified pre-write checkpoint without recording a foreign change.</summary>
+    public void PrepareLocalCheckpoint(int contractId, UndoSnapshot snapshot)
+    {
+        if (contractId <= 0 || snapshot.ContractId != contractId || _restoring) return;
+        ReconcileSnapshot(contractId, snapshot);
+        _current[contractId] = snapshot;
+    }
+
     /// <summary>Validate a read-only refresh without turning a colleague's write into our own Undo step.</summary>
     public bool ReconcilePublishedDocument(int contractId, CellWriteBaseline? observed) =>
         ReconcileSnapshot(contractId, observed?.Snapshot);
