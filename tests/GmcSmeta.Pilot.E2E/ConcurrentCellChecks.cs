@@ -393,6 +393,28 @@ internal static class ConcurrentCellChecks
                 Scalar($"SELECT CONVERT(bigint,p.qty) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={stageA} AND p.stage_src={stageSource}") == 10 &&
                 Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.positions WHERE id={stageSource}") == 10,
                 "Full KP quantities and confirmed allocation must remain intact");
+            var lifecycleBase = stageFill.Result.CellBaseline!;
+            Saved(Save(foreignPos, "price", "606", stageFill.Result.Revision, contract: foreignDoc));
+            var stageC = SqlServerStages.CreateStage(cs, stageFull, stageFill.Result.Revision, lifecycleBase);
+            lifecycleBase = Baseline(stageFull); head = Rev();
+            Saved(Save(foreignPos, "price", "607", head, contract: foreignDoc));
+            SqlServerStages.RenameStage(cs, stageFull, stageC, "F61 renamed", head, lifecycleBase);
+            Require(SqlServerStages.ReadStageMoney(cs, stageC).Name.Contains("F61 renamed"), "Stage rename was lost");
+            lifecycleBase = Baseline(stageFull); head = Rev();
+            Saved(Save(foreignPos, "price", "608", head, contract: foreignDoc));
+            SqlServerStages.DeleteStage(cs, stageC, head, stageFull, lifecycleBase);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.contracts WHERE id={stageC}") == 0, "Stage deletion was blocked by unrelated write");
+            lifecycleBase = Baseline(stageFull); head = Rev();
+            Saved(Save(foreignPos, "price", "609", head, contract: foreignDoc));
+            using (var financeRead = SqlServerDatabase.Open(cs))
+            {
+                var stageReadHead = SqlServerStages.CheckStageReadRevision(financeRead, stageFull, head, lifecycleBase);
+                Require(stageReadHead == Rev(), "Stage finance read did not accept independent revision");
+            }
+            SqlServerStages.SaveStageMoney(cs, stageFull, stageA, 10m, 20m, 1234m, head, lifecycleBase);
+            Require(SqlServerStages.ReadStageMoney(cs, stageA).ContractTarget == 1234m,
+                "Stage contract target did not persist");
+            Console.WriteLine("PASS stage lifecycle / financial properties across independent estimate");
             Console.WriteLine("PASS stage FIFO / selected and whole remainder / local stage family conflict / independent estimate");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
