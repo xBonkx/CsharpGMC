@@ -10,8 +10,12 @@ public partial class EstimateView
 {
     private sealed record CostTabReceipt(string Revision, string? Message = null);
 
+    private delegate SqlServerDatabase.SaveResult CostTabCompareAndSave(
+        string connection, int contract, string revision, CellWriteBaseline baseline);
+
     private sealed record CostTabEdit<T>(Func<T, T> Preview, Func<string, int, string, CostTabReceipt> Write,
-        CellEditRecoveryLedger.Attempt Recovery, TaskCompletionSource<bool> Completion);
+        CellEditRecoveryLedger.Attempt Recovery, TaskCompletionSource<bool> Completion,
+        CostTabCompareAndSave? CompareAndSave);
 
     private string? _costTabSavingMode;
     private string? _costTabAfterSaveMode;
@@ -28,18 +32,20 @@ public partial class EstimateView
 
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, string> write, CellEditRecoveryLedger.Attempt recovery,
-        Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read) =>
+        Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
+        CostTabCompareAndSave? compareAndSave = null) =>
         QueueCostTabEdit(mode, caption, queue, current, preview,
             (connection, contract, revision) => new CostTabReceipt(write(connection, contract, revision)),
-            recovery, publish, setRevision, read);
+            recovery, publish, setRevision, read, compareAndSave);
 
     private Task QueueCostTabEdit<T>(string mode, string caption, Queue<CostTabEdit<T>> queue, T current,
         Func<T, T> preview, Func<string, int, string, CostTabReceipt> write, CellEditRecoveryLedger.Attempt recovery,
-        Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read)
+        Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
+        CostTabCompareAndSave? compareAndSave = null)
     {
         var projected = preview(current);
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        queue.Enqueue(new(preview, write, recovery, completion));
+        queue.Enqueue(new(preview, write, recovery, completion, compareAndSave));
         publish(projected);
         if (_costTabSavingMode is null)
         {
@@ -70,6 +76,9 @@ public partial class EstimateView
         var sqlStarted = false;
         var acknowledged = false;
         UndoSnapshot? historyHead = null;
+        var cellBaseline = mode == "materials" && _materialsCellBaselineRevision == revision
+            ? _materialsCellBaseline : null;
+        var mergedSinceReadback = false;
 
         void CheckContext()
         {
@@ -88,14 +97,44 @@ public partial class EstimateView
                 CheckContext();
                 writing = queue.Peek();
                 sqlStarted = acknowledged = false;
-                var before = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
-                    ?? throw new InvalidOperationException("Документ изменён другим сотрудником.");
-                historyHead = before;
-                CheckContext();
                 var projected = writing.Preview(confirmed);
                 var edit = writing;
-                sqlStarted = true;
-                var receipt = await Task.Run(() => edit.Write(connection, contract, revision));
+                UndoSnapshot before;
+                UndoSnapshot? after = null;
+                var mergedReceipt = false;
+                CostTabReceipt receipt;
+                if (edit.CompareAndSave is { } compare && cellBaseline is { } baseline)
+                {
+                    // The original baseline is compared inside the very same SQL
+                    // transaction that writes every selected cell. No fresh-rev retry.
+                    sqlStarted = true;
+                    var result = await Task.Run(() => compare(connection, contract, revision, baseline));
+                    if (!result.Saved)
+                        throw new CostTabWriteRejected(result.Error ?? "Закуп не записан.");
+                    acknowledged = true;
+                    receipt = new CostTabReceipt(result.Revision);
+                    before = result.CellBefore ?? throw new InvalidOperationException("Нет исходного снимка закупа.");
+                    after = result.CellAfter ?? throw new InvalidOperationException("Нет подтверждённого снимка закупа.");
+                    cellBaseline = result.CellBaseline;
+                    mergedReceipt = result.MergedConcurrentChanges;
+                    mergedSinceReadback |= mergedReceipt;
+                }
+                else
+                {
+                    // Other commands may depend on cells modified by a colleague.
+                    // An earlier CAS receipt is not evidence that these commands
+                    // were entered against the newer values.
+                    if (mergedSinceReadback)
+                        throw new CostTabWriteRejected("Связанные правки требуют обновления перед сохранением.");
+                    before = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
+                        ?? throw new InvalidOperationException("Документ изменён другим сотрудником.");
+                    historyHead = before;
+                    CheckContext();
+                    sqlStarted = true;
+                    receipt = await Task.Run(() => edit.Write(connection, contract, revision));
+                    // A legacy writer does not return a comparison baseline.
+                    cellBaseline = null;
+                }
                 if (string.IsNullOrWhiteSpace(receipt.Revision))
                     throw new InvalidOperationException("SQL Server не подтвердил запись.");
                 acknowledged = true;
@@ -105,9 +144,11 @@ public partial class EstimateView
                 message = receipt.Message;
                 confirmed = projected;
                 readbackNeeded = true;
-                var after = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
+                after ??= await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision))
                     ?? throw new InvalidOperationException("Запись принята, но состояние для отмены не подтверждено.");
                 CheckContext();
+                if (mergedReceipt || (historyHead is not null && !before.Equals(historyHead)))
+                    undo?.Forget(contract);
                 undo?.RecordChange(contract, before, after);
                 historyHead = after;
                 Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
@@ -127,13 +168,25 @@ public partial class EstimateView
                     }
                     CheckRevision();
                     var snapshot = read(conn, contract);
+                    var freshBaseline = mode == "materials"
+                        ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract) : null;
                     CheckRevision();
-                    return snapshot;
+                    return (Data: snapshot, Baseline: freshBaseline);
                 });
                 CheckContext();
-                confirmed = observed;
-                foreach (var pending in queue) observed = pending.Preview(observed);
-                publish(observed);
+                // Do not bless changed values for edits entered while the read was
+                // in flight. Only an empty queue can accept a new original baseline.
+                if (mode == "materials" && queue.Count == 0)
+                {
+                    _materialsCellBaseline = observed.Baseline;
+                    _materialsCellBaselineRevision = revisionBeforeReadback;
+                    cellBaseline = observed.Baseline;
+                    mergedSinceReadback = false;
+                }
+                confirmed = observed.Data;
+                var projection = confirmed;
+                foreach (var pending in queue) projection = pending.Preview(projection);
+                publish(projection);
             }
             if (readbackNeeded)
             {
