@@ -110,7 +110,8 @@ public static partial class SqlServerActs
     /// Returns the current position ID, which may change after clone.
     /// </summary>
     public static long UpdateExtraLine(string connectionString,long actId,long positionId,
-        string name,string unit,decimal price,string expectedRevision, long? expectedContractId = null)
+        string name,string unit,decimal price,string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         name=(name??"").Trim();
         unit=(unit??"").Trim();
@@ -124,8 +125,9 @@ public static partial class SqlServerActs
         using var conn=SqlServerDatabase.Open(connectionString);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         var rev=SqlServerDatabase.LockRevision(conn,tx);
-        if (!string.Equals(rev,expectedRevision,StringComparison.Ordinal))
-            throw new DBConcurrencyException("Ревизия документа изменена; обновите КС.");
+        if (rev is null) throw new DBConcurrencyException("Отсутствует meta.rev.");
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) throw new DBConcurrencyException(conflict.Error);
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
         if (row.Signed || row.Locked)
@@ -212,15 +214,16 @@ public static partial class SqlServerActs
 
     public static SqlServerDatabase.SaveResult MoveExtraLine(string connectionString,
         long actId,long positionId,int direction,string expectedRevision,
-        long? anchorId=null,bool before=false, long? expectedContractId = null)
+        long? anchorId=null,bool before=false, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         var rev=SqlServerDatabase.LockRevision(conn,tx);
         if(rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.",expectedRevision);
-        if(!string.Equals(rev,expectedRevision,StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены. Обновите КС.",rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
         var row=LoadExtra(conn,tx,actId,positionId);
         if(row is null) return SqlServerDatabase.SaveResult.Fail("Позиция не найдена в акте.",rev);
         if(row.Signed || row.Locked)
@@ -251,7 +254,7 @@ public static partial class SqlServerActs
         catch(ArgumentException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message,rev); }
         catch(InvalidOperationException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message,rev); }
         if(roots.Select(r=>r.Id).SequenceEqual(ordered))
-            return new SqlServerDatabase.SaveResult(true,null,rev);
+            return QuantityDocumentReceipt(conn, tx, row.ContractId, rev, documentBaseline);
         for(int i=0;i<ordered.Count;i++)
         {
             using var update=new SqlCommand(
@@ -264,20 +267,22 @@ public static partial class SqlServerActs
         }
         LogExtra(conn,tx,actId,row.ContractId,"line",$"Позиция {positionId}: изменение порядка в КС-2");
         var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, row.ContractId, updated, documentBaseline);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return receipt;
     }
 
     public static SqlServerDatabase.SaveResult DeleteExtraLine(string connectionString,
-        long actId,long positionId,string expectedRevision, long? expectedContractId = null)
+        long actId,long positionId,string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
         using var conn=SqlServerDatabase.Open(connectionString);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         var rev=SqlServerDatabase.LockRevision(conn,tx);
         if(rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.",expectedRevision);
-        if(!string.Equals(rev,expectedRevision,StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены. Обновите КС.",rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
         var row=LoadExtra(conn,tx,actId,positionId);
         if(row is null) return SqlServerDatabase.SaveResult.Fail("Дополнительная строка отсутствует.",rev);
         if(row.Signed || row.Locked)
@@ -300,7 +305,8 @@ public static partial class SqlServerActs
         LogExtra(conn,tx,actId,row.ContractId,"line",
             $"КС-2: удалена дополнительная строка «{row.Name[..Math.Min(row.Name.Length,60)]}»");
         var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, row.ContractId, updated, documentBaseline);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return receipt;
     }
 }
