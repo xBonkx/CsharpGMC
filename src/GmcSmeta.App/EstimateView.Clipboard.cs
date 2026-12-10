@@ -351,11 +351,14 @@ public partial class EstimateView
         if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         var revision = _serverRevision;
+        var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         {
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
         }
+        if (baseline is null || baseline.ContractId != _contractId)
+        { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         if (!MenuClipboardCurrent(menuClipboard)) return;
         // Recheck at execution, not just when the context menu was opened.
         // Read once so the validated text is exactly the text passed to the parser.
@@ -412,6 +415,8 @@ public partial class EstimateView
         InvalidateSparseReadback(); // структурная правка: только полный reload
         SetStatus($"Замена… ({pending})", false);
         string? successText = null;
+        var dispatched = false;
+        var receiptReceived = false;
         await _writeLock.WaitAsync();
         try
         {
@@ -423,13 +428,15 @@ public partial class EstimateView
                 for (var i = 0; i < pickedTops.Count && i < result.Count; i++)
                     updates.Add(new SqlServerDatabase.ReplaceUpdate(pickedTops[i].Id,
                         result[i].Name, result[i].Unit, result[i].Qty, result[i].Price, result[i].PurchasePrice));
+                dispatched = true;
                 var saved = await Task.Run(() => SqlServerDatabase.ReplaceRows(
                     _sqlConnectionString, _contractId, updates,
-                    Array.Empty<long>(), Array.Empty<CopiedRow>(), revision));
+                    Array.Empty<long>(), Array.Empty<CopiedRow>(), revision, baseline));
+                receiptReceived = true;
                 if (!saved.Saved) { _saveError = saved.Error ?? "Замена не выполнена"; _serverConflict = true; }
                 else
                 {
-                    _serverRevision = saved.Revision;
+                    AcceptMoveReceipt(saved);
                     _saveAwaitingReadback = true;
                     successText = $"Заменено строк: {updates.Count}. Вернуть — Ctrl+Z";
                 }
@@ -440,13 +447,15 @@ public partial class EstimateView
                     r.Name ?? "", r.Unit ?? "шт", r.Qty ?? 0m, r.Price ?? 0m, r.PurchasePrice, "",
                     "", null)).ToList();
                 var ids = pickedTops.Select(r => (long)r.Id).ToList();
+                dispatched = true;
                 var saved = await Task.Run(() => SqlServerDatabase.ReplaceRows(
                     _sqlConnectionString, _contractId, Array.Empty<SqlServerDatabase.ReplaceUpdate>(),
-                    ids, insertRows, revision));
+                    ids, insertRows, revision, baseline));
+                receiptReceived = true;
                 if (!saved.Saved) { _saveError = saved.Error ?? "Замена не выполнена"; _serverConflict = true; }
                 else
                 {
-                    _serverRevision = saved.Revision;
+                    AcceptMoveReceipt(saved);
                     _saveAwaitingReadback = true;
                     successText = $"Заменено строк: {ids.Count} → {insertRows.Count}. Вернуть — Ctrl+Z";
                 }
@@ -454,11 +463,13 @@ public partial class EstimateView
         }
         catch (DBConcurrencyException ex)
         {
+            if (dispatched && !receiptReceived) ForgetAmbiguousDraftHistory();
             _serverConflict = true;
             _saveError = ex.Message;
         }
         catch (Exception ex)
         {
+            if (dispatched && !receiptReceived) ForgetAmbiguousDraftHistory();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Запись не подтверждена: " + ex.Message;

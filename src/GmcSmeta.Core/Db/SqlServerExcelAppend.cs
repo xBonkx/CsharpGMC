@@ -16,10 +16,10 @@ public static class SqlServerExcelAppend
 {
     public static SqlServerDatabase.SaveResult Append(string connectionString, long contractId,
         string sourceFile, IReadOnlyList<ExcelImportBlock> blocks, string expectedRevision,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        if (contractId <= 0 || blocks is null || blocks.Count == 0)
+        if (contractId is <= 0 or > int.MaxValue || blocks is null || blocks.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нет выбранных блоков Excel.", expectedRevision);
         if (blocks.Sum(b => b.PositionCount) > 100_000)
             throw new ArgumentException("Слишком много позиций в одном импорте.");
@@ -42,7 +42,12 @@ public static class SqlServerExcelAppend
         cancellationToken.ThrowIfCancellationRequested();
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        var revision = SqlServerDatabase.LockRevision(conn, tx);
+        if (revision is null)
+            return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
+        var before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)contractId,
+            expectedRevision, revision, documentBaseline);
+        SqlServerWorkspace.RequireKpActive(conn, tx, contractId);
         long objectId;
         using (var document = new SqlCommand(
             @"SELECT c.object_id,c.locked,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
@@ -191,9 +196,12 @@ public static class SqlServerExcelAppend
             log.ExecuteNonQuery();
         }
         cancellationToken.ThrowIfCancellationRequested();
-        SqlServerWorkspace.BumpRevision(conn, tx);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)contractId,
+            expectedRevision, revision, updated, before);
+        cancellationToken.ThrowIfCancellationRequested(); // still before COMMIT
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, SqlServerDatabase.Revision(conn));
+        return receipt;
     }
 
     private static string Fingerprint(string path, ExcelImportBlock b) =>

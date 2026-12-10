@@ -221,6 +221,49 @@ internal static class ConcurrentCellChecks
                 [new PastedPosition("F61 blocked paste", "шт", 1m, 0m, null, "")], Rev(), Baseline(batchScopeDoc)),
                 "F61 archived paste");
 
+            // Structured append and clipboard replacement must not return a
+            // revision from a later unrelated writer, or erase untouched prices.
+            var replaceScopeDoc = Create("F61 replace and structured append");
+            var replaceScopeSystem = SqlServerDatabase.AddSection(cs, replaceScopeDoc, "Rows", false, null, Rev()).SystemId!.Value;
+            var replaceScopeRow = SqlServerDatabase.AddPosition(cs, replaceScopeDoc, replaceScopeSystem, null, null, Rev()).PositionId!.Value;
+            Saved(Save(replaceScopeRow, "price", "350", Rev(), contract: replaceScopeDoc));
+            Saved(Save(replaceScopeRow, "purchase_price", "170", Rev(), contract: replaceScopeDoc));
+            var replaceScopeBase = Baseline(replaceScopeDoc); var replaceScopeRev = Rev();
+            Saved(Save(otherId, "note", "before scoped replace", replaceScopeRev, contract: other));
+            var replaceScopeSaved = SqlServerDatabase.ReplaceRows(cs, replaceScopeDoc,
+                [new SqlServerDatabase.ReplaceUpdate(replaceScopeRow, "F61 renamed", null, null, null, null)],
+                [], [], replaceScopeRev, replaceScopeBase);
+            Saved(replaceScopeSaved);
+            Require(replaceScopeSaved.MergedConcurrentChanges && replaceScopeSaved.CellAfter is not null &&
+                Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={replaceScopeRow} AND price=350 AND purchase_price=170") == 1,
+                "F61 replace preserves prices outside selected fields");
+            var replaceScopeNoop = SqlServerDatabase.ReplaceRows(cs, replaceScopeDoc,
+                [new SqlServerDatabase.ReplaceUpdate(replaceScopeRow, "F61 renamed", null, null, null, null)],
+                [], [], replaceScopeSaved.Revision, replaceScopeSaved.CellBaseline);
+            Saved(replaceScopeNoop);
+            Require(replaceScopeNoop.Revision == replaceScopeSaved.Revision, "F61 replace no-op");
+            Refused(SqlServerDatabase.ReplaceRows(cs, replaceScopeDoc,
+                [new SqlServerDatabase.ReplaceUpdate(replaceScopeRow, "Stale", null, null, null, null)],
+                [], [], replaceScopeRev, replaceScopeBase), "F61 stale replace");
+            var appendScopeBlock = new ExcelImportBlock { Sheet = "F61", FirstRow = 1, LastRow = 5 };
+            var appendScopeSection = new ExcelImportSection { Name = "F61 appended" };
+            appendScopeSection.Positions.Add(new ExcelImportPosition { Name = "F61 append", Unit = "шт", Quantity = 2m, Price = 100m });
+            appendScopeBlock.Sections.Add(appendScopeSection);
+            var appendScopeRev = Rev(); var appendScopeBase = Baseline(replaceScopeDoc);
+            Saved(Save(otherId, "note", "before structured append", appendScopeRev, contract: other));
+            var appendScopeSaved = SqlServerExcelAppend.Append(cs, replaceScopeDoc, "f61-scope.xlsx",
+                [appendScopeBlock], appendScopeRev, documentBaseline: appendScopeBase);
+            Saved(appendScopeSaved);
+            Require(appendScopeSaved.MergedConcurrentChanges && appendScopeSaved.CellAfter is not null &&
+                appendScopeSaved.CellBaseline!.MatchesDocument(Baseline(replaceScopeDoc)) &&
+                appendScopeSaved.Revision == Rev(), "F61 append own receipt");
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.positions WHERE id={replaceScopeRow} AND price=350 AND purchase_price=170") == 1,
+                "F61 append preserves old rows");
+            Require(SqlServerWorkspace.SetKpArchived(cs, replaceScopeDoc, true, Rev()), "F61 replace archive fixture");
+            Refused(SqlServerDatabase.ReplaceRows(cs, replaceScopeDoc,
+                [new SqlServerDatabase.ReplaceUpdate(replaceScopeRow, "Archived", null, null, null, null)],
+                [], [], Rev(), Baseline(replaceScopeDoc)), "F61 archived replace");
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");

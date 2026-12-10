@@ -50,7 +50,7 @@ public partial class EstimateView
 
         if (System.IO.Path.GetExtension(dialog.FileName).Equals(".xls", StringComparison.OrdinalIgnoreCase))
         {
-            await ImportStructuredExcelFile(dialog.FileName, revision);
+            await ImportStructuredExcelFile(dialog.FileName, revision, baseline);
             return;
         }
 
@@ -65,7 +65,7 @@ public partial class EstimateView
         if (mode == MessageBoxResult.Cancel) return;
         if (mode == MessageBoxResult.Yes)
         {
-            await ImportStructuredExcelFile(dialog.FileName, revision);
+            await ImportStructuredExcelFile(dialog.FileName, revision, baseline);
             return;
         }
 

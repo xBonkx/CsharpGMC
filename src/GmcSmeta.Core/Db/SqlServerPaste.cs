@@ -240,7 +240,7 @@ public static partial class SqlServerDatabase
     /// </summary>
     public static SaveResult ReplaceRows(string connectionString, long contractId,
         IReadOnlyList<ReplaceUpdate> updates, IReadOnlyList<long> deleteIds,
-        IReadOnlyList<CopiedRow> insertRows, string expectedRevision)
+        IReadOnlyList<CopiedRow> insertRows, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         var mismatch = deleteIds is { Count: > 0 };
         if (updates is null || deleteIds is null || insertRows is null)
@@ -252,8 +252,10 @@ public static partial class SqlServerDatabase
         if (updates.Count > 5000 || deleteIds.Count > 5000 || insertRows.Count > PastedPositions.MaxRows)
             return SaveResult.Fail("Слишком много строк для замены (лимит 5000).", expectedRevision);
         var targets = mismatch ? deleteIds.ToArray() : updates.Select(u => u.PositionId).ToArray();
-        if (contractId <= 0 || targets.Any(id => id <= 0) || targets.Distinct().Count() != targets.Length)
+        if (contractId is <= 0 or > int.MaxValue || targets.Any(id => id <= 0) || targets.Distinct().Count() != targets.Length)
             return SaveResult.Fail("Некорректные или повторяющиеся позиции замены.", expectedRevision);
+        if (mismatch && ValidateCopiedRows(insertRows) is { } validationError)
+            return SaveResult.Fail(validationError, expectedRevision);
         foreach (var u in updates)
         {
             if (u.Qty is < 0 || u.Price is < 0 || u.PurchasePrice is < 0 ||
@@ -266,8 +268,11 @@ public static partial class SqlServerDatabase
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = LockRevision(conn, tx);
         if (rev is null) return SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SaveResult.Fail("Данные изменены другим сотрудником. Сначала обнови смету.", rev);
+        CellWriteBaseline? before;
+        try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, rev); }
+        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
+            return SaveResult.Fail("КП в архиве. Сначала верните его в работу.", rev);
         var contract = LoadPositionContract(conn, tx, contractId);
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанная смета недоступна для замены.", rev);
@@ -292,11 +297,13 @@ public static partial class SqlServerDatabase
         }
 
         // 1) Обновление один-в-один (каждая строка — как update_position: только реальные поля).
+        var changed = mismatch;
+        IReadOnlyList<long> insertedIds = Array.Empty<long>();
         foreach (var u in updates)
         {
             var details = UpdateReplacePosition(conn, tx, contractId, contract.Value.ObjectId,
                 contract.Value.DocumentName, u);
-            if (details is null) continue;                    // нет изменений или строка исчезла
+            changed |= details is not null;
         }
 
         // 2) Разное число: вставить скопированные на место, затем удалить выделенные.
@@ -304,15 +311,17 @@ public static partial class SqlServerDatabase
         {
             var sections = targetSections.Values.Distinct().ToArray();
             WritePositionOrder(conn, tx, replaceSystemId, ordered);
-            InsertRowsAt(conn, tx, replaceSystemId, insertAt, insertRows);
+            insertedIds = InsertRowsAt(conn, tx, replaceSystemId, insertAt, insertRows);
             DeleteReplaced(conn, tx, contractId, deleteIds);
             foreach (var section in sections)
                 RenumberSection(conn, tx, section);
         }
 
-        var updated = BumpPositionRevision(conn, tx);
+        var updated = changed ? BumpPositionRevision(conn, tx) : rev;
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
+            with { InsertedPositionIds = insertedIds };
         tx.Commit();
-        return new SaveResult(true, null, updated);
+        return receipt;
     }
 
     private static Dictionary<long, long> ReadReplaceTargetSections(SqlConnection conn, SqlTransaction tx,
@@ -365,7 +374,7 @@ public static partial class SqlServerDatabase
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = u.PositionId;
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var r = read.ExecuteReader();
-            if (!r.Read()) return null;
+            if (!r.Read()) throw new DBConcurrencyException("Позиция замены отсутствует.");
             oldQty = r.IsDBNull(0) ? 0m : Convert.ToDecimal(r.GetValue(0), CultureInfo.InvariantCulture);
             oldPrice = r.IsDBNull(1) ? 0m : Convert.ToDecimal(r.GetValue(1), CultureInfo.InvariantCulture);
             oldPurchase = r.IsDBNull(2) ? null : Convert.ToDecimal(r.GetValue(2), CultureInfo.InvariantCulture);
@@ -378,7 +387,7 @@ public static partial class SqlServerDatabase
             systemName = r.IsDBNull(10) ? "" : r.GetString(10);
             contractTitle = r.IsDBNull(11) ? "" : r.GetString(11);
         }
-        if (locked) return null;
+        if (locked) throw new DBConcurrencyException("Документ замены заблокирован.");
 
         var changes = new List<(string Field, object? After, object? Before, string Column)>();
         if (u.Name is not null && u.Name != oldName) changes.Add(("name", u.Name, oldName, "name"));
@@ -388,6 +397,17 @@ public static partial class SqlServerDatabase
         if (u.PurchasePrice is { } purchase && purchase != oldPurchase)
             changes.Add(("purchase_price", purchase, oldPurchase, "purchase_price"));
         if (changes.Count == 0) return null;
+        // A price update must not propagate into an act of a foreign document.
+        if (changes.Any(c => c.Field == "price"))
+        {
+            using var foreign = new SqlCommand(
+                "SELECT TOP(1) al.id FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
+                "WHERE al.position_id=@id AND a.contract_id<>@contract", conn, tx);
+            foreign.Parameters.Add("@id", SqlDbType.BigInt).Value = u.PositionId;
+            foreign.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            if (foreign.ExecuteScalar() is not null)
+                throw new DBConcurrencyException("Позиция связана с актом другого документа. Замена отменена.");
+        }
 
         // Формула чисел, записанного «каким-то другим способом», сбрасывается (update_position).
         JsonObject? formulas = null;
@@ -529,6 +549,15 @@ public static partial class SqlServerDatabase
             if (scope.ExecuteScalar() is not null)
                 throw new InvalidOperationException("Обнаружены чужие или несогласованные комплектующие. Замена отменена.");
         }
+
+        using (var links = new SqlCommand("""
+            SELECT TOP(1) p.id FROM dbo.positions p
+            WHERE (EXISTS (SELECT 1 FROM #replace_delete d WHERE d.id=p.parent_id)
+                   AND NOT EXISTS (SELECT 1 FROM #replace_delete d WHERE d.id=p.id))
+               OR EXISTS (SELECT 1 FROM #replace_delete d WHERE d.id=p.stage_src)
+            """, conn, tx))
+            if (links.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Замена удалит связанные этапы или вложенные позиции. Операция отменена.");
 
         using (var check = new SqlCommand(
             "SELECT TOP(1) p.name,a.number FROM dbo.act_lines AS al WITH (UPDLOCK,HOLDLOCK) " +

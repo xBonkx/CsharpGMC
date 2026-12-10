@@ -10,10 +10,12 @@ namespace GmcSmeta.App;
 /// <summary>Non-destructive, full-structure Excel append from the already-open KP.</summary>
 public partial class EstimateView
 {
-    private async Task ImportStructuredExcelFile(string sourcePath, string revision)
+    private async Task ImportStructuredExcelFile(string sourcePath, string revision, CellWriteBaseline? baseline)
     {
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
         { SetStatus("Обнови КП перед импортом.", true); return; }
+        if (baseline is null || baseline.ContractId != _contractId)
+        { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         ExcelImportResult parsed;
         try
         {
@@ -36,7 +38,7 @@ public partial class EstimateView
         if (dialog.ShowDialog() != true) return;
         var blocks = dialog.SelectedBlocks;
         if (blocks.Count == 0) return;
-        if (!CanAppendImport(revision))
+        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
         {
             SetStatus("Данные или состояние окна изменились. Повтори импорт после обновления КП.", true);
             return;
@@ -54,7 +56,7 @@ public partial class EstimateView
                 "СМР при импорте", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        if (!CanAppendImport(revision))
+        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
         {
             SetStatus("КП изменилось после подтверждения. Повтори импорт.", true);
             return;
@@ -85,13 +87,17 @@ public partial class EstimateView
         progress.Content = content;
         progress.Closing += (_, _) => cancelWrite.Cancel();
         progress.Show();
+        var dispatched = false;
+        var receiptReceived = false;
         try
         {
             if (!CommandWriteCurrent(snapshot, revision))
                 throw new InvalidOperationException("КП изменилось до записи импорта.");
             SetStatus($"Импорт {blocks.Sum(b => b.PositionCount)} строк Excel в новые разделы…", false);
+            dispatched = true;
             var saved = await Task.Run(() => SqlServerExcelAppend.Append(
-                _sqlConnectionString, _contractId, sourcePath, blocks, revision, cancelWrite.Token));
+                _sqlConnectionString, _contractId, sourcePath, blocks, revision, cancelWrite.Token, baseline));
+            receiptReceived = true;
             if (!saved.Saved)
             {
                 _saveError = saved.Error ?? "Импорт не выполнен";
@@ -99,7 +105,7 @@ public partial class EstimateView
             }
             else
             {
-                _serverRevision = saved.Revision;
+                AcceptMoveReceipt(saved);
                 _saveAwaitingReadback = true;
                 SetStatus($"Записано {blocks.Sum(b => b.PositionCount)} строк " +
                     $"в {blocks.Sum(b => b.Sections.Count)} разделов. Выполняется сверка…", false);
@@ -112,6 +118,7 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
+            if (dispatched && !receiptReceived) ForgetAmbiguousDraftHistory();
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Импорт не подтверждён: " + ex.Message;

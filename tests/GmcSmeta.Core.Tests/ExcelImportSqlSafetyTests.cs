@@ -27,6 +27,32 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void AppendAndReplaceCaptureOwnReceiptBeforeCommit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerExcelAppend.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var append = File.ReadAllText(Path.Combine(db, "SqlServerExcelAppend.cs"));
+        Assert.Contains("RequireDocumentBaseline(conn, tx, (int)contractId,", append);
+        Assert.Contains("RequireKpActive(conn, tx, contractId)", append);
+        Assert.True(append.IndexOf("DocumentWriteReceipt(", StringComparison.Ordinal) <
+            append.IndexOf("tx.Commit();", StringComparison.Ordinal));
+        Assert.DoesNotContain("SqlServerDatabase.Revision(conn)", append);
+        var paste = File.ReadAllText(Path.Combine(db, "SqlServerPaste.cs"));
+        var replace = paste[paste.IndexOf("public static SaveResult ReplaceRows(", StringComparison.Ordinal)..
+            paste.IndexOf("private static Dictionary<long, long> ReadReplaceTargetSections", StringComparison.Ordinal)];
+        Assert.Contains("RequireDocumentBaseline(", replace);
+        Assert.Contains("IsKpArchived(", replace);
+        Assert.Contains("changed ? BumpPositionRevision(conn, tx) : rev", replace);
+        Assert.Contains("DocumentWriteReceipt(", replace);
+        var ui = Path.Combine(root.FullName, "src", "GmcSmeta.App");
+        Assert.Contains("AcceptMoveReceipt(saved)", File.ReadAllText(Path.Combine(ui, "EstimateView.Import.Structured.cs")));
+        Assert.Contains("revision, baseline));", File.ReadAllText(Path.Combine(ui, "EstimateView.Clipboard.cs")));
+    }
+
+    [Fact]
     public void NegativeValues_AreRejectedBeforeOpeningPilotConnection()
     {
         var block = new ExcelImportBlock { Sheet = "Смета", FirstRow = 2, LastRow = 4 };
