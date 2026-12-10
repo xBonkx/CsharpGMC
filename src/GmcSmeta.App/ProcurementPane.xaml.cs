@@ -673,7 +673,7 @@ public partial class ProcurementPane : UserControl
                 throw new InvalidOperationException("Запись истории изменилась. Откройте её заново.");
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.DeleteMovement(
-                _connectionString, _contractId, positionId, movement.Id, revision));
+                _connectionString, _contractId, positionId, movement.Id, revision, operation.WriteBaseline));
 
             if (!result.Saved)
             {
@@ -681,7 +681,8 @@ public partial class ProcurementPane : UserControl
                 await TryReloadAsync(preserveStatus: true);
                 return;
             }
-            await RefreshCommittedBuyRowsAsync(new[] { positionId }, result.Revision);
+            await RefreshCommittedBuyRowsAsync(new[] { positionId }, result.Revision,
+                committedBaseline: result.CommittedDocumentBaseline);
             SetStatus("Движение удалено; остатки перечитаны из SQL Server.");
         }
         catch (Exception ex)
