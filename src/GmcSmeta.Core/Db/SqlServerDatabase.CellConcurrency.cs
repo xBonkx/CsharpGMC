@@ -40,6 +40,10 @@ public static partial class SqlServerDatabase
               (SELECT al.* FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
                JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.stage_of=@id OR c.base_contract_id=@id
                ORDER BY al.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT al.*,a.contract_id AS owner_contract,a.signed AS owner_signed
+               FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+               JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems s ON s.id=p.system_id
+               WHERE s.contract_id=@id AND a.contract_id<>@id ORDER BY al.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT m.* FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id
                JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND m.shipment_id IS NOT NULL
                ORDER BY m.id FOR JSON PATH, INCLUDE_NULL_VALUES),
