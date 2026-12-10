@@ -416,6 +416,37 @@ internal static class ConcurrentCellChecks
                 "Stage contract target did not persist");
             Console.WriteLine("PASS stage lifecycle / financial properties across independent estimate");
             Console.WriteLine("PASS stage FIFO / selected and whole remainder / local stage family conflict / independent estimate");
+            // Lifecycle commands on a KS source must survive another estimate
+            // changing the global revision, but never a changed local act/group.
+            var createScope = SqlServerKsContractScope.ReadOverview(cs, ksDoc);
+            var createBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "701", head, contract: foreignDoc));
+            var newAct = SqlServerActs.Create(cs, ksDoc, head,
+                documentBaseline: createBase, originalScope: createScope);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.acts WHERE id={newAct} AND contract_id={ksDoc}") == 1,
+                "KS create after independent estimate");
+            var signBase = Baseline(ksDoc); head = Rev();
+            Saved(Save(foreignPos, "price", "702", head, contract: foreignDoc));
+            var signedAct = SqlServerActs.ToggleSigned(cs, newAct, true, head, ksDoc, signBase);
+            Saved(signedAct);
+            Require(Scalar($"SELECT CONVERT(bigint,signed) FROM dbo.acts WHERE id={newAct}") == 1,
+                "Signing must survive another estimate");
+            var signedScope = SqlServerKsContractScope.ReadOverview(cs, ksDoc);
+            Refused(SqlServerActs.Delete(cs, newAct, signedAct.Revision, ksDoc, true,
+                signedAct.CellBaseline, signedScope), "signed act deletion");
+            Saved(Save(foreignPos, "price", "703", signedAct.Revision, contract: foreignDoc));
+            var unsignedAct = SqlServerActs.ToggleSigned(cs, newAct, false,
+                signedAct.Revision, ksDoc, signedAct.CellBaseline);
+            Saved(unsignedAct);
+            Refused(SqlServerActs.Delete(cs, newAct, unsignedAct.Revision, ksDoc, true,
+                unsignedAct.CellBaseline, signedScope), "stale agreement scope on delete");
+            var deleteScope = SqlServerKsContractScope.ReadOverview(cs, ksDoc);
+            Saved(Save(foreignPos, "price", "704", unsignedAct.Revision, contract: foreignDoc));
+            Saved(SqlServerActs.Delete(cs, newAct, unsignedAct.Revision, ksDoc, true,
+                unsignedAct.CellBaseline, deleteScope));
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.acts WHERE id={newAct}") == 0,
+                "Act deletion must survive another estimate");
+            Console.WriteLine("PASS KS2 creation/sign/unsign/deletion / independent estimate / stale agreement guard");
             if (wpf) RunWpf(cs, nonce, doc, id, other, otherId);
             Console.WriteLine("PASS BUG-F61 targeted SQL acceptance");
             return 0;
