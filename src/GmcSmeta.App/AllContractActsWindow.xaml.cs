@@ -440,7 +440,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             if (!TryBeginGroupMutation()) return;
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Save(
-                _connectionString, _contractId, ids, groupNumber, scope.Revision));
+                _connectionString, _contractId, ids, groupNumber, scope.Revision, scope));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             _markedIds.Clear();
             RememberGroupMutationResult(scope, groupNumber, ids);
@@ -469,7 +469,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         {
             if (!TryBeginGroupMutation()) return;
             var result = await Task.Run(() => SqlServerKsExplicitGroups.Dissolve(
-                _connectionString, _contractId, ids, group.Key, revision));
+                _connectionString, _contractId, ids, group.Key, revision, scope));
             if (!result.Saved) throw new InvalidOperationException(result.Error);
             RememberActMutationResult(scope, group.Acts[0]);
         }
