@@ -169,7 +169,8 @@ public static partial class SqlServerStages
     /// </summary>
     public static SqlServerDatabase.SaveResult SetStageQty(string connectionString, long stageId,
         long srcPositionId, decimal qty, string expectedRevision,
-        decimal? expectedStageQty = null, decimal? expectedRest = null, string? qtyFormula = null)
+        decimal? expectedStageQty = null, decimal? expectedRest = null, string? qtyFormula = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         var prepared = StageAllocationCommandPolicy.PrepareQuantity(stageId, srcPositionId, qty, qtyFormula);
         if (prepared.Error is { } inputError)
@@ -180,7 +181,7 @@ public static partial class SqlServerStages
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+        if (documentBaseline is null && !string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Сначала обнови смету.", rev);
 
         // Never edit a signed stage, a computed rest, or an unrelated
@@ -202,6 +203,15 @@ public static partial class SqlServerStages
         }
         if (StageGuardProblem(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity) is { } blocker)
             return SqlServerDatabase.SaveResult.Fail(blocker, rev);
+        CellWriteBaseline? documentBefore = null;
+        if (documentBaseline is not null)
+        {
+            if (documentBaseline.ContractId != fullId)
+                return SqlServerDatabase.SaveResult.Fail("Исходный снимок относится к другому полному КП.", rev);
+            try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, documentBaseline.ContractId,
+                expectedRevision, rev, documentBaseline); }
+            catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        }
         string stageTitle, srcName, srcSystemPath;
         var srcSystemId = 0L;
         decimal srcQty, oldQty = 0m;
@@ -320,8 +330,10 @@ public static partial class SqlServerStages
         if (restId is long rest && rest != stageId)
             SyncRestCore(conn, tx, fullId, rest);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+            expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     // ---------------------------------------------------------------- внутреннее
@@ -772,17 +784,29 @@ public static partial class SqlServerStages
         long fullId, long stageId) =>
         StageGuardProblem(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);
 
+    // Stage mutations use the full KP, never the isolated stage, as their
+    // comparison scope. Keep legacy callers strict and all live guards intact.
+    private static CellWriteBaseline? RequireStageDocumentBaseline(SqlConnection conn, SqlTransaction tx,
+        long fullId, string expectedRevision, string currentRevision, CellWriteBaseline? baseline)
+    {
+        if (baseline is not null && baseline.ContractId != fullId)
+            throw new DBConcurrencyException("Исходный снимок относится к другому полному КП.");
+        return SqlServerDatabase.RequireDocumentBaseline(conn, tx, baseline?.ContractId ?? 0,
+            expectedRevision, currentRevision, baseline);
+    }
+
     /// <summary>Весь остаток — в этап (stages.put_rest).</summary>
     public static (SqlServerDatabase.SaveResult Result, int Rows) PutRest(string connectionString,
-        long fullId, long stageId, string expectedRevision)
+        long fullId, long stageId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return (SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision), 0);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return (SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови окно этапов.", rev), 0);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = RequireStageDocumentBaseline(conn, tx, fullId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return (SqlServerDatabase.SaveResult.Fail(ex.Message, rev), 0); }
         if (StageWriteProblem(conn, tx, fullId, stageId) is { } problem)
             return (SqlServerDatabase.SaveResult.Fail(problem, rev), 0);
         var n = PutRestCore(conn, tx, fullId, stageId);
@@ -790,21 +814,24 @@ public static partial class SqlServerStages
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != stageId) SyncRestCore(conn, tx, fullId, restId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+            expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return (new SqlServerDatabase.SaveResult(true, null, updated), n);
+        return (receipt, n);
     }
 
     /// <summary>Очистить этап (stages.clear): все количества в ноль, деньги пересчитываются.</summary>
     public static SqlServerDatabase.SaveResult ClearStage(string connectionString, long fullId,
-        long stageId, string expectedRevision)
+        long stageId, string expectedRevision, CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови окно этапов.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = RequireStageDocumentBaseline(conn, tx, fullId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         if (StageWriteProblem(conn, tx, fullId, stageId) is { } problem)
             return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var (_, rows) = StageTable(conn, fullId, tx);
@@ -817,8 +844,10 @@ public static partial class SqlServerStages
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != stageId) SyncRestCore(conn, tx, fullId, restId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+            expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>Переименовать этап (stages.rename): «база — текст».</summary>
