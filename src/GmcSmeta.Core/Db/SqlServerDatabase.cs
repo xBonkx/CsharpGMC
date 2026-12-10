@@ -24,6 +24,7 @@ public static partial class SqlServerDatabase
     public sealed record SaveResult(bool Saved, string? Error, string Revision)
     {
         public CellWriteBaseline? CellBaseline { get; init; }
+        public CellWriteBaseline? CommittedDocumentBaseline { get; init; }
         public UndoSnapshot? CellBefore { get; init; }
         public UndoSnapshot? CellAfter { get; init; }
         public bool MergedConcurrentChanges { get; init; }
@@ -245,7 +246,7 @@ public static partial class SqlServerDatabase
         if (positionId <= 0 || expectedContractId is <= 0)
             return SaveResult.Fail("Некорректная позиция или договор.", expectedRevision);
         if (field is "area_manual" or "basis")
-            return SaveSpecialCell(connectionString, positionId, field, input, expectedRevision, expectedContractId);
+            return SaveSpecialCell(connectionString, positionId, field, input, expectedRevision, expectedContractId, baseline);
         var problem = ValidateCellInput(field, input, out var numeric, out var trimmed, out var value);
         if (problem is not null) return SaveResult.Fail(problem, expectedRevision);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
@@ -278,7 +279,7 @@ public static partial class SqlServerDatabase
         if (!changed)
         {
             using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
-            return saved with { CellBaseline = baseline, MergedConcurrentChanges = merged };
+            return saved with { CellBaseline = baseline, CommittedDocumentBaseline = before, MergedConcurrentChanges = merged };
         }
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
         var newRev = $"{identity}|{Guid.NewGuid():N}|{DateTime.Now:HH:mm:ss}";
@@ -293,7 +294,8 @@ public static partial class SqlServerDatabase
         using (StartupTrace.Measure("save_cell_commit")) tx.Commit();
         return new SaveResult(true, null, newRev)
         {
-            CellBaseline = after is null ? null : baseline!.Advance(after, positionId, field),
+            CellBaseline = after is null ? null : baseline!.MatchesDocument(before) ? after : baseline.Advance(after, positionId, field),
+            CommittedDocumentBaseline = after,
             CellBefore = before?.Snapshot, CellAfter = after?.Snapshot,
             MergedConcurrentChanges = merged
         };
