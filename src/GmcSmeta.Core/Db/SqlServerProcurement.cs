@@ -432,7 +432,7 @@ public static partial class SqlServerProcurement
         string? note, bool? directToSite, string expectedRevision,
         bool clearCostPrice = false, bool clearDueDate = false,
         DateTime? paidDate = null, bool clearPaidDate = false, string? explicitSource = null,
-        string? responsible = null)
+        string? responsible = null, CellWriteBaseline? documentBaseline = null)
     {
         if (explicitSource is not null && explicitSource is not ("shop" or "buy"))
             return SqlServerDatabase.SaveResult.Fail("Неизвестный источник закупки.", expectedRevision);
@@ -446,8 +446,9 @@ public static partial class SqlServerProcurement
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови закупки.", rev);
+        CellWriteBaseline? documentBefore;
+        try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
+        catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
         // Validate every target and read the previous procurement values in one
         // bounded set per chunk, BEFORE creating a supplier or making any writes.
@@ -655,8 +656,9 @@ public static partial class SqlServerProcurement
         }
         FlushWrites();
         var updated = changedAny ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>Движение по строке: пришло на склад / выдано / возвраты (procurement.add_movement).</summary>
