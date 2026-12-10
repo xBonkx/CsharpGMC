@@ -1042,11 +1042,12 @@ public static partial class SqlServerActs
 
     /// <summary>Подпись акта (ks_view): подписанный акт блокируется от правок.</summary>
     public static SqlServerDatabase.SaveResult ToggleSigned(string connectionString, long actId,
-        bool signed, string expectedRevision, long? expectedContractId = null)
+        bool signed, string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
-        return ToggleSignedCore(conn,actId,signed,expectedRevision,SqlSchemaCompatibility.HasPreviewColumns(conn), expectedContractId);
+        return ToggleSignedCore(conn,actId,signed,expectedRevision,SqlSchemaCompatibility.HasPreviewColumns(conn), expectedContractId, documentBaseline);
     }
 
     public static SqlServerDatabase.SaveResult ToggleSignedSchema31Test(string connectionString, long actId,
@@ -1057,13 +1058,14 @@ public static partial class SqlServerActs
     }
 
     private static SqlServerDatabase.SaveResult ToggleSignedCore(SqlConnection conn,long actId,
-        bool signed,string expectedRevision,bool schema31, long? expectedContractId = null)
+        bool signed,string expectedRevision,bool schema31, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите КС.", rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
 
         long contractId;
         bool oldSigned, locked;
@@ -1085,7 +1087,7 @@ public static partial class SqlServerActs
         if (expectedContractId is long expected && expected != contractId)
             return SqlServerDatabase.SaveResult.Fail("Акт не принадлежит выбранному договору.", rev);
         if (oldSigned == signed)
-            return new SqlServerDatabase.SaveResult(true, null, rev); // idempotent no-op, no revision bump
+            return QuantityDocumentReceipt(conn, tx, contractId, rev, documentBaseline); // no revision bump
         if (locked)
             return SqlServerDatabase.SaveResult.Fail("Договор заблокирован; изменять подпись КС нельзя.", rev);
 
@@ -1121,8 +1123,9 @@ public static partial class SqlServerActs
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return receipt;
     }
 
     /// <summary>
