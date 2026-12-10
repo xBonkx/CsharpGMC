@@ -1074,7 +1074,10 @@ public partial class EstimateView
             {
                 var result = SqlServerCostOperations.ClearMaterialCells(connection, contract, ids, field, expected);
                 return new CostTabReceipt(result.Revision, $"Очищено: {result.Changed}; пропущено: {result.Skipped}.");
-            }, _cellRecovery.Begin(ids, field, "", "Очистка материалов"));
+            }, _cellRecovery.Begin(ids, field, "", "Очистка материалов"),
+                (connection, contract, expected, baseline) => ScopedCostBatch(
+                    () => SqlServerCostOperations.ClearMaterialCells(connection, contract, ids, field, expected, baseline),
+                    expected, result => $"Очищено: {result.Changed}; пропущено: {result.Skipped}."));
         }
         catch (Exception ex)
         {
@@ -1163,7 +1166,11 @@ public partial class EstimateView
                 var result = SqlServerCostOperations.SetCostFormatting(connection, contract, ids, "cost_color", color, expected);
                 return new CostTabReceipt(result.Revision, color.Length == 0
                     ? $"Цвет снят: {result.Changed} строк" : $"Покрашено строк: {result.Changed}");
-            }, _cellRecovery.Begin(ids, "cost_color", color, "Цвет материалов"));
+            }, _cellRecovery.Begin(ids, "cost_color", color, "Цвет материалов"),
+            (connection, contract, expected, baseline) => ScopedCostBatch(
+                () => SqlServerCostOperations.SetCostFormatting(connection, contract, ids, "cost_color", color, expected, baseline),
+                expected, result => color.Length == 0
+                    ? $"Цвет снят: {result.Changed} строк" : $"Покрашено строк: {result.Changed}"));
     }
 
     private async void MaterialsCatalog_Click(object sender, RoutedEventArgs e)
