@@ -259,6 +259,70 @@ public sealed class UndoManagerTests
 
 
     [Fact]
+    public void UnrelatedRevisionKeepsMultipleUndoAndRedoSteps()
+    {
+        var db = new FakeServer(1);
+        var manager = db.Manager();
+        var zero = db.State!;
+        var one = Snap(1, "v1");
+        var two = Snap(1, "v2");
+        manager.RecordChange(1, zero, one);
+        Assert.True(manager.ReconcilePublishedDocument(1, new CellWriteBaseline(one, "foreign revision context")));
+        manager.RecordChange(1, one, two);
+        db.State = two;
+        Assert.True(manager.ReconcilePublishedDocument(1, new CellWriteBaseline(two, "another revision context")));
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.Equal(one, db.State);
+        Assert.True(manager.ReconcilePublishedDocument(1, new CellWriteBaseline(one, "foreign revision after undo")));
+        Assert.True(manager.CanUndo(1));
+        Assert.True(manager.CanRedo(1));
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.Equal(zero, db.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoRedo(1));
+        Assert.Equal(two, db.State);
+    }
+
+    [Fact]
+    public void ReadOnlyRefreshNeverRecordsColleagueChangeAsLocalUndo()
+    {
+        var db = new FakeServer(1);
+        var manager = db.Manager();
+        manager.RecordChange(1, db.State!, Snap(1, "local"));
+        Assert.False(manager.ReconcilePublishedDocument(1, new CellWriteBaseline(Snap(1, "colleague"), "")));
+        Assert.False(manager.CanUndo(1));
+        Assert.False(manager.CanRedo(1));
+        Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+        Assert.Equal(0, db.ApplyCalls);
+    }
+
+    [Fact]
+    public void ReceiptAfterLocalConflictOnlyRecordsOwnNewChange()
+    {
+        var db = new FakeServer(1);
+        var manager = db.Manager();
+        manager.RecordChange(1, db.State!, Snap(1, "first local"));
+        var colleague = Snap(1, "colleague state");
+        db.State = Snap(1, "second local on colleague state");
+        manager.RecordChange(1, colleague, db.State);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.Equal(colleague, db.State);
+        Assert.Equal(UndoManager.ApplyStatus.Nothing, manager.DoUndo(1));
+    }
+
+    [Fact]
+    public void WrongDocumentReceiptCannotCorruptHistory()
+    {
+        var db = new FakeServer(1);
+        var manager = db.Manager();
+        manager.RecordChange(1, db.State!, Snap(1, "local"));
+        Assert.Throws<ArgumentException>(() => manager.RecordChange(1, Snap(2, "foreign"), Snap(1, "bad")));
+        Assert.True(manager.CanUndo(1));
+        Assert.False(manager.ReconcilePublishedDocument(1, new CellWriteBaseline(Snap(2, "foreign"), "")));
+        Assert.False(manager.CanUndo(1));
+    }
+
+    [Fact]
     public void UndoAndRedoReturnOnlyTheirOwnCommittedRevision()
     {
         var server = new FakeServer(1);
