@@ -29,6 +29,8 @@ public static partial class SqlServerDatabase
                ORDER BY su.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT c.* FROM dbo.contracts c WHERE c.stage_of=@id OR c.base_contract_id=@id
                ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES),
+              (SELECT s.* FROM dbo.systems s JOIN dbo.contracts c ON c.id=s.contract_id
+               WHERE c.stage_of=@id ORDER BY s.id FOR JSON PATH, INCLUDE_NULL_VALUES),
               (SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
                JOIN dbo.contracts c ON c.id=s.contract_id WHERE c.stage_of=@id
                ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES),
