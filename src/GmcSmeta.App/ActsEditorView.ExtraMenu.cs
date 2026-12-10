@@ -105,10 +105,12 @@ public partial class ActsEditorView
         var connectionString = _connectionString;
         var contractId = _contractId;
         var positionId = row.PositionId;
+        var baseline = ActBaselineAt(revision);
         try
         {
             var saved = await RunActWriteAsync(() => SqlServerActs.MoveExtraLine(
-                connectionString, actId, positionId, direction, revision, anchorId, expectedContractId: contractId));
+                connectionString, actId, positionId, direction, revision, anchorId,
+                expectedContractId: contractId, documentBaseline: baseline));
             if (_actId != actId || _contractId != contractId || _connectionString != connectionString) return;
             SetStatus(saved.Saved ? "Порядок позиций сохранён." : "Перемещение отменено: " + saved.Error, !saved.Saved);
             await ReloadAsync(actId, reuseList: false);
