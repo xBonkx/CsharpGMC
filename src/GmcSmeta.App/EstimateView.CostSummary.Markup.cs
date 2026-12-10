@@ -21,12 +21,11 @@ public partial class EstimateView
         var targets = ids.Distinct().ToArray();
         var selected = targets.ToHashSet();
         return QueueSummaryEditAsync(revision,
-            data => SqlServerCostSummary.PreviewSmrMarkup(data, selected, percent), async expected =>
+            data => SqlServerCostSummary.PreviewSmrMarkup(data, selected, percent), async (expected, baseline) =>
             {
-                var result = await Task.Run(() => SqlServerCostSummary.ApplySmrMarkupWithRevision(
-                    _sqlConnectionString, _contractId, targets, percent, expected));
-                return new CostTabReceipt(result.Revision,
-                    $"Наценка СМР: изменено {result.Changed}, пропущено {result.Skipped}.");
+                return await Task.Run(() => ScopedCostBatch(() => SqlServerCostSummary.ApplySmrMarkupWithRevision(
+                    _sqlConnectionString, _contractId, targets, percent, expected, baseline), expected,
+                    result => $"Наценка СМР: изменено {result.Changed}, пропущено {result.Skipped}."));
             }, _cellRecovery.Begin(targets, "work_sell", input, "Наценка СМР"));
     }
 }
