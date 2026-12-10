@@ -12,7 +12,7 @@ namespace GmcSmeta.Core.Db;
 /// Фиксированная ведомость правится с перепроведением движений. «Остаток к выдаче»
 /// = количество по КП − выданное.
 /// </summary>
-public static class SqlServerShipments
+public static partial class SqlServerShipments
 {
     private const decimal Eps = 0.000001m;
 
@@ -331,12 +331,21 @@ public static class SqlServerShipments
 
     /// <summary>Создать ведомость (shipments.create): номер следующий, получатель —
     /// как у предыдущей; журнал shipment/create.</summary>
-    public static long Create(string connectionString, long objectId, string expectedRevision)
+    public static long Create(string connectionString, long objectId, string expectedRevision,
+        IReadOnlyList<ShipmentInfo>? originalShipments = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        if (originalShipments is null)
+            SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
+        else
+        {
+            var revision = SqlServerDatabase.LockRevision(conn, tx);
+            if (string.IsNullOrWhiteSpace(revision) || string.IsNullOrWhiteSpace(expectedRevision) ||
+                !ShipmentsOf(conn, objectId, transaction: tx).SequenceEqual(originalShipments))
+                throw new DBConcurrencyException("Список ведомостей объекта изменился. Перечитайте данные.");
+        }
 
         string objectName, lastRecipient = "", lastIssuedBy = "";
         using (var read = new SqlCommand(
@@ -661,17 +670,20 @@ public static class SqlServerShipments
 
     /// <summary>Провести ведомость (shipments.fix): каждая строка становится «выдано на объект».</summary>
     public static SqlServerDatabase.SaveResult Fix(string connectionString, long shipmentId,
-        string expectedRevision, long? expectedObjectId = null)
+        string expectedRevision, long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
+        if (string.IsNullOrWhiteSpace(expectedRevision) || (scope is null &&
+            !string.Equals(rev, expectedRevision, StringComparison.Ordinal)))
+            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите ведомость.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesWholeShipmentScope(conn, tx, shipmentId, expectedObjectId, scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         bool alreadyFixed;
         string number = "", objectName = "", recipient = "";
         DateTime date = DateTime.Today;
@@ -767,22 +779,26 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>Отменить выдачу (shipments.unfix): движения ведомости удаляются.</summary>
     public static SqlServerDatabase.SaveResult Unfix(string connectionString, long shipmentId,
-        string expectedRevision, long? expectedObjectId = null)
+        string expectedRevision, long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
+        if (string.IsNullOrWhiteSpace(expectedRevision) || (scope is null &&
+            !string.Equals(rev, expectedRevision, StringComparison.Ordinal)))
+            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите ведомость.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesWholeShipmentScope(conn, tx, shipmentId, expectedObjectId, scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         string number = "", objectName = "";
         using (var read = new SqlCommand(
             "SELECT sh.number,o.name,sh.fixed FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id WHERE sh.id=@id", conn, tx))
@@ -821,7 +837,8 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>Every fixed line must have exactly one matching outgoing movement,
@@ -874,17 +891,20 @@ public static class SqlServerShipments
 
     /// <summary>Delete a clean draft only; unexpected linked movements require reconciliation.</summary>
     public static SqlServerDatabase.SaveResult DeleteList(string connectionString, long shipmentId,
-        string expectedRevision, long? expectedObjectId = null)
+        string expectedRevision, long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обнови ведомости.", rev);
+        if (string.IsNullOrWhiteSpace(expectedRevision) || (scope is null &&
+            !string.Equals(rev, expectedRevision, StringComparison.Ordinal)))
+            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите ведомость.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && !MatchesWholeShipmentScope(conn, tx, shipmentId, expectedObjectId, scope))
+            return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         bool fixedList;
         using (var read = new SqlCommand("SELECT fixed FROM dbo.shipments WHERE id=@id", conn, tx))
         {
@@ -926,7 +946,8 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     /// <summary>Legacy partial-header writer disabled; use atomic SaveDetails.</summary>
@@ -942,7 +963,7 @@ public static class SqlServerShipments
     /// Номер и дата имеют типы и пределы исходной SQL Server схемы Python.</summary>
     public static SqlServerDatabase.SaveResult SaveDetails(string connectionString, long shipmentId,
         string number, DateTime date, string recipient, string issuedBy, bool expectedFixed, string expectedRevision,
-        long? expectedObjectId = null)
+        long? expectedObjectId = null, RowWriteScope? scope = null)
     {
         number = number.Trim();
         recipient = recipient.Trim();
@@ -954,10 +975,14 @@ public static class SqlServerShipments
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
-        if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(expectedRevision) || (scope is null &&
+            !string.Equals(rev, expectedRevision, StringComparison.Ordinal)))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите ведомость.", rev);
         if (!IsActiveShipment(conn, tx, shipmentId, expectedObjectId))
             return SqlServerDatabase.SaveResult.Fail("Ведомость не принадлежит действующему объекту.", rev);
+        if (scope is not null && (expectedFixed ? !MatchesWholeShipmentScope(conn, tx, shipmentId, expectedObjectId, scope) :
+                !MatchesDraftHeaderScope(conn, tx, shipmentId, expectedObjectId, scope)))
+            return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         long objectId;
         using (var read = new SqlCommand("SELECT object_id,fixed FROM dbo.shipments WHERE id=@id", conn, tx))
         {
@@ -968,6 +993,10 @@ public static class SqlServerShipments
             if (SqlFlag.Read(reader, 1) != expectedFixed)
                 return SqlServerDatabase.SaveResult.Fail("Состояние ведомости изменилось.", rev);
         }
+        // A scoped fixed-header change rewrites linked movements, so require a
+        // consistent ledger before touching any of them.
+        if (expectedFixed && scope is not null && FixedLedgerProblem(conn, tx, shipmentId) is { } problem)
+            return SqlServerDatabase.SaveResult.Fail(problem, rev);
         using (var update = new SqlCommand(
             "UPDATE dbo.shipments SET number=@number,[date]=@date,recipient=@recipient,issued_by=@issued WHERE id=@id", conn, tx))
         {
@@ -1001,7 +1030,8 @@ public static class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, updated);
+        return new SqlServerDatabase.SaveResult(true, null, updated)
+            { MergedConcurrentChanges = expectedRevision != rev };
     }
 
     internal static decimal LineQty(SqlConnection conn, SqlTransaction tx, long shipmentId, long positionId)

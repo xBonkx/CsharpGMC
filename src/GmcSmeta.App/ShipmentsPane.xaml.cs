@@ -455,10 +455,11 @@ public partial class ShipmentsPane : UserControl
     {
         if (!CanStartWrite || !RequireSavedHeader()) return;
         var revision = ServerRevision();
+        var originalShipments = _shipments.ToArray();
         await RunOperationAsync(async () =>
         {
             _shipmentId = await Task.Run(() => SqlServerShipments.Create(
-                _connectionString, _objectId, revision));
+                _connectionString, _objectId, revision, originalShipments));
             return new OperationOutcome("Ведомость создана.", Committed: true);
         });
     }
@@ -500,8 +501,9 @@ public partial class ShipmentsPane : UserControl
     {
         if (!CanStartWrite || !RequireSavedHeader() || Current is not { Fixed: false } current) return;
         var revision = ServerRevision();
+        var scope = CaptureWholeShipmentScope(current);
         await WriteQuantityAsync(() => SqlServerShipments.DeleteList(
-            _connectionString, current.Id, revision, _objectId), "Ведомость удалена.",
+            _connectionString, current.Id, revision, _objectId, scope), "Ведомость удалена.",
             confirm: () => Ask("Удаление ведомости",
                 $"Удалить черновик {SqlServerShipments.TitleOf(current.Number)} от {current.Date:dd.MM.yyyy}?\n" +
                 $"Строк в ведомости: {current.Lines}. Смета и складские движения не изменятся.\n" +
@@ -544,8 +546,10 @@ public partial class ShipmentsPane : UserControl
             return;
         }
         var revision = ServerRevision();
+        var scope = current.Fixed ? CaptureWholeShipmentScope(current) :
+            new SqlServerShipments.RowWriteScope(_objectId, current, Array.Empty<SqlServerShipments.RowWriteEvidence>());
         await WriteQuantityAsync(() => SqlServerShipments.SaveDetails(
-            _connectionString, current.Id, number, date, recipient, issuedBy, current.Fixed, revision, _objectId),
+            _connectionString, current.Id, number, date, recipient, issuedBy, current.Fixed, revision, _objectId, scope),
             "Реквизиты сохранены.");
     }
 
@@ -585,6 +589,7 @@ public partial class ShipmentsPane : UserControl
         finally { _building = false; }
         if (!CanStartWrite || IsEditingFixed || !RequireSavedHeader()) return;
         var revision = ServerRevision();
+        var scope = CaptureWholeShipmentScope(current);
         if (fix)
         {
             if (current.Lines == 0)
@@ -597,14 +602,14 @@ public partial class ShipmentsPane : UserControl
                 $"({current.Date:dd.MM.yyyy})?\n\nПозиции спишутся со склада и отразятся в закупках.";
             if (over > 0) message += $"\n\nВнимание: {over} поз. — больше, чем есть на складе.";
             await WriteQuantityAsync(() => SqlServerShipments.Fix(
-                _connectionString, current.Id, revision, _objectId), "Ведомость проведена.",
+                _connectionString, current.Id, revision, _objectId, scope), "Ведомость проведена.",
                 confirm: () => (!string.IsNullOrWhiteSpace(current.Recipient) ||
                     Ask("Кому выдаём?", "Получатель не указан. Всё равно выдать?")) &&
                     Ask("Выдать на объект", message));
         }
         else
             await WriteQuantityAsync(() => SqlServerShipments.Unfix(
-                _connectionString, current.Id, revision, _objectId), "Выдача отменена: позиции возвращены на склад.",
+                _connectionString, current.Id, revision, _objectId, scope), "Выдача отменена: позиции возвращены на склад.",
                 confirm: () => Ask("Отменить выдачу", "Отменить выдачу по этой ведомости?\n\nПозиции вернутся на склад."));
     }
 

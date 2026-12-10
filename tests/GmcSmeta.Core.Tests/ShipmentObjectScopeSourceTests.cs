@@ -32,10 +32,26 @@ public sealed class ShipmentObjectScopeSourceTests
         Assert.Contains("AND (@object IS NULL OR sh.object_id=@object)", source);
     }
 
+    [Fact]
+    public void WholeShipmentCommandsComparePublishedMembershipAndHeader()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlServerShipments.WholeScope.cs");
+        Assert.Contains("scope.Rows.Count != scope.Shipment.Lines", sql);
+        Assert.Contains("current != scope.Shipment", sql);
+        Assert.Contains("MatchesRowWriteScope(conn, tx, shipmentId", sql);
+        var ui = Source("GmcSmeta.App/ShipmentsPane.WholeScope.cs");
+        Assert.Contains("rows.Length != current.Lines", ui);
+        Assert.Contains("row.WriteEvidence?.Line is null", ui);
+        var writers = Source("GmcSmeta.Core/Db/SqlServerShipments.cs");
+        Assert.Contains("ShipmentsOf(conn, objectId, transaction: tx).SequenceEqual(originalShipments)", writers);
+        Assert.Contains("MatchesDraftHeaderScope(conn, tx, shipmentId, expectedObjectId, scope)", writers);
+    }
+
     [Theory]
-    [InlineData("SaveDetails", "current.Fixed, revision, _objectId)")]
-    [InlineData("Fix", "current.Id, revision, _objectId)")]
-    [InlineData("Unfix", "current.Id, revision, _objectId)")]
+    [InlineData("SaveDetails", "current.Fixed, revision, _objectId, scope)")]
+    [InlineData("Fix", "current.Id, revision, _objectId, scope)")]
+    [InlineData("Unfix", "current.Id, revision, _objectId, scope)")]
+    [InlineData("DeleteList", "current.Id, revision, _objectId, scope)")]
     [InlineData("AddRowsBatch", "entries, revision, current.Fixed, _objectId, scope)")]
     [InlineData("SetQty", "qty, false, revision, current.Fixed, _objectId, scope)")]
     [InlineData("SetQty", "qty, allowOver, revision, current.Fixed, _objectId, scope)")]

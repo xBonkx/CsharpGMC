@@ -347,6 +347,57 @@ internal static class ConcurrentCellChecks
             Refused(SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeB, 4m,
                 false, shipmentScopeStaleRev, false, shipmentScopeObject, shipmentScopeStale), "F61 changed planned quantity");
 
+            // Whole-shipment actions compare the original membership and header.
+            {
+                var currentHeader = SqlServerShipments.ShipmentsOf(sql, shipmentScopeObject, shipmentScopeId).Single();
+                var headerScope = new SqlServerShipments.RowWriteScope(shipmentScopeObject, currentHeader, []);
+                var revision = Rev();
+                Saved(Save(otherId, "note", "before shipment header", revision, contract: other));
+                var details = SqlServerShipments.SaveDetails(cs, shipmentScopeId, currentHeader.Number,
+                    currentHeader.Date, "F61 recipient", "F61 issuer", false, revision, shipmentScopeObject, headerScope);
+                Saved(details);
+                Require(details.MergedConcurrentChanges, "F61 header accepts unrelated revision");
+                Refused(SqlServerShipments.SaveDetails(cs, shipmentScopeId, currentHeader.Number,
+                    currentHeader.Date, "stale", "stale", false, revision, shipmentScopeObject, headerScope),
+                    "F61 stale header");
+                var original = ShipmentEvidence(shipmentScopeB);
+                revision = Rev();
+                Saved(Save(otherId, "note", "before shipment fix", revision, contract: other));
+                var fixedResult = SqlServerShipments.Fix(cs, shipmentScopeId, revision, shipmentScopeObject, original);
+                Saved(fixedResult);
+                Require(fixedResult.MergedConcurrentChanges &&
+                    Scalar($"SELECT COUNT(*) FROM dbo.movements WHERE shipment_id={shipmentScopeId} AND kind=N'out'") == 1,
+                    "F61 fix writes one movement");
+                Refused(SqlServerShipments.Fix(cs, shipmentScopeId, revision, shipmentScopeObject, original),
+                    "F61 stale fix must not repeat");
+                original = ShipmentEvidence(shipmentScopeB);
+                revision = Rev();
+                Saved(Save(otherId, "note", "before shipment unfix", revision, contract: other));
+                Saved(SqlServerShipments.Unfix(cs, shipmentScopeId, revision, shipmentScopeObject, original));
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.movements WHERE shipment_id={shipmentScopeId}") == 0,
+                    "F61 unfix removes exactly its own movement");
+                original = ShipmentEvidence(shipmentScopeB);
+                revision = Rev();
+                Saved(SqlServerShipments.SetQty(cs, shipmentScopeId, shipmentScopeA, 1m, false, Rev(), false, shipmentScopeObject));
+                Refused(SqlServerShipments.DeleteList(cs, shipmentScopeId, revision, shipmentScopeObject, original),
+                    "F61 delete stale composition");
+                original = ShipmentEvidence(shipmentScopeA, shipmentScopeB);
+                revision = Rev();
+                Saved(Save(otherId, "note", "before shipment delete", revision, contract: other));
+                Saved(SqlServerShipments.DeleteList(cs, shipmentScopeId, revision, shipmentScopeObject, original));
+                Require(Scalar($"SELECT COUNT(*) FROM dbo.shipments WHERE id={shipmentScopeId}") == 0,
+                    "F61 delete accepted exact draft");
+                var list = SqlServerShipments.ShipmentsOf(sql, shipmentScopeObject).ToArray();
+                revision = Rev();
+                Saved(Save(otherId, "note", "before shipment create", revision, contract: other));
+                Require(SqlServerShipments.Create(cs, shipmentScopeObject, revision, list) > 0,
+                    "F61 create independent document");
+                var refused = false;
+                try { SqlServerShipments.Create(cs, shipmentScopeObject, revision, list); }
+                catch (DBConcurrencyException) { refused = true; }
+                Require(refused, "F61 stale list cannot allocate a new shipment");
+            }
+
             // Grouped edits retain their original scope, even when waiting
             // behind a different document's write. No partial group writes.
             var estimateGroupDoc = Create("F61 grouped rows");
