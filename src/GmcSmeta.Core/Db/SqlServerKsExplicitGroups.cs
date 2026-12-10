@@ -38,7 +38,7 @@ public static class SqlServerKsExplicitGroups
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
         if (originalScope is not null &&
-            (originalScope.Revision != expectedRevision ||
+            (originalScope.Revision != expectedRevision || originalScope.SelectedDocumentId != documentId ||
              (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
             return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
@@ -172,7 +172,7 @@ public static class SqlServerKsExplicitGroups
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
         if (originalScope is not null &&
-            (originalScope.Revision != expectedRevision ||
+            (originalScope.Revision != expectedRevision || originalScope.SelectedDocumentId != documentId ||
              (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
             return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
@@ -219,7 +219,7 @@ public static class SqlServerKsExplicitGroups
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
         if (originalScope is not null &&
-            (originalScope.Revision != expectedRevision ||
+            (originalScope.Revision != expectedRevision || originalScope.SelectedDocumentId != documentId ||
              (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
             return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
