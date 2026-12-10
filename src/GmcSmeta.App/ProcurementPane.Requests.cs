@@ -43,7 +43,7 @@ public partial class ProcurementPane
                 var saved = await Task.Run(() => SqlServerProcurement.SetProc(
                     _connectionString, _contractId, marked, null, "ordered",
                     $"Заявка №{(string.IsNullOrWhiteSpace(requestNumber) ? "б/н" : requestNumber)}",
-                    null, null, null, null, null, null, revision));
+                    null, null, null, null, null, null, revision, documentBaseline: operation.WriteBaseline));
                 if (!saved.Saved)
                 {
                     SetStatus("Excel сохранён, но строки НЕ отмечены заказанными: " + saved.Error +
@@ -52,7 +52,7 @@ public partial class ProcurementPane
                     return;
                 }
 
-                await RefreshCommittedBuyRowsAsync(marked, saved.Revision);
+                await RefreshCommittedBuyRowsAsync(marked, saved.Revision, committedBaseline: saved.CommittedDocumentBaseline);
                 SetStatus($"Заявка сохранена; отмечено «Заказано»: {marked.Length} позиций.");
             }
             else
@@ -87,10 +87,10 @@ public partial class ProcurementPane
             var result = await Task.Run(() => SqlServerProcurement.SetProc(
                 _connectionString, _contractId, ids, SqlServerProcurement.ShopSupplier,
                 "shop_queued", reference.Length == 0 ? null : $"цех {reference}",
-                null, null, null, null, null, null, rev));
+                null, null, null, null, null, null, rev, documentBaseline: operation.WriteBaseline));
             if (!result.Saved) { SetStatus("Заявка в цех не сохранена: " + result.Error); await TryReloadAsync(preserveStatus: true); return; }
 
-            await RefreshCommittedBuyRowsAsync(ids, result.Revision);
+            await RefreshCommittedBuyRowsAsync(ids, result.Revision, committedBaseline: result.CommittedDocumentBaseline);
             SetStatus($"В цех направлено: {ids.Count} позиций.");
         }
         catch (Exception ex)
@@ -128,7 +128,8 @@ public partial class ProcurementPane
             var result = await Task.Run(() => SqlServerProcurement.SetProc(
                 _connectionString, _contractId, ids, supplier, stage,
                 order, invoice, null, null, null, null, null,
-                revision, paidDate: paid, clearPaidDate: clearPaid, explicitSource: source));
+                revision, paidDate: paid, clearPaidDate: clearPaid, explicitSource: source,
+                documentBaseline: operation.WriteBaseline));
             if (!result.Saved)
             {
                 SetStatus("Заказ / оплата не сохранены: " + result.Error);
@@ -136,7 +137,7 @@ public partial class ProcurementPane
                 return;
             }
 
-            await RefreshCommittedBuyRowsAsync(ids, result.Revision);
+            await RefreshCommittedBuyRowsAsync(ids, result.Revision, committedBaseline: result.CommittedDocumentBaseline);
             SetStatus($"Заказ / оплата: обновлено {ids.Count} позиций.");
         }
         catch (Exception ex)
