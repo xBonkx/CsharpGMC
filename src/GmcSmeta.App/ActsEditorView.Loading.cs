@@ -45,6 +45,23 @@ public partial class ActsEditorView
         _actWriteBaselineRevision = snapshot.Revision;
     }
 
+    private static SqlServerKsContractScope.Scope ReadOverviewForAct(ActCommandTarget target)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var scope = SqlServerKsContractScope.ReadOverview(target.ConnectionString, target.ContractId);
+            if (scope.Revision == target.Revision) return scope;
+            if (target.WriteBaseline is null) break;
+            using var conn = SqlServerDatabase.Open(target.ConnectionString);
+            if (SqlServerDatabase.Revision(conn) != scope.Revision) continue;
+            var current = SqlServerDatabase.ReadCellWriteBaseline(conn, null, target.ContractId);
+            if (SqlServerDatabase.Revision(conn) != scope.Revision) continue;
+            if (target.WriteBaseline.MatchesDocument(current)) return scope;
+            break;
+        }
+        throw new InvalidOperationException("Изменился договор акта. Обновите КС и откройте свойства заново.");
+    }
+
     private static ActLoadSnapshot ReadActSnapshot(string connectionString, int contractId,
         long requestedId, List<SqlServerActs.ActInfo>? cachedActs, string cachedRevision,
         CancellationToken token = default, ActReadContext? cachedContext = null,
