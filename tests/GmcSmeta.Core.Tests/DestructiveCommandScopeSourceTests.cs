@@ -61,11 +61,11 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.True(start >= 0 && captured > start && confirm > captured);
         Assert.Contains("!ReferenceEquals(table, _table)", ui);
         Assert.Contains("!StageCommandCurrent(stage, revision)", ui);
-        Assert.Contains("SqlServerStages.DeleteStage(_connectionString, stageId, revision, _fullId)", ui);
+        Assert.Contains("SqlServerStages.DeleteStage(_connectionString, stageId, revision, _fullId, StageBaselineAt(revision))", ui);
         var inline = Source("GmcSmeta.App/EstimateView.InlineStages.Commands.cs");
-        Assert.Contains("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId)", inline);
+        Assert.Contains("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId, snapshot.WriteBaseline)", inline);
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
-        Assert.Equal(2, sql.Split("if (expectedFullId is long expected && expected != fullId)").Length - 1);
+        Assert.Equal(2, sql.Split("expectedFullId is long expected && expected != fullId)").replace("", "").Length - 1);
         Assert.Contains("SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true)", sql);
     }
 }
