@@ -12,21 +12,38 @@ public partial class ActsEditorView
     private sealed record ActLoadSnapshot(
         List<SqlServerActs.ActInfo> Acts, long ActId, string Revision,
         SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details,
-        ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite);
+        ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
+        CellWriteBaseline? WriteBaseline = null);
 
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
         IReadOnlyList<SqlServerActs.ActInfo> Acts, ContractTotals? Totals, TagRules? Rules);
 
     private ActReadContext? _actReadContext;
+    private CellWriteBaseline? _actWriteBaseline;
+    private string _actWriteBaselineRevision = "";
+
+    private CellWriteBaseline? ActBaselineAt(string revision) =>
+        _actWriteBaselineRevision == revision && _actWriteBaseline?.ContractId == _contractId
+            ? _actWriteBaseline : null;
+
+    private void RememberActWriteReceipt(SqlServerDatabase.SaveResult receipt)
+    {
+        _actWriteBaseline = receipt.CellBaseline;
+        _actWriteBaselineRevision = receipt.Revision;
+    }
     private long? _exactOverviewActId;
 
     internal ActReadContext? CaptureReadContext(string connectionString, int contractId) =>
         _actReadContext is { } cached && cached.ConnectionString == connectionString &&
         cached.ContractId == contractId && !string.IsNullOrWhiteSpace(cached.Revision) ? cached : null;
 
-    private void RememberReadContext(ActLoadSnapshot snapshot) =>
+    private void RememberReadContext(ActLoadSnapshot snapshot)
+    {
         _actReadContext = new(_connectionString, _contractId, snapshot.Revision,
             Array.AsReadOnly(snapshot.Acts.ToArray()), snapshot.Totals, snapshot.Rules);
+        _actWriteBaseline = snapshot.WriteBaseline;
+        _actWriteBaselineRevision = snapshot.Revision;
+    }
 
     private static ActLoadSnapshot ReadActSnapshot(string connectionString, int contractId,
         long requestedId, List<SqlServerActs.ActInfo>? cachedActs, string cachedRevision,
@@ -70,10 +87,12 @@ public partial class ActsEditorView
             var details = id == 0 ? null : SqlServerActs.ReadDetails(conn, id, token);
             var sharedExtras = sheet is not null && sheet.Positions.Any(p => p.OutOfKp)
                 ? ReadSharedExtras(conn, id, token) : new HashSet<long>();
+            var writeBaseline = id != 0 && contractCanWrite
+                ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;
             var after = Revision();
             token.ThrowIfCancellationRequested();
             if (KsReadRevisionPolicy.IsStable(before, after))
-                return new ActLoadSnapshot(acts, id, after, sheet, details, totals, rules, sharedExtras, contractCanWrite);
+                return new ActLoadSnapshot(acts, id, after, sheet, details, totals, rules, sharedExtras, contractCanWrite, writeBaseline);
             cachedActs = null; // A concurrent change invalidates the cached list too.
             cachedContext = null;
         }
