@@ -90,6 +90,10 @@ try {
     }
 }
 }
+Invoke-Gate 'Materials grip, multi-row move and Undo' {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Timing.ps1 -MaterialsDrag
+    if ($LASTEXITCODE -ne 0) { throw 'Materials drag acceptance failed' }
+}
 if ($failures.Count -gt 0) {
     throw ("Release acceptance failed (" + $failures.Count + "): " + ($failures -join "; "))
 }
