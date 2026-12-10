@@ -16,10 +16,11 @@ public static class KpPdfForms
 {
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
-    private static readonly XFont Normal = new("Times New Roman", 12, XFontStyleEx.Regular);
-    private static readonly XFont Bold = new("Times New Roman", 12, XFontStyleEx.Bold);
-    private static readonly XFont Italic = new("Times New Roman", 12, XFontStyleEx.Italic);
-    private static readonly XFont BoldItalic = new("Times New Roman", 12, XFontStyleEx.BoldItalic);
+    private const string BodyFontFamily = "Times New Roman";
+    private static readonly XFont Normal = new(BodyFontFamily, 12, XFontStyleEx.Regular);
+    private static readonly XFont Bold = new(BodyFontFamily, 12, XFontStyleEx.Bold);
+    private static readonly XFont Italic = new(BodyFontFamily, 12, XFontStyleEx.Italic);
+    private static readonly XFont BoldItalic = new(BodyFontFamily, 12, XFontStyleEx.BoldItalic);
     private static readonly XFont CompanyHeaderFont = new("Arial", 10, XFontStyleEx.Bold);
     private static readonly XFont Title = new("Calibri", 14, XFontStyleEx.Bold);
     private static readonly XFont Subtitle = new("Calibri", 11, XFontStyleEx.Regular);
@@ -178,7 +179,7 @@ public static class KpPdfForms
                 // currency. Never split the digits across several printed lines.
                 var measured = gfx!.MeasureString(value, font).Width;
                 var fitted = measured > rect.Width
-                    ? new XFont(font.Name, font.Size * rect.Width / measured * 0.99, font.Style)
+                    ? new XFont(BodyFontFamily, font.Size * rect.Width / measured * 0.99, font.Style)
                     : font;
                 gfx.DrawString(value, fitted, XBrushes.Black, rect, format);
             }
