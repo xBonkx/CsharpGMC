@@ -36,7 +36,7 @@ public static class SqlServerKsContractScope
     // Group mutations depend on the displayed legal scope, not every estimate
     // in the database. Compare the original scope (including ledger and order)
     // to the current transaction's scope before allowing a stale global revision.
-    internal static bool MatchesGroupWrite(Scope original, Scope current) =>
+    public static bool MatchesGroupWrite(Scope original, Scope current) =>
         original.SelectedDocumentId == current.SelectedDocumentId &&
         original.LegalAgreementId == current.LegalAgreementId &&
         original.AgreementNumber == current.AgreementNumber &&
