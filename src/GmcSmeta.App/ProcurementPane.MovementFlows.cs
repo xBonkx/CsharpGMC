@@ -46,20 +46,22 @@ public partial class ProcurementPane
         {
             var revision = operation.BeginWrite();
             string committedRevision;
+            CellWriteBaseline? committedBaseline;
             if (kind == "out")
             {
-                var (_, newRevision) = await Task.Run(() =>
+                var (_, receipt) = await Task.Run(() =>
                     SqlServerProcurement.IssueViaListBatch(
                         _connectionString, _contractId, items,
                         date!.Value, string.IsNullOrWhiteSpace(note) ? document : note,
-                        direct, revision));
-                committedRevision = newRevision;
+                        direct, revision, operation.WriteBaseline));
+                committedRevision = receipt.Revision;
+                committedBaseline = receipt.CommittedDocumentBaseline;
             }
             else
             {
                 var result = await Task.Run(() => SqlServerProcurement.AddMovements(
                     _connectionString, _contractId, items, kind,
-                    date, document, note, revision));
+                    date, document, note, revision, operation.WriteBaseline));
                 if (!result.Saved)
                 {
                     SetStatus("Движение не проведено: " + result.Error);
@@ -67,8 +69,10 @@ public partial class ProcurementPane
                     return;
                 }
                 committedRevision = result.Revision;
+                committedBaseline = result.CommittedDocumentBaseline;
             }
-            await RefreshCommittedBuyRowsAsync(items.Select(item => item.PositionId).ToArray(), committedRevision);
+            await RefreshCommittedBuyRowsAsync(items.Select(item => item.PositionId).ToArray(), committedRevision,
+                committedBaseline: committedBaseline);
             SetStatus($"{SqlServerProcurement.MovementKindLabel(kind)}: {items.Length} позиций. " +
                 "Остатки и статусы перечитаны из SQL Server.");
         }
@@ -120,7 +124,7 @@ public partial class ProcurementPane
             var revision = operation.BeginWrite();
             var result = await Task.Run(() => SqlServerProcurement.EditMovement(
                 _connectionString, _contractId, position.PositionId, movement.Id,
-                item.Quantity, date, document, note, revision));
+                item.Quantity, date, document, note, revision, operation.WriteBaseline));
             if (!result.Saved)
             {
                 SetStatus("Движение не изменено: " + result.Error);
@@ -128,7 +132,8 @@ public partial class ProcurementPane
                 return;
             }
 
-            await RefreshCommittedBuyRowsAsync(new[] { position.PositionId }, result.Revision);
+            await RefreshCommittedBuyRowsAsync(new[] { position.PositionId }, result.Revision,
+                committedBaseline: result.CommittedDocumentBaseline);
             SetStatus("Движение изменено, остатки перечитаны.");
         }
         catch (Exception ex)
