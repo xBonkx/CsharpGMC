@@ -36,7 +36,8 @@ public static partial class SqlServerActs
         return ReadDetails(conn, actId);
     }
 
-    public static ActDetails ReadDetails(SqlConnection conn, long actId, CancellationToken token = default)
+    public static ActDetails ReadDetails(SqlConnection conn, long actId, CancellationToken token = default,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         var schema31 = SqlSchemaCompatibility.HasPreviewColumns(conn);
@@ -48,7 +49,7 @@ public static partial class SqlServerActs
             (schema31 ? ",a.section_amounts_json,a.discount_percent,a.discount_override,a.manual_total_cents,c.form,o.name,t.rules " : " ") +
             "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id JOIN dbo.objects o ON o.id=c.object_id "+
             (schema31 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "")+
-            "WHERE a.id=@id",conn);
+            "WHERE a.id=@id",conn,transaction);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -92,7 +93,9 @@ public static partial class SqlServerActs
     /// In 'pos' mode SMR derives from row work prices, and manual overrides are rejected.
     /// </summary>
     public static SqlServerDatabase.SaveResult SaveDraft(string connectionString,
-        long actId, ActDraftEdit edit, string expectedRevision, long? expectedContractId = null)
+        long actId, ActDraftEdit edit, string expectedRevision, long? expectedContractId = null,
+        CellWriteBaseline? documentBaseline = null, SqlServerKsContractScope.Scope? originalGroupScope = null,
+        string? changedCharge = null)
     {
         edit=NormalizeDraft(edit);
         RequirePilotWrite(connectionString);
@@ -101,8 +104,39 @@ public static partial class SqlServerActs
         var rev=SqlServerDatabase.LockRevision(conn,tx);
         if (rev is null)
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.",expectedRevision);
-        if (!string.Equals(rev,expectedRevision,StringComparison.Ordinal))
-            return SqlServerDatabase.SaveResult.Fail("Данные изменены другим сотрудником. Обновите КС.",rev);
+        var conflict = CheckQuantityDocument(conn, tx, expectedContractId, expectedRevision, rev, documentBaseline);
+        if (conflict is not null) return conflict;
+        var merged = rev != expectedRevision;
+        if (originalGroupScope is not null && (originalGroupScope.Revision != expectedRevision ||
+            originalGroupScope.SelectedDocumentId != expectedContractId))
+            return SqlServerDatabase.SaveResult.Fail("Исходный список КС-3 не соответствует документу.", rev);
+        if (merged && originalGroupScope is not null)
+        {
+            var currentScope = SqlServerKsContractScope.Read(conn, originalGroupScope.SelectedDocumentId, transaction: tx);
+            if (!SqlServerKsContractScope.MatchesGroupWrite(originalGroupScope, currentScope))
+                return SqlServerDatabase.SaveResult.Fail("Изменились КС именно этого договора. Обновите список.", rev);
+        }
+        if (changedCharge is not null || (merged && originalGroupScope is null))
+        {
+            var actual = ReadDetails(conn, actId, transaction: tx);
+            if (changedCharge is not null)
+            {
+                if (changedCharge is not ("Smr" or "Transport" or "Pnr") ||
+                    (changedCharge == "Smr" && actual.SmrMode == "pos") ||
+                    (changedCharge != "Pnr" && !string.IsNullOrEmpty(actual.SectionAmountsJson)))
+                    return SqlServerDatabase.SaveResult.Fail("Режим расчёта изменился.", rev);
+                // Only the intended charge comes from the queued input; all
+                // other fields are read under this transaction's lock.
+                edit = NormalizeDraft(new ActDraftEdit(actual.Number, actual.Date, actual.PeriodFrom,
+                    actual.PeriodTo, changedCharge == "Smr" ? edit.Smr : actual.Smr,
+                    changedCharge == "Transport" ? edit.Transport : actual.Transport,
+                    changedCharge == "Pnr" ? edit.Pnr : actual.Pnr, actual.SmrBySystem,
+                    actual.DsNo, actual.DsDate, actual.DsExtra));
+            }
+            else if (edit.GroupTransfer is not null || edit.Number != actual.Number ||
+                edit.Date.Date != actual.Date.Date)
+                return SqlServerDatabase.SaveResult.Fail("Для изменения номера или даты нужен актуальный список КС-3.", rev);
+        }
 
         long contractId;
         bool signed,locked;
@@ -208,9 +242,10 @@ public static partial class SqlServerActs
             log.ExecuteNonQuery();
         }
         var updated=SqlServerDatabase.BumpPositionRevision(conn,tx);
+        var receipt = QuantityDocumentReceipt(conn, tx, contractId, updated, documentBaseline);
         // A failed/unknown COMMIT is deliberately propagated; the caller must reload, not retry blindly.
         tx.Commit();
-        return new SqlServerDatabase.SaveResult(true,null,updated);
+        return receipt;
     }
 
     /// <summary>Allocate KS-2 SMR to systems as acts.smr_by_system() in Python.</summary>
