@@ -100,7 +100,7 @@ public partial class EstimateView
                     if (!ConfirmStageCommand("Перенести весь положительный остаток полного КП в этот этап?")) return;
                     await RunInlineStageCommandAsync(snapshot, "Остаток перенесён", () =>
                     {
-                        var (result, _) = SqlServerStages.PutRest(_sqlConnectionString, _contractId, id, revision);
+                        var (result, _) = SqlServerStages.PutRest(_sqlConnectionString, _contractId, id, revision, snapshot.WriteBaseline);
                         if (!result.Saved) throw new InvalidOperationException(result.Error);
                     });
                     break;
@@ -108,7 +108,7 @@ public partial class EstimateView
                     if (!ConfirmStageCommand("Убрать все строки из этапа? Само КП этапа останется пустым.")) return;
                     await RunInlineStageCommandAsync(snapshot, "Этап очищен", () =>
                     {
-                        var result = SqlServerStages.ClearStage(_sqlConnectionString, _contractId, id, revision);
+                        var result = SqlServerStages.ClearStage(_sqlConnectionString, _contractId, id, revision, snapshot.WriteBaseline);
                         if (!result.Saved) throw new InvalidOperationException(result.Error);
                     });
                     break;
