@@ -52,8 +52,7 @@ public partial class EstimateView
             if (snapshot is not null && _serverRevision == expectedRevision &&
                 ReferenceEquals(undo, MainWindow.Undo))
             {
-                undo.PrepareLocalCheckpoint(_contractId, snapshot);
-                prepared = true;
+                prepared = undo.PrepareLocalCheckpoint(_contractId, snapshot);
             }
         }
         catch
