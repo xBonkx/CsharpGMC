@@ -26,17 +26,21 @@ public static class SqlServerKsExplicitGroups
     }
 
     public static SqlServerDatabase.SaveResult SaveActOrder(string connectionString, long documentId,
-        string number, long[] ids, string expectedRevision)
+        string number, long[] ids, string expectedRevision, SqlServerKsContractScope.Scope? originalScope = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
-        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+        if (string.IsNullOrWhiteSpace(rev) || (rev != expectedRevision && originalScope is null))
             return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
         if (AgreementId(conn, tx, documentId) is not long agreementId)
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        if (originalScope is not null &&
+            (originalScope.Revision != expectedRevision ||
+             (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
+            return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
@@ -136,20 +140,24 @@ public static class SqlServerKsExplicitGroups
     }
 
     public static SqlServerDatabase.SaveResult Save(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
-        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: false);
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision,
+        SqlServerKsContractScope.Scope? originalScope = null) =>
+        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: false, originalScope: originalScope);
 
     public static SqlServerDatabase.SaveResult Dissolve(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision) =>
-        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: true);
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision,
+        SqlServerKsContractScope.Scope? originalScope = null) =>
+        Write(connectionString, documentId, selectedIds, number, expectedRevision, dissolve: true, originalScope: originalScope);
 
     public static SqlServerDatabase.SaveResult Reassign(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string from, string to, bool rename, string expectedRevision, DateTime? date = null) =>
+        IReadOnlyCollection<long> selectedIds, string from, string to, bool rename, string expectedRevision, DateTime? date = null,
+        SqlServerKsContractScope.Scope? originalScope = null) =>
         Write(connectionString, documentId, selectedIds, to, expectedRevision,
-            dissolve: false, from: from, rename: rename, date: date);
+            dissolve: false, from: from, rename: rename, date: date, originalScope: originalScope);
 
     private static SqlServerDatabase.SaveResult Write(string connectionString, long documentId,
-        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve, string? from = null, bool rename = false, DateTime? date = null)
+        IReadOnlyCollection<long> selectedIds, string number, string expectedRevision, bool dissolve, string? from = null, bool rename = false, DateTime? date = null,
+        SqlServerKsContractScope.Scope? originalScope = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -158,11 +166,15 @@ public static class SqlServerKsExplicitGroups
             return SqlServerDatabase.SaveResult.Fail("Для постоянной КС-3 нужна схема с юридическими договорами (32).", expectedRevision);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
-        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+        if (string.IsNullOrWhiteSpace(rev) || (rev != expectedRevision && originalScope is null))
             return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
         if (AgreementId(conn, tx, documentId) is not long agreementId)
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        if (originalScope is not null &&
+            (originalScope.Revision != expectedRevision ||
+             (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
+            return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
@@ -194,17 +206,22 @@ public static class SqlServerKsExplicitGroups
     }
 
     public static SqlServerDatabase.SaveResult SaveDeductions(string connectionString, long documentId,
-        string number, IReadOnlyCollection<long> ids, Ks3Deductions deductions, string expectedRevision)
+        string number, IReadOnlyCollection<long> ids, Ks3Deductions deductions, string expectedRevision,
+        SqlServerKsContractScope.Scope? originalScope = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var rev = SqlServerDatabase.LockRevision(conn, tx);
-        if (string.IsNullOrWhiteSpace(rev) || rev != expectedRevision)
+        if (string.IsNullOrWhiteSpace(rev) || (rev != expectedRevision && originalScope is null))
             return SqlServerDatabase.SaveResult.Fail("КС изменились. Обновите список.", rev ?? expectedRevision);
         if (AgreementId(conn, tx, documentId) is not long agreementId)
             return SqlServerDatabase.SaveResult.Fail("Нет действующего юридического договора.", rev);
         var scope = SqlServerKsContractScope.Read(conn, documentId, rehearsalSchema: 31, transaction: tx);
+        if (originalScope is not null &&
+            (originalScope.Revision != expectedRevision ||
+             (rev != expectedRevision && !SqlServerKsContractScope.MatchesGroupWrite(originalScope, scope))))
+            return SqlServerDatabase.SaveResult.Fail("Изменились КС или связанные документы именно этого договора. Обновите список.", rev);
         var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, transaction: tx)
             ?? throw new InvalidOperationException("Нет юридической привязки.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
