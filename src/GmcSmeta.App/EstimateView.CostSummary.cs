@@ -235,6 +235,7 @@ public partial class EstimateView
         if (_summaryLoading) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
         var expected = _serverRevision;
+        var publishedBaseline = CapturePublishedCostBaseline(expected, force);
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
@@ -261,7 +262,7 @@ public partial class EstimateView
                         Prepared: (PreparedSummaryProjection?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, _contractId, token);
-                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
                 if (baseline is null || string.IsNullOrWhiteSpace(before) ||
                     before != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
