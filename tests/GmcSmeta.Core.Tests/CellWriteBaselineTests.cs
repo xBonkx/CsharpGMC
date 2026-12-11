@@ -161,6 +161,56 @@ public sealed class CellWriteBaselineTests
         Assert.Equal(70d, after.Snapshot.Rows("positions")[0]["purchase_price"]);
     }
 
+    [Fact]
+    public void AdvanceSharesOnlyUnchangedCompleteRowsInLargeReceipt()
+    {
+        CellWriteBaseline Large()
+        {
+            var seed = Baseline();
+            var tables = seed.Snapshot.TableNames.ToDictionary(k => k, k => seed.Snapshot.Rows(k).ToList());
+            tables["positions"] = Enumerable.Range(0, 2501).Select(i =>
+                new Dictionary<string, object?>
+                {
+                    ["id"] = 11L + i, ["system_id"] = 10L,
+                    ["qty"] = 2d, ["price"] = 100d, ["purchase_price"] = 50d,
+                    ["work_price"] = null, ["name"] = "Item", ["unit"] = "м",
+                    ["note"] = "", ["catalog_item_id"] = null, ["formulas"] = "{}"
+                }).ToList();
+            return new CellWriteBaseline(new UndoSnapshot(1, tables), seed.Context);
+        }
+        var original = Large();
+        var committed = Large();
+        var before = original.Snapshot.Rows("positions");
+        var after = committed.Snapshot.Rows("positions");
+        after[0]["price"] = 110d; // our acknowledged edit
+        after[1]["purchase_price"] = 70d; // colleague
+        after[2].Remove("note"); // incomplete row needs old projection
+        after[3]["formulas"] = ""; // must still normalize to "{}"
+        before[4]["purchase_price"] = -0d;
+        after[4]["purchase_price"] = 0d;
+        before[5]["purchase_price"] = 50L; // exact CLR type must be preserved
+        before[6]["formulas"] = "{\"price\":\"=50*2\"}";
+        after[6]["formulas"] = "{\"price\":\"=50*2\"}";
+        var advanced = original.Advance(committed, 11, "price");
+        var rows = advanced.Snapshot.Rows("positions");
+        Assert.Same(after[0], rows[0]);
+        for (int i = 1; i <= 6; i++) Assert.NotSame(after[i], rows[i]);
+        for (int i = 7; i < rows.Count; i++) Assert.Same(after[i], rows[i]);
+        Assert.Equal(2495, rows.Where((row, i) => ReferenceEquals(row, after[i])).Count());
+        Assert.Equal(110d, rows[0]["price"]);
+        Assert.Equal(50d, rows[1]["purchase_price"]);
+        Assert.Equal(70d, after[1]["purchase_price"]);
+        Assert.Equal("", rows[2]["note"]);
+        Assert.False(after[2].ContainsKey("note"));
+        Assert.Equal("{}", rows[3]["formulas"]);
+        Assert.Equal("", after[3]["formulas"]);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0d), BitConverter.DoubleToInt64Bits((double)rows[4]["purchase_price"]!));
+        Assert.IsType<long>(rows[5]["purchase_price"]);
+        Assert.Equal("{\"price\":\"=50*2\"}", rows[6]["formulas"]);
+        Assert.Equal(100d, before[0]["price"]);
+        Assert.NotNull(advanced.Conflict(committed, 12, "purchase_price", "80"));
+    }
+
     [Theory]
     [InlineData("bad")]
     [InlineData("[]")]
