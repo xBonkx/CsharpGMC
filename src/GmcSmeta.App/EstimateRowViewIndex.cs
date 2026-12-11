@@ -25,6 +25,25 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     public IReadOnlySet<int> AreaSummaryIds =>
         _areaSummaryIds ??= Rows.Where(row => row.IsAreaSummary).Select(row => row.Id).ToHashSet();
 
+    // Fresh POCO rows have no WPF bindings/subscribers yet. They may be
+    // created and formatted by a worker, then transferred to the Dispatcher
+    // once the original readback guards pass. Never pass published rows here.
+    internal static List<EditableEstimateRow> PrepareUnpublished(
+        IReadOnlyList<EstimateRow> sources, bool prepareArea, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var rows = new List<EditableEstimateRow>(sources.Count);
+        foreach (var source in sources)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = new EditableEstimateRow(source);
+            if (prepareArea) row.FillArea();
+            rows.Add(row);
+        }
+        token.ThrowIfCancellationRequested();
+        return rows;
+    }
+
     // Keep the original list when all SQL records are equal. A changed record
     // always gets a new model; previously published lists are never mutated.
     internal static List<EditableEstimateRow> Reconcile(
