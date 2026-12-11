@@ -94,7 +94,7 @@ public static partial class SqlServerDatabase
     // The pre-write full snapshot is still required by the existing conflict
     // checks. For an audited single-row writer only, replace the second full
     // SQL read with the actual updated row and preserve that snapshot's context.
-    private static CellWriteBaseline ReadCellReceiptBaseline(SqlConnection conn, SqlTransaction tx,
+    internal static CellWriteBaseline ReadCellReceiptBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline before, long positionId, string field)
     {
         var leaf = before.CanProjectLeafReceipt(positionId, field);

@@ -59,6 +59,25 @@ public sealed class CostSummaryBatchValidationTests
     }
 
     [Fact]
+    public void SingleSellingPriceReusesAuditedReceiptAfterLinkedRefresh()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var dir = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var sql = File.ReadAllText(Path.Combine(dir, "SqlServerCostSummary.cs"));
+        var refresh = sql.IndexOf("SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, linkedPriceSources)", StringComparison.Ordinal);
+        var receipt = sql.IndexOf("SqlServerDatabase.ReadCellReceiptBaseline(conn, tx, before, edits[0].PositionId, field)", StringComparison.Ordinal);
+        Assert.True(refresh >= 0 && receipt > refresh);
+        Assert.Contains("field == \"price\" && edits.Count == 1", sql);
+        var shared = File.ReadAllText(Path.Combine(dir, "SqlServerDatabase.CellConcurrency.cs"));
+        Assert.Contains("before.CanProjectLeafReceipt(positionId, field)", shared);
+        Assert.Contains("ReadIsolatedCellReceiptRow(conn, tx, before.ContractId, positionId, leaf)", shared);
+        Assert.Contains("return ReadCellWriteBaseline(conn, tx, before.ContractId)", shared);
+    }
+
+    [Fact]
     public void BatchRefusesDuplicateAndInvalidTargets()
     {
         foreach (var ids in new[] { new[] { (1L, "12"), (1L, "13") }, new[] { (1L, "12"), (0L, "13") } })

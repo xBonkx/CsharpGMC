@@ -320,9 +320,14 @@ public static partial class SqlServerCostSummary
             revisionTrace?.CommitConfirmed();
             return new SqlServerDatabase.SaveResult(true, null, committedRevision);
         }
+        // A single client-price edit uses SaveCellCore and the same linked-price
+        // refresh as SaveCell. Reuse its audited leaf receipt; any dependency,
+        // unexpected row or schema side effect falls back to the full snapshot.
         var after = !changed ? before : field == "purchase_price"
             ? SqlServerDatabase.ReadPurchaseReceiptBaseline(conn, tx, before, edits.Select(e => e.PositionId).ToHashSet())
-            : SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
+            : field == "price" && edits.Count == 1
+                ? SqlServerDatabase.ReadCellReceiptBaseline(conn, tx, before, edits[0].PositionId, field)
+                : SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
         var originalBaseline = purchaseBaseline ?? priceBaseline;
         var advanced = originalBaseline is null || originalBaseline.MatchesDocument(before)

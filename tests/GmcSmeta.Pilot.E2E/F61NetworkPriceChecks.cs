@@ -31,9 +31,13 @@ internal static class F61NetworkPriceChecks
         var foreign = SqlServerCostSummary.SaveSummaryCells(cs, doc, [(row, "201")], "purchase_price", originalRev, purchaseBaseline: original);
         Check(foreign.Saved, "foreign purchase");
         var first = SqlServerCostSummary.SaveSummaryCells(cs, doc, [(row, "101")], "price", originalRev, documentBaseline: original);
-        Check(first.Saved && Value("price") == 101 && Value("purchase_price") == 201, "independent price after foreign purchase");
+        Check(first.Saved && Value("price") == 101 && Value("purchase_price") == 201 &&
+            first.CommittedDocumentBaseline?.MatchesDocument(Baseline()) == true,
+            "independent price after foreign purchase, exact committed receipt");
         var second = SqlServerCostSummary.SaveSummaryCells(cs, doc, [(row, "102")], "price", first.Revision, documentBaseline: first.CellBaseline);
-        Check(second.Saved && Value("price") == 102 && Value("purchase_price") == 201, "second queued price advances own cell");
+        Check(second.Saved && Value("price") == 102 && Value("purchase_price") == 201 &&
+            second.CommittedDocumentBaseline?.MatchesDocument(Baseline()) == true,
+            "second queued price advances own cell, exact committed receipt");
         Check(!SqlServerCostSummary.SaveSummaryCells(cs, doc, [(row, "303")], "price", originalRev, documentBaseline: original).Saved && Value("price") == 102, "real stale selling-price conflict");
         Check(!SqlServerCostSummary.SaveSummaryCells(cs, doc, [(row, "202")], "purchase_price", second.Revision, purchaseBaseline: second.CellBaseline).Saved && Value("purchase_price") == 201, "receipt never blesses foreign purchase");
         var undo = SqlServerUndo.ApplyLocal(cs, doc, second.CellBefore!, second.CellAfter!, true);
