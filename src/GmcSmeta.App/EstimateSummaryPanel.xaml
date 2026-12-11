@@ -13,10 +13,15 @@
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <!-- заголовок + кнопки справа (cost_summary_view.__init__: title_row) -->
-    <WrapPanel Grid.Row="0" Margin="0,0,0,10" VerticalAlignment="Center">
-        <TextBlock Text="Сводная стоимость" Foreground="#233C61" FontSize="{StaticResource UiSummaryTitleSize}" FontWeight="Bold"
-                   VerticalAlignment="Center" Margin="0,0,12,4"/>
+    <!-- заголовок + кнопки справа (cost_summary_view.__init__: title_row = title + stretch + buttons) -->
+    <Grid Grid.Row="0" Margin="0,0,0,10" VerticalAlignment="Center">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Grid.Column="0" Text="Сводная стоимость" Foreground="#233C61" FontSize="{StaticResource UiSummaryTitleSize}" FontWeight="Bold"
+                   VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="SummaryTransferSmrButton" Style="{StaticResource PythonToolbarButton}"
                     Content="СМР в смету по системам…" ContentTemplate="{StaticResource IconLabelList}" Click="SummaryTransferSmr_Click" IsEnabled="False"
                     Margin="0,0,6,0" Height="34" MinHeight="0"
@@ -24,7 +29,8 @@
             <Button x:Name="SummaryExcelButton" Style="{StaticResource PythonToolbarButton}"
                     Content="Excel" ContentTemplate="{StaticResource IconLabelDownload}" Click="SummaryExcelMenu_Click" IsEnabled="False" Height="34" MinHeight="0"
                     ToolTip="Выгрузить сводную или загрузить изменения"/>
-    </WrapPanel>
+        </StackPanel>
+    </Grid>
     <!-- панель фильтров, как на «Материалах» (bar: вид, «без цен», наценка, системы, поиск) -->
     <local:SummaryToolbarPanel Grid.Row="1" Margin="0,0,0,10">
         <WrapPanel x:Name="SummaryActions" VerticalAlignment="Center">
