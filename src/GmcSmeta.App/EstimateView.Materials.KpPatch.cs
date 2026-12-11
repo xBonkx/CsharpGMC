@@ -8,14 +8,13 @@ public partial class EstimateView
 {
     private sealed record MaterialsOrderedPublication(CostMaterialsData Data, int Contract, string Mode,
         string Sort, long OrderVersion, IReadOnlyList<MaterialsRow> Rows,
-        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts);
+        MaterialsTileTotals.TotalCounts Counts);
     private MaterialsOrderedPublication? _materialsOrderedPublished;
     private MaterialsKpRowIndex? _materialsOrderedIndex;
 
-    private void RememberMaterialsOrdered(CostMaterialsData? data,
-        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+    private void RememberMaterialsOrdered(CostMaterialsData? data, MaterialsTileTotals.TotalCounts? counts)
     {
-        _materialsOrderedPublished = data is null ? null :
+        _materialsOrderedPublished = data is null || counts is null ? null :
             new(data, _contractId, _materialsMode, _materialsSort, _materialsOrderVersion, _materialsBuilt, counts);
         if (data is null || _materialsOrderedIndex?.Matches(_materialsBuilt) != true)
             _materialsOrderedIndex = null;
@@ -37,11 +36,14 @@ public partial class EstimateView
             _materialsOrderedIndex = new MaterialsKpRowIndex(_materialsBuilt);
         var patches = PrepareMaterialsOrderedPatch(plan, _materialsOrderedIndex, _materialsById, _materialsLabels);
         if (patches is null) return false;
-        // Exact original ordered totals, including hidden component rows.
-        // Text-only changes can keep the previously published total.
-        counts = plan.FinancialSystems.Count == 0 ? previous.Counts : MaterialsTileTotals.Count(data.Positions);
+        // Exact original totals, including hidden component rows. The
+        // bounded decimal proof permits subtraction/addition of changed
+        // contributions only; otherwise use the original full ordered sum.
+        var totals = MaterialsTileTotals.TryApplyExactTotalDelta(previous.Counts, plan) ??
+            MaterialsTileTotals.CountSnapshot(data.Positions);
+        counts = totals.Total;
         foreach (var (row, next) in patches) row.ApplyPresentation(next);
-        RememberMaterialsOrdered(data, counts);
+        RememberMaterialsOrdered(data, totals);
         return true;
     }
 

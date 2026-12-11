@@ -17,7 +17,8 @@ public partial class EstimateView
     private sealed record MaterialsPreparedProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
         Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows,
-        MaterialsProjectionOptions Options, MaterialsTileTotals.GroupedCounts? KpCounts = null);
+        MaterialsProjectionOptions Options, MaterialsTileTotals.GroupedCounts? KpCounts = null,
+        MaterialsTileTotals.TotalCounts? OrderedCounts = null);
 
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token)
@@ -39,11 +40,11 @@ public partial class EstimateView
             return new(data, top, byId, labels, grouped.Total, rows, options, grouped);
         }
 
-        var counts = MaterialsTileTotals.Count(data.Positions);
+        var counts = MaterialsTileTotals.CountSnapshot(data.Positions, token);
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
         token.ThrowIfCancellationRequested();
-        return new(data, top, byId, labels, counts, built, options);
+        return new(data, top, byId, labels, counts.Total, built, options, OrderedCounts: counts);
     }
 
     private CancellationTokenSource? _materialsViewProjection;

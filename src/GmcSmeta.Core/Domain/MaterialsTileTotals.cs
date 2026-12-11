@@ -14,6 +14,62 @@ public static class MaterialsTileTotals
         return total.Values;
     }
 
+    // The ordered material views only need the overall totals, not a second
+    // dictionary of system amounts. Keep the same decimal proof and source
+    // identity as GroupedCounts, including components hidden by the view.
+    public sealed record TotalCounts
+    {
+        public (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Total { get; }
+        internal IReadOnlyList<CostMaterialsPosition> Source { get; }
+        internal bool ExactDeltaSafe { get; }
+
+        internal TotalCounts((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) total,
+            IReadOnlyList<CostMaterialsPosition> source, bool exact)
+        {
+            Total = total;
+            Source = source;
+            ExactDeltaSafe = exact;
+        }
+    }
+
+    public static TotalCounts CountSnapshot(IReadOnlyList<CostMaterialsPosition> positions,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var total = new Accumulator();
+        var exact = positions.Count <= 100_000;
+        foreach (var p in positions)
+        {
+            token.ThrowIfCancellationRequested();
+            var contribution = Contribution(p);
+            if (exact) exact = contribution.CanSumExactly;
+            total.Add(contribution);
+        }
+        return new(total.Values, positions, exact);
+    }
+
+    /// <summary>Same bounded, exact decimal proof as the system delta below.
+    /// No system dictionaries or full financial pass on an ordinary edit.</summary>
+    public static TotalCounts? TryApplyExactTotalDelta(TotalCounts previous, MaterialsKpPatchPlan plan)
+    {
+        if (plan.PreviousPositions is null || plan.NextPositions is null ||
+            !ReferenceEquals(previous.Source, plan.PreviousPositions)) return null;
+        if (plan.FinancialChanges.Count == 0)
+            return ReferenceEquals(previous.Source, plan.NextPositions) ? previous :
+                new(previous.Total, plan.NextPositions, previous.ExactDeltaSafe);
+        if (!previous.ExactDeltaSafe) return null;
+        var total = Accumulator.FromValues(previous.Total);
+        foreach (var (before, after) in plan.FinancialChanges)
+        {
+            var old = Contribution(before);
+            var next = Contribution(after);
+            if (!old.CanSumExactly || !next.CanSumExactly) return null;
+            total.Subtract(old);
+            total.Add(next);
+        }
+        return new(total.Values, plan.NextPositions, true);
+    }
+
     public sealed record GroupedCounts(
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Total,
         IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> BySystem)

@@ -299,7 +299,8 @@ public partial class EstimateView
         }
 
         var groupedCounts = isKp ? prepared?.KpCounts ?? MaterialsTileTotals.CountBySystem(data.Positions) : null;
-        var counts = prepared?.Counts ?? groupedCounts?.Total ?? MaterialsTileTotals.Count(data.Positions);
+        var orderedTotals = isKp ? null : prepared?.OrderedCounts ?? MaterialsTileTotals.CountSnapshot(data.Positions);
+        var counts = groupedCounts?.Total ?? orderedTotals!.Total;
         List<MaterialsRow> built;
         if (prepared is not null)
         {
@@ -320,7 +321,7 @@ public partial class EstimateView
         else built = MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         RememberMaterialsKp(isKp ? data : null, groupedCounts);
-        RememberMaterialsOrdered(isKp ? null : data, counts);
+        RememberMaterialsOrdered(isKp ? null : data, orderedTotals);
         PublishMaterialsRows(counts, preserveRows);
     }
 

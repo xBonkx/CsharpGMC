@@ -59,6 +59,7 @@ public sealed class MaterialsTileTotalsTests
                 i % 4 == 0 ? i - 1 : null, i % 11 == 0)
                 with { SystemId = i % 3 + 1 }).ToArray());
         var counts = MaterialsTileTotals.CountBySystem(data.Positions);
+        var total = MaterialsTileTotals.CountSnapshot(data.Positions);
         for (var edit = 0; edit < 50; edit++)
         {
             var rows = data.Positions.ToArray();
@@ -67,8 +68,10 @@ public sealed class MaterialsTileTotalsTests
             var next = data with { Positions = rows };
             var plan = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data, next));
             counts = Assert.IsType<MaterialsTileTotals.GroupedCounts>(MaterialsTileTotals.TryApplyExactDelta(counts, plan));
+            total = Assert.IsType<MaterialsTileTotals.TotalCounts>(MaterialsTileTotals.TryApplyExactTotalDelta(total, plan));
             var expected = MaterialsTileTotals.CountBySystem(rows);
             Assert.Equal(expected.Total, counts.Total);
+            Assert.Equal(MaterialsTileTotals.Count(rows), total.Total);
             foreach (var system in expected.BySystem)
                 Assert.Equal(system.Value, counts.BySystem[system.Key]);
             data = next;
@@ -107,6 +110,32 @@ public sealed class MaterialsTileTotalsTests
         var price = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(next, third));
         var result = Assert.IsType<MaterialsTileTotals.GroupedCounts>(MaterialsTileTotals.TryApplyExactDelta(after, price));
         Assert.Equal(MaterialsTileTotals.Count(third.Positions), result.Total);
+    }
+
+    [Fact]
+    public void OrderedTotalsRequireExactSourceAndRetainUnsafeFallback()
+    {
+        var data = Snapshot(new[] { Row(1, 1m, 100m, 10m), Row(2, 2m, 0m, 5m, parent: 1) });
+        var counts = MaterialsTileTotals.CountSnapshot(data.Positions);
+        var text = data with { Positions = new[] { data.Positions[0] with { CostNote = "note" }, data.Positions[1] } };
+        var note = MaterialsKpPatchPlan.TryCreate(data, text, orderedMode: "sup")!;
+        var after = Assert.IsType<MaterialsTileTotals.TotalCounts>(MaterialsTileTotals.TryApplyExactTotalDelta(counts, note));
+        Assert.Equal(counts.Total, after.Total);
+        var component = text with { Positions = new[] { text.Positions[0], text.Positions[1] with { Fact = 0m } } };
+        var patch = MaterialsKpPatchPlan.TryCreate(text, component, orderedMode: "sup")!;
+        Assert.Null(MaterialsTileTotals.TryApplyExactTotalDelta(counts, patch));
+        var result = Assert.IsType<MaterialsTileTotals.TotalCounts>(MaterialsTileTotals.TryApplyExactTotalDelta(after, patch));
+        Assert.Equal(MaterialsTileTotals.Count(component.Positions), result.Total);
+        foreach (var price in new[] { 0.000000001m, 1_000_000_000_001m })
+        {
+            var next = data with { Positions = new[] { data.Positions[0] with { Plan = price }, data.Positions[1] } };
+            Assert.Null(MaterialsTileTotals.TryApplyExactTotalDelta(counts, MaterialsKpPatchPlan.TryCreate(data, next)!));
+            Assert.Null(MaterialsTileTotals.TryApplyExactTotalDelta(MaterialsTileTotals.CountSnapshot(next.Positions),
+                MaterialsKpPatchPlan.TryCreate(next, data)!));
+        }
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => MaterialsTileTotals.CountSnapshot(data.Positions, cancel.Token));
     }
 
     [Fact]
