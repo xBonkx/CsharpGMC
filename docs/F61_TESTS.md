@@ -1,3 +1,5 @@
+11.12.2026 — BUG-F61 PARTIAL: домашняя приёмка BLOCKED (TCP GMCF61 14333, недоверенная TLS-цепочка на TCP 1433). Portable собран, 36 адресных offline-проверок PASS. Домашних SQL/WPF-прогонов нет. [Результаты](F61_HOME_LAB_20261211.md).
+
 11.12.2026 — BUG-F61 PARTIAL: домашняя серия одной кнопкой 5-Home-Series.cmd (preflight + 3 последовательных теста, configurable 1–5, новый nonce), объединённый ZIP с package SHA/manifest, двумя статусами, per-tab метриками и 20 worst threshold-ratio observations. Превышение времени не прекращает серию, ошибка/неполные данные/cleanup/identity/fixture — stop. Прежние SQL guards без изменений, новый офлайн decision test 11 cases подготовлен, не запущен. Сборка portable и LAN/SQL/WPF ещё не выполнены; split-client и memory pressure открыты. Рабочая БД/релиз без изменений. docs/F61_HOME_LAB_20261211.md.
 
 11.12.2026 — BUG-F61 PARTIAL: домашняя лаборатория — ограниченный memory probe 8 с консервативным бюджетом/stop, UTC CSV и 14 offline decision cases; документированы условия split и безопасной очистки. Windows/SQL/WPF и тесты не запускались; полноценный split не реализован, счётчики прежние. [Инструкция](F61_HOME_LAB_20261211.md).
