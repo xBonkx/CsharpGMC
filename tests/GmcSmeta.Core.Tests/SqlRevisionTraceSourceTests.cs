@@ -49,4 +49,23 @@ public sealed class SqlRevisionTraceSourceTests
             Assert.DoesNotContain("StartupTrace.Sample", body);
         }
     }
+
+    [Fact]
+    public void FullSnapshotDoesNotWriteNestedDiagnosticsUnderTransaction()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string path = "src/GmcSmeta.Core/Db/SqlServerUndo.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var start = code.IndexOf("private static UndoSnapshot? SnapshotCore(", StringComparison.Ordinal);
+        var end = code.IndexOf("// Only for the non-transactional read", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = code[start..end];
+        Assert.Contains("using var timing = tx is null ? StartupTrace.Measure(\"undo_snapshot_read\") : null;", body);
+        Assert.Contains("if (tx is null && StartupTrace.Enabled)", body);
+        Assert.Equal(1, body.Split("StartupTrace.Measure(", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, body.Split("StartupTrace.Sample(", StringSplitOptions.None).Length - 1);
+    }
 }

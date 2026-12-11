@@ -115,7 +115,11 @@ public static partial class SqlServerUndo
     {
         context = null;
         token.ThrowIfCancellationRequested();
-        using var timing = StartupTrace.Measure("undo_snapshot_read");
+        // StartupTrace writes synchronously to disk and samples process memory.
+        // Transactional snapshots may hold meta.rev (or other database locks).
+        // Their owner records timing after transaction disposal; never emit
+        // these nested diagnostics while the transaction is active.
+        using var timing = tx is null ? StartupTrace.Measure("undo_snapshot_read") : null;
         var tables = new Dictionary<string, List<Dictionary<string, object?>>>();
         using var cmd = Exec(conn, tx, contextSql is null ? SnapshotSql : SnapshotSql + ";\n" + contextSql, contractId);
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -147,7 +151,7 @@ public static partial class SqlServerUndo
         token.ThrowIfCancellationRequested();
         if (extra)
             throw new InvalidOperationException("Неожиданный результат SQL в снимке Undo.");
-        if (StartupTrace.Enabled)
+        if (tx is null && StartupTrace.Enabled)
             StartupTrace.Sample("undo_snapshot_volume", tables.Values.Sum(rows => (long)rows.Count), SnapshotQueries.Length);
         return new UndoSnapshot(contractId, tables);
     }
@@ -530,7 +534,7 @@ public static partial class SqlServerUndo
             return ReadRows(reader, skip);
     }
 
-    private static List<Dictionary<string, object?>> ReadRows(DbDataReader reader, string[]? skip = null,
+    internal static List<Dictionary<string, object?>> ReadRows(DbDataReader reader, string[]? skip = null,
         CancellationToken token = default)
     {
         // Resolve field names and skipped columns once per result set, not once per row.
@@ -544,9 +548,11 @@ public static partial class SqlServerUndo
             var row = new Dictionary<string, object?>(columns.Length);
             foreach (var column in columns)
             {
-                var value = reader.IsDBNull(column.Index) ? null : reader.GetValue(column.Index);
+                // GetValue returns DBNull for SQL NULL. Read each retained
+                // ordinal once instead of IsDBNull followed by GetValue.
+                var value = reader.GetValue(column.Index);
                 if (value is byte[]) continue;
-                row[column.Name] = value;
+                row[column.Name] = value is DBNull ? null : value;
             }
             rows.Add(row);
         }
