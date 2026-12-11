@@ -28,17 +28,18 @@ internal sealed class SummaryKpGroupProjection
         _templates = templates;
     }
 
-    internal bool Matches(IReadOnlyList<CostSummaryRow> members, string title, bool collapsed,
+    internal bool Matches(IEnumerable<CostSummaryRow> members, string title, bool collapsed,
         HashSet<string> marks, System.Threading.CancellationToken token)
     {
-        if (_members.Length != members.Count || _title != title ||
-            _collapsed != collapsed || !_marks.SetEquals(marks)) return false;
-        for (var i = 0; i < _members.Length; i++)
+        if (_title != title || _collapsed != collapsed || !_marks.SetEquals(marks)) return false;
+        if (members.TryGetNonEnumeratedCount(out var count) && count != _members.Length) return false;
+        var i = 0;
+        foreach (var member in members)
         {
             token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(_members[i], members[i])) return false;
+            if (i == _members.Length || !ReferenceEquals(_members[i++], member)) return false;
         }
-        return true;
+        return i == _members.Length;
     }
 
     internal void AppendRows(List<Row> rows, ref int stripe, System.Threading.CancellationToken token)

@@ -222,8 +222,8 @@ public partial class EstimateView
             foreach (var (id, label, _) in data.Systems)
             {
                 token.ThrowIfCancellationRequested();
-                var members = bySystem[id].ToArray();
-                if (members.Length == 0) continue;
+                if (!bySystem.Contains(id)) continue;
+                var members = bySystem[id];
                 var title = input.Labels.GetValueOrDefault(id, label);
                 var collapsed = id != 0 && input.CollapsedSystems.Contains(id);
                 var group = input.CachedKpGroups?.GetValueOrDefault(id);
@@ -245,7 +245,8 @@ public partial class EstimateView
                             token.ThrowIfCancellationRequested();
                             templates.Add(SummaryRowFromRec(record, markKinds, odd: false, indented: true));
                         }
-                    group = new SummaryKpGroupProjection(members, title, collapsed, markKinds, groupAmounts, templates);
+                    // Only a new cache entry needs its own ordered member array.
+                    group = new SummaryKpGroupProjection(members.ToArray(), title, collapsed, markKinds, groupAmounts, templates);
                 }
                 kpGroups[id] = group;
                 // Same system order and exact unrounded group amounts as the

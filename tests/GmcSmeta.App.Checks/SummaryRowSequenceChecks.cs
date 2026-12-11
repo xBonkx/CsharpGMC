@@ -77,8 +77,41 @@ internal static class SummaryRowSequenceChecks
         Require(SummaryRowSequence.Patch(uniqueLive, duplicateNext) &&
             ReferenceEquals(uniqueLive[0], duplicateNext[0]) && ReferenceEquals(uniqueLive[1], duplicateNext[1]),
             "Ambiguous next identities must not share a live row.");
+        CheckStableOrderPatch();
         CheckKpGroupProjection();
         Console.WriteLine("Summary row equivalence, exact restore candidates and KP group reuse OK.");
+    }
+
+    private static void CheckStableOrderPatch()
+    {
+        var current = Enumerable.Range(1, 2500).Select(i => new Row
+        {
+            PositionId = i, MemberIds = new long[] { i }, Name = "Позиция", CostUnitRaw = "10"
+        }).ToArray();
+        var live = new System.Collections.ObjectModel.ObservableCollection<Row>(current);
+        var next = current.Select(r => r with { MemberIds = r.MemberIds.ToArray() }).ToArray();
+        next[2499] = next[2499] with { CostUnitRaw = "12", TotalCostText = "24" };
+        var collectionChanges = 0;
+        live.CollectionChanged += (_, _) => collectionChanges++;
+        Require(!SummaryRowSequence.Patch(live, next, allowStructure: false),
+            "Single edit must not change row structure.");
+        Require(collectionChanges == 0 && SummaryRowSequence.Same(live, next) &&
+            Enumerable.Range(0, current.Length).All(i => ReferenceEquals(current[i], live[i])),
+            "Stable order must preserve every live row and exact presentation.");
+
+        // Even a duplicate at the end must invalidate the stable-order proof;
+        // ambiguous rows must not reuse live instances on the fallback.
+        var duplicate = current[0] with { Name = "Duplicate" };
+        live.Add(duplicate);
+        var ambiguous = live.Select(r => r with { MemberIds = r.MemberIds.ToArray() }).ToArray();
+        ambiguous[0] = ambiguous[0] with { Name = "First changed" };
+        ambiguous[^1] = ambiguous[^1] with { Name = "Last changed" };
+        Require(SummaryRowSequence.Patch(live, ambiguous, allowStructure: false) &&
+            live[0].Name == "Позиция" && live[^1].Name == "Duplicate",
+            "A late duplicate must not cause partial mutation of ambiguous rows.");
+        Require(SummaryRowSequence.Patch(live, ambiguous) &&
+            ReferenceEquals(live[0], ambiguous[0]) && ReferenceEquals(live[^1], ambiguous[^1]),
+            "Duplicate fallback must replace both ambiguous identities.");
     }
 
     private static void CheckKpGroupProjection()
@@ -146,6 +179,10 @@ internal static class SummaryRowSequenceChecks
             "An unchanged later group must be reused with its updated stripe parity.");
         var marked = Input(next) with { MarkKinds = new() { "nowcost" }, CachedKpGroups = cached.KpGroups };
         Equal(Build(marked), Build(marked with { CachedKpGroups = null }));
+        var shortened = next with { Rows = next.Rows.Take(3).ToArray() };
+        Equal(Build(Input(shortened) with { CachedKpGroups = cached.KpGroups }), Build(Input(shortened)));
+        var appended = next with { Rows = next.Rows.Append(Make(5, 2, "Д", 2m, 4m)).ToArray() };
+        Equal(Build(Input(appended) with { CachedKpGroups = cached.KpGroups }), Build(Input(appended)));
         var reordered = next with { Rows = new[] { next.Rows[1], next.Rows[0], next.Rows[2], next.Rows[3] } };
         Equal(Build(Input(reordered) with { CachedKpGroups = cached.KpGroups }), Build(Input(reordered)));
     }

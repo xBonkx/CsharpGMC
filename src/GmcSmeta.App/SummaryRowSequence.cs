@@ -31,10 +31,28 @@ internal static class SummaryRowSequence
         GmcSmeta.Core.Domain.SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds)
             + (row.MemberIds.Length == 0 ? "|" + row.Name : "");
 
+    // Ordinary cell edits leave the row identities in the same order. Prove
+    // uniqueness on both sides before changing any live row. In this case
+    // there is no need for two identity maps, a target array or move probes.
+    private static bool TryPatchStableOrder(IReadOnlyList<Row> current, IReadOnlyList<Row> next)
+    {
+        if (current.Count != next.Count) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < next.Count; i++)
+        {
+            var key = Identity(current[i]);
+            if (key != Identity(next[i]) || !seen.Add(key)) return false;
+        }
+        for (var i = 0; i < next.Count; i++)
+            if (!SameRow(current[i], next[i])) current[i].ApplyPresentation(next[i]);
+        return true;
+    }
+
     internal static bool Patch(System.Collections.ObjectModel.ObservableCollection<Row> current,
         IReadOnlyList<Row> next, bool allowStructure = true)
     {
-        // Compute identity once per row (group keys sort and join member IDs).
+        if (TryPatchStableOrder(current, next)) return false;
+        // Compute identity once per row on the structural fallback (group keys sort and join member IDs).
         // Null means ambiguous, including a third duplicate; never reuse it.
         var old = new Dictionary<string, Row?>(current.Count, StringComparer.Ordinal);
         foreach (var row in current)
