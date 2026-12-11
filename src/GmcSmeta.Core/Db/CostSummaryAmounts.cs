@@ -15,6 +15,31 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
     public decimal WorkMargin => DocumentWorkSell - WorkCost;
     public decimal Margin => DocumentSell - TotalCost;
 
+    /// <summary>Reuse an already calculated breakdown only when the ordered
+    /// financial inputs are unchanged. Metadata/text can differ, but a change
+    /// of any contribution, extras or document totals falls back to Calculate.</summary>
+    public static CostSummaryAmounts? TryReuseUnchanged(CostSummaryData previous,
+        CostSummaryAmounts amounts, CostSummaryData next, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(previous.Extra, next.Extra) ||
+            previous.DocumentTotals?.Materials != next.DocumentTotals?.Materials ||
+            (previous.DocumentTotals?.Smr ?? previous.SmrContract) !=
+                (next.DocumentTotals?.Smr ?? next.SmrContract) ||
+            previous.Rows.Count != next.Rows.Count) return null;
+        if (ReferenceEquals(previous.Rows, next.Rows)) return amounts;
+        for (var i = 0; i < next.Rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var before = previous.Rows[i];
+            var after = next.Rows[i];
+            if (ReferenceEquals(before, after)) continue;
+            if (before.MCost != after.MCost || before.MSell != after.MSell ||
+                before.WCost != after.WCost || before.WSell != after.WSell) return null;
+        }
+        return amounts;
+    }
+
     public static CostSummaryAmounts Calculate(CostSummaryData data)
     {
         decimal materialCost = 0m, materialSell = 0m, workCost = 0m, workSell = 0m;

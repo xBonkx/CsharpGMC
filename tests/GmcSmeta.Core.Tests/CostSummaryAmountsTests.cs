@@ -95,6 +95,33 @@ public sealed class CostSummaryAmountsTests
     }
 
     [Fact]
+    public void UnchangedFinancialInputsReuseAmountsAfterTextEditsOnly()
+    {
+        var rows = SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 2501)
+            .Select(i => Raw("Позиция") with { Id = i }));
+        var data = new CostSummaryData([(1L, "П1", false)], rows,
+            [("Транспорт", 5m, 10m, "trans")], [], 123m);
+        var amounts = data.Amounts;
+        foreach (var (column, text) in new[] { ("name", "Монтаж"), ("unit", "м2"), ("supplier", "Новый") })
+        {
+            var next = SqlServerCostSummary.PreviewCell(data, [2501L], column, text);
+            Assert.NotSame(data, next);
+            Assert.Same(amounts, CostSummaryAmounts.TryReuseUnchanged(data, amounts, next));
+            Assert.Equal(next.Amounts, amounts);
+        }
+        var changed = SqlServerCostSummary.PreviewCell(data, [2501L], "m_uprice", "155");
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(data, amounts, changed));
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(data, amounts, data with { SmrContract = 124m }));
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(data, amounts,
+            SqlServerCostSummary.PreviewCell(data, [], "t_sell", "11")));
+        Assert.Null(CostSummaryAmounts.TryReuseUnchanged(data, amounts, data with { Rows = rows.Skip(1).ToArray() }));
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            CostSummaryAmounts.TryReuseUnchanged(data, amounts, data, cancel.Token));
+    }
+
+    [Fact]
     public void ReportedInstallationRowKeepsBothColumns()
     {
         var raw = Raw("Монтаж вентиляционной системы", 3.75m) with

@@ -8,7 +8,7 @@ using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
-/// <summary>Shared edit entry: suppliers and material unit prices use one click; WPF owns commit/validation.</summary>
+/// <summary>Shared edit entry: quick financial cells use one click, summary names use double-click; WPF owns commit/validation.</summary>
 internal static class GridEditInteraction
 {
     internal static void Install()
@@ -41,6 +41,9 @@ internal static class GridEditInteraction
         e.Handled = true;
     }
 
+    internal static bool RequiresDoubleClick(DataGrid grid, DataGridColumn column) =>
+        grid.Name == "SummaryGrid" && column.SortMemberPath == "name";
+
     private static void BeginOnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled ||
@@ -58,14 +61,19 @@ internal static class GridEditInteraction
         if (cell is null || cell.IsEditing || cell.IsReadOnly || !cell.IsEnabled ||
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
+        var doubleClickOnly = RequiresDoubleClick(grid, column);
+        if (e.ClickCount == 1 && doubleClickOnly) return;
         var singleClickPrice = grid.Name == "SummaryGrid" || (grid.Name == "MaterialsGrid"
             && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %" or "Ед." or "Кол-во");
         if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
         // These cells enter edit on the first click; WPF still applies BeginningEdit guards.
         // Focus may commit an earlier edit, so re-check identity after it.
+        var item = row.Item;
         if (!cell.IsKeyboardFocusWithin && !cell.Focus()) return;
-        if (e.ClickCount == 1) grid.CurrentCell = new DataGridCellInfo(row.Item, column);
-        if (!ReferenceEquals(row.Item, grid.CurrentCell.Item) || grid.CurrentCell.Column != column ||
+        if (!ReferenceEquals(row.Item, item) || !ReferenceEquals(cell.DataContext, item)) return;
+        if (e.ClickCount == 1 || doubleClickOnly) grid.CurrentCell = new DataGridCellInfo(item, column);
+        if (!ReferenceEquals(row.Item, item) ||
+            !ReferenceEquals(row.Item, grid.CurrentCell.Item) || grid.CurrentCell.Column != column ||
             !ReferenceEquals(row.Item, cell.DataContext) || cell.IsEditing) return;
         // BeginEdit raises BeginningEdit and honors read-only/lock/revision guards.
         if (grid.BeginEdit(e)) e.Handled = true;

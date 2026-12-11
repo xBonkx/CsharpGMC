@@ -292,9 +292,38 @@ internal static class GridEditingChecks
                     { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
                 Require(!cell.IsEditing && saved == text, "Summary keyboard commit: " + column.SortMemberPath);
             }
+            var name = grid.Columns.Single(c => c.SortMemberPath == "name");
+            grid.ScrollIntoView(row, name); host.UpdateLayout(); Pump();
+            grid.CurrentCell = new DataGridCellInfo(row, name);
+            var nameCell = Descendants<DataGridCell>(grid).Single(c => c.Column == name && ReferenceEquals(c.DataContext, row));
+            nameCell.Focus();
+            Click(nameCell, 1); Pump();
+            Require(!nameCell.IsEditing, "Summary name single click only selects.");
+            // Explicitly exercise the native WPF fallback on a selected cell,
+            // not just the shared preview handler.
+            Require(!grid.BeginEdit(MouseClickArgs(1)) && !nameCell.IsEditing,
+                "Native single-click must not open the name editor.");
+            Click(nameCell, 2); Pump();
+            var nameEditor = GridEditInteraction.FindTextEditor(nameCell);
+            Require(nameCell.IsEditing && nameEditor is { IsKeyboardFocusWithin: true },
+                "Double-click must open and focus the summary name editor.");
+            nameEditor!.Text = "Новое наименование";
+            Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) && saved == "Новое наименование",
+                "Summary name uses the original commit event.");
+            GridEditInteraction.FinishIdleRowEdit(grid); Pump();
+            grid.CurrentCell = new DataGridCellInfo(row, name); nameCell.Focus();
+            locked = true;
+            Click(nameCell, 2); Pump();
+            Require(!nameCell.IsEditing, "Signed summary name must remain protected.");
+            locked = false;
             var price = grid.Columns.Single(c => c.SortMemberPath == "m_uprice");
             grid.ScrollIntoView(row, price); host.UpdateLayout(); grid.CurrentCell = new DataGridCellInfo(row, price);
             var guarded = Descendants<DataGridCell>(grid).Single(c => c.Column == price && ReferenceEquals(c.DataContext, row));
+            guarded.Focus();
+            Click(guarded, 1); Pump();
+            Require(guarded.IsEditing, "Summary prices retain single-click entry.");
+            grid.CancelEdit(DataGridEditingUnit.Cell);
+            GridEditInteraction.FinishIdleRowEdit(grid); Pump();
             guarded.Focus(); locked = true;
             guarded.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, guarded, "999"))
                 { RoutedEvent = TextCompositionManager.PreviewTextInputEvent }); Pump();
@@ -444,13 +473,15 @@ internal static class GridEditingChecks
         finally { host.Close(); }
     }
 
-    private static void Click(UIElement source, int count)
+    private static void Click(UIElement source, int count) => source.RaiseEvent(MouseClickArgs(count));
+
+    private static MouseButtonEventArgs MouseClickArgs(int count)
     {
         var e = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
         { RoutedEvent = Mouse.PreviewMouseDownEvent };
         // WPF normally fills this during physical input; keep the production routed handler unchanged.
         typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(e, count);
-        source.RaiseEvent(e);
+        return e;
     }
 
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);

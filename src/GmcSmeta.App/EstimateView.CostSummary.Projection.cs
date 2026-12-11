@@ -13,7 +13,8 @@ public partial class EstimateView
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts? CachedAmounts = null,
-        IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null);
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
+        (CostSummaryData Data, CostSummaryAmounts Amounts)? PreviousAmounts = null);
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
         decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null);
@@ -85,6 +86,7 @@ public partial class EstimateView
             CachedAmounts = _summaryPublishedAmounts is { } cached && ReferenceEquals(cached.Data, data)
                 ? cached.Amounts : null,
             CachedKpGroups = _summaryPublishedKpGroups,
+            PreviousAmounts = _summaryPublishedAmounts,
         };
     }
 
@@ -337,7 +339,10 @@ public partial class EstimateView
 
         // One financial breakdown belongs to this exact captured snapshot.
         // Reuse it for both the total row and the Dispatcher-side tiles.
-        var amounts = input.CachedAmounts ?? data.Amounts;
+        var amounts = input.CachedAmounts ??
+            (input.PreviousAmounts is { } previous
+                ? CostSummaryAmounts.TryReuseUnchanged(previous.Data, previous.Amounts, data, token)
+                : null) ?? data.Amounts;
         // ИТОГО
         var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
         var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);

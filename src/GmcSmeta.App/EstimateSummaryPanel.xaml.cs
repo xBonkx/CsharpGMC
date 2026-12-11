@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace GmcSmeta.App;
 
@@ -48,7 +49,18 @@ public partial class EstimateSummaryPanel : Grid
     private void SummarySystemFilter_Click(object sender, RoutedEventArgs e) => Owner?.SummarySystemFilter_Click(sender, e);
     private void SummarySearch_TextChanged(object sender, TextChangedEventArgs e) => Owner?.SummarySearch_TextChanged(sender, e);
     private void ClearSummarySearch_Click(object sender, RoutedEventArgs e) => Owner?.ClearSummarySearch_Click(sender, e);
-    private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e) => Owner?.SummaryGrid_BeginningEdit(sender, e);
+    private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
+    {
+        // WPF can also request edit on a single click of an already selected
+        // cell. Reject that native mouse entry, not keyboard/F2 or paste.
+        if (sender is DataGrid grid && GridEditInteraction.RequiresDoubleClick(grid, e.Column) &&
+            e.EditingEventArgs is MouseButtonEventArgs { ClickCount: < 2 })
+        {
+            e.Cancel = true;
+            return;
+        }
+        Owner?.SummaryGrid_BeginningEdit(sender, e);
+    }
     private void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e) => Owner?.SummaryGrid_PreparingCellForEdit(sender, e);
     private void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e) => Owner?.SummaryGrid_CellEditEnding(sender, e);
     private void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e) => Owner?.SummaryGrid_ContextMenuOpening(sender, e);

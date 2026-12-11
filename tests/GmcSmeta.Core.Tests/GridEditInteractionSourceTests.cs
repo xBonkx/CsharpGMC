@@ -27,6 +27,18 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("ReferenceEquals(row.Item, grid.CurrentCell.Item)", code);
     }
 
+    [Fact]
+    public void SummaryNamesRequireDoubleMouseClickWithoutBlockingKeyboard()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        Assert.Contains("grid.Name == \"SummaryGrid\" && column.SortMemberPath == \"name\"", shared);
+        Assert.Contains("if (e.ClickCount == 1 && doubleClickOnly) return;", shared);
+        var panel = Source("EstimateSummaryPanel.xaml.cs");
+        Assert.Contains("e.EditingEventArgs is MouseButtonEventArgs { ClickCount: < 2 }", panel);
+        Assert.Contains("Owner?.SummaryGrid_BeginningEdit(sender, e);", panel);
+        Assert.Contains("QueueSummaryCellAsync(", Source("EstimateView.CostSummary.cs"));
+    }
+
     [Theory]
     [InlineData("EstimateView.Materials.cs")]
     [InlineData("EstimateView.CostSummary.cs")]
