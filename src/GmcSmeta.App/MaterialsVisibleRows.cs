@@ -7,6 +7,9 @@ namespace GmcSmeta.App;
 internal sealed class MaterialsVisibleRows
 {
     private readonly Entry[] _entries;
+    // Only rows that are parents of another entry can affect visibility by
+    // disclosure. Leaf expansion is not consulted by Filter.
+    private readonly int[] _parentIndices;
     // MaterialsRow presentation is updated in place via reflection, including
     // init-only properties. Keep every search predicate in an immutable entry
     // so a cancelled worker cannot observe a partly updated WPF row.
@@ -21,6 +24,7 @@ internal sealed class MaterialsVisibleRows
     {
         var entries = new List<Entry>();
         var indexes = new Dictionary<Row, int>();
+        var parents = new HashSet<int>();
         foreach (var row in rows)
         {
             row.HasChildren = false;
@@ -30,6 +34,7 @@ internal sealed class MaterialsVisibleRows
                 if (!indexes.TryGetValue(p, out parent))
                     throw new InvalidOperationException("Родитель строки материалов отсутствует.");
                 p.HasChildren = true;
+                parents.Add(parent);
             }
             indexes.Add(row, entries.Count);
             entries.Add(new Entry(row, row.Name, row.SystemLabel,
@@ -37,11 +42,13 @@ internal sealed class MaterialsVisibleRows
                 row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag));
         }
         _entries = entries.ToArray();
+        _parentIndices = parents.ToArray();
     }
 
-    private MaterialsVisibleRows(Entry[] entries, FilterCache? cache)
+    private MaterialsVisibleRows(Entry[] entries, int[] parentIndices, FilterCache? cache)
     {
         _entries = entries;
+        _parentIndices = parentIndices;
         _lastUiFilter = cache;
     }
 
@@ -83,7 +90,7 @@ internal sealed class MaterialsVisibleRows
                     (next.Name != e.Name || next.SystemLabel != e.SystemLabel))))
                 cache = null;
         }
-        return updated is null ? this : new(updated, cache);
+        return updated is null ? this : new(updated, _parentIndices, cache);
     }
 
     // Dispatcher-only memo. Background searches and exports use Filter and
@@ -104,7 +111,7 @@ internal sealed class MaterialsVisibleRows
     private bool MatchesExpansion(bool[] expansion)
     {
         if (expansion.Length != _entries.Length) return false;
-        for (var i = 0; i < _entries.Length; i++)
+        foreach (var i in _parentIndices)
             if (_entries[i].Row.IsExpanded != expansion[i]) return false;
         return true;
     }

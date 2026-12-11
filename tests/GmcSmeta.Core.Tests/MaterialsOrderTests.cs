@@ -110,6 +110,50 @@ public sealed class MaterialsOrderTests
         Assert.Equal(new long[] { 1, 2 }, Ids(order.Order(7, "kp", "kp", rows, Colors)));
     }
 
+    [Theory]
+    [InlineData("name")]
+    [InlineData("cost_up")]
+    [InlineData("cost_down")]
+    [InlineData("costsum")]
+    [InlineData("markup")]
+    [InlineData("color")]
+    [InlineData("kp")]
+    public void StablePermutationReturnsCurrentRecordsAndMatchesFullFrozenSort(string sort)
+    {
+        var rows = Enumerable.Range(1, 2501).Select(i =>
+            Row(i, "Позиция " + (i % 7), i % 11 == 0 ? null : i % 13 + 1,
+                color: i % 2 == 0 ? "#FFF1A8" : "#D4F0C8")).ToArray();
+        var order = new MaterialsOrder();
+        var before = order.Order(7, "sup", sort, rows, Colors);
+        var independent = order.Fork();
+        var changed = rows.Select(r => r with { Name = "Новая", Plan = 55m, Price = 1000m }).ToArray();
+        var actual = order.Order(7, "sup", sort, changed, Colors);
+        Assert.Equal(Ids(before), Ids(actual));
+        // Invalidate only the permutation (not the frozen keys) in the fork.
+        independent.Order(7, "sup", sort, changed.Reverse().ToArray(), Colors);
+        Assert.Equal(actual, independent.Order(7, "sup", sort, changed, Colors));
+        var byId = changed.ToDictionary(r => r.Id);
+        Assert.All(actual, r => Assert.Same(byId[r.Id], r));
+        // Explicit reset must discard the cache, even with the same IDs.
+        independent.Reset();
+        Assert.Equal(new MaterialsOrder().Order(7, "sup", sort, changed, Colors),
+            independent.Order(7, "sup", sort, changed, Colors));
+        Assert.Equal(actual, order.Order(7, "sup", sort, changed, Colors));
+    }
+
+    [Fact]
+    public void DuplicateIdsKeepStableTieOrderAndUseCurrentRecords()
+    {
+        var rows = new[] { Row(1, "A", 10), Row(2, "B", 5), Row(1, "C", 15) };
+        var order = new MaterialsOrder();
+        order.Order(7, "sup", "cost_up", rows, Colors);
+        var swapped = new[] { rows[2], rows[1], rows[0] };
+        var result = order.Order(7, "sup", "cost_up", swapped, Colors);
+        Assert.Same(rows[1], result[0]);
+        Assert.Same(rows[2], result[1]);
+        Assert.Same(rows[0], result[2]);
+    }
+
     [Fact]
     public void NewAndRemovedPositionsUseCurrentRowsWithoutLosingFrozenOrder()
     {

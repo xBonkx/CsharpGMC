@@ -48,12 +48,22 @@ public sealed class MaterialsOrder
 {
     private readonly Dictionary<long, MatSortKey> _materialsFrozenKeys = new();
     private (int ContractId, string Mode, string Sort)? _materialsFrozenDoc;
+    // Keep only an immutable ID sequence and its sorted index permutation,
+    // never old financial rows. The comparison culture participates in order.
+    private sealed record FrozenPermutation(long[] SourceIds, int[] Indices,
+        System.Globalization.CultureInfo Culture);
+    private FrozenPermutation? _permutation;
+    private const int MaxCachedRows = 100_000;
 
     /// <summary>Independent frozen keys for a detached view calculation.
     /// The caller owns publication and must reject a superseded fork.</summary>
     public MaterialsOrder Fork()
     {
-        var copy = new MaterialsOrder { _materialsFrozenDoc = _materialsFrozenDoc };
+        var copy = new MaterialsOrder
+        {
+            _materialsFrozenDoc = _materialsFrozenDoc,
+            _permutation = _permutation, // immutable arrays; Reset replaces, never mutates
+        };
         foreach (var pair in _materialsFrozenKeys)
             copy._materialsFrozenKeys.Add(pair.Key, pair.Value);
         return copy;
@@ -63,6 +73,7 @@ public sealed class MaterialsOrder
     {
         _materialsFrozenKeys.Clear();
         _materialsFrozenDoc = null;
+        _permutation = null;
     }
 
     private readonly record struct MatSortKey(int NullRank, decimal Num1, decimal Num2, string Text, int OrigIdx)
@@ -109,17 +120,45 @@ public sealed class MaterialsOrder
         {
             _materialsFrozenKeys.Clear();
             _materialsFrozenDoc = doc;
+            _permutation = null;
         }
         if (sort == "kp" && mode == "kp")
             return top.ToList();
-        // LINQ caches the key once per row during OrderBy. The persistent
-        // snapshot is sufficient; avoid a second dictionary and indexed list.
+        // A price/name edit cannot change existing frozen keys. Reuse the
+        // previous stable permutation only for the exact same ordered IDs
+        // and comparison culture. All returned rows come from the new input.
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        if (_permutation is { } cached && ReferenceEquals(cached.Culture, culture) &&
+            cached.SourceIds.Length == top.Count)
+        {
+            var same = true;
+            for (var i = 0; i < top.Count; i++)
+                if (cached.SourceIds[i] != top[i].Id) { same = false; break; }
+            if (same) return ApplyPermutation(top, cached.Indices);
+        }
+        // LINQ caches each frozen key once during the full stable sort.
         for (var i = 0; i < top.Count; i++)
         {
             var p = top[i];
             if (!_materialsFrozenKeys.ContainsKey(p.Id))
                 _materialsFrozenKeys.Add(p.Id, MaterialsSortKey(p, i, sort, colors));
         }
-        return top.OrderBy(p => _materialsFrozenKeys[p.Id]).ToList();
+        if (top.Count > MaxCachedRows)
+        {
+            _permutation = null;
+            return top.OrderBy(p => _materialsFrozenKeys[p.Id]).ToList();
+        }
+        var indices = Enumerable.Range(0, top.Count)
+            .OrderBy(i => _materialsFrozenKeys[top[i].Id]).ToArray();
+        _permutation = new(top.Select(p => p.Id).ToArray(), indices, culture);
+        return ApplyPermutation(top, indices);
+    }
+
+    private static List<CostMaterialsPosition> ApplyPermutation(
+        IReadOnlyList<CostMaterialsPosition> top, int[] indices)
+    {
+        var result = new List<CostMaterialsPosition>(indices.Length);
+        foreach (var i in indices) result.Add(top[i]);
+        return result;
     }
 }

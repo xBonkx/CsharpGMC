@@ -62,6 +62,11 @@ internal static class MaterialsVisibleRowsChecks
         }
         Equal(index.Filter("", false, false, null), supplier, group, section, area);
         var collapsed = index.CaptureExpansion();
+        var cachedCollapsed = index.FilterCurrent("", false, false, null);
+        group.IsExpanded = true;
+        if (ReferenceEquals(cachedCollapsed, index.FilterCurrent("", false, false, null)))
+            throw new Exception("Nested parent disclosure must invalidate cached membership.");
+        group.IsExpanded = false;
         Equal(index.Filter("", true, false, 2), supplier, group);
         index.SetNestedExpanded(true);
         Equal(index.Filter("", true, false, 2), supplier, group, second);
@@ -141,6 +146,10 @@ internal static class MaterialsVisibleRowsChecks
                 rebuilt.Filter(query, noCost, noPrice, 1)))
                 throw new Exception("Refreshed predicates must match a full rebuild.");
         var beforeCollapse = renamed.FilterCurrent("", false, false, null);
+        // Leaf expansion cannot change membership, unlike a parent.
+        first.IsExpanded = !first.IsExpanded;
+        if (!ReferenceEquals(beforeCollapse, renamed.FilterCurrent("", false, false, null)))
+            throw new Exception("Leaf disclosure must not invalidate membership.");
         header.IsExpanded = false;
         if (ReferenceEquals(beforeCollapse, renamed.FilterCurrent("", false, false, null)) ||
             renamed.FilterCurrent("", false, false, null).Count != 1)
