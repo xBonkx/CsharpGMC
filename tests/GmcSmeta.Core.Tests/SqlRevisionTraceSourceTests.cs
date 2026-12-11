@@ -28,5 +28,25 @@ public sealed class SqlRevisionTraceSourceTests
         Assert.DoesNotContain("StartupTrace.Sample", helper[..helper.IndexOf("public void Dispose()", StringComparison.Ordinal)]);
         Assert.DoesNotContain("SqlCommand", helper);
         Assert.Contains("_revision_us_unconfirmed", helper);
+        Assert.Contains("GC.GetAllocatedBytesForCurrentThread()", helper);
+        Assert.Contains("_revision_step_", helper);
+        if (phase == "cost_summary_cells")
+        {
+            var end = code.IndexOf("internal static bool SummaryDocumentWritable(", returned, StringComparison.Ordinal);
+            Assert.True(end > returned);
+            var body = code[returned..end];
+            var previous = -1;
+            foreach (var name in new[] { "scope_and_baseline", "cell_updates", "linked_prices_and_revision", "receipt_read", "receipt_projection" })
+            {
+                var checkpoint = body.IndexOf("revisionTrace?.Checkpoint(\"" + name + "\");", StringComparison.Ordinal);
+                Assert.True(checkpoint > previous, name);
+                previous = checkpoint;
+            }
+            var finalCommit = body.LastIndexOf("tx.Commit();", StringComparison.Ordinal);
+            var finalConfirmation = body.LastIndexOf("revisionTrace?.CommitConfirmed();", StringComparison.Ordinal);
+            var finalCheckpoint = body.LastIndexOf("revisionTrace?.Checkpoint(\"commit_ack\");", StringComparison.Ordinal);
+            Assert.True(previous < finalCommit && finalCommit < finalConfirmation && finalConfirmation < finalCheckpoint);
+            Assert.DoesNotContain("StartupTrace.Sample", body);
+        }
     }
 }

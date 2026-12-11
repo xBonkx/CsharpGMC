@@ -271,6 +271,7 @@ public static partial class SqlServerCostSummary
                 !SqlServerDatabase.QueueCellScopeIsIndependent(conn, tx, before, edits[0].PositionId, field)))
                 return SqlServerDatabase.SaveResult.Fail("Состав или зависимости закупа требуют сверки.", revision);
         }
+        revisionTrace?.Checkpoint("scope_and_baseline");
         var changed = false;
         var linkedPriceSources = new List<long>();
         foreach (var edit in prepared)
@@ -311,12 +312,15 @@ public static partial class SqlServerCostSummary
                 changed |= rowChanged;
             }
         }
+        revisionTrace?.Checkpoint("cell_updates");
         SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, linkedPriceSources);
         var committedRevision = changed ? SqlServerDatabase.BumpPositionRevision(conn, tx) : revision;
+        revisionTrace?.Checkpoint("linked_prices_and_revision");
         if (before is null)
         {
             tx.Commit();
             revisionTrace?.CommitConfirmed();
+            revisionTrace?.Checkpoint("commit_ack");
             return new SqlServerDatabase.SaveResult(true, null, committedRevision);
         }
         // A single client-price edit uses SaveCellCore and the same linked-price
@@ -328,6 +332,7 @@ public static partial class SqlServerCostSummary
                 ? SqlServerDatabase.ReadCellReceiptBaseline(conn, tx, before, edits[0].PositionId, field)
                 : SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
+        revisionTrace?.Checkpoint("receipt_read");
         var originalBaseline = purchaseBaseline ?? priceBaseline;
         var advanced = originalBaseline is null || originalBaseline.MatchesDocument(before)
             ? after : originalBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
@@ -336,8 +341,10 @@ public static partial class SqlServerCostSummary
             CellBefore = before.Snapshot, CellAfter = after.Snapshot,
             CellBaseline = advanced, CommittedDocumentBaseline = after, MergedConcurrentChanges = merged
         };
+        revisionTrace?.Checkpoint("receipt_projection");
         tx.Commit();
         revisionTrace?.CommitConfirmed();
+        revisionTrace?.Checkpoint("commit_ack");
         return receipt;
     }
 
