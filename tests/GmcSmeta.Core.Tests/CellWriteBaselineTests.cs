@@ -444,6 +444,59 @@ public sealed class CellWriteBaselineTests
         Assert.False(before.PurchaseGroupingMatches(now, [(11L, "40")]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CombinedPurchaseGuardMatchesSeparateChecksOn2501Rows(bool grouped)
+    {
+        CellWriteBaseline Large()
+        {
+            var seed = Baseline();
+            var tables = seed.Snapshot.TableNames.ToDictionary(k => k, k => seed.Snapshot.Rows(k).ToList());
+            tables["positions"] = Enumerable.Range(0, 2501).Select(i =>
+                new Dictionary<string, object?>
+                {
+                    ["id"] = 11L + i, ["system_id"] = 10L, ["qty"] = 2d,
+                    ["price"] = 100d, ["purchase_price"] = 50d,
+                    ["name"] = "Item", ["unit"] = "м", ["formulas"] = "{}"
+                }).ToList();
+            return new CellWriteBaseline(new UndoSnapshot(1, tables), seed.Context);
+        }
+        var original = Large();
+        var now = Large();
+        var edits = grouped ? new[] { (11L, "60"), (12L, "60") } : new[] { (11L, "60") };
+        var last = now.Snapshot.Rows("positions")[2500];
+        last["price"] = 200d;
+        Assert.Null(original.PurchaseConflict(now, edits, out _, preserveGrouping: true));
+        Assert.True(original.PurchaseGroupingMatches(now, edits));
+        last["name"] = "Renamed";
+        Assert.NotNull(original.PurchaseConflict(now, edits, out var isolated, preserveGrouping: true));
+        Assert.False(isolated);
+        Assert.False(original.PurchaseGroupingMatches(now, edits));
+        last["name"] = "Item";
+        last["formulas"] = "{\"unit\":\"different\"}";
+        Assert.NotNull(original.PurchaseConflict(now, edits, out _, preserveGrouping: true));
+        last["formulas"] = "{}";
+        now.Snapshot.Rows("positions")[0]["purchase_price"] = 51d;
+        Assert.NotNull(original.PurchaseConflict(now, edits, out isolated, preserveGrouping: true));
+        Assert.True(isolated);
+    }
+
+    [Fact]
+    public void EmptyFormulaFastCellComparisonKeepsCanonicalScalarSemantics()
+    {
+        var before = Baseline(formulas: "{}");
+        var now = Baseline(formulas: "");
+        before.Snapshot.Rows("positions")[0]["price"] = 100L;
+        now.Snapshot.Rows("positions")[0]["price"] = 100d;
+        Assert.Null(before.Conflict(now, 11, "price", "110"));
+        before.Snapshot.Rows("positions")[0]["price"] = 100.00m;
+        Assert.NotNull(before.Conflict(now, 11, "price", "110"));
+        before.Snapshot.Rows("positions")[0]["price"] = 100d;
+        now.Snapshot.Rows("positions")[0]["formulas"] = "{\"price\":\"=50+50\"}";
+        Assert.NotNull(before.Conflict(now, 11, "price", "110"));
+    }
+
     [Fact]
     public void SummaryPurchaseGroupingAllowsIndependentNumericChangesButNotSupplierChange()
     {
