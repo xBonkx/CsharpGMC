@@ -564,18 +564,71 @@ public sealed class CellWriteBaseline
     internal CellWriteBaseline Advance(CellWriteBaseline after, long id, string field) =>
         Advance(after, new HashSet<long> { id }, field);
 
+    // Share an immutable receipt row only when advancing the original cell
+    // values would leave its exact representation unchanged. Unlike CAS's
+    // JSON comparison, this must not equate different CLR types or signed zero.
+    private static bool SameAdvanceScalar(object? original, object? actual)
+    {
+        if (ReferenceEquals(original, actual)) return true;
+        return original switch
+        {
+            string v => actual is string s && v == s,
+            long v => actual is long n && v == n,
+            int v => actual is int n && v == n,
+            short v => actual is short n && v == n,
+            byte v => actual is byte n && v == n,
+            bool v => actual is bool n && v == n,
+            double v => actual is double n &&
+                BitConverter.DoubleToInt64Bits(v) == BitConverter.DoubleToInt64Bits(n),
+            float v => actual is float n &&
+                BitConverter.SingleToInt32Bits(v) == BitConverter.SingleToInt32Bits(n),
+            _ => false
+        };
+    }
+
+    private static bool CanShareAdvancedRow(Dictionary<string, object?> old,
+        Dictionary<string, object?> actual, bool own, string field)
+    {
+        // The existing projection normalizes empty formula maps to "{}".
+        // Any nonempty/unknown map, missing column or different scalar keeps
+        // the original copy-and-merge path, including malformed JSON errors.
+        if (actual.GetValueOrDefault("formulas") is not "{}") return false;
+        var oldText = Convert.ToString(old.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(oldText) && oldText != "{}") return false;
+        if ((!own || field is not ("name" or "unit")) &&
+            (!actual.TryGetValue("catalog_item_id", out var catalog) ||
+                !SameAdvanceScalar(old.GetValueOrDefault("catalog_item_id"), catalog))) return false;
+        foreach (var cell in Cells)
+        {
+            if (own && cell == field) continue;
+            if (!actual.TryGetValue(cell, out var value) ||
+                !SameAdvanceScalar(old.GetValueOrDefault(cell), value)) return false;
+        }
+        return true;
+    }
+
     internal CellWriteBaseline Advance(CellWriteBaseline after, IReadOnlySet<long> ids, string field)
     {
         var originals = Snapshot.Rows("positions").ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
         var tables = after.Snapshot.TableNames.ToDictionary(key => key,
-            key => key == "positions"
-                ? after.Snapshot.Rows(key).Select(row => new Dictionary<string, object?>(row)).ToList()
-                : after.Snapshot.Rows(key).ToList());
-        foreach (var row in tables["positions"])
+            key => after.Snapshot.Rows(key).ToList());
+        var positions = tables["positions"];
+        for (var i = 0; i < positions.Count; i++)
         {
-            if (!originals.TryGetValue(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture), out var old)) continue;
-            var own = ids.Contains(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
+            var actual = positions[i];
+            var id = Convert.ToInt64(actual["id"], CultureInfo.InvariantCulture);
+            if (!originals.TryGetValue(id, out var old))
+            {
+                positions[i] = new Dictionary<string, object?>(actual);
+                continue;
+            }
+            var own = ids.Contains(id);
+            if (CanShareAdvancedRow(old, actual, own, field)) continue;
+            // As with ProjectReceipt, snapshot rows are read-only by convention.
+            // Copy before changing anything; the committed receipt stays intact.
+            var row = new Dictionary<string, object?>(actual);
+            positions[i] = row;
             if (!own || field is not ("name" or "unit"))
                 row["catalog_item_id"] = old.GetValueOrDefault("catalog_item_id");
             var oldText = Convert.ToString(old.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
