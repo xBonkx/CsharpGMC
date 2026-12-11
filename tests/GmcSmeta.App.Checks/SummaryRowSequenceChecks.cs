@@ -108,6 +108,15 @@ internal static class SummaryRowSequenceChecks
                 Equals(actual.Amounts, expected.Amounts), "Cached projection differs from full summary.");
         }
         var original = Build(Input(data));
+        // Explicit all-system selection uses the filter path; empty/whitespace
+        // search without system/missing filters must publish the same rows.
+        var all = Input(data) with { SystemIds = new() { 1, 2 } };
+        Equal(original, Build(all));
+        Equal(Build(Input(data) with { Search = " \t " }), Build(all));
+        var none = Build(Input(data) with { SystemIds = new() });
+        Require(none.Filtered && none.Shown == 0, "Empty system set must still filter.");
+        var noFlags = Build(Input(data) with { MissingOnly = true });
+        Require(noFlags.Filtered && noFlags.Shown == 0, "Empty missing mask must still filter.");
         // The ordinary name-sorted path is the old group builder; fixture order
         // is already alphabetical in each system.
         Equal(original, Build(Input(data) with { Sort = "name" }));

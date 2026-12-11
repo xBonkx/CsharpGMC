@@ -1493,12 +1493,8 @@ public partial class EstimateView
             var customerAmount = dialog.CustomerAmount;
             var calculationNote = dialog.CalculationNote;
             _materialsBusy = false;
-            await QueueMaterialsChange(current => current with
-            {
-                TransportCost = ourCost,
-                TransportAmount = customerAmount,
-                TransportNoteJson = calculationNote,
-            }, (connection, contract, expected) => RequireCostTabSaved(SqlServerCostOperations.SaveTransport(
+            await QueueMaterialsChange(current => MaterialsProjection.PreviewTransport(
+                current, ourCost, customerAmount, calculationNote), (connection, contract, expected) => RequireCostTabSaved(SqlServerCostOperations.SaveTransport(
                 connection, contract, ourCost, customerAmount, calculationNote, expected)),
                 _cellRecovery.BeginContract(_contractId, "transport", $"Себестоимость: {ourCost}; клиенту: {customerAmount}",
                     "Транспорт в материалах"));

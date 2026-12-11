@@ -48,12 +48,17 @@ public static partial class SqlServerCostSummary
         decimal? number = trimmed.Length == 0 ? null : NumberText.Parse(trimmed);
         if (column is "m_mcost" or "m_msell" or "t_cost" or "t_sell")
         {
-            var extra = data.Extra.ToList();
-            var index = extra.FindIndex(e => e.Kind == "trans");
-            var old = index >= 0 ? extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "trans");
+            var index = -1;
+            for (var i = 0; i < data.Extra.Count; i++)
+                if (data.Extra[i].Kind == "trans") { index = i; break; }
+            var old = index >= 0 ? data.Extra[index] : (Name: "Транспорт", Cost: 0m, Sell: 0m, Kind: "trans");
             var next = column is "m_mcost" or "t_cost"
                 ? (old.Name, number ?? 0m, old.Sell, old.Kind)
                 : (old.Name, old.Cost, number ?? 0m, old.Kind);
+            // An absent transport article still follows the original add
+            // semantics, including zero; only an existing exact no-op is reused.
+            if (index >= 0 && next == old) return data;
+            var extra = data.Extra.ToList();
             if (index >= 0) extra[index] = next; else extra.Add(next);
             return data with { Extra = extra };
         }

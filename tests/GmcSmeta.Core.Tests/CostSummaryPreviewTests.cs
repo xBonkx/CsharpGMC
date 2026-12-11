@@ -29,6 +29,23 @@ public sealed class CostSummaryPreviewTests
     { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,new long[]{1},field,value); Assert.Equal(data.TotalSell,next.TotalSell); Assert.Equal(data.TotalCost,next.TotalCost); }
     [Fact] public void TransportChangesDoNotOverwriteOtherExtras()
     { var data=Data(); var next=SqlServerCostSummary.PreviewCell(data,Array.Empty<long>(),"t_sell","99"); Assert.Equal(99,next.Extra[0].Sell); Assert.Equal(5,next.Extra[0].Cost); }
+    [Theory]
+    [InlineData("m_mcost", "5")]
+    [InlineData("t_cost", "5")]
+    [InlineData("m_msell", "10")]
+    [InlineData("t_sell", "10")]
+    public void ExistingTransportNoOpPreservesSnapshot(string column, string value)
+    {
+        var data = Data();
+        Assert.Same(data, SqlServerCostSummary.PreviewCell(data, [], column, value));
+        var absent = data with { Extra = new[] { ("Прочее", 2m, 3m, "mat") } };
+        var next = SqlServerCostSummary.PreviewCell(absent, [], column, "0");
+        Assert.NotSame(absent, next);
+        Assert.Equal(absent.Extra[0], next.Extra[0]);
+        Assert.Equal(("Транспорт", 0m, 0m, "trans"), next.Extra[1]);
+        Assert.Same(absent.Rows, next.Rows);
+    }
+
     [Fact] public void UnchangedPreviewKeepsSnapshotButChangedRowKeepsOtherIdentity()
     {
         var data = Data();

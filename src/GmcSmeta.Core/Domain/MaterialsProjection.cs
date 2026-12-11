@@ -58,6 +58,14 @@ public static class MaterialsProjection
         return next is null ? data : data with { Positions = next };
     }
 
+    /// <summary>Optimistic transport display only. Preserve the existing
+    /// snapshot on an exact no-op; the caller must still submit its SQL command.</summary>
+    public static CostMaterialsData PreviewTransport(CostMaterialsData data, decimal? cost,
+        decimal amount, string note) =>
+        data.TransportCost == cost && data.TransportAmount == amount && data.TransportNoteJson == note
+            ? data
+            : data with { TransportCost = cost, TransportAmount = amount, TransportNoteJson = note };
+
     /// <summary>Refresh Dispatcher-owned lookups for the exact previous snapshot.
     /// No mutation until the complete stable ID/parent/order proof succeeds.
     /// Large/ambiguous/structural changes use the caller's full rebuild.</summary>

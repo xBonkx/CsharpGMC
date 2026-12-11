@@ -79,6 +79,30 @@ public sealed class MaterialsProjectionPolicyTests
     }
 
     [Fact]
+    public void TransportPreviewKeepsIdentityOnlyForExactNoOp()
+    {
+        var data = new CostMaterialsData([], [P(1)], 20m, null, false)
+            { TransportNoteJson = "note" };
+        Assert.Same(data, MaterialsProjection.PreviewTransport(data, null, 20m, "note"));
+        var changed = new[]
+        {
+            MaterialsProjection.PreviewTransport(data, 0m, 20m, "note"),
+            MaterialsProjection.PreviewTransport(data, null, 21m, "note"),
+            MaterialsProjection.PreviewTransport(data, null, 20m, "other"),
+        };
+        foreach (var next in changed)
+        {
+            Assert.NotSame(data, next);
+            Assert.Same(data.Positions, next.Positions);
+            Assert.Same(data.Systems, next.Systems);
+        }
+        Assert.Equal(0m, changed[0].TransportCost);
+        Assert.Equal(21m, changed[1].TransportAmount);
+        Assert.Equal("other", changed[2].TransportNoteJson);
+        Assert.Null(data.TransportCost);
+    }
+
+    [Fact]
     public void LookupRefreshUpdatesExactRecordsAndRejectsStructuralChangesAtomically()
     {
         var previous = Enumerable.Range(1, 2500).Select(i => P(i, parent: i == 2 ? 1 : null)).ToArray();

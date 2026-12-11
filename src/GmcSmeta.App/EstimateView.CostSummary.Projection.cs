@@ -169,7 +169,12 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var data = input.Data;
         var markKinds = input.MarkKinds;
-        var rows = input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly, input.MissingMask, token).ToList();
+        // The index and data belong to the same captured snapshot. With no
+        // active filters its original immutable ordered rows are the result.
+        IReadOnlyList<CostSummaryRow> rows = input.SystemIds is null && !input.MissingOnly &&
+            string.IsNullOrWhiteSpace(input.Search)
+            ? data.Rows
+            : input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly, input.MissingMask, token).ToList();
         bool filtered = rows.Count != data.Rows.Count;
 
         var built = new List<SummaryRow>();
