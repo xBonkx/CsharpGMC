@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param([string]$HomeServer, [ValidateRange(1,5)][int]$Repeats = 3,
-    [ValidateSet('Test','Summary')][string]$Mode = 'Test', [switch]$DetailedTrace)
+    [ValidateSet('Test','Summary')][string]$Mode = 'Test', [switch]$DetailedTrace,
+    [ValidateSet(1433,14333)][int]$HomePort = 14333, [switch]$SqlLogin)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 . (Join-Path $root 'F61-SeriesDecision.ps1')
@@ -9,7 +10,7 @@ $HomeServer = $HomeServer.Trim().ToUpperInvariant()
 if ($HomeServer -notmatch '^(?=.{1,15}$)(?=.*[A-Z])[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?$' -or $HomeServer -in @('DIMA','SERV','LOCALHOST')) {
     throw 'Invalid home computer name.'
 }
-$expectedServer = $HomeServer + '\GMCF61'
+$expectedServer = if($HomePort -eq 1433){$HomeServer}else{$HomeServer + '\GMCF61'}
 $nonce = [guid]::NewGuid().ToString('N').Substring(0,12)
 $directory = Join-Path $root ('outputs/f61-series-' + $nonce)
 $archive = Join-Path $root ('F61-Series-' + $nonce + '.zip')
@@ -22,6 +23,11 @@ $meta = $null
 $manifestHash = $null
 $started = [DateTime]::UtcNow.ToString('O')
 try {
+    if ($SqlLogin -and !$env:GMC_F61_NET_PASSWORD) {
+        $credential=Get-Credential -UserName 'gmc_f61_runner' -Message 'Пароль отдельного тестового SQL-логина F61'
+        if (!$credential -or $credential.UserName -ne 'gmc_f61_runner') {throw 'Expected dedicated F61 SQL login'}
+        $env:GMC_F61_NET_PASSWORD=$credential.GetNetworkCredential().Password
+    }
     $locked = $mutex.WaitOne(0)
     if (!$locked) {throw 'Another home series is running.'}
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
@@ -37,7 +43,7 @@ try {
         New-Item -ItemType Directory -Path $stepDir | Out-Null
         $before = @{}
         Get-ChildItem -LiteralPath $root -Filter 'F61-Results-*.zip' -File | ForEach-Object {$before[$_.FullName]=$true}
-        $argsList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'Run-F61.ps1'),'-Home','-HomeServer',$HomeServer,'-Mode',$step)
+        $argsList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'Run-F61.ps1'),'-Home','-HomeServer',$HomeServer,'-Mode',$step,'-HomePort',"$HomePort")
         if ($DetailedTrace) {$argsList += '-DetailedTrace'}
         Write-Host ('Ф61: этап {0}/{1}: {2}' -f $i,$plan.Count,$step)
         $savedPreference = $ErrorActionPreference
@@ -94,6 +100,7 @@ try {
     $failure = $_.Exception.GetType().Name
     Write-Host ('Серия остановлена: '+$failure)
 } finally {
+    $env:GMC_F61_NET_PASSWORD=$null
     try {
         if ($locked -and (Test-Path -LiteralPath $directory)) {
             $runs = @($entries | Where-Object {$_.Mode -ne 'Check' -and $_.Decision -eq 'CONTINUE'})

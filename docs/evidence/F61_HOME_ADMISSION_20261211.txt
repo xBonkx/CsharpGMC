@@ -1,0 +1,39 @@
+
+
+Case     : admin-rejected
+ExitCode : 1
+Status   : FAIL
+Created  : False
+Evidence : C:\Users\user\Documents\ChatGPT\GMC-vent\CsharpGMC\outputs\F61-Home-Delivery\F61-Check\outputs\f61-network-4
+           eeb94a15b31
+
+Case     : foreign-catalog-rejected
+ExitCode : 1
+Status   : FAIL
+Created  : False
+Evidence : C:\Users\user\Documents\ChatGPT\GMC-vent\CsharpGMC\outputs\F61-Home-Delivery\F61-Check\outputs\f61-network-1
+           d8f69a13e82
+
+Case     : performance-permission-required
+ExitCode : 1
+Status   : FAIL
+Created  : False
+Evidence : C:\Users\user\Documents\ChatGPT\GMC-vent\CsharpGMC\outputs\F61-Home-Delivery\F61-Check\outputs\f61-network-e
+           3f392e4743e
+
+Case     : create-permission-required
+ExitCode : 1
+Status   : BLOCKED_PERMISSIONS
+Created  : False
+Evidence : C:\Users\user\Documents\ChatGPT\GMC-vent\CsharpGMC\outputs\F61-Home-Delivery\F61-Check\outputs\f61-network-1
+           b55f5621ce6
+
+Case     : isolated-tls-preflight
+ExitCode : 0
+Status   : PREFLIGHT_ONLY
+Created  : False
+Evidence : C:\Users\user\Documents\ChatGPT\GMC-vent\CsharpGMC\outputs\F61-Home-Delivery\F61-Check\outputs\f61-network-3
+           34876354659
+
+
+

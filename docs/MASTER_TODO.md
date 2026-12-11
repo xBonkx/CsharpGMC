@@ -1,3 +1,5 @@
+11.12.2026 — BUG-F61 PARTIAL: настроен отдельный домашний GMCF61:14333, доверенный TLS и non-admin SQL runner; добавлен строгий home1433-профиль. 12 xUnit, 13 series и 7 report checks PASS; серверный WPF smoke/cleanup PASS, latency NEEDS_ATTENTION; финальные negative admission/preflight PASS. Три прогона с ноутбука ещё не выполнены. [Отчёт](F61_HOME_ISOLATED_20261211.md).
+
 11.12.2026 — BUG-F61 PARTIAL: домашняя приёмка BLOCKED (TCP GMCF61 14333, недоверенная TLS-цепочка на TCP 1433). Portable собран, 36 адресных offline-проверок PASS. Домашних SQL/WPF-прогонов нет. [Результаты](F61_HOME_LAB_20261211.md).
 
 11.12.2026 — v1.35.30 В ПОДГОТОВКЕ (прямая команда владельца). Срез origin/main d08b5a5e, 60 коммитов Ф61 после v1.35.29; обновлены 7 устаревших source-guard ожиданий под новый код. Полный offline xUnit 4690/4690 (0 fail, 0 skip; 5 base.db parity исключены фильтром CI). Далее приёмка и публикация. Счётчики/статусы прежние; PERF-063/BUG-F61 PARTIAL. [Квитанция](RELEASE_V1_35_30_20261211.md).

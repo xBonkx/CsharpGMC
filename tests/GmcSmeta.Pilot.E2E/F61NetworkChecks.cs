@@ -27,6 +27,7 @@ internal static class F61NetworkChecks
         var identity = ""; var version = ""; var transport = "";
         var physicalServer = ""; var connectionMs = 0d;
         var sqlLogin = ""; var canObserveServer = false; var canCreateDatabase = false;
+        var tlsVerified = false; var canObservePerformance = false; var isolatedHome = false;
         var roundTrips = new List<double>();
         var detailedTrace = Environment.GetEnvironmentVariable("GMC_F61_NET_DETAILED_TRACE") == "1";
         using var master = new SqlConnection(admin.ConnectionString);
@@ -34,8 +35,8 @@ internal static class F61NetworkChecks
         Health Inspect()
         {
             using var cmd = new SqlCommand("""
-                SELECT (SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id<>@@SPID AND session_id>50),
-                (SELECT COUNT(*) FROM sys.dm_exec_requests r WHERE r.session_id<>@@SPID AND r.session_id>50 AND r.database_id<>ISNULL(DB_ID(@db),-1) AND (r.blocking_session_id<>0 OR r.wait_type='RESOURCE_SEMAPHORE')),
+                SELECT (SELECT COUNT(*) FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id WHERE r.session_id<>@@SPID AND s.is_user_process=1),
+                (SELECT COUNT(*) FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id WHERE r.session_id<>@@SPID AND s.is_user_process=1 AND r.database_id<>ISNULL(DB_ID(@db),-1) AND (r.blocking_session_id<>0 OR r.wait_type='RESOURCE_SEMAPHORE')),
                 (SELECT COUNT(*) FROM sys.dm_exec_query_memory_grants WHERE grant_time IS NULL),
                 (SELECT SUM(CONVERT(bigint,runnable_tasks_count)) FROM sys.dm_os_schedulers WHERE status='VISIBLE ONLINE'),
                 (SELECT available_physical_memory_kb/1024 FROM sys.dm_os_sys_memory)
@@ -67,6 +68,28 @@ internal static class F61NetworkChecks
             { r.Read(); identity = r.GetString(0); version = r.GetString(1); transport = r.GetString(2); physicalServer = r.GetString(3); }
             if (!target.MatchesServer(identity, physicalServer, transport))
                 throw new InvalidOperationException("Pinned TCP server mismatch");
+            using (var tls = new SqlCommand("SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID", master) { CommandTimeout = 5 })
+                tlsVerified = string.Equals(Convert.ToString(tls.ExecuteScalar()), "TRUE", StringComparison.OrdinalIgnoreCase);
+            if (!tlsVerified) throw new InvalidOperationException("Encrypted connection required");
+            if (target.Home) {
+                // Server DMV permissions cannot be limited to a database. Home
+                // automation is admitted only on an otherwise isolated instance.
+                using var isolation = new SqlCommand("""
+                    SELECT IS_SRVROLEMEMBER('sysadmin'),
+                    HAS_PERMS_BY_NAME(NULL,NULL,'CONTROL SERVER'),
+                    CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')),
+                    (SELECT COUNT(*) FROM sys.databases WHERE database_id>4),
+                    HAS_PERMS_BY_NAME(NULL,NULL,'VIEW SERVER PERFORMANCE STATE'),
+                    HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DATABASE')
+                    """, master) { CommandTimeout = 5 };
+                using var r = isolation.ExecuteReader(); r.Read();
+                canObservePerformance = !r.IsDBNull(4) && r.GetInt32(4) == 1;
+                isolatedHome = r.GetInt32(0) == 0 && r.GetInt32(1) == 0 &&
+                    (r.IsDBNull(2) ? "" : r.GetString(2)) == target.Instance && r.GetInt32(3) == 0 && r.GetInt32(5) == 1;
+                if (!isolatedHome) throw new InvalidOperationException("Home requires a non-administrator login and isolated SQL instance without foreign catalogs");
+                if (int.Parse(version.Split('.')[0]) >= 16 && !canObservePerformance)
+                    throw new InvalidOperationException("MISSING_VIEW_SERVER_PERFORMANCE_STATE");
+            }
             // Addressed negative test: reduce only this nonpooled master session
             // to guest. No login, role, grant or server configuration changes.
             if (restrictedProbe) {
@@ -87,8 +110,9 @@ internal static class F61NetworkChecks
             if (!canObserveServer) {
                 failure = "MISSING_VIEW_SERVER_STATE";
                 status = preflightOnly ? "PROBE_ONLY_NO_SERVER_STATE" : "BLOCKED_PERMISSIONS";
-                return preflightOnly ? 0 : 1;
+                return target.Home ? 1 : preflightOnly ? 0 : 1;
             }
+            if (target.Home && !canCreateDatabase) { failure = "MISSING_CREATE_ANY_DATABASE"; status = "BLOCKED_PERMISSIONS"; return 1; }
             for (var i = 0; i < 3; i++) { if (!Safe(Inspect())) throw new InvalidOperationException("Shared server busy; no workload admitted"); Thread.Sleep(1000); }
             if (preflightOnly) { status = "PREFLIGHT_ONLY"; return 0; }
             if (!canCreateDatabase) { failure = "MISSING_CREATE_ANY_DATABASE"; status = "BLOCKED_PERMISSIONS"; return 1; }
@@ -149,6 +173,9 @@ internal static class F61NetworkChecks
                 start.Environment["GMC_F61_NET_CS"] = cs;
                 if (target.Home) start.Environment["GMC_F61_NET_HOME_HOST"] = target.Host;
                 else start.Environment.Remove("GMC_F61_NET_HOME_HOST");
+                if (target.Home) start.Environment["GMC_F61_NET_HOME_PORT"] = target.Port.ToString();
+                else start.Environment.Remove("GMC_F61_NET_HOME_PORT");
+                start.Environment.Remove("GMC_F61_NET_PASSWORD");
                 start.Environment["GMC_F61_NET_NONCE"] = nonce;
                 start.Environment["GMC_F61_NET_OUT"] = directory;
                 start.Environment["GMC_F61_NET_ROLE"] = role;
@@ -225,6 +252,8 @@ internal static class F61NetworkChecks
                     : (target.Home ? "CLIENT_PC_TCP_HOME_SQL" : "CLIENT_PC_TCP_SHARED_SQL"),
                 ClientMachine = Environment.MachineName, ConnectionMs = connectionMs, RoundTripMs = roundTrips,
                 SqlLogin = sqlLogin, CanObserveServer = canObserveServer, CanCreateDatabase = canCreateDatabase,
+                TlsVerified = tlsVerified, CanObservePerformance = canObservePerformance, IsolatedHome = isolatedHome,
+                Endpoint = target.Endpoint, Instance = target.Instance,
                 RestrictedSessionProbe = restrictedProbe,
                 DetailedTrace = detailedTrace,
                 MaxClients = 2, RowsPerDocument = 2501, DataMaxMb = 128, LogMaxMb = 64, DatabaseMaxDop = 1,

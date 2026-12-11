@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param([ValidateSet('Check','Test','Summary')][string]$Mode = 'Check', [switch]$DetailedTrace,
-    [switch]$Home, [string]$HomeServer)
+    [Alias('Home')][switch]$HomeProfile, [string]$HomeServer, [ValidateSet(1433,14333)][int]$HomePort = 14333,
+    [switch]$SqlLogin)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -23,13 +24,19 @@ try {
             throw 'Portable file verification failed. Extract the original ZIP again.'
         }
     }
-    if ($HomeServer -and !$Home) { throw 'Specify -Home for the home SQL profile.' }
-    if ($Home) {
+    if ($HomeServer -and !$HomeProfile) { throw 'Specify -Home for the home SQL profile.' }
+    if ($HomeProfile) {
         if (!$HomeServer) { $HomeServer = Read-Host 'Имя домашнего компьютера с SQL (экземпляр GMCF61)' }
         $HomeServer = $HomeServer.Trim().ToUpperInvariant()
         if ($HomeServer -notmatch '^(?=.{1,15}$)(?=.*[A-Z])[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?$' -or
             $HomeServer -in @('DIMA','SERV','LOCALHOST')) { throw 'Invalid home computer name.' }
         $flag = switch ($Mode) { 'Check' {'--f61-home-preflight'} 'Summary' {'--f61-home-summary'} default {'--f61-home'} }
+        if ($HomePort -eq 1433) {$flag=$flag.Replace('--f61-home','--f61-home1433')}
+        if ($SqlLogin -and !$env:GMC_F61_NET_PASSWORD) {
+            $credential=Get-Credential -UserName 'gmc_f61_runner' -Message 'Пароль отдельного тестового SQL-логина F61'
+            if (!$credential -or $credential.UserName -ne 'gmc_f61_runner') {throw 'Expected dedicated F61 SQL login'}
+            $env:GMC_F61_NET_PASSWORD=$credential.GetNetworkCredential().Password
+        }
         $nativeArgs = @($flag, $HomeServer)
     } else {
         $flag = switch ($Mode) { 'Check' {'--f61-network-preflight'} 'Summary' {'--f61-network-summary'} default {'--f61-network'} }
@@ -73,6 +80,7 @@ try {
     Write-Host 'Не меняйте настройки SQL. Сохраните журнал и сообщите результат.'
     exit 1
 } finally {
+    $env:GMC_F61_NET_PASSWORD=$null
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
 }

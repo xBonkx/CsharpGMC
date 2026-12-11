@@ -1,0 +1,15 @@
+{
+    "Enabled":  "True",
+    "Profile":  "Private",
+    "Direction":  "Inbound",
+    "Action":  "Allow",
+    "Addresses":  {
+                      "LocalAddress":  "192.168.101.13",
+                      "RemoteAddress":  "192.168.101.14"
+                  },
+    "Ports":  {
+                  "Protocol":  "TCP",
+                  "LocalPort":  "14333",
+                  "RemotePort":  "Any"
+              }
+}

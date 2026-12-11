@@ -1,0 +1,73 @@
+{
+  "Status": "PREFLIGHT_ONLY",
+  "Failure": "",
+  "Database": "GmcSmetaPilot_F61Net_334876354659",
+  "Created": false,
+  "Cleaned": false,
+  "Tabs": [
+    "Materials",
+    "Summary"
+  ],
+  "WpfProcesses": 0,
+  "Server": "WIN-PJILKU9M5U1\\GMCF61",
+  "Version": "17.0.1000.7",
+  "Transport": "TCP",
+  "Profile": "HOME_DEDICATED_SQL",
+  "ExpectedServer": "WIN-PJILKU9M5U1\\GMCF61",
+  "PhysicalServer": "WIN-PJILKU9M5U1",
+  "Topology": "SERVER_LOCAL_TCP_HOME_SQL",
+  "ClientMachine": "WIN-PJILKU9M5U1",
+  "ConnectionMs": 155.8658,
+  "RoundTripMs": [
+    0.168,
+    0.2447,
+    0.2548,
+    0.2347,
+    0.2741
+  ],
+  "SqlLogin": "gmc_f61_runner",
+  "CanObserveServer": true,
+  "CanCreateDatabase": true,
+  "TlsVerified": true,
+  "CanObservePerformance": true,
+  "IsolatedHome": true,
+  "Endpoint": "tcp:WIN-PJILKU9M5U1,14333",
+  "Instance": "GMCF61",
+  "RestrictedSessionProbe": false,
+  "DetailedTrace": false,
+  "MaxClients": 2,
+  "RowsPerDocument": 2501,
+  "DataMaxMb": 128,
+  "LogMaxMb": 64,
+  "DatabaseMaxDop": 1,
+  "Isolation": "Separate synthetic catalog; shared Express CPU/memory/IO; no hard resource isolation",
+  "Health": [
+    {
+      "Utc": "2026-12-11T13:25:03.8434653+00:00",
+      "Active": 0,
+      "Blocked": 0,
+      "Grants": 0,
+      "Runnable": 0,
+      "FreeMb": 5641
+    },
+    {
+      "Utc": "2026-12-11T13:25:04.8500739+00:00",
+      "Active": 0,
+      "Blocked": 0,
+      "Grants": 0,
+      "Runnable": 0,
+      "FreeMb": 5640
+    },
+    {
+      "Utc": "2026-12-11T13:25:05.8561433+00:00",
+      "Active": 0,
+      "Blocked": 0,
+      "Grants": 0,
+      "Runnable": 0,
+      "FreeMb": 5639
+    }
+  ],
+  "OwnSessionWaitSnapshots": [],
+  "WaitLimit": "Cumulative snapshots for own sessions only, sampled once/second; short-lived sessions may be missed; not global wait attribution",
+  "Coverage": "Master/DMV preflight only; no fixture or WPF workload."
+}

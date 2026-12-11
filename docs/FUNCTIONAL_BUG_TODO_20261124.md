@@ -1,3 +1,5 @@
+11.12.2026 — BUG-F61 PARTIAL: настроен отдельный домашний GMCF61:14333, доверенный TLS и non-admin SQL runner; добавлен строгий home1433-профиль. 12 xUnit, 13 series и 7 report checks PASS; серверный WPF smoke/cleanup PASS, latency NEEDS_ATTENTION; финальные negative admission/preflight PASS. Три прогона с ноутбука ещё не выполнены. [Отчёт](F61_HOME_ISOLATED_20261211.md).
+
 11.12.2026 — BUG-F61 / PERF-026 PARTIAL: Материалы — кэш принятого фонового поиска с проверкой раскрытия; unfiltered eligibility и parent-only disclosure без повторных полных проходов. Регрессии подготовлены, не запускались; счётчики прежние. [Подробности](BUG_F61_META_REV_20261210.md).
 
 11.12.2026 — BUG-F61 PARTIAL: домашняя лаборатория — ограниченный memory probe 8 с консервативным бюджетом/stop, UTC CSV и 14 offline decision cases; документированы условия split и безопасной очистки. Windows/SQL/WPF и тесты не запускались; полноценный split не реализован, счётчики прежние. [Инструкция](F61_HOME_LAB_20261211.md).

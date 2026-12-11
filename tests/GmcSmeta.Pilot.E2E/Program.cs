@@ -15,16 +15,17 @@ internal static class Program
     {
         if (args.Length > 0 && args[0].StartsWith("--f61-home", StringComparison.Ordinal))
         {
-            if (args.Length != 2 || args[0] is not ("--f61-home" or "--f61-home-preflight" or "--f61-home-summary"))
+            var mode = args[0].Replace("--f61-home1433", "--f61-home", StringComparison.Ordinal);
+            if (args.Length != 2 || mode is not ("--f61-home" or "--f61-home-preflight" or "--f61-home-summary"))
             {
                 Console.Error.WriteLine("Expected a home F61 mode and dedicated SQL computer name.");
                 return 1;
             }
             F61NetworkTarget target;
-            try { target = F61NetworkTarget.ForHome(args[1]); }
+            try { target = F61NetworkTarget.ForHome(args[1], args[0].StartsWith("--f61-home1433", StringComparison.Ordinal) ? 1433 : 14333); }
             catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 1; }
-            return F61NetworkChecks.Run(args[0] == "--f61-home-preflight",
-                args[0] == "--f61-home-summary", target: target);
+            return F61NetworkChecks.Run(mode == "--f61-home-preflight",
+                mode == "--f61-home-summary", target: target);
         }
         if (args.Length == 1 && args[0] == "--f61-network-restricted-probe")
             return F61NetworkChecks.Run(preflightOnly: true, restrictedProbe: true);

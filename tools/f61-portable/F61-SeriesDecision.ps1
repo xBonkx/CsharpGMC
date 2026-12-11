@@ -14,7 +14,8 @@ function Get-F61SeriesDecision {
     }
     if ($Mode -eq 'Check') {
         if ($Evidence.Status -ne 'PREFLIGHT_ONLY' -or $Evidence.Created -or
-            !$Evidence.CanObserveServer -or !$Evidence.CanCreateDatabase) {return 'PREFLIGHT_BLOCKED'}
+            !$Evidence.CanObserveServer -or !$Evidence.CanCreateDatabase -or
+            !$Evidence.TlsVerified -or !$Evidence.IsolatedHome) {return 'PREFLIGHT_BLOCKED'}
         return 'CONTINUE'
     }
     if ($Evidence.Created -ne $true -or $Evidence.Cleaned -ne $true) {return 'CLEANUP_UNCONFIRMED'}

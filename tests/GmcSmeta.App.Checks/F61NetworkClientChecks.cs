@@ -21,7 +21,8 @@ internal static class F61NetworkClientChecks
         var nonce = Env("NONCE"); var role = Env("ROLE"); var directory = Env("OUT"); var cs = Env("CS");
         var b = new SqlConnectionStringBuilder(cs);
         var homeHost = Environment.GetEnvironmentVariable("GMC_F61_NET_HOME_HOST");
-        var target = homeHost is null ? F61NetworkTarget.Office : F61NetworkTarget.ForHome(homeHost);
+        var target = homeHost is null ? F61NetworkTarget.Office : F61NetworkTarget.ForHome(homeHost,
+            Environment.GetEnvironmentVariable("GMC_F61_NET_HOME_PORT") == "1433" ? 1433 : 14333);
         Require(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
             role is "a" or "b" && target.MatchesFixture(b, nonce), "Pinned synthetic fixture/desktop/TLS");
         var docs = Env("DOCS").Split(',').Select(int.Parse).ToArray();
