@@ -95,4 +95,20 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("_summaryPublishedAmounts = (input.Data, result.Amounts)", main);
         Assert.Contains("_summaryPublishedAmounts = null;", main);
     }
+
+    [Fact]
+    public void SummaryKpGroupCacheOnlyPublishesDetachedCopiesAndInvalidatesOnReset()
+    {
+        var projection = Source("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\" && data.Rows.Count <= 10000", projection);
+        Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
+        Assert.Contains("group.AppendRows(built, ref stripe, token)", projection);
+        var cache = Source("SummaryKpGroupProjection.cs");
+        Assert.Contains("ReferenceEquals(_members[i], members[i])", cache);
+        Assert.Contains("MemberIds = template.MemberIds.ToArray()", cache);
+        Assert.Contains("_marks.SetEquals(marks)", cache);
+        var main = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("_summaryPublishedKpGroups = result.KpGroups;", main);
+        Assert.Contains("_summaryPublishedKpGroups = null;", main);
+    }
 }

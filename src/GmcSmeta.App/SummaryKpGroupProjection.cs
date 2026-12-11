@@ -1,0 +1,54 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Row = GmcSmeta.App.EstimateView.SummaryRow;
+
+namespace GmcSmeta.App;
+
+/// <summary>Detached templates for one exact group of immutable financial rows.
+/// Never publish template instances or their mutable member arrays to WPF.
+/// A subsequent group uses the same financial order, not rounded display text.</summary>
+internal sealed class SummaryKpGroupProjection
+{
+    private readonly CostSummaryRow[] _members;
+    private readonly string _title;
+    private readonly bool _collapsed;
+    private readonly HashSet<string> _marks;
+    private readonly IReadOnlyList<Row> _templates;
+    internal SummaryGroupAccumulator Amounts { get; }
+
+    internal SummaryKpGroupProjection(CostSummaryRow[] members, string title, bool collapsed,
+        HashSet<string> marks, SummaryGroupAccumulator amounts, IReadOnlyList<Row> templates)
+    {
+        _members = members;
+        _title = title;
+        _collapsed = collapsed;
+        _marks = new HashSet<string>(marks, StringComparer.Ordinal);
+        Amounts = amounts;
+        _templates = templates;
+    }
+
+    internal bool Matches(IReadOnlyList<CostSummaryRow> members, string title, bool collapsed,
+        HashSet<string> marks, System.Threading.CancellationToken token)
+    {
+        if (_members.Length != members.Count || _title != title ||
+            _collapsed != collapsed || !_marks.SetEquals(marks)) return false;
+        for (var i = 0; i < _members.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_members[i], members[i])) return false;
+        }
+        return true;
+    }
+
+    internal void AppendRows(List<Row> rows, ref int stripe, System.Threading.CancellationToken token)
+    {
+        foreach (var template in _templates)
+        {
+            token.ThrowIfCancellationRequested();
+            // The first row is the system header; only visible positions
+            // participate in the alternating stripes, even after filtering.
+            var odd = template.IsPositionRow && stripe++ % 2 == 1;
+            rows.Add(template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd });
+        }
+    }
+}

@@ -9,12 +9,14 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private CancellationTokenSource? _summarySearchProjection;
-    private sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
+    internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
-        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts? CachedAmounts = null);
-    private sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
-        decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts);
+        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts? CachedAmounts = null,
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null);
+    internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
+        decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts,
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null);
 
     private sealed record SummaryProjectionOptions(string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
@@ -24,6 +26,7 @@ public partial class EstimateView
 
     private PreparedSummaryProjection? _summaryPreparedProjection;
     private (CostSummaryData Data, CostSummaryAmounts Amounts)? _summaryPublishedAmounts;
+    private IReadOnlyDictionary<long, SummaryKpGroupProjection>? _summaryPublishedKpGroups;
 
     private SummaryProjectionOptions CaptureSummaryProjectionOptions()
     {
@@ -47,6 +50,7 @@ public partial class EstimateView
         {
             CachedAmounts = _summaryPublishedAmounts is { } cached && ReferenceEquals(cached.Data, data)
                 ? cached.Amounts : null,
+            CachedKpGroups = _summaryPublishedKpGroups,
         };
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
@@ -124,7 +128,7 @@ public partial class EstimateView
         }
     }
 
-    private static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token)
+    internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var data = input.Data;
@@ -135,6 +139,7 @@ public partial class EstimateView
         var built = new List<SummaryRow>();
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
         int stripe = 0;
+        Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
 
         if (input.Mode == "same")
         {
@@ -165,6 +170,44 @@ public partial class EstimateView
                 built.Add(SummaryRowFromRec(item, markKinds, stripe++ % 2 == 1));
                 totMCost += item.MCost; totMSell += item.MSell;
                 totWCost += item.WCost; totWSell += item.WSell;
+            }
+        }
+        else if (input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000)
+        {
+            // Only the ordinary document order can reuse exact group templates.
+            // Retain one bounded set per published view, never live WPF rows.
+            kpGroups = new Dictionary<long, SummaryKpGroupProjection>();
+            var bySystem = rows.ToLookup(r => r.SystemId);
+            foreach (var (id, label, _) in data.Systems)
+            {
+                token.ThrowIfCancellationRequested();
+                var members = bySystem[id].ToArray();
+                if (members.Length == 0) continue;
+                var title = input.Labels.GetValueOrDefault(id, label);
+                var collapsed = id != 0 && input.CollapsedSystems.Contains(id);
+                var group = input.CachedKpGroups?.GetValueOrDefault(id);
+                if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
+                {
+                    var records = members.Select(ToRec).ToList();
+                    var groupAmounts = AccumulateSummaryGroup(records);
+                    var templates = new List<SummaryRow>
+                    {
+                        SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed)
+                    };
+                    if (!collapsed)
+                        foreach (var record in records)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            templates.Add(SummaryRowFromRec(record, markKinds, odd: false, indented: true));
+                        }
+                    group = new SummaryKpGroupProjection(members, title, collapsed, markKinds, groupAmounts, templates);
+                }
+                kpGroups[id] = group;
+                // Same system order and exact unrounded group amounts as the
+                // original implementation: no subtraction/addition delta.
+                totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
+                totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
+                group.AppendRows(built, ref stripe, token);
             }
         }
         else
@@ -268,6 +311,6 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
-        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amounts);
+        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amounts, kpGroups);
     }
 }

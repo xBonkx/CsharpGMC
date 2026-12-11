@@ -1,4 +1,6 @@
 using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Row = GmcSmeta.App.EstimateView.SummaryRow;
 
 internal static class SummaryRowSequenceChecks
@@ -75,7 +77,64 @@ internal static class SummaryRowSequenceChecks
         Require(SummaryRowSequence.Patch(uniqueLive, duplicateNext) &&
             ReferenceEquals(uniqueLive[0], duplicateNext[0]) && ReferenceEquals(uniqueLive[1], duplicateNext[1]),
             "Ambiguous next identities must not share a live row.");
-        Console.WriteLine("Summary row equivalence and exact restore candidates OK.");
+        CheckKpGroupProjection();
+        Console.WriteLine("Summary row equivalence, exact restore candidates and KP group reuse OK.");
+    }
+
+    private static void CheckKpGroupProjection()
+    {
+        CostSummaryRow Make(long id, long system, string name, decimal cost, decimal sell) =>
+            new(id, system, name, "шт", 1m, "Поставщик",
+                cost, sell, 0m, 0m, false, false, true, true,
+                cost, sell, null, null, false, cost, false, false);
+        var data = new CostSummaryData(
+            new (long Id, string Label, bool IsSub)[] { (1, "П1", false), (2, "П2", false) },
+            new[] { Make(1, 1, "А", 1.01m, 2.03m), Make(2, 1, "Б", 3.04m, 5.06m),
+                Make(3, 2, "В", 7.07m, 8.09m) },
+            new[] { (Name: "Транспорт", Cost: 2m, Sell: 3m, Kind: "trans") },
+            Array.Empty<string>(), 0m);
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        EstimateView.SummaryProjectionInput Input(CostSummaryData snapshot) => new(snapshot,
+            new CostSummarySearchIndex(snapshot.Rows, labels), labels, null, "", "kp", "kp",
+            false, CostMissingPrice.None, new(), new(), new());
+        EstimateView.SummaryProjection Build(EstimateView.SummaryProjectionInput input) =>
+            EstimateView.BuildSummaryProjection(input, System.Threading.CancellationToken.None);
+        void Equal(EstimateView.SummaryProjection actual, EstimateView.SummaryProjection expected)
+        {
+            Require(SummaryRowSequence.Same(actual.Rows, expected.Rows) &&
+                actual.MCost == expected.MCost && actual.MSell == expected.MSell &&
+                actual.WCost == expected.WCost && actual.WSell == expected.WSell &&
+                actual.Shown == expected.Shown && actual.Filtered == expected.Filtered &&
+                Equals(actual.Amounts, expected.Amounts), "Cached projection differs from full summary.");
+        }
+        var original = Build(Input(data));
+        // The ordinary name-sorted path is the old group builder; fixture order
+        // is already alphabetical in each system.
+        Equal(original, Build(Input(data) with { Sort = "name" }));
+        var next = SqlServerCostSummary.PreviewCell(data, new long[] { 1 }, "m_uprice", "6");
+        var cached = Build(Input(next) with { CachedKpGroups = original.KpGroups });
+        var fresh = Build(Input(next));
+        Equal(cached, fresh);
+        Equal(cached, Build(Input(next) with { Sort = "name" }));
+        Require(cached.KpGroups is not null && original.KpGroups is not null &&
+            !ReferenceEquals(cached.KpGroups[1], original.KpGroups[1]) &&
+            ReferenceEquals(cached.KpGroups[2], original.KpGroups[2]), "Only changed group should rebuild.");
+        // Live rows are mutable; cache templates, including their member IDs,
+        // must never be exposed to a DataGrid or a subsequent projection.
+        var live = cached.Rows.Single(r => r.PositionId == 3);
+        live.Name = "changed live";
+        live.MemberIds[0] = 999;
+        Equal(Build(Input(next) with { CachedKpGroups = cached.KpGroups }), fresh);
+
+        var filtered = Input(next) with { Search = "Б", CachedKpGroups = cached.KpGroups };
+        Equal(Build(filtered), Build(filtered with { CachedKpGroups = null }));
+        // Collapse of an earlier group changes stripe parity in later groups.
+        var collapse = Input(next) with { CollapsedSystems = new() { 1 }, CachedKpGroups = cached.KpGroups };
+        Equal(Build(collapse), Build(collapse with { CachedKpGroups = null }));
+        var marked = Input(next) with { MarkKinds = new() { "nowcost" }, CachedKpGroups = cached.KpGroups };
+        Equal(Build(marked), Build(marked with { CachedKpGroups = null }));
+        var reordered = next with { Rows = new[] { next.Rows[1], next.Rows[0], next.Rows[2] } };
+        Equal(Build(Input(reordered) with { CachedKpGroups = cached.KpGroups }), Build(Input(reordered)));
     }
 
     private static IEnumerable<Row> ThrowOnEnumeration()
