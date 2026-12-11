@@ -28,6 +28,26 @@ public sealed class CostTabRevisionPolicyTests
     }
 
     [Theory]
+    [InlineData(1, "r", "r", "r", true, false, true, true)]
+    [InlineData(2, "r", "r", "r", true, false, true, false)]
+    [InlineData(1, "r", "old", "r", true, false, true, false)]
+    [InlineData(1, "r", "r", "old", true, false, true, false)]
+    [InlineData(1, "r", "r", "r", false, false, true, false)]
+    [InlineData(1, "r", "r", "r", true, true, true, false)]
+    [InlineData(1, "r", "r", "r", true, false, false, false)]
+    [InlineData(1, "", "", "", true, false, true, false)]
+    public void PublishedBaselineReuseRequiresCompleteSettledMatchingParent(
+        int contract, string expected, string published, string baselineRevision,
+        bool hasBaseline, bool forced, bool settled, bool reuse)
+    {
+        var baseline = hasBaseline
+            ? new CellWriteBaseline(new UndoSnapshot(1, new()), "same")
+            : null;
+        Assert.Equal(reuse, CostTabRevisionPolicy.CanReusePublishedBaseline(contract,
+            expected, published, baselineRevision, baseline, forced, settled));
+    }
+
+    [Theory]
     [InlineData(1, "r", "r", true, true)]
     [InlineData(2, "r", "r", true, false)]
     [InlineData(1, "r", "foreign", true, false)]
