@@ -46,7 +46,10 @@ try {
         if (Test-Path -LiteralPath $childLog) {Copy-Item -LiteralPath $childLog -Destination (Join-Path $run ('client-'+$role+'.log'))}
     }
     $archive = Join-Path $root ('F61-Results-' + $runs[0].Name.Substring('f61-network-'.Length) + '.zip')
-    Compress-Archive -LiteralPath $run -DestinationPath $archive -CompressionLevel Optimal
+    # ZipFile is available on .NET Framework 4.5; Compress-Archive is absent
+    # from older Windows PowerShell installations such as the reported SERV.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($run,$archive,[IO.Compression.CompressionLevel]::Optimal,$true)
     Write-Host ('Результаты: ' + $run)
     Write-Host ('Архив для разбора: ' + $archive)
     exit $code

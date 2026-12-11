@@ -8,7 +8,7 @@ using Microsoft.Data.SqlClient;
 internal static class F61NetworkChecks
 {
     private sealed record Health(DateTimeOffset Utc, int Active, int Blocked, int Grants, long Runnable, long FreeMb);
-    internal static int Run(bool preflightOnly, bool summaryOnly = false, bool priceOnly = false)
+    internal static int Run(bool preflightOnly, bool summaryOnly = false, bool priceOnly = false, bool restrictedProbe = false)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_F61Net_" + nonce[..12];
@@ -26,6 +26,7 @@ internal static class F61NetworkChecks
         var created = false; var cleaned = false; var status = "FAIL"; var failure = "";
         var identity = ""; var version = ""; var transport = "";
         var physicalServer = ""; var connectionMs = 0d;
+        var sqlLogin = ""; var canObserveServer = false; var canCreateDatabase = false;
         var roundTrips = new List<double>();
         var detailedTrace = Environment.GetEnvironmentVariable("GMC_F61_NET_DETAILED_TRACE") == "1";
         using var master = new SqlConnection(admin.ConnectionString);
@@ -65,14 +66,31 @@ internal static class F61NetworkChecks
             using (var r = cmd.ExecuteReader())
             { r.Read(); identity = r.GetString(0); version = r.GetString(1); transport = r.GetString(2); physicalServer = r.GetString(3); }
             if (identity != @"DIMA\SQLEXPRESS" || transport != "TCP") throw new InvalidOperationException("Pinned TCP server mismatch");
-            for (var i = 0; i < 3; i++) { if (!Safe(Inspect())) throw new InvalidOperationException("Shared server busy; no workload admitted"); Thread.Sleep(1000); }
+            // Addressed negative test: reduce only this nonpooled master session
+            // to guest. No login, role, grant or server configuration changes.
+            if (restrictedProbe) {
+                if (!preflightOnly) throw new InvalidOperationException("Restricted probe must be read-only");
+                Exec(master, "EXECUTE AS USER=N'guest'");
+            }
             for (var i = 0; i < 5; i++) {
                 using var ping = new SqlCommand("SELECT 1", master) { CommandTimeout = 5 };
                 var started = Stopwatch.GetTimestamp(); ping.ExecuteScalar();
                 roundTrips.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 Thread.Sleep(50);
             }
+            using (var permissions = new SqlCommand("SELECT ORIGINAL_LOGIN(),HAS_PERMS_BY_NAME(NULL,NULL,'VIEW SERVER STATE'),HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE')", master) { CommandTimeout = 5 })
+            using (var r = permissions.ExecuteReader()) {
+                r.Read(); sqlLogin = r.GetString(0); canObserveServer = !r.IsDBNull(1) && r.GetInt32(1) == 1;
+                canCreateDatabase = !r.IsDBNull(2) && r.GetInt32(2) == 1;
+            }
+            if (!canObserveServer) {
+                failure = "MISSING_VIEW_SERVER_STATE";
+                status = preflightOnly ? "PROBE_ONLY_NO_SERVER_STATE" : "BLOCKED_PERMISSIONS";
+                return preflightOnly ? 0 : 1;
+            }
+            for (var i = 0; i < 3; i++) { if (!Safe(Inspect())) throw new InvalidOperationException("Shared server busy; no workload admitted"); Thread.Sleep(1000); }
             if (preflightOnly) { status = "PREFLIGHT_ONLY"; return 0; }
+            if (!canCreateDatabase) { failure = "MISSING_CREATE_ANY_DATABASE"; status = "BLOCKED_PERMISSIONS"; return 1; }
             // Coordinate only diagnostic runs across client/server machines.
             // This named application lock never participates in business writers.
             Exec(master, "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=N'GMC_F61_BOUNDED_DIAGNOSTIC',@LockMode=N'Exclusive',@LockOwner=N'Session',@LockTimeout=0; IF @r<0 THROW 51039,'Another diagnostic is active',1;");
@@ -201,6 +219,8 @@ internal static class F61NetworkChecks
                 Topology = string.Equals(Environment.MachineName, physicalServer, StringComparison.OrdinalIgnoreCase)
                     ? "SERVER_LOCAL_TCP_SHARED_SQL" : "CLIENT_PC_TCP_SHARED_SQL",
                 ClientMachine = Environment.MachineName, ConnectionMs = connectionMs, RoundTripMs = roundTrips,
+                SqlLogin = sqlLogin, CanObserveServer = canObserveServer, CanCreateDatabase = canCreateDatabase,
+                RestrictedSessionProbe = restrictedProbe,
                 DetailedTrace = detailedTrace,
                 MaxClients = 2, RowsPerDocument = 2501, DataMaxMb = 128, LogMaxMb = 64, DatabaseMaxDop = 1,
                 Isolation = "Separate synthetic catalog; shared Express CPU/memory/IO; no hard resource isolation",

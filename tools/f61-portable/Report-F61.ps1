@@ -26,6 +26,11 @@ $result | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $RunDire
 $dbText = if(!$e.Created){'Тестовая БД не создавалась.'}elseif($e.Cleaned){'Тестовая БД создана и удалена.'}else{'Тестовая БД НЕ удалена; сохраните результат и не повторяйте тест.'}
 $lines = @('Ф61 — результат ограниченной проверки', '', ('Место запуска: '+$e.Topology), ('Компьютер: '+$e.ClientMachine), ('Статус данных: '+$result.DataStatus), ('Статус задержек: '+$speed), $dbText)
 if ($e.Failure) {$lines += 'Причина остановки (код): '+$e.Failure}
+if ($e.Failure -match 'MISSING_VIEW_SERVER_STATE|SqlException:(300|297)') {
+    $lines += 'Подключение есть, но этой учётной записи SQL не разрешено наблюдать ресурсы сервера (VIEW SERVER STATE).'
+    $lines += 'Полный тест не запускался. Простые SELECT 1 измеряют только задержку соединения, без тестирования нагрузки и интерфейса.'
+}
+if ($e.Failure -eq 'MISSING_CREATE_ANY_DATABASE') {$lines += 'Нет права создать отдельную тестовую БД. Полный тест не запускался.'}
 if ($e.Failure -like '*51039*') {$lines += 'Уже выполняется другой диагностический прогон. Не запускайте тесты одновременно.'}
 if ($ping) {$lines += ('SQL SELECT 1: медиана {0:N1} мс, максимум {1:N1} мс' -f $ping.P50,$ping.Max)}
 if ($input) {$lines += ('Приём ввода интерфейсом: максимум {0:N1} мс' -f $input.Max)}
