@@ -100,6 +100,77 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void AdvanceLargeConcurrentReceiptPreservesExactOriginalProjection()
+    {
+        string[] fields = ["qty", "price", "purchase_price", "work_price", "name", "unit", "note"];
+        CellWriteBaseline Large(bool committed)
+        {
+            var seed = Baseline();
+            var tables = seed.Snapshot.TableNames.ToDictionary(k => k, k => seed.Snapshot.Rows(k).ToList());
+            tables["positions"] = Enumerable.Range(0, 2501).Select(i =>
+                new Dictionary<string, object?>
+                {
+                    ["id"] = 11L + i, ["system_id"] = 10L, ["qty"] = 2d,
+                    ["price"] = committed && i == 0 ? 110d : 100d,
+                    ["purchase_price"] = committed ? 70d : 50d,
+                    ["name"] = "Item", ["unit"] = "м", ["catalog_item_id"] = 4L,
+                    ["formulas"] = (i % 4) switch
+                    {
+                        0 => "{}",
+                        1 => "",
+                        2 => committed ? "{\"purchase_price\":\"=35*2\",\"opaque\":1}" : "{\"purchase_price\":\"=25*2\",\"opaque\":1}",
+                        _ => "{\"qty\":null,\"price\":\"=50*2\"}"
+                    }
+                }).ToList();
+            return new CellWriteBaseline(new UndoSnapshot(1, tables), seed.Context);
+        }
+
+        var before = Large(false);
+        var after = Large(true);
+        var ids = new HashSet<long> { 11L };
+        var oldRows = before.Snapshot.Rows("positions");
+        var expectedTables = after.Snapshot.TableNames.ToDictionary(k => k,
+            k => after.Snapshot.Rows(k).Select(row => new Dictionary<string, object?>(row)).ToList());
+        // Reference implementation: the former per-cell parse/replace loop.
+        for (int i = 0; i < oldRows.Count; i++)
+        {
+            var old = oldRows[i];
+            var row = expectedTables["positions"][i];
+            row["catalog_item_id"] = old.GetValueOrDefault("catalog_item_id");
+            var currentText = (string)row["formulas"]!;
+            var current = string.IsNullOrWhiteSpace(currentText) ? new System.Text.Json.Nodes.JsonObject() :
+                System.Text.Json.Nodes.JsonNode.Parse(currentText)!.AsObject();
+            foreach (var field in fields)
+            {
+                if (i == 0 && field == "price") continue;
+                row[field] = old.GetValueOrDefault(field);
+                var oldText = (string)old["formulas"]!;
+                var formula = string.IsNullOrWhiteSpace(oldText) ? "" :
+                    System.Text.Json.Nodes.JsonNode.Parse(oldText)!.AsObject()[field]?.ToJsonString() ?? "";
+                if (formula.Length == 0) current.Remove(field);
+                else current[field] = System.Text.Json.Nodes.JsonNode.Parse(formula);
+            }
+            row["formulas"] = current.ToJsonString();
+        }
+
+        var advanced = before.Advance(after, ids, "price");
+        Assert.Equal(new UndoSnapshot(1, expectedTables).Canonical, advanced.Snapshot.Canonical);
+        Assert.Null(advanced.Conflict(after, 11, "price", "120"));
+        Assert.NotNull(advanced.Conflict(after, 11, "purchase_price", "80"));
+        Assert.Equal(50d, before.Snapshot.Rows("positions")[0]["purchase_price"]);
+        Assert.Equal(70d, after.Snapshot.Rows("positions")[0]["purchase_price"]);
+    }
+
+    [Theory]
+    [InlineData("bad")]
+    [InlineData("[]")]
+    public void AdvanceDoesNotAcceptMalformedOriginalFormulaMap(string formulas)
+    {
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
+            Baseline(formulas: formulas).Advance(Baseline(price: 123), 11, "price"));
+    }
+
+    [Fact]
     public void PurchaseGroupAllowsIndependentQuantityAndPriceChanges()
     {
         var before = Baseline();
