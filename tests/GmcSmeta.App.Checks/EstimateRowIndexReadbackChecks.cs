@@ -66,9 +66,55 @@ internal static class EstimateRowIndexReadbackChecks
                     throw new Exception("Large readback must fall back to a fresh index.");
             }
         }
+        CheckInitialWorkerRows();
         CheckSelectionIdentity();
         CheckSelectionDelta();
         Console.WriteLine("Estimate row index incremental readback OK (0–25000 positions).");
+    }
+
+    private static void CheckInitialWorkerRows()
+    {
+        var sources = Enumerable.Range(1, 2501).Select(id =>
+            new EstimateRow(RowKind.Position, 1, id, id, false, id.ToString(),
+                "Воздуховод прямоугольный 200х200", "м", 2m, 10m, 20m, 5m, false, "")
+            { SystemId = 7, IsAreaSummary = id == 10 }).ToArray();
+        foreach (var prepareArea in new[] { false, true })
+        {
+            var prepared = Task.Run(() => EstimateRowViewIndex.PrepareUnpublished(
+                sources, prepareArea, CancellationToken.None)).GetAwaiter().GetResult();
+            var expected = EstimateRowViewIndex.Reconcile(new(), sources, true);
+            for (int i = 0; i < sources.Length; i++)
+            {
+                var a = prepared[i];
+                var b = expected[i];
+                if (prepareArea) b.FillArea();
+                if (!ReferenceEquals(a.Source, sources[i]) ||
+                    a.Name != b.Name || a.Unit != b.Unit || a.QtyText != b.QtyText ||
+                    a.PriceText != b.PriceText || a.PurchaseText != b.PurchaseText ||
+                    a.WorkText != b.WorkText || a.DisplayAmount != b.DisplayAmount ||
+                    a.AreaUnitEditText != b.AreaUnitEditText || a.AreaUnitDisplay != b.AreaUnitDisplay ||
+                    a.AreaTotalDisplay != b.AreaTotalDisplay || a.AreaUnitTip != b.AreaUnitTip ||
+                    a.AreaTotalTip != b.AreaTotalTip || a.AreaWarning != b.AreaWarning ||
+                    a.AreaManualFlag != b.AreaManualFlag)
+                    throw new Exception("Worker preparation changed the authoritative presentation.");
+                if (prepareArea)
+                {
+                    int notifications = 0;
+                    a.PropertyChanged += (_, _) => notifications++;
+                    a.FillArea();
+                    if (notifications != 0)
+                        throw new Exception("Initial area formatting should not repeat on publication.");
+                }
+            }
+        }
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            _ = EstimateRowViewIndex.PrepareUnpublished(sources, true, cancelled.Token);
+            throw new Exception("Cancelled initial preparation was accepted.");
+        }
+        catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { }
     }
 
     private static void CheckSelectionIdentity()
