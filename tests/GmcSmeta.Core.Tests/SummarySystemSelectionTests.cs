@@ -51,6 +51,21 @@ public sealed class SummarySystemSelectionTests
         Assert.Null(SummarySystemSelection.RowKey("extra", 0, null, []));
     }
 
+    [Theory]
+    [InlineData("pos", null)]
+    [InlineData("system", null)]
+    [InlineData("system", "Поставщик:А")]
+    [InlineData("total", null)]
+    [InlineData("extra", null)]
+    public void SingleIdArrayUsesSameIdentityAsGeneralEnumerable(string kind, string? supplier)
+    {
+        foreach (var id in new long[] { 0, 1, -1, long.MaxValue })
+        {
+            var expected = SummarySystemSelection.RowKey(kind, 25, supplier, new List<long> { id });
+            Assert.Equal(expected, SummarySystemSelection.RowKey(kind, 25, supplier, new[] { id }));
+        }
+    }
+
     [Fact]
     public void LabelsUseActualParentNotAdjacentSystem()
     {

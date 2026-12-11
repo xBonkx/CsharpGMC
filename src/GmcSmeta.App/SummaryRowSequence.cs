@@ -13,17 +13,18 @@ internal static class SummaryRowSequence
         {
             var a = current[i];
             var b = next[i];
-            if (ReferenceEquals(a, b)) continue;
-            if (!a.MemberIds.AsSpan().SequenceEqual(b.MemberIds)) return false;
-            // Record equality checks every stored presentation field, not just
-            // the visible amounts. Normalize the sole array field for comparison.
-            if (a.MemberIds != b.MemberIds)
-            {
-                if ((a with { MemberIds = b.MemberIds }) != b) return false;
-            }
-            else if (a != b) return false;
+            if (!SameRow(a, b)) return false;
         }
         return true;
+    }
+
+    private static bool SameRow(Row a, Row b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (!a.MemberIds.AsSpan().SequenceEqual(b.MemberIds)) return false;
+        // Record equality checks all stored presentation fields. Normalize
+        // the array reference only after proving the actual write-target order.
+        return a.MemberIds == b.MemberIds ? a == b : (a with { MemberIds = b.MemberIds }) == b;
     }
 
     internal static string Identity(Row row) =>
@@ -57,8 +58,7 @@ internal static class SummaryRowSequence
         for (var i = 0; !structural && i < target.Length; i++)
             structural = !ReferenceEquals(current[i], target[i]);
         for (var i = 0; i < next.Count; i++)
-            if (!ReferenceEquals(target[i], next[i]) &&
-                (target[i] with { MemberIds = next[i].MemberIds }) != next[i]) target[i].ApplyPresentation(next[i]);
+            if (!SameRow(target[i], next[i])) target[i].ApplyPresentation(next[i]);
         if (!structural) return false;
         if (!allowStructure) return true;
         for (var i = 0; i < target.Length; i++)

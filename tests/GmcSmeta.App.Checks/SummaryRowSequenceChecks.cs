@@ -35,6 +35,12 @@ internal static class SummaryRowSequenceChecks
         Require(!SummaryRowSequence.Same(new[] { group }, new[] { group with { MemberIds = new long[] { 2, 1 } } }),
             "Member order must not silently change.");
 
+        var reorderedGroup = group with { MemberIds = new long[] { 2, 1 } };
+        var groupedLive = new System.Collections.ObjectModel.ObservableCollection<Row>(new[] { group });
+        if (SummaryRowSequence.Patch(groupedLive, new[] { reorderedGroup }, allowStructure: false) ||
+            !ReferenceEquals(groupedLive[0], group) || !group.MemberIds.SequenceEqual(reorderedGroup.MemberIds))
+            throw new Exception("Stable group identity must still publish the actual member order.");
+
         var wanted = new HashSet<string> { "pos:1", "pos:2" };
         var targets = SummaryRowSequence.RestoreCandidates(original, wanted, "pos:25000");
         Require(targets.Count == 3 && ReferenceEquals(targets["pos:25000"], original[^1]), "Selection/anchor targets lost.");

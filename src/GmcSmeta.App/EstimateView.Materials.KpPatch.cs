@@ -9,12 +9,15 @@ public partial class EstimateView
     private CostMaterialsData? _materialsKpPublished;
     private MaterialsTileTotals.GroupedCounts? _materialsKpCounts;
     private int _materialsKpContract;
+    private MaterialsKpRowIndex? _materialsKpRowIndex;
 
     private void RememberMaterialsKp(CostMaterialsData? data, MaterialsTileTotals.GroupedCounts? counts)
     {
         _materialsKpPublished = data;
         _materialsKpCounts = counts;
         _materialsKpContract = _contractId;
+        if (data is null || _materialsKpRowIndex?.Matches(_materialsBuilt) != true)
+            _materialsKpRowIndex = null;
     }
 
     private static MaterialsRow MaterialsKpHeader(long id, string num, string name, bool isSub,
@@ -45,22 +48,27 @@ public partial class EstimateView
             MaterialsKpPatchPlan.TryCreate(previous, data) is not { } plan) return false;
 
         // Validate and prepare every affected row before touching the live grid.
+        // The index belongs to the exact live hierarchy list, not the incoming
+        // financial snapshot. A full rebuild publishes a new list; ordinary
+        // sparse patches retain its identities and never change their keys.
+        if (_materialsKpRowIndex?.Matches(_materialsBuilt) != true)
+            _materialsKpRowIndex = new MaterialsKpRowIndex(_materialsBuilt);
+        var index = _materialsKpRowIndex;
         var patches = new List<(MaterialsRow Row, MaterialsRow Next)>();
-        var matched = new HashSet<long>();
         var headers = new Dictionary<long, MaterialsRow>();
-        foreach (var row in _materialsBuilt)
+        foreach (var (id, position) in plan.Changed)
         {
-            if (row.IsSystemHeader && plan.FinancialSystems.Contains(row.SystemId))
-            {
-                if (!headers.TryAdd(row.SystemId, row)) return false;
-            }
-            if (!plan.Changed.TryGetValue(row.PositionId, out var position)) continue;
-            if (!matched.Add(row.PositionId) || row.Source is not { } old ||
+            if (index.Position(id) is not { } row || row.PositionId != id || row.Source is not { } old ||
                 old.Id != position.Id || old.SystemId != position.SystemId || old.ParentId != position.ParentId)
                 return false;
             patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent)));
         }
-        if (matched.Count != plan.Changed.Count || headers.Count != plan.FinancialSystems.Count) return false;
+        foreach (var id in plan.FinancialSystems)
+        {
+            if (index.Header(id) is not { IsSystemHeader: true } header || header.SystemId != id)
+                return false;
+            headers.Add(id, header);
+        }
         // Use exact unrounded contributions, never rounded UI values. A delta
         // is accepted only with the bounded decimal proof and exact source.
         var totals = MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan) ??

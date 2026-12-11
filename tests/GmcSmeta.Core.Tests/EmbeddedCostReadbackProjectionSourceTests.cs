@@ -73,7 +73,11 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("preserveRows && isKp && prepared is null && TryPatchMaterialsKp", main);
         Assert.Contains("PublishMaterialsRows(patchedCounts, preserveRows)", main);
         var sparse = Source("EstimateView.Materials.KpPatch.cs");
-        Assert.Contains("matched.Count != plan.Changed.Count", sparse);
+        Assert.Contains("_materialsKpRowIndex?.Matches(_materialsBuilt)", sparse);
+        Assert.Contains("foreach (var (id, position) in plan.Changed)", sparse);
+        Assert.Contains("index.Position(id)", sparse);
+        Assert.Contains("index.Header(id)", sparse);
+        Assert.DoesNotContain("foreach (var row in _materialsBuilt)", sparse);
         Assert.Contains("MaterialsTileTotals.TryApplyExactDelta(previousCounts, plan)", sparse);
         Assert.Contains("plan.FinancialSystems.Count == 0", sparse);
         Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", sparse);

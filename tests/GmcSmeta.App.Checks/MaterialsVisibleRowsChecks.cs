@@ -40,6 +40,7 @@ internal static class MaterialsVisibleRowsChecks
             throw new Exception("Authoritative row replacement was skipped.");
         CheckNested();
         CheckReuse();
+        CheckSparseIndex();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
     }
 
@@ -99,6 +100,30 @@ internal static class MaterialsVisibleRowsChecks
         if (ReferenceEquals(index, fresh) || fresh.FilterCurrent("", true, false, null).Count != 0 ||
             index.Filter("труба", true, false, null, expanded: [true, true]).Count != 2)
             throw new Exception("Filter predicates must be immutable and changed membership must rebuild.");
+    }
+
+    private static void CheckSparseIndex()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 0 };
+        var first = new Row { Parent = header, PositionId = 1, Name = "first" };
+        var second = new Row { Parent = header, PositionId = 2 };
+        var rows = new List<Row> { header, first, second };
+        var index = new MaterialsKpRowIndex(rows);
+        if (!index.Matches(rows) || index.Matches(rows.ToList()) ||
+            !ReferenceEquals(index.Position(1), first) || !ReferenceEquals(index.Header(0), header) ||
+            index.Position(0) is not null || index.Position(999) is not null)
+            throw new Exception("Sparse material lookup must belong to the exact hierarchy.");
+        first.ApplyPresentation(new Row { Parent = header, PositionId = 1, Name = "changed" });
+        if (!ReferenceEquals(index.Position(1), first) || index.Position(1)?.Name != "changed")
+            throw new Exception("Sparse material lookup must retain live presentation identity.");
+        var ambiguous = new MaterialsKpRowIndex(new List<Row>
+        {
+            header, new() { IsSystemHeader = true, SystemId = 0 }, new() { IsSystemHeader = true, SystemId = 0 },
+            first, new() { PositionId = 1 }, new() { PositionId = 1 }, second
+        });
+        if (ambiguous.Header(0) is not null || ambiguous.Position(1) is not null ||
+            !ReferenceEquals(ambiguous.Position(2), second))
+            throw new Exception("Ambiguous sparse lookup must fail closed even after a third occurrence.");
     }
 
     // Previous two-pass implementation as an independent oracle for non-nested rows.

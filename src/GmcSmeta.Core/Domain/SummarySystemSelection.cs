@@ -39,9 +39,17 @@ public static class SummarySystemSelection
     {
         if (kind == "total") return "total";
         if (kind is not ("pos" or "system")) return null;
-        var ids = members.Distinct().OrderBy(id => id).ToArray();
-        if (ids.Length == 0) return null;
-        var suffix = string.Join(",", ids);
+        // Every ordinary position carries one ID in an array. Avoid building
+        // a Distinct set, sorter and array for each row in the grid patch.
+        string suffix;
+        if (members is long[] { Length: 1 } single)
+            suffix = single[0].ToString();
+        else
+        {
+            var ids = members.Distinct().OrderBy(id => id).ToArray();
+            if (ids.Length == 0) return null;
+            suffix = string.Join(",", ids);
+        }
         if (kind == "pos") return "pos:" + suffix;
         return supplierKey is null ? $"sys:{systemId}:{suffix}" :
             $"supplier:{supplierKey.Length}:{supplierKey}:{suffix}";
