@@ -5,7 +5,7 @@ namespace GmcSmeta.App;
 /// <summary>
 /// Structural lookups for the current authoritative editor snapshot. Advance
 /// cached maps only when their keys stay valid. Never cache editable text or money.
-/// All access is on the estimate's UI thread.
+/// Once published, all access is on the estimate's UI thread.
 /// </summary>
 internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> rows)
 {
@@ -42,6 +42,71 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         }
         token.ThrowIfCancellationRequested();
         return rows;
+    }
+
+    // One common projection algorithm for the UI and the unpublished
+    // initial rows. On the worker all inputs are private snapshots.
+    internal List<EditableEstimateRow> BuildVisibleDocumentRows(
+        IReadOnlyList<EstimateRow> projected, IReadOnlyList<EstimateRow> documentRows,
+        IReadOnlySet<int> collapsedSections, IReadOnlySet<int> expandedAreas,
+        bool ordinaryComponentsCollapsed, bool honorFolds, bool flat,
+        bool showPositionNumbers, CancellationToken token = default)
+    {
+        var rootFolded = false;
+        var subFolded = false;
+        var visible = new List<EditableEstimateRow>(projected.Count);
+        var areaSummaryIds = AreaSummaryIds;
+        foreach (var row in Project(projected, documentRows))
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.IsSystem && row.Level == 0)
+            {
+                rootFolded = honorFolds && collapsedSections.Contains(row.Source.SystemId);
+                subFolded = false;
+            }
+            else if (row.IsSystem && row.Level == 1)
+                subFolded = honorFolds && collapsedSections.Contains(row.Source.SystemId);
+
+            if (rootFolded && row.Level > 0) continue;
+            if (subFolded && row.Level > 1) continue;
+            if (row.IsSub && row.Source.ParentPositionId is int parentId &&
+                !EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),
+                    expandedAreas.Contains(parentId), ordinaryComponentsCollapsed))
+                continue;
+            PrepareDocumentRow(row, flat, showPositionNumbers);
+            visible.Add(row);
+        }
+        token.ThrowIfCancellationRequested();
+        return visible;
+    }
+
+    // Only the default unfiltered initial view uses this handoff. The
+    // Dispatcher checks row identity and all captured folding options before
+    // using Visible; the structural index itself remains valid regardless
+    // of later view-option changes.
+    internal sealed record InitialProjection(
+        EstimateRowViewIndex Index, IReadOnlyList<EstimateRow> Sources,
+        HashSet<int> CollapsedSections, HashSet<int> ExpandedAreas,
+        bool OrdinaryComponentsCollapsed, List<EditableEstimateRow> Visible)
+    {
+        internal bool Matches(EstimateRowViewIndex index, IReadOnlyList<EstimateRow> sources,
+            IReadOnlySet<int> collapsedSections, IReadOnlySet<int> expandedAreas,
+            bool ordinaryComponentsCollapsed) =>
+            ReferenceEquals(Index, index) && ReferenceEquals(Sources, sources) &&
+            OrdinaryComponentsCollapsed == ordinaryComponentsCollapsed &&
+            CollapsedSections.SetEquals(collapsedSections) && ExpandedAreas.SetEquals(expandedAreas);
+    }
+
+    internal static InitialProjection PrepareInitialProjection(List<EditableEstimateRow> rows,
+        IReadOnlyList<EstimateRow> sources, HashSet<int> collapsedSections,
+        HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
+    {
+        var index = new EstimateRowViewIndex(rows);
+        var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections,
+            expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
+            showPositionNumbers: false, token: token);
+        return new InitialProjection(index, sources, collapsedSections, expandedAreas,
+            ordinaryComponentsCollapsed, visible);
     }
 
     // Keep the original list when all SQL records are equal. A changed record
