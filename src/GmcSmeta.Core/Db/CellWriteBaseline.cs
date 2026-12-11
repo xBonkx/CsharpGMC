@@ -265,6 +265,42 @@ public sealed class CellWriteBaseline
         return null;
     }
 
+    // Snapshot SQL orders positions by unique numeric id. Prove that shape
+    // before omitting the two full id dictionaries on a singleton purchase.
+    // Unusual/test snapshots keep the original dictionary-based checks.
+    private static bool TryOrderedSingletonPurchase(UndoSnapshot before, UndoSnapshot now,
+        long targetId, bool preserveGrouping, out string? problem)
+    {
+        problem = null;
+        var left = before.Rows("positions");
+        var right = now.Rows("positions");
+        if (left.Count != right.Count) return false;
+        long previous = 0;
+        bool found = false;
+        bool membershipChanged = false;
+        static long? SqlId(Dictionary<string, object?> row) =>
+            row.GetValueOrDefault("id") switch { long id => id, int id => id, _ => null };
+        for (int i = 0; i < left.Count; i++)
+        {
+            var old = left[i];
+            var actual = right[i];
+            var id = SqlId(old);
+            if (id is null || id.Value <= previous || id != SqlId(actual)) return false;
+            previous = id.Value;
+            found |= previous == targetId;
+            if (preserveGrouping && !membershipChanged &&
+                (!SameCell(old, actual, "name") || !SameCell(old, actual, "unit") ||
+                    !Equals(old.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id"))))
+                membershipChanged = true;
+        }
+        if (!found) return false;
+        // The target price and identity and the complete dependency scope
+        // were already checked by Conflict before this method is called.
+        if (membershipChanged)
+            problem = "Мог измениться состав группы. Обновите сводную перед записью.";
+        return true;
+    }
+
     // Grouped material purchases have a fixed selection derived from names/units.
     // Validate the shared context once and every target before the first write.
     internal string? PurchaseConflict(CellWriteBaseline now,
@@ -274,6 +310,8 @@ public sealed class CellWriteBaseline
         var first = edits[0];
         var problem = Conflict(now, first.PositionId, "purchase_price", first.Input);
         if (problem is not null) return problem;
+        if (edits.Count == 1 && TryOrderedSingletonPurchase(Snapshot, now.Snapshot,
+            first.PositionId, preserveGrouping, out problem)) return problem;
         var originals = Snapshot.Rows("positions").ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
         var current = now.Snapshot.Rows("positions").ToDictionary(
