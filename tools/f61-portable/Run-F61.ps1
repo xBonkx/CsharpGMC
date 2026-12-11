@@ -52,6 +52,7 @@ try {
     $runs = @(Get-ChildItem (Join-Path $root 'outputs') -Directory | Where-Object {!$before.ContainsKey($_.FullName) -and $_.Name -like 'f61-network-*'})
     if ($runs.Count -ne 1) { throw 'Expected one diagnostic result folder.' }
     $run = $runs[0].FullName
+    Copy-Item -LiteralPath (Join-Path $root 'f61-portable.json') -Destination (Join-Path $run 'package.json')
     & (Join-Path $root 'Report-F61.ps1') -RunDirectory $run
     Copy-Item -LiteralPath $sessionLog -Destination (Join-Path $run 'session.log')
     foreach ($role in @('a','b')) {
