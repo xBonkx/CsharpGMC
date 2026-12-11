@@ -121,6 +121,22 @@ public sealed class CellWriteBaseline
     private static string Cell(Dictionary<string, object?> row, string field) =>
         JsonSerializer.Serialize(new { Value = row.GetValueOrDefault(field), Formula = Formula(row, field) });
 
+    // The usual SQL row has no formulas. Comparing its exact scalar JSON
+    // value avoids allocating two serialized cell wrappers under meta.rev.
+    // Unknown/nonempty formula maps retain the original comparison.
+    private static bool SameCell(Dictionary<string, object?> before,
+        Dictionary<string, object?> now, string field)
+    {
+        static bool EmptyMap(Dictionary<string, object?> row)
+        {
+            var text = Convert.ToString(row.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
+            return string.IsNullOrWhiteSpace(text) || text == "{}";
+        }
+        return EmptyMap(before) && EmptyMap(now)
+            ? SameDependencyValue(before.GetValueOrDefault(field), now.GetValueOrDefault(field))
+            : Cell(before, field) == Cell(now, field);
+    }
+
     private static string Display(Dictionary<string, object?> row, string field)
     {
         var formula = Formula(row, field);
@@ -199,7 +215,7 @@ public sealed class CellWriteBaseline
         // serializations. Malformed JSON still fails closed, even if identical.
         if (oldText == actualText)
         {
-            if (!string.IsNullOrWhiteSpace(oldText))
+            if (!string.IsNullOrWhiteSpace(oldText) && oldText != "{}")
                 _ = JsonNode.Parse(oldText) as JsonObject ?? throw new JsonException("Некорректные формулы.");
             return true;
         }
@@ -222,14 +238,14 @@ public sealed class CellWriteBaseline
         var before = Position(Snapshot, id);
         var current = Position(now.Snapshot, id);
         if (before is null || current is null) return "Позиция удалена или перенесена. Правка не записана.";
-        if (Cell(before, field) != Cell(current, field))
+        if (!SameCell(before, current, field))
         {
             // A cell mismatch alone is insufficient: reject continuation if
             // the document, scope, identity or dependent data changed as well.
             isolated = CanContinueQueue(id, field) && now.CanContinueQueue(id, field) &&
                 Context == now.Context && SameDependencies(Snapshot, now.Snapshot) &&
-                Cell(before, "name") == Cell(current, "name") &&
-                Cell(before, "unit") == Cell(current, "unit") &&
+                SameCell(before, current, "name") &&
+                SameCell(before, current, "unit") &&
                 Equals(before.GetValueOrDefault("catalog_item_id"), current.GetValueOrDefault("catalog_item_id"));
             return $"Эту ячейку изменили. Исходное: «{Display(before, field)}». " +
                 $"Сейчас на сервере: «{Display(current, field)}». Ваш ввод: «{input}». " +
@@ -237,7 +253,7 @@ public sealed class CellWriteBaseline
         }
         // A renamed/reclassified item is not independent of its quantity or
         // price: name/unit also determine catalog identity and area rules.
-        if (Cell(before, "name") != Cell(current, "name") || Cell(before, "unit") != Cell(current, "unit") ||
+        if (!SameCell(before, current, "name") || !SameCell(before, current, "unit") ||
             !Equals(before.GetValueOrDefault("catalog_item_id"), current.GetValueOrDefault("catalog_item_id")))
             return "Название или единицу измерения изменили. Обновите строку перед записью.";
         if (Context != now.Context || !SameDependencies(Snapshot, now.Snapshot))
@@ -248,7 +264,7 @@ public sealed class CellWriteBaseline
     // Grouped material purchases have a fixed selection derived from names/units.
     // Validate the shared context once and every target before the first write.
     internal string? PurchaseConflict(CellWriteBaseline now,
-        IReadOnlyList<(long PositionId, string Input)> edits)
+        IReadOnlyList<(long PositionId, string Input)> edits, bool preserveGrouping = false)
     {
         if (edits.Count == 0) return "Не выбраны позиции.";
         var first = edits[0];
@@ -263,21 +279,22 @@ public sealed class CellWriteBaseline
             if (!originals.TryGetValue(edit.PositionId, out var old) ||
                 !current.TryGetValue(edit.PositionId, out var actual))
                 return $"Позиция {edit.PositionId} удалена или перенесена. Группа не записана.";
-            if (Cell(old, "purchase_price") != Cell(actual, "purchase_price"))
+            if (!SameCell(old, actual, "purchase_price"))
                 return $"Позиция {edit.PositionId}: исходное «{Display(old, "purchase_price")}», " +
                     $"на сервере «{Display(actual, "purchase_price")}», ваш ввод «{edit.Input}». Группа не записана.";
-            if (Cell(old, "name") != Cell(actual, "name") || Cell(old, "unit") != Cell(actual, "unit") ||
+            if (!SameCell(old, actual, "name") || !SameCell(old, actual, "unit") ||
                 !Equals(old.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id")))
                 return "Изменилось наименование, единица или каталог позиции. Группа не записана.";
         }
         // A renamed row can enter or leave a displayed merged group. Do not
         // apply an old group selection when its membership may have changed.
-        if (edits.Count > 1 && originals.Any(pair =>
+        if ((edits.Count > 1 || preserveGrouping) && originals.Any(pair =>
                 !current.TryGetValue(pair.Key, out var actual) ||
-                Cell(pair.Value, "name") != Cell(actual, "name") ||
-                Cell(pair.Value, "unit") != Cell(actual, "unit") ||
+                !SameCell(pair.Value, actual, "name") ||
+                !SameCell(pair.Value, actual, "unit") ||
                 !Equals(pair.Value.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id"))))
-            return "Мог измениться состав группы. Обновите материалы перед записью.";
+            return edits.Count > 1 ? "Мог измениться состав группы. Обновите материалы перед записью."
+                : "Мог измениться состав группы. Обновите сводную перед записью.";
         return null;
     }
 
@@ -304,15 +321,15 @@ public sealed class CellWriteBaseline
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
         return edits.All(edit => originals.ContainsKey(edit.PositionId) && current.ContainsKey(edit.PositionId)) &&
             originals.All(pair => current.TryGetValue(pair.Key, out var actual) &&
-                Cell(pair.Value, "name") == Cell(actual, "name") &&
-                Cell(pair.Value, "unit") == Cell(actual, "unit") &&
+                SameCell(pair.Value, actual, "name") &&
+                SameCell(pair.Value, actual, "unit") &&
                 Equals(pair.Value.GetValueOrDefault("catalog_item_id"), actual.GetValueOrDefault("catalog_item_id")));
     }
 
     internal string? PurchaseConflict(CellWriteBaseline now,
-        IReadOnlyList<(long PositionId, string Input)> edits, out bool isolated)
+        IReadOnlyList<(long PositionId, string Input)> edits, out bool isolated, bool preserveGrouping = false)
     {
-        var problem = PurchaseConflict(now, edits);
+        var problem = PurchaseConflict(now, edits, preserveGrouping);
         isolated = problem is not null && CanContinuePurchaseQueue(now, edits) &&
             edits.Any(edit => Cell(Position(Snapshot, edit.PositionId)!, "purchase_price") !=
                 Cell(Position(now.Snapshot, edit.PositionId)!, "purchase_price"));
