@@ -204,6 +204,9 @@ public partial class EstimateView
                 var revisionBeforeReadback = revision;
                 var receiptBaseline = committedBaseline;
                 var materialsOptions = mode == "materials" ? CaptureMaterialsProjectionOptions() : null;
+                // Immutable optimistic display snapshot, not a transaction
+                // baseline. Never capture mutable grid rows in this worker.
+                var materialsPreview = mode == "materials" ? _materialsData : null;
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
@@ -220,6 +223,13 @@ public partial class EstimateView
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (freshBaseline is null || (head != revisionBeforeReadback && receiptBaseline?.MatchesDocument(freshBaseline) != true))
                             break;
+                        // The SQL read and all revision/baseline fences have
+                        // already succeeded. An exact display match needs no
+                        // second formatting, grouping or index construction.
+                        if (materialsPreview is not null && snapshot is CostMaterialsData materialReadback &&
+                            MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback) is { } equivalent)
+                            return (Data: (T)(object)equivalent, Baseline: freshBaseline, Revision: head,
+                                Prepared: (MaterialsPreparedProjection?)null);
                         return (Data: snapshot, Baseline: freshBaseline, Revision: head,
                             Prepared: materialsOptions is not null && snapshot is CostMaterialsData materials
                                 ? PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None) : null);

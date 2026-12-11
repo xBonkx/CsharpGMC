@@ -11,6 +11,57 @@ public sealed class MaterialsProjectionPolicyTests
         new(id, system, parent, "A", "шт", qty, price, plan, fact, supplier, "", "", work);
 
     [Fact]
+    public void EqualReadbackSharesOnlyExactImmutableDisplayCollections()
+    {
+        var preview = new CostMaterialsData(
+            new (long, string, bool, long?)[] { (1, "П1", false, null), (2, "П2", true, 1) },
+            Enumerable.Range(1, 2500).Select(i => P(i, system: i == 2 ? 2 : 1,
+                parent: i == 3 ? 1 : null)).ToArray(), 50m, 20m, false)
+            { TransportNoteJson = "note" };
+        var observed = preview with
+        {
+            Systems = preview.Systems.ToArray(),
+            Positions = preview.Positions.Select(p => p with { }).ToArray(),
+        };
+        var reused = MaterialsProjection.TryReuseEqualReadback(preview, observed);
+        Assert.NotNull(reused);
+        Assert.NotSame(preview, reused);
+        Assert.NotSame(observed, reused);
+        Assert.Equal(preview, reused);
+        Assert.Same(preview.Positions, reused!.Positions);
+        Assert.Same(preview.Systems, reused.Systems);
+        Assert.NotSame(observed.Positions, reused.Positions);
+        // All metadata and all original row values/order must match, even
+        // when there is no effect on a displayed financial total.
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { Locked = true }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { TransportNoteJson = "other" }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { TransportAmount = 51m }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { TransportCost = null }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { Systems = observed.Systems.Reverse().ToArray() }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { Positions = observed.Positions.Reverse().ToArray() }));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { Positions = observed.Positions.Skip(1).ToArray() }));
+        foreach (var changed in new[]
+        {
+            observed.Positions[0] with { Price = 101m },
+            observed.Positions[0] with { Supplier = "Коллега" },
+            observed.Positions[0] with { CostNote = "Примечание" },
+            observed.Positions[0] with { CostColor = "#FFF1A8" },
+            observed.Positions[0] with { Fact = 30m },
+            observed.Positions[0] with { IsAreaSummary = true },
+            observed.Positions[0] with { ParentId = 2 },
+        })
+        {
+            var rows = observed.Positions.ToArray();
+            rows[0] = changed;
+            Assert.Null(MaterialsProjection.TryReuseEqualReadback(preview, observed with { Positions = rows }));
+        }
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            MaterialsProjection.TryReuseEqualReadback(preview, observed, cancellation.Token));
+    }
+
+    [Fact]
     public void PreviewRowsKeepsIdentityForNoOpAndUnchangedPositions()
     {
         var data = new CostMaterialsData(new (long, string, bool, long?)[] { (1, "П1", false, null) },

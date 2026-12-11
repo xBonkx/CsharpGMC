@@ -86,6 +86,26 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.DoesNotContain("SqlServer", sparse);
     }
     [Fact]
+    public void MaterialsSkipsDuplicatePresentationOnlyAfterFencedEqualSqlReadback()
+    {
+        var queue = Source("EstimateView.CostTabQueue.cs");
+        var read = queue.IndexOf("var snapshot = read(conn, contract);", StringComparison.Ordinal);
+        var fence = queue.IndexOf("if (head != SqlServerDatabase.Revision(conn)) continue;", read, StringComparison.Ordinal);
+        var baseline = queue.IndexOf("if (freshBaseline is null ||", fence, StringComparison.Ordinal);
+        var reuse = queue.IndexOf("MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback)", baseline, StringComparison.Ordinal);
+        var full = queue.IndexOf("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", reuse, StringComparison.Ordinal);
+        Assert.True(read >= 0 && fence > read && baseline > fence && reuse > baseline && full > reuse);
+        Assert.Contains("Data: (T)(object)equivalent, Baseline: freshBaseline, Revision: head", queue);
+        Assert.Contains("confirmed = observed.Data;", queue);
+        Assert.Contains("foreach (var pending in queue) projection = pending.Preview.Apply(projection);", queue);
+        var publish = Source("EstimateView.Materials.Queue.cs");
+        Assert.Contains("_materialsPreparedProjection is null && _materialsData == data", publish);
+        Assert.Contains("_materialsData = data;", publish);
+        Assert.Contains("_materialsSearchDirty && !_materialsProjectionScheduled", publish);
+        Assert.Contains("_materialsSearchDebounce?.Start();", publish);
+    }
+
+    [Fact]
     public void MaterialsReusesLookupsAndImmutableSearchPredicates()
     {
         var main = Source("EstimateView.Materials.cs");

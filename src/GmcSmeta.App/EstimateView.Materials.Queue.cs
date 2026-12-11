@@ -115,7 +115,22 @@ public partial class EstimateView
 
     private void PublishMaterialsCellProjection(CostMaterialsData data)
     {
-        if (ReferenceEquals(_materialsData, data) && _materialsPreparedProjection is null) return;
+        // A verified, value-identical readback can share the immutable
+        // collections with the displayed preview. Keep the new authoritative
+        // record, but avoid rebuilding an already current presentation.
+        if (_materialsPreparedProjection is null && _materialsData == data)
+        {
+            _materialsData = data;
+            // A search worker started before the SQL revision advanced may
+            // reject its result. Restart only a still-dirty search; a queued
+            // projection already takes care of it.
+            if (_materialsSearchDirty && !_materialsProjectionScheduled)
+            {
+                CancelMaterialsSearchProjection();
+                _materialsSearchDebounce?.Start();
+            }
+            return;
+        }
         _materialsData = data;
         MaterialsPrepareCache();
         if (_materialsProjectionScheduled) return;

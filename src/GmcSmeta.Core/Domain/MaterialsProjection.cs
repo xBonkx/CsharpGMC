@@ -22,6 +22,34 @@ public static class MaterialsProjection
             !sub && cost is null && p.Price != 0m && !p.Work, !sub && p.Price == 0m);
     }
 
+    /// <summary>Keep immutable display collections only after a complete SQL
+    /// readback proves their equality in original order. Return a NEW record
+    /// from the authoritative read, not the optimistic object: the write
+    /// queue still owns its actual SQL revision, baseline and receipt.</summary>
+    public static CostMaterialsData? TryReuseEqualReadback(CostMaterialsData preview, CostMaterialsData observed,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        // Record equality checks all other stored fields (including lock and
+        // transport metadata). Never reuse by price or totals alone.
+        if (preview != (observed with { Systems = preview.Systems, Positions = preview.Positions }) ||
+            preview.Systems.Count != observed.Systems.Count ||
+            preview.Positions.Count != observed.Positions.Count)
+            return null;
+
+        for (var i = 0; i < preview.Systems.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (preview.Systems[i] != observed.Systems[i]) return null;
+        }
+        for (var i = 0; i < preview.Positions.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (preview.Positions[i] != observed.Positions[i]) return null;
+        }
+        return observed with { Systems = preview.Systems, Positions = preview.Positions };
+    }
+
     /// <summary>Optimistic display only; SQL still validates and executes the
     /// accepted edit even if the display values are already equal.</summary>
     public static CostMaterialsData PreviewRows(CostMaterialsData data, IReadOnlySet<long> ids,
