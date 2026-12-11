@@ -45,7 +45,46 @@ internal static class MaterialsVisibleRowsChecks
         CheckSparseIndex();
         CheckPredicateRefresh();
         CheckOrderedPatch();
+        CheckSparsePredicateRefresh();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckSparsePredicateRefresh()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "П1" };
+        var rows = new List<Row> { header };
+        rows.AddRange(Enumerable.Range(1, 25_000).Select(i =>
+            new Row { Parent = header, SystemId = 1, PositionId = i, Name = "Труба" }));
+        var index = new MaterialsVisibleRows(rows);
+        var original = index.FilterCurrent("", false, false, null);
+        var row = rows[24_999];
+        row.ApplyPresentation(new Row { Parent = header, SystemId = 1, PositionId = row.PositionId,
+            Name = "Труба", Price = 100m });
+        if (!ReferenceEquals(index, index.RefreshPatchedRows(rows, [row])))
+            throw new Exception("Price-only patch must keep the immutable predicate index.");
+        var oldExpansion = index.CaptureExpansion();
+        row.ApplyPresentation(new Row { Parent = header, SystemId = 1, PositionId = row.PositionId,
+            Name = "Клапан", NoCostFlag = true });
+        var fresh = index.RefreshPatchedRows(rows, [row]);
+        if (ReferenceEquals(index, fresh) ||
+            !ReferenceEquals(original, fresh.FilterCurrent("", false, false, null)) ||
+            fresh.Filter("клапан", true, false, null).Count != 2 ||
+            index.Filter("клапан", true, false, null, expanded: oldExpansion).Count != 0)
+            throw new Exception("Sparse predicate refresh must keep old worker and unfiltered list independent.");
+        var full = new MaterialsVisibleRows(rows);
+        foreach (var query in new[] { "", "труба", "клапан" })
+        foreach (var missing in new[] { true, false })
+            if (!MaterialsVisibleRows.SameReferences(fresh.Filter(query, missing, false, null),
+                full.Filter(query, missing, false, null)))
+                throw new Exception("Sparse predicate refresh differs from full filter.");
+        var replacement = rows.ToList();
+        replacement[1] = new Row { Parent = header, SystemId = 1, PositionId = 1, Name = "Новая" };
+        var replaced = fresh.RefreshPatchedRows(replacement, []);
+        if (replaced.Filter("новая", false, false, null).Count != 2)
+            throw new Exception("A different hierarchy must fall back to complete validation.");
+        var rebound = fresh.ReuseOrBuild(rows.ToList());
+        if (!MaterialsVisibleRows.SameReferences(rebound.Filter("", false, false, null), original))
+            throw new Exception("Full rebind of the same rows must retain order.");
     }
 
     private static void CheckOrderedPatch()
@@ -83,7 +122,7 @@ internal static class MaterialsVisibleRowsChecks
                 }
             }
             if (!ReferenceEquals(visible.FilterCurrent("", false, false, null),
-                visible.ReuseOrBuild(live).FilterCurrent("", false, false, null)))
+                visible.RefreshPatchedRows(live, patches.Select(p => p.Row)).FilterCurrent("", false, false, null)))
                 throw new Exception("Stable ordered patch changed visible membership.");
         }
     }

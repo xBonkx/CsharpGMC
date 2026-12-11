@@ -322,13 +322,13 @@ public partial class EstimateView
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         RememberMaterialsKp(isKp ? data : null, groupedCounts);
         RememberMaterialsOrdered(isKp ? null : data, orderedTotals);
+        _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         PublishMaterialsRows(counts, preserveRows);
     }
 
     private void PublishMaterialsRows((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts,
         bool preserveRows)
     {
-        _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
         MaterialsFillSystemFilter();
@@ -622,7 +622,10 @@ public partial class EstimateView
         // New authoritative rows always have different references.
         if (grid.ItemsSource is ObservableCollection<MaterialsRow> existing &&
             MaterialsVisibleRows.SameReferences(existing, result))
+        {
+            _materialsFilterDeferred = false;
             return;
+        }
         if (deferWhileEditing && HasGridEdit(grid))
         {
             _materialsFilterDeferred = true;

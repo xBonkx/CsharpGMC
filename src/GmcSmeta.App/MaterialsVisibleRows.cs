@@ -7,6 +7,8 @@ namespace GmcSmeta.App;
 internal sealed class MaterialsVisibleRows
 {
     private readonly Entry[] _entries;
+    private readonly IReadOnlyList<Row>? _sourceRows;
+    private readonly Dictionary<Row, int> _indexes;
     // Only rows that are parents of another entry can affect visibility by
     // disclosure. Leaf expansion is not consulted by Filter.
     private readonly int[] _parentIndices;
@@ -43,12 +45,17 @@ internal sealed class MaterialsVisibleRows
         }
         _entries = entries.ToArray();
         _parentIndices = parents.ToArray();
+        _sourceRows = rows as IReadOnlyList<Row>;
+        _indexes = indexes;
     }
 
-    private MaterialsVisibleRows(Entry[] entries, int[] parentIndices, FilterCache? cache)
+    private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
+        IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes, FilterCache? cache)
     {
         _entries = entries;
         _parentIndices = parentIndices;
+        _sourceRows = sourceRows;
+        _indexes = indexes;
         _lastUiFilter = cache;
     }
 
@@ -61,36 +68,66 @@ internal sealed class MaterialsVisibleRows
         var cache = _lastUiFilter;
         for (var i = 0; i < rows.Count; i++)
         {
-            var e = _entries[i];
-            var r = rows[i];
-            if (!ReferenceEquals(e.Row, r) ||
-                !ReferenceEquals(r.Parent, e.Parent < 0 ? null : _entries[e.Parent].Row) ||
-                r.SystemId != e.SystemId || r.IsSystemHeader != e.IsSystemHeader ||
-                r.IsGroup != e.IsGroup)
+            if (!TryRefreshEntry(i, rows[i], ref updated, ref cache))
                 return new(rows);
-            if (r.Name == e.RawName && r.SystemLabel == e.RawSystemLabel &&
-                r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice) continue;
-            var next = e with
-            {
-                RawName = r.Name,
-                RawSystemLabel = r.SystemLabel,
-                Name = r.Name == e.RawName ? e.Name : r.Name.ToLowerInvariant(),
-                SystemLabel = r.SystemLabel == e.RawSystemLabel ? e.SystemLabel : r.SystemLabel.ToLowerInvariant(),
-                NoCost = r.NoCostFlag,
-                NoPrice = r.NoPriceFlag,
-            };
-            updated ??= (Entry[])_entries.Clone();
-            updated[i] = next;
-            // Keep a cached visible list only if the changed predicate cannot
-            // affect the active filter. Expansion is still checked separately.
-            if (cache is not null &&
-                ((cache.Missing && next.NoCost != e.NoCost) ||
-                 (cache.NoPrice && next.NoPrice != e.NoPrice) ||
-                 (!string.IsNullOrWhiteSpace(cache.Query) &&
-                    (next.Name != e.Name || next.SystemLabel != e.SystemLabel))))
-                cache = null;
         }
-        return updated is null ? this : new(updated, _parentIndices, cache);
+        return FinishRefresh(rows, updated, cache);
+    }
+
+    // Only the validated sparse patch caller can use this route: the exact
+    // hierarchy list is unchanged and every presentation mutation is listed.
+    // The full structural path still validates all rows, even on the same list.
+    internal MaterialsVisibleRows RefreshPatchedRows(IReadOnlyList<Row> rows,
+        IEnumerable<Row> changed)
+    {
+        if (!ReferenceEquals(_sourceRows, rows) || rows.Count != _entries.Length)
+            return ReuseOrBuild(rows);
+        Entry[]? updated = null;
+        var cache = _lastUiFilter;
+        foreach (var row in changed)
+        {
+            if (!_indexes.TryGetValue(row, out var i) ||
+                !ReferenceEquals(rows[i], row) ||
+                !TryRefreshEntry(i, row, ref updated, ref cache))
+                return ReuseOrBuild(rows);
+        }
+        return FinishRefresh(rows, updated, cache);
+    }
+
+    private MaterialsVisibleRows FinishRefresh(IReadOnlyList<Row> rows, Entry[]? updated, FilterCache? cache) =>
+        updated is null && ReferenceEquals(rows, _sourceRows) ? this :
+            new(updated ?? _entries, _parentIndices, rows, _indexes, cache);
+
+    private bool TryRefreshEntry(int i, Row r, ref Entry[]? updated, ref FilterCache? cache)
+    {
+        var e = _entries[i];
+        if (!ReferenceEquals(e.Row, r) ||
+            !ReferenceEquals(r.Parent, e.Parent < 0 ? null : _entries[e.Parent].Row) ||
+            r.SystemId != e.SystemId || r.IsSystemHeader != e.IsSystemHeader ||
+            r.IsGroup != e.IsGroup)
+            return false;
+        if (r.Name == e.RawName && r.SystemLabel == e.RawSystemLabel &&
+            r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice) return true;
+        var next = e with
+        {
+            RawName = r.Name,
+            RawSystemLabel = r.SystemLabel,
+            Name = r.Name == e.RawName ? e.Name : r.Name.ToLowerInvariant(),
+            SystemLabel = r.SystemLabel == e.RawSystemLabel ? e.SystemLabel : r.SystemLabel.ToLowerInvariant(),
+            NoCost = r.NoCostFlag,
+            NoPrice = r.NoPriceFlag,
+        };
+        updated ??= (Entry[])_entries.Clone();
+        updated[i] = next;
+        // Keep a cached visible list only if the changed predicate cannot
+        // affect the active filter. Expansion is still checked separately.
+        if (cache is not null &&
+            ((cache.Missing && next.NoCost != e.NoCost) ||
+             (cache.NoPrice && next.NoPrice != e.NoPrice) ||
+             (!string.IsNullOrWhiteSpace(cache.Query) &&
+                (next.Name != e.Name || next.SystemLabel != e.SystemLabel))))
+            cache = null;
+        return true;
     }
 
     // Dispatcher-only memo. Background searches and exports use Filter and

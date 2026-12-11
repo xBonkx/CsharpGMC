@@ -43,6 +43,7 @@ public partial class EstimateView
             MaterialsTileTotals.CountSnapshot(data.Positions);
         counts = totals.Total;
         foreach (var (row, next) in patches) row.ApplyPresentation(next);
+        _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsOrdered(data, totals);
         return true;
     }
@@ -169,6 +170,7 @@ public partial class EstimateView
                     isSub, totals.BySystem.GetValueOrDefault(id))));
         foreach (var (row, next) in patches)
             row.ApplyPresentation(next);
+        _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsKp(data, totals);
         counts = totals.Total;
         return true;
