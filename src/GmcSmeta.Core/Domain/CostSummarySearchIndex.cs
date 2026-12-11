@@ -9,13 +9,55 @@ namespace GmcSmeta.Core.Domain;
 public sealed class CostSummarySearchIndex
 {
     private readonly Entry[] _entries;
-    private readonly record struct Entry(CostSummaryRow Row, string SearchText, CostMissingPrice Missing);
+    private readonly record struct Entry(CostSummaryRow Row, string SystemLabel, string SearchText, CostMissingPrice Missing);
 
-    public CostSummarySearchIndex(IEnumerable<CostSummaryRow> rows, IReadOnlyDictionary<long, string> labels)
+    public CostSummarySearchIndex(IEnumerable<CostSummaryRow> rows, IReadOnlyDictionary<long, string> labels,
+        System.Threading.CancellationToken token = default)
     {
-        _entries = rows.Select(row => new Entry(row,
-            $"{row.Name} {labels.GetValueOrDefault(row.SystemId, "")} {row.Supplier}".ToLowerInvariant(),
-            CostMissingPriceIndex.FlagsOf(row))).ToArray();
+        token.ThrowIfCancellationRequested();
+        _entries = rows.Select(row =>
+        {
+            token.ThrowIfCancellationRequested();
+            return CreateEntry(row, labels.GetValueOrDefault(row.SystemId, ""));
+        }).ToArray();
+    }
+
+    private CostSummarySearchIndex(Entry[] entries) => _entries = entries;
+
+    private static Entry CreateEntry(CostSummaryRow row, string label) =>
+        new(row, label, $"{row.Name} {label} {row.Supplier}".ToLowerInvariant(),
+            CostMissingPriceIndex.FlagsOf(row));
+
+    /// <summary>Rebase onto the exact next immutable snapshot, keeping normalized
+    /// search text for unchanged inputs. A true sameMissingFlags proves that
+    /// the previous histogram and per-ID unions are still correct, including
+    /// duplicate IDs. The old index remains safe for an in-flight search.</summary>
+    public CostSummarySearchIndex Refresh(IReadOnlyList<CostSummaryRow> rows,
+        IReadOnlyDictionary<long, string> labels, out bool sameMissingFlags,
+        System.Threading.CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        sameMissingFlags = rows.Count == _entries.Length;
+        if (!sameMissingFlags) return new(rows, labels, token);
+
+        Entry[]? next = null;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows[i];
+            var prior = _entries[i];
+            var label = labels.GetValueOrDefault(row.SystemId, "");
+            if (ReferenceEquals(row, prior.Row) && label == prior.SystemLabel) continue;
+
+            var flags = CostMissingPriceIndex.FlagsOf(row);
+            if (row.Id != prior.Row.Id || flags != prior.Missing)
+                sameMissingFlags = false;
+            var text = row.Name == prior.Row.Name && row.Supplier == prior.Row.Supplier && label == prior.SystemLabel
+                ? prior.SearchText : $"{row.Name} {label} {row.Supplier}".ToLowerInvariant();
+            next ??= (Entry[])_entries.Clone();
+            next[i] = new(row, label, text, flags);
+        }
+        return next is null ? this : new(next);
     }
 
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,

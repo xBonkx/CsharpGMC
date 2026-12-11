@@ -95,8 +95,8 @@ public partial class EstimateView
                 return;
             }
             _summaryPreparedProjection = null;
-            _summarySearchIndex = null;
-            _summaryMissingIndex = new CostMissingPriceIndex(_costSummaryData.Rows);
+            // CaptureSummaryProjection refreshes both indices for the latest
+            // queued snapshot, without discarding unchanged search text.
             SummaryRebuild();
         }));
     }

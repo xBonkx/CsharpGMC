@@ -97,6 +97,24 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     }
 
     [Fact]
+    public void SummaryIndicesFollowTheCurrentQueuedSnapshot()
+    {
+        var projection = Source("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("EnsureSummaryIndices(data);", projection);
+        Assert.Contains("ReferenceEquals(previous, data)", projection);
+        Assert.Contains("ReferenceEquals(previous.Rows, data.Rows)", projection);
+        Assert.Contains("index.Refresh(data.Rows, _summaryLabels, out var sameMissingFlags)", projection);
+        Assert.Contains("if (!sameMissingFlags) _summaryMissingIndex = new CostMissingPriceIndex(data.Rows);", projection);
+        Assert.Contains("_summaryIndexedData = data;", projection);
+        var queue = Source("EstimateView.CostSummary.Queue.cs");
+        Assert.DoesNotContain("_summarySearchIndex = null;", queue);
+        Assert.DoesNotContain("_summaryMissingIndex = new CostMissingPriceIndex", queue);
+        var main = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("_summaryIndexedData = snapshot.Data;", main);
+        Assert.Contains("_summaryIndexedData = null;", main);
+    }
+
+    [Fact]
     public void SummaryKpGroupCacheOnlyPublishesDetachedCopiesAndInvalidatesOnReset()
     {
         var projection = Source("EstimateView.CostSummary.Projection.cs");

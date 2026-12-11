@@ -147,6 +147,7 @@ public partial class EstimateView
     private IReadOnlyList<CostSummaryRow> SummaryRecs => _costSummaryData?.Rows ?? Array.Empty<CostSummaryRow>();
     private CostMissingPriceIndex _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
     private CostSummarySearchIndex? _summarySearchIndex;
+    private CostSummaryData? _summaryIndexedData;
     private Dictionary<long, string> _summaryLabels = new();
     private string _summaryMode = "kp";
     private string _summarySort = "kp";
@@ -209,6 +210,7 @@ public partial class EstimateView
         SummaryUpdateTransferButton();
         _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
         _summarySearchIndex = null;
+        _summaryIndexedData = null;
         if (SummaryGrid is { } grid)
         {
             // Reload after a write clears the source before the asynchronous read.
@@ -287,6 +289,7 @@ public partial class EstimateView
             _summaryMissingIndex = snapshot.Missing!;
             _summaryLabels = snapshot.Labels!;
             _summarySearchIndex = snapshot.Search!;
+            _summaryIndexedData = snapshot.Data;
             if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
             SummaryFillSystemFilter();
             SummaryRebuild();
@@ -728,6 +731,7 @@ public partial class EstimateView
     internal void SummaryMissingMenu_Click(object sender, RoutedEventArgs e)
     {
         if (SummaryMissingChrome is null) return;
+        if (_costSummaryData is { } data) EnsureSummaryIndices(data);
         var menu = new ContextMenu { PlacementTarget = SummaryMissingChrome, Placement = PlacementMode.Bottom };
         var menuItems = new List<MenuItem>();
         _summaryMissingItems = menuItems;
@@ -749,8 +753,12 @@ public partial class EstimateView
                     ? _summaryMissingChecked.Add(key) : _summaryMissingChecked.Remove(key);
                 if (!changed) return;
                 if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
-                else SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(
-                    CostMissingPrice.None, (mask, kind) => mask | SummaryFlag(kind)));
+                else
+                {
+                    if (_costSummaryData is { } current) EnsureSummaryIndices(current);
+                    SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(
+                        CostMissingPrice.None, (mask, kind) => mask | SummaryFlag(kind)));
+                }
             };
             menu.Items.Add(item);
             menuItems.Add(item);

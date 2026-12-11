@@ -45,14 +45,48 @@ public partial class EstimateView
             options.Search, options.Mode, options.Sort, options.MissingOnly, options.MissingMask,
             options.MarkKinds, options.CollapsedSystems, options.CollapsedSuppliers);
 
-    private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data) =>
-        MakeSummaryProjectionInput(data, _summarySearchIndex ??= new CostSummarySearchIndex(data.Rows, _summaryLabels),
-            _summaryLabels, CaptureSummaryProjectionOptions()) with
+    // The queued preview changes data before the Dispatcher rebuild runs.
+    // Always associate both indices with the exact snapshot they describe.
+    private void EnsureSummaryIndices(CostSummaryData data)
+    {
+        var previous = _summaryIndexedData;
+        var index = _summarySearchIndex;
+        if (index is not null && ReferenceEquals(previous, data)) return;
+        var sameLabels = previous is not null &&
+            ReferenceEquals(previous.Systems, data.Systems) &&
+            ReferenceEquals(previous.SystemParents, data.SystemParents);
+        if (!sameLabels)
+            _summaryLabels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        if (index is not null && previous is not null && sameLabels && ReferenceEquals(previous.Rows, data.Rows))
+        {
+            // Transport and other extra-only previews do not affect either index.
+            _summaryIndexedData = data;
+            return;
+        }
+
+        if (index is not null && previous is not null)
+        {
+            _summarySearchIndex = index.Refresh(data.Rows, _summaryLabels, out var sameMissingFlags);
+            if (!sameMissingFlags) _summaryMissingIndex = new CostMissingPriceIndex(data.Rows);
+        }
+        else
+        {
+            _summarySearchIndex = new CostSummarySearchIndex(data.Rows, _summaryLabels);
+            _summaryMissingIndex = new CostMissingPriceIndex(data.Rows);
+        }
+        _summaryIndexedData = data;
+    }
+
+    private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data)
+    {
+        EnsureSummaryIndices(data);
+        return MakeSummaryProjectionInput(data, _summarySearchIndex!, _summaryLabels, CaptureSummaryProjectionOptions()) with
         {
             CachedAmounts = _summaryPublishedAmounts is { } cached && ReferenceEquals(cached.Data, data)
                 ? cached.Amounts : null,
             CachedKpGroups = _summaryPublishedKpGroups,
         };
+    }
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token)
@@ -60,7 +94,7 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
         var missing = new CostMissingPriceIndex(data.Rows, token);
-        var index = new CostSummarySearchIndex(data.Rows, labels);
+        var index = new CostSummarySearchIndex(data.Rows, labels, token);
         var input = MakeSummaryProjectionInput(data, index, labels, options);
         return new(options, input, BuildSummaryProjection(input, token), missing);
     }
@@ -76,6 +110,7 @@ public partial class EstimateView
         _summarySearchIndex = prepared.Input.Index;
         _summaryLabels = prepared.Input.Labels;
         _summaryMissingIndex = prepared.Missing;
+        _summaryIndexedData = data;
         if (options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
             options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||
             !options.MarkKinds.SetEquals(old.MarkKinds) || !options.Systems.SetEquals(old.Systems) ||

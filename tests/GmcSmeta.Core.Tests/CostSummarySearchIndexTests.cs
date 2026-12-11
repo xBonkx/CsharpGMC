@@ -69,6 +69,77 @@ public sealed class CostSummarySearchIndexTests
     }
 
     [Fact]
+    public void RefreshReusesUnchangedSnapshotAndPreservesPreviousSearch()
+    {
+        var rows = Enumerable.Range(1, 2500).Select(Row).ToArray();
+        var labels = new Dictionary<long, string> { [1] = "П1", [2] = "П2" };
+        var original = new CostSummarySearchIndex(rows, labels);
+        Assert.Same(original, original.Refresh(rows.ToArray(), labels, out var same));
+        Assert.True(same);
+
+        var next = rows.ToArray();
+        next[15] = next[15] with { MCost = 321.45m };
+        var updated = original.Refresh(next, labels, out same);
+        Assert.True(same);
+        Assert.NotSame(original, updated);
+        Assert.Same(rows[15], original.Filter("", null, false, CostMissingPrice.None).ElementAt(15));
+        Assert.Same(next[15], updated.Filter("", null, false, CostMissingPrice.None).ElementAt(15));
+        Assert.Same(updated, updated.Refresh(next, labels, out same));
+        Assert.True(same);
+    }
+
+    [Fact]
+    public void RefreshMatchesFreshIndexForFlagsDuplicateIdsLabelsAndReordering()
+    {
+        var rows = Enumerable.Range(1, 2500).Select(Row).ToArray();
+        var labels = new Dictionary<long, string> { [1] = "Старая", [2] = "П2" };
+        var original = new CostSummarySearchIndex(rows, labels);
+        var previousMissing = new CostMissingPriceIndex(rows);
+        var next = rows.ToArray();
+        next[0] = next[0] with { Name = "Новый клапан", Supplier = "Запад" };
+        next[1] = next[1] with { NoCost = !next[1].NoCost };
+        (next[2], next[3]) = (next[3], next[2]);
+        var newLabels = new Dictionary<long, string>(labels) { [1] = "Новая" };
+        var updated = original.Refresh(next, newLabels, out var same);
+        Assert.False(same);
+        var expected = new CostSummarySearchIndex(next, newLabels);
+        foreach (var query in new[] { "", "новый запад", "новая", "старая", "север" })
+        for (var mask = 0; mask < 16; mask++)
+        {
+            var flags = (CostMissingPrice)mask;
+            var a = expected.Filter(query, null, true, flags).ToArray();
+            var b = updated.Filter(query, null, true, flags).ToArray();
+            Assert.Equal(a.Length, b.Length);
+            for (var i = 0; i < a.Length; i++) Assert.Same(a[i], b[i]);
+        }
+        Assert.NotEqual(previousMissing.CountAny(CostMissingPrice.MaterialCost),
+            new CostMissingPriceIndex(next).CountAny(CostMissingPrice.MaterialCost));
+        Assert.Empty(updated.Filter("старая", null, false, CostMissingPrice.None));
+        Assert.NotEmpty(original.Filter("старая", null, false, CostMissingPrice.None));
+
+        var shorter = next.Skip(1).ToArray();
+        var resized = updated.Refresh(shorter, newLabels, out same);
+        Assert.False(same);
+        Assert.Equal(shorter, resized.Filter("", null, false, CostMissingPrice.None).ToArray());
+        var renamedOnly = rows.ToArray();
+        renamedOnly[0] = renamedOnly[0] with { Name = "Другая строка", Supplier = "Восток" };
+        original.Refresh(renamedOnly, newLabels, out same);
+        Assert.True(same); // names and labels do not change per-ID missing flags
+    }
+
+    [Fact]
+    public void CancelledRefreshDoesNotReplacePreviousIndex()
+    {
+        var rows = new[] { Row(1) };
+        var labels = new Dictionary<long, string>();
+        var index = new CostSummarySearchIndex(rows, labels);
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => index.Refresh(rows, labels, out _, cancellation.Token));
+        Assert.Same(rows[0], Assert.Single(index.Filter("", null, false, CostMissingPrice.None)));
+    }
+
+    [Fact]
     public void CancelledSearchDoesNotEnumerate()
     {
         var index = new CostSummarySearchIndex(Array.Empty<CostSummaryRow>(), new Dictionary<long, string>());
