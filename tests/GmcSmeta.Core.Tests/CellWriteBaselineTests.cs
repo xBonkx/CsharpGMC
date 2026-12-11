@@ -603,6 +603,51 @@ public sealed class CellWriteBaselineTests
         Assert.True(isolated);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SingletonPurchasePreservesFallbackForUnorderedSnapshots(bool preserveGrouping)
+    {
+        CellWriteBaseline Reversed(double price)
+        {
+            var seed = Baseline(price: price);
+            var tables = seed.Snapshot.TableNames.ToDictionary(k => k, k => seed.Snapshot.Rows(k).ToList());
+            tables["positions"].Reverse();
+            return new CellWriteBaseline(new UndoSnapshot(1, tables), seed.Context);
+        }
+        var original = Reversed(100);
+        var now = Reversed(150);
+        Assert.Null(original.PurchaseConflict(now, [(11L, "60")], preserveGrouping));
+        now.Snapshot.Rows("positions")[0]["name"] = "Renamed";
+        var problem = original.PurchaseConflict(now, [(11L, "60")], preserveGrouping);
+        Assert.Equal(preserveGrouping, problem is not null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SingletonPurchaseStillRejectsDuplicatePositionIds(bool preserveGrouping)
+    {
+        var before = Baseline();
+        var now = Baseline();
+        before.Snapshot.Rows("positions")[1]["id"] = 11L;
+        now.Snapshot.Rows("positions")[1]["id"] = 11L;
+        Assert.Throws<ArgumentException>(() =>
+            before.PurchaseConflict(now, [(11L, "60")], preserveGrouping));
+    }
+
+    [Fact]
+    public void OrderedSingletonPurchaseStillRejectsTargetFormulaAndDependencyChanges()
+    {
+        var before = Baseline();
+        var now = Baseline();
+        now.Snapshot.Rows("positions")[0]["formulas"] = "{\"purchase_price\":\"=10+20\"}";
+        Assert.NotNull(before.PurchaseConflict(now, [(11L, "60")], preserveGrouping: true));
+        now = Baseline();
+        now.Snapshot.Rows("positions")[1]["extra_json"] = "new dependency";
+        Assert.NotNull(before.PurchaseConflict(now, [(11L, "60")], preserveGrouping: false));
+    }
+
     [Fact]
     public void EmptyFormulaFastCellComparisonKeepsCanonicalScalarSemantics()
     {
