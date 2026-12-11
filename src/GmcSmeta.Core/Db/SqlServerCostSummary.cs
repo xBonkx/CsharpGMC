@@ -258,7 +258,8 @@ public static partial class SqlServerCostSummary
         {
             before = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
             if (before is null) return SqlServerDatabase.SaveResult.Fail("Документ удалён.", revision);
-            var conflict = purchaseBaseline.PurchaseConflict(before, edits, out var isolated);
+            var conflict = purchaseBaseline.PurchaseConflict(before, edits, out var isolated,
+                preserveGrouping: preservePurchaseGrouping);
             // All target memberships and dependencies were checked in the
             // locked snapshot; table metadata is shared by the entire group.
             if (isolated)
@@ -266,8 +267,6 @@ public static partial class SqlServerCostSummary
                     edits[0].PositionId, field);
             if (conflict is not null)
                 return SqlServerDatabase.SaveResult.Fail(conflict, revision) with { IsolatedCellConflict = isolated };
-            if (preservePurchaseGrouping && !purchaseBaseline.PurchaseGroupingMatches(before, edits))
-                return SqlServerDatabase.SaveResult.Fail("Мог измениться состав группы. Обновите сводную перед записью.", revision);
             if (afterIsolatedConflict && (!purchaseBaseline.CanContinuePurchaseQueue(before, edits) ||
                 !SqlServerDatabase.QueueCellScopeIsIndependent(conn, tx, before, edits[0].PositionId, field)))
                 return SqlServerDatabase.SaveResult.Fail("Состав или зависимости закупа требуют сверки.", revision);
