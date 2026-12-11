@@ -48,26 +48,53 @@ internal sealed partial class UndoCellPatch
     private static string? Formula(JsonObject formulas, string field) =>
         formulas[field]?.GetValue<string>();
 
-    private static bool SameRow(Dictionary<string, object?> a, Dictionary<string, object?> b,
-        bool ignoreCells = false, bool normalizeFormulas = false, bool ignoreTotals = false)
+    // Compare the non-editable formula map without mutating either parsed
+    // object. The same parsed maps can then supply the cell delta.
+    private static bool SameNonCellFormulas(JsonObject a, JsonObject b)
     {
-        foreach (var key in a.Keys.Union(b.Keys))
-        {
-            if (ignoreCells && Fields.Contains(key)) continue;
-            if (ignoreTotals && TotalsFields.Contains(key)) continue;
-            if (key == "formulas" && (ignoreCells || normalizeFormulas))
-            {
-                var af = Formulas(a);
-                var bf = Formulas(b);
-                if (ignoreCells)
-                    foreach (var field in FormulaFields) { af.Remove(field); bf.Remove(field); }
-                if (!JsonNode.DeepEquals(af, bf)) return false;
-                continue;
-            }
-            if (!a.ContainsKey(key) || !b.ContainsKey(key) || !Equals(a[key], b[key])) return false;
-        }
+        foreach (var (key, value) in a)
+            if (!FormulaFields.Contains(key) &&
+                (!b.TryGetPropertyValue(key, out var other) || !JsonNode.DeepEquals(value, other)))
+                return false;
+        foreach (var (key, _) in b)
+            if (!FormulaFields.Contains(key) && !a.ContainsKey(key)) return false;
         return true;
     }
+
+    private static bool SameRow(Dictionary<string, object?> a, Dictionary<string, object?> b,
+        bool ignoreCells = false, bool normalizeFormulas = false, bool ignoreTotals = false,
+        JsonObject? parsedA = null, JsonObject? parsedB = null)
+    {
+        bool SameKey(string key)
+        {
+            if (ignoreCells && Fields.Contains(key)) return true;
+            if (ignoreTotals && TotalsFields.Contains(key)) return true;
+            if (key == "formulas" && (ignoreCells || normalizeFormulas))
+            {
+                var af = parsedA ?? Formulas(a);
+                var bf = parsedB ?? Formulas(b);
+                return ignoreCells ? SameNonCellFormulas(af, bf) : JsonNode.DeepEquals(af, bf);
+            }
+            return a.TryGetValue(key, out var av) && b.TryGetValue(key, out var bv) && Equals(av, bv);
+        }
+
+        // SQL snapshots use ordinal keys. Avoid a HashSet/Union allocation
+        // per row; keep the original union semantics for unusual comparers.
+        if (OrdinalKeys(a) && OrdinalKeys(b))
+        {
+            foreach (var key in a.Keys)
+                if (!SameKey(key)) return false;
+            foreach (var key in b.Keys)
+                if (!a.ContainsKey(key) && !SameKey(key)) return false;
+            return true;
+        }
+        foreach (var key in a.Keys.Union(b.Keys))
+            if (!SameKey(key)) return false;
+        return true;
+    }
+
+    private static bool OrdinalKeys(Dictionary<string, object?> row) =>
+        row.Comparer == EqualityComparer<string>.Default || row.Comparer == StringComparer.Ordinal;
 
     private static bool SameRows(IReadOnlyList<Dictionary<string, object?>> a,
         IReadOnlyList<Dictionary<string, object?>> b, bool normalizeFormulas = false) =>
@@ -110,10 +137,11 @@ internal sealed partial class UndoCellPatch
             {
                 var old = from[i];
                 var next = to[i];
-                if (!SameRow(old, next, ignoreCells: true)) return null;
-                var id = Convert.ToInt64(old["id"], CultureInfo.InvariantCulture);
                 var oldFormulas = Formulas(old);
                 var newFormulas = Formulas(next);
+                if (!SameRow(old, next, ignoreCells: true, parsedA: oldFormulas, parsedB: newFormulas))
+                    return null;
+                var id = Convert.ToInt64(old["id"], CultureInfo.InvariantCulture);
                 foreach (var field in Fields)
                 {
                     if (!old.TryGetValue(field, out var before) || !next.TryGetValue(field, out var after))
