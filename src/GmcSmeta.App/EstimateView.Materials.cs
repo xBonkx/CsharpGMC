@@ -120,6 +120,7 @@ public partial class EstimateView
         !_saveAwaitingReadback && _saveError is null;
 
     private bool MaterialsRevisionReady => !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
+        _materialsViewProjection is null &&
         MaterialsWriteContextCurrent && !string.IsNullOrWhiteSpace(_materialsRevision) &&
         _materialsRevision == _serverRevision && !_serverConflict;
 
@@ -128,7 +129,8 @@ public partial class EstimateView
 
     private bool CanContinueMaterialsWrite(string revision) =>
         MaterialsEditPolicy.CanContinueWrite(revision, _materialsRevision, _serverRevision,
-            !MaterialsWriteContextCurrent || _materialsLoading || _materialsSearchDirty || _serverConflict,
+            !MaterialsWriteContextCurrent || _materialsLoading || _materialsSearchDirty || _serverConflict ||
+            _materialsViewProjection is not null,
             System.Threading.Volatile.Read(ref _pendingWrites));
 
     private void RecordMaterialsWriteReceipt(string expected, string receipt)
@@ -153,6 +155,7 @@ public partial class EstimateView
     {
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
+        CancelMaterialsViewProjection();
         // A materials mutation owns its forced readback until it completes.
         if (_materialsBusy || !_materialsLoading) return;
         ++_materialsLoadVersion;
@@ -172,6 +175,7 @@ public partial class EstimateView
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         CancelMaterialsSearchProjection();
+        CancelMaterialsViewProjection();
         _materialsLoading = true;
         _materialsRevision = "";
         var version = ++_materialsLoadVersion;
@@ -885,7 +889,7 @@ public partial class EstimateView
             _materialsSearchDebounce.Tick += (_, _) =>
             {
                 if (_detached || _visibleEstimateMode != "materials") { _materialsSearchDebounce.Stop(); return; }
-                if (_materialsLoading || _materialsBusy || HasGridEdit(MaterialsGrid)) return;
+                if (_materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid)) return;
                 RequestMaterialsSearchProjection();
             };
         }
@@ -907,13 +911,21 @@ public partial class EstimateView
             SetStatus("Завершите редактирование ячейки перед изменением вида.", true);
             return;
         }
-        // Python cost_view._set_view clears frozen keys even when the same
-        // sort is chosen again. Ordinary edits/rebuilds still keep row order.
-        _materialsOrder.Reset();
-        ++_materialsOrderVersion;
-        _materialsMode = mode;
-        _materialsSort = sort;
-        MaterialsRebuild(preserveRows: true);
+        // A view change is allowed during a FIFO save (existing behavior).
+        // Keep that path synchronous until it can safely follow newer previews.
+        if (_costTabSavingMode == "materials" || _materialsProjectionScheduled)
+        {
+            CancelMaterialsViewProjection();
+            _materialsOrder.Reset();
+            ++_materialsOrderVersion;
+            _materialsMode = mode;
+            _materialsSort = sort;
+            MaterialsRebuild(preserveRows: true);
+            return;
+        }
+        // Explicit choice resets frozen keys, but only in a detached order.
+        // Do not change the live mode until the requested result is accepted.
+        _ = RequestMaterialsViewProjectionAsync(mode, sort);
     }
 
     private void MaterialsGrouping_Click(object sender, RoutedEventArgs e)
@@ -1400,6 +1412,7 @@ public partial class EstimateView
     {
         if (sender is not Button button) return;
         if (_costTabSavingMode == "materials" || _materialsProjectionScheduled ||
+            _materialsViewProjection is not null ||
             MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>)
         {
             SetStatus("Дождитесь сохранения материалов перед выгрузкой.", false);

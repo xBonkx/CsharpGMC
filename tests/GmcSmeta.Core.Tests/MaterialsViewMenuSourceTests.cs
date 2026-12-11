@@ -17,6 +17,19 @@ public sealed class MaterialsViewMenuSourceTests
         var method = code[start..end];
         Assert.Contains("_materialsOrder.Reset();", method);
         Assert.Contains("MaterialsRebuild(preserveRows: true);", method);
+        Assert.Contains("RequestMaterialsViewProjectionAsync(mode, sort)", method);
+        Assert.Contains("_costTabSavingMode == \"materials\" || _materialsProjectionScheduled", method);
+        var projectionSource = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Projection.cs"));
+        Assert.Contains("await Task.Run(() => PrepareMaterialsProjection(data, options, token), token)", projectionSource);
+        foreach (var guard in new[] { "!ReferenceEquals(_materialsViewProjection, cancellation)",
+            "version != _materialsLoadVersion", "orderVersion != _materialsOrderVersion",
+            "revision != _materialsRevision", "serverRevision != _serverRevision",
+            "options.Contract != _contractId", "!ReferenceEquals(data, _materialsData)",
+            "HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)" })
+            Assert.Contains(guard, projectionSource);
+        Assert.Contains("orderVersion + 1, new MaterialsOrder()", projectionSource);
+        Assert.Contains("CancelMaterialsViewProjection();", code);
+        Assert.Contains("_materialsViewProjection is null &&", code);
         var order = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsOrder.cs"));
         Assert.Contains("if (!_materialsFrozenKeys.ContainsKey(p.Id))", order);
         Assert.Contains("_materialsFrozenKeys.Add(p.Id, MaterialsSortKey(p, i, sort, colors))", order);

@@ -129,6 +129,7 @@ internal static class CostTabToolbarChecks
         Click(Named<Button>(page, "RedoButton"));
         Wait(() => Ready(materialsReady) && Material().RowBackground == "#D4F0C8", "redo material color");
         Click(materialButton("ResetView"));
+        Wait(() => Ready(materialsReady) && (string?)Field("_materialsSort") == "kp", "background materials reset");
         materialRow = Material();
         materialSource = matGrid.ItemsSource;
         WhileSqlBlocked(() =>
@@ -145,11 +146,19 @@ internal static class CostTabToolbarChecks
         Require(MaterialSql() is { Unit: "м²", Qty: 3.5m }, "SQL stores both edits in the original estimate position");
         Undo(materialsReady, () => Require(MaterialSql().Qty == 1m, "Undo material quantity"));
         Undo(materialsReady, () => Require(MaterialSql().Unit == "шт", "Undo material unit"));
-        foreach (var sort in new[] { "По названию", "По закупу — дешёвые", "По закупу — дорогие",
-            "По сумме закупа", "По наценке", "По цвету", "Как в КП" })
+        foreach (var (sort, key) in new[] { ("По названию", "name"), ("По закупу — дешёвые", "cost_up"),
+            ("По закупу — дорогие", "cost_down"), ("По сумме закупа", "costsum"),
+            ("По наценке", "markup"), ("По цвету", "color"), ("Как в КП", "kp") })
+        {
             Choose(materialButton("Sorting"), sort);
-        foreach (var mode in new[] { "Одинаковые вместе", "По поставщику", "По поставщику, одинаковые", "Как в КП" })
+            Wait(() => Ready(materialsReady) && (string?)Field("_materialsSort") == key, "background material sort " + key);
+        }
+        foreach (var (mode, key) in new[] { ("Одинаковые вместе", "same"), ("По поставщику", "sup"),
+            ("По поставщику, одинаковые", "sup_same"), ("Как в КП", "kp") })
+        {
             Choose(materialButton("Grouping"), mode);
+            Wait(() => Ready(materialsReady) && (string?)Field("_materialsMode") == key, "background material grouping " + key);
+        }
         Choose(materialButton("Grouping"), "Свернуть все вложенные");
         Require(!matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials collapse hides components");
         Choose(materialButton("Grouping"), "Развернуть всё");

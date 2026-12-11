@@ -7,7 +7,8 @@ public partial class EstimateView
 {
     private bool MaterialsCanChangeDisclosure()
     {
-        if (_detached || _materialsLoading || _materialsBusy || MaterialsGrid is not { } grid)
+        if (_detached || _materialsLoading || _materialsBusy ||
+            _materialsViewProjection is not null || MaterialsGrid is not { } grid)
             return false;
         if (HasGridEdit(grid))
         {

@@ -46,6 +46,83 @@ public partial class EstimateView
         return new(data, top, byId, labels, counts, built, options);
     }
 
+    private CancellationTokenSource? _materialsViewProjection;
+
+    private void CancelMaterialsViewProjection()
+    {
+        var cancellation = _materialsViewProjection;
+        _materialsViewProjection = null;
+        if (cancellation is null) return;
+        cancellation.Cancel();
+        if (!_detached) UpdateUndoButtons();
+    }
+
+    private async Task RequestMaterialsViewProjectionAsync(string mode, string sort)
+    {
+        if (_detached || _visibleEstimateMode != "materials" || _materialsData is not { } data ||
+            _materialsLoading || _materialsBusy || _refreshing || _serverConflict ||
+            _costTabSavingMode is not null || Volatile.Read(ref _pendingWrites) != 0 ||
+            HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)) return;
+
+        CancelMaterialsViewProjection();
+        CancelMaterialsSearchProjection();
+        _materialsSearchDebounce?.Stop();
+        var version = _materialsLoadVersion;
+        var orderVersion = _materialsOrderVersion;
+        var revision = _materialsRevision;
+        var serverRevision = _serverRevision;
+        var options = new MaterialsProjectionOptions(_contractId, mode, sort,
+            orderVersion + 1, new MaterialsOrder());
+        using var cancellation = new CancellationTokenSource();
+        _materialsViewProjection = cancellation;
+        var token = cancellation.Token;
+        try
+        {
+            UpdateUndoButtons();
+            SetStatus("Материалы: подготовка вида…", false);
+            using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
+            var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token), token);
+            if (token.IsCancellationRequested || !ReferenceEquals(_materialsViewProjection, cancellation) ||
+                _detached || _visibleEstimateMode != "materials" ||
+                version != _materialsLoadVersion || orderVersion != _materialsOrderVersion ||
+                revision != _materialsRevision || serverRevision != _serverRevision ||
+                options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
+                _materialsLoading || _materialsBusy || _refreshing || _serverConflict ||
+                _costTabSavingMode is not null || Volatile.Read(ref _pendingWrites) != 0 ||
+                HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)) return;
+
+            _materialsMode = options.Mode;
+            _materialsSort = options.Sort;
+            _materialsOrder = options.Order;
+            _materialsOrderVersion = options.OrderVersion;
+            _materialsPreparedProjection = prepared;
+            MaterialsPrepareCache();
+            MaterialsRebuild(preserveRows: true);
+            SetStatus("Материалы: вид обновлён.", false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_materialsViewProjection, cancellation) && !_detached)
+            {
+                _materialsPreparedProjection = null;
+                SetStatus("Материалы: ошибка подготовки вида — " + ex.Message, true);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_materialsViewProjection, cancellation))
+            {
+                _materialsViewProjection = null;
+                if (!_detached)
+                {
+                    if (_materialsSearchDirty) _materialsSearchDebounce?.Start();
+                    UpdateUndoButtons();
+                }
+            }
+        }
+    }
+
     private CancellationTokenSource? _materialsSearchProjection;
     private sealed record MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
 
@@ -65,7 +142,7 @@ public partial class EstimateView
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
         if (_detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
-            MaterialsGrid is null || HasGridEdit(MaterialsGrid)) return;
+            _materialsViewProjection is not null || MaterialsGrid is null || HasGridEdit(MaterialsGrid)) return;
         var index = _materialsVisibleRows;
         var options = CaptureMaterialsFilter();
         var version = _materialsLoadVersion;
