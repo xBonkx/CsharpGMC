@@ -26,6 +26,9 @@ internal static class F61NetworkClientChecks
         var docs = Env("DOCS").Split(',').Select(int.Parse).ToArray();
         var rows = Env("ROWS").Split(',').Select(long.Parse).ToArray();
         var client = role == "a" ? 0 : 1;
+        var profile = Path.Combine(directory, "profile-" + role);
+        Directory.CreateDirectory(profile);
+        EstimateUiSettings.CheckProfileDirectory = profile;
         // All harness SQL verification is on workers, separate from the measured UI.
         var provenance = Task.Run(() => {
             using var c = new SqlConnection(cs); c.Open();
@@ -48,6 +51,8 @@ internal static class F61NetworkClientChecks
         timer.Start();
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", cs);
         var host = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false, ShowInTaskbar = false, Width = 1200, Height = 800 };
+        typeof(MainWindow).GetField("_navigationSettings", Private)!.SetValue(host,
+            new GmcSmeta.Core.WpfSettingsStore(Path.Combine(profile, "settings.json")));
         object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
         void Set(string name, object value) => typeof(EstimateView).GetField(name, Private)!.SetValue(page, value);
         bool Idle() => (int)Field("_pendingWrites")! == 0 && !(bool)Field("_refreshing")! && !(bool)Field("_saveAwaitingReadback")!;

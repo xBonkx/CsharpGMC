@@ -25,6 +25,9 @@ internal static class F61NetworkChecks
         var children = new List<Process>();
         var created = false; var cleaned = false; var status = "FAIL"; var failure = "";
         var identity = ""; var version = ""; var transport = "";
+        var physicalServer = ""; var connectionMs = 0d;
+        var roundTrips = new List<double>();
+        var detailedTrace = Environment.GetEnvironmentVariable("GMC_F61_NET_DETAILED_TRACE") == "1";
         using var master = new SqlConnection(admin.ConnectionString);
         void Exec(SqlConnection c, string text) { using var cmd = new SqlCommand(text, c) { CommandTimeout = 5 }; cmd.ExecuteNonQuery(); }
         Health Inspect()
@@ -56,13 +59,23 @@ internal static class F61NetworkChecks
         }
         try
         {
-            master.Open();
-            using (var cmd = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME),CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(nvarchar(32),CONNECTIONPROPERTY('net_transport'))", master) { CommandTimeout = 5 })
+            var connectStarted = Stopwatch.GetTimestamp();
+            master.Open(); connectionMs = Stopwatch.GetElapsedTime(connectStarted).TotalMilliseconds;
+            using (var cmd = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME),CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(nvarchar(32),CONNECTIONPROPERTY('net_transport')),CONVERT(nvarchar(128),SERVERPROPERTY('ComputerNamePhysicalNetBIOS'))", master) { CommandTimeout = 5 })
             using (var r = cmd.ExecuteReader())
-            { r.Read(); identity = r.GetString(0); version = r.GetString(1); transport = r.GetString(2); }
+            { r.Read(); identity = r.GetString(0); version = r.GetString(1); transport = r.GetString(2); physicalServer = r.GetString(3); }
             if (identity != @"DIMA\SQLEXPRESS" || transport != "TCP") throw new InvalidOperationException("Pinned TCP server mismatch");
             for (var i = 0; i < 3; i++) { if (!Safe(Inspect())) throw new InvalidOperationException("Shared server busy; no workload admitted"); Thread.Sleep(1000); }
+            for (var i = 0; i < 5; i++) {
+                using var ping = new SqlCommand("SELECT 1", master) { CommandTimeout = 5 };
+                var started = Stopwatch.GetTimestamp(); ping.ExecuteScalar();
+                roundTrips.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                Thread.Sleep(50);
+            }
             if (preflightOnly) { status = "PREFLIGHT_ONLY"; return 0; }
+            // Coordinate only diagnostic runs across client/server machines.
+            // This named application lock never participates in business writers.
+            Exec(master, "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=N'GMC_F61_BOUNDED_DIAGNOSTIC',@LockMode=N'Exclusive',@LockOwner=N'Session',@LockTimeout=0; IF @r<0 THROW 51039,'Another diagnostic is active',1;");
             // Fixed capacity, no alteration of server settings or existing databases.
             // Default model paths are retained; MAXSIZE limits this fixture's growth.
             Exec(master, $"CREATE DATABASE [{database}]"); created = true;
@@ -110,14 +123,20 @@ internal static class F61NetworkChecks
             {
                 var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
                 foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(root.FullName, "tools/local-qa/Invoke-IsolatedWpf.ps1"), "-Mode", "--f61-network-client", "-Log", "f61-network-" + nonce[..12] + "-" + role + ".log", "-TimeoutSeconds", "240" }) start.ArgumentList.Add(arg);
+                if (File.Exists(Path.Combine(root.FullName, "f61-portable.json"))) {
+                    start.ArgumentList.Add("-ExecutablePath");
+                    start.ArgumentList.Add(Path.Combine(root.FullName, "app/GmcSmeta.App.Checks.exe"));
+                }
                 start.Environment["GMC_F61_NET_CS"] = cs;
                 start.Environment["GMC_F61_NET_NONCE"] = nonce;
                 start.Environment["GMC_F61_NET_OUT"] = directory;
                 start.Environment["GMC_F61_NET_ROLE"] = role;
                 start.Environment["GMC_F61_NET_DOCS"] = string.Join(",", docs);
                 start.Environment["GMC_F61_NET_ROWS"] = string.Join(",", rows);
-                start.Environment["GMC_SMETA_STARTUP_TRACE_DIR"] = Path.Combine(directory, "trace-" + role);
+                if (detailedTrace) start.Environment["GMC_SMETA_STARTUP_TRACE_DIR"] = Path.Combine(directory, "trace-" + role);
+                else start.Environment.Remove("GMC_SMETA_STARTUP_TRACE_DIR");
                 if (summaryOnly) start.Environment["GMC_F61_NET_TAB"] = "Summary";
+                else start.Environment.Remove("GMC_F61_NET_TAB");
                 children.Add(Process.Start(start)!);
             }
             var watch = Stopwatch.StartNew(); var stopped = false; var busySamples = 0;
@@ -178,7 +197,11 @@ internal static class F61NetworkChecks
                 Status = status, Failure = failure, Database = database, Created = created, Cleaned = cleaned,
                 Tabs = priceOnly ? new[] { "SQL_PRICE_REGRESSION" } : summaryOnly ? new[] { "Summary" } : new[] { "Materials", "Summary" },
                 WpfProcesses = priceOnly || preflightOnly ? 0 : 2,
-                Server = identity, Version = version, Transport = transport, Topology = "CLIENT_PC_TCP_SHARED_SQL",
+                Server = identity, Version = version, Transport = transport,
+                Topology = string.Equals(Environment.MachineName, physicalServer, StringComparison.OrdinalIgnoreCase)
+                    ? "SERVER_LOCAL_TCP_SHARED_SQL" : "CLIENT_PC_TCP_SHARED_SQL",
+                ClientMachine = Environment.MachineName, ConnectionMs = connectionMs, RoundTripMs = roundTrips,
+                DetailedTrace = detailedTrace,
                 MaxClients = 2, RowsPerDocument = 2501, DataMaxMb = 128, LogMaxMb = 64, DatabaseMaxDop = 1,
                 Isolation = "Separate synthetic catalog; shared Express CPU/memory/IO; no hard resource isolation",
                 Health = health, OwnSessionWaitSnapshots = waits,

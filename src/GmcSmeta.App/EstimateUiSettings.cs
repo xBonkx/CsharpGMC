@@ -55,7 +55,11 @@ internal sealed class EstimateUiSettings
     public Dictionary<int, List<string>> StageColumnOrders { get; set; } = new();
     public List<string> HiddenColumns { get; set; } = new();
 
-    private static string FilePath => Path.Combine(
+    // Assigned only by the friend checks assembly before opening hidden editors.
+    // Normal application processes keep their existing profile path.
+    internal static string? CheckProfileDirectory { get; set; }
+    private static string FilePath => CheckProfileDirectory is { } isolated
+        ? Path.Combine(isolated, "estimate-ui.json") : Path.Combine(
         GmcSmeta.Core.Demo.DemoMode.ApplicationData,
         "GMC-Smeta-Next", "estimate-ui.json");
 

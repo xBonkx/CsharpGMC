@@ -1,0 +1,22 @@
+{
+  "RawEvidenceArchiveSha256": "164dbb84980f7987cc9a69657abda63907d25171b4e5bfd53a2496c0eae13768",
+  "InstalledPreferencesUnchanged": true,
+  "ServerRun": "38e68bd41830",
+  "ServerDatabaseDeleted": true,
+  "Archive": "Ф61-проверка-20261211.zip",
+  "OverlappingDiagnosticGuard": "PASS before fixture creation",
+  "CorruptionGuard": "PASS before SQL",
+  "SelfContainedWithoutInstalledDotnet": "PASS",
+  "BaseSource": "185fd6e2",
+  "ReportRegressionCases": 6,
+  "ClientLanRun": "NOT PERFORMED ON ANOTHER MACHINE",
+  "ServerDataStatus": "PASS",
+  "Date": "2026-12-11",
+  "PortablePublish": true,
+  "SourceState": "unreleased diagnostic packaging changes, see commit containing this receipt",
+  "ExtractedOutsideRepository": "PASS",
+  "Bytes": 77476271,
+  "Sha256": "3837ce93141d73a6c84dbafd44a802c5db5b6431694c11f4e68e0718a9d80c16",
+  "ServerLatencyStatus": "NEEDS_ATTENTION",
+  "ManifestFiles": 473
+}

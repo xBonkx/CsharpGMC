@@ -2,11 +2,17 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- The portable diagnostic shares the Windows Desktop runtime with its
+         WPF clients. Normal Pilot builds/release gates remain net10.0. -->
+    <TargetFramework Condition="'$(F61Portable)' == 'true'">net10.0-windows</TargetFramework>
+    <UseWPF Condition="'$(F61Portable)' == 'true'">true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="System.IO" Condition="'$(F61Portable)' == 'true'" />
+    <Using Include="System.Net.Http" Condition="'$(F61Portable)' == 'true'" />
     <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
     <Compile Include="../../tools/RemoteSqlBench/SqlDiagnosticQueries.cs" Link="SqlDiagnosticQueries.cs" />
   </ItemGroup>

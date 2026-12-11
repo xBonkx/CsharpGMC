@@ -1,0 +1,55 @@
+{
+  "DataStatus": "PASS",
+  "LatencyStatus": "NEEDS_ATTENTION",
+  "Topology": "SERVER_LOCAL_TCP_SHARED_SQL",
+  "ClientMachine": "DIMA",
+  "DetailedTrace": false,
+  "ConnectionMs": 125.7704,
+  "SqlSelect1Ms": {
+    "Count": 5,
+    "P50": 1.0112,
+    "P95": 10.896,
+    "Max": 10.896
+  },
+  "InputAdmissionMs": {
+    "Count": 30,
+    "P50": 0.7208,
+    "P95": 17.0878,
+    "Max": 19.0786
+  },
+  "QueueOfTwoEditsMs": {
+    "Count": 12,
+    "P50": 606.5411,
+    "P95": 1506.2162,
+    "Max": 1506.2162
+  },
+  "VerificationReadbackMs": {
+    "Count": 12,
+    "P50": 31.8816,
+    "P95": 44.5844,
+    "Max": 44.5844
+  },
+  "DispatcherGapMs": {
+    "Count": 592,
+    "P50": 31.5343,
+    "P95": 57.1681,
+    "Max": 209.0243
+  },
+  "UiGapsOver250ms": 0,
+  "Cleaned": true,
+  "DatabaseCreated": true,
+  "Failure": "",
+  "Caveat": "Small synthetic smoke; diagnostic limits are not an SLA. Queue contains two edits plus confirmation/reconciliation. Provider tracing has overhead. No physical input or COMMIT break.",
+  "DocumentLoadMs": {
+    "Count": 16,
+    "P50": 0.9797,
+    "P95": 1298.83,
+    "Max": 1298.83
+  },
+  "StartupAndLoadDispatcherGapMs": {
+    "Count": 159,
+    "P50": 31.8054,
+    "P95": 291.4038,
+    "Max": 811.4972
+  }
+}

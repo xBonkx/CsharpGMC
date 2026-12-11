@@ -1,0 +1,38 @@
+﻿[
+    {
+        "Passed":  true,
+        "Case":  "preflight",
+        "DataStatus":  "PREFLIGHT_ONLY",
+        "LatencyStatus":  "NOT_MEASURED"
+    },
+    {
+        "Passed":  true,
+        "Case":  "fast",
+        "DataStatus":  "PASS",
+        "LatencyStatus":  "WITHIN_DIAGNOSTIC_LIMITS"
+    },
+    {
+        "Passed":  true,
+        "Case":  "slow",
+        "DataStatus":  "PASS",
+        "LatencyStatus":  "NEEDS_ATTENTION"
+    },
+    {
+        "Passed":  true,
+        "Case":  "slow_load",
+        "DataStatus":  "PASS",
+        "LatencyStatus":  "NEEDS_ATTENTION"
+    },
+    {
+        "Passed":  true,
+        "Case":  "missing_client",
+        "DataStatus":  "UNCONFIRMED",
+        "LatencyStatus":  "NOT_ACCEPTED"
+    },
+    {
+        "Passed":  true,
+        "Case":  "failed_data",
+        "DataStatus":  "FAIL",
+        "LatencyStatus":  "NOT_ACCEPTED"
+    }
+]
