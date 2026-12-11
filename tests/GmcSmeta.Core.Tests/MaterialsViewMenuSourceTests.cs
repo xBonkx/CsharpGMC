@@ -65,6 +65,22 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("x:Key=\"GlyphX\" Figures=\"M6 6l12 12M18 6 6 18\"", icons);
     }
     [Fact]
+    public void BackgroundMaterialSearchMemoRequiresCurrentRequestAndDisclosure()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Projection.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Projection.cs"));
+        var guard = source.IndexOf("!ReferenceEquals(index, _materialsVisibleRows)", StringComparison.Ordinal);
+        var cache = source.IndexOf("index.TryRememberFilter(", StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishMaterialsFilter(result);", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && cache > guard && publish > cache);
+        Assert.Contains("revision != _materialsRevision", source[Math.Max(0, guard - 200)..cache]);
+        Assert.Contains("options != CaptureMaterialsFilter()", source[guard..cache]);
+    }
+
+    [Fact]
     public void MaterialsHierarchyIsViewOnlyAndReportDoesNotDuplicateMembers()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

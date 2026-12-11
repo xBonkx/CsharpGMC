@@ -162,6 +162,14 @@ public partial class EstimateView
                 version != _materialsLoadVersion || revision != _materialsRevision ||
                 !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
                 !_materialsSearchDirty || HasGridEdit(MaterialsGrid)) return;
+            if (!index.TryRememberFilter(options.Query, options.NoCost, options.NoPrice,
+                    options.SystemId, expansion, result))
+            {
+                // A disclosure change superseded this worker. Re-run only
+                // the still-dirty search, never publish its obsolete rows.
+                if (_materialsSearchDirty) _materialsSearchDebounce?.Start();
+                return;
+            }
             PublishMaterialsFilter(result);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

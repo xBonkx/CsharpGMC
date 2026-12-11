@@ -46,7 +46,39 @@ internal static class MaterialsVisibleRowsChecks
         CheckPredicateRefresh();
         CheckOrderedPatch();
         CheckSparsePredicateRefresh();
+        CheckAcceptedSearchMemo();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckAcceptedSearchMemo()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "П1" };
+        var empty = new Row { IsSystemHeader = true, SystemId = 2, Name = "П2" };
+        var group = new Row { Parent = header, IsGroup = true, Name = "Труба", IsExpanded = false, SystemId = 1 };
+        var child = new Row { Parent = group, PositionId = 1, Name = "Клапан", SystemId = 1, NoCostFlag = true };
+        var emptyGroup = new Row { IsGroup = true, Name = "Пустая группа" };
+        var rows = new List<Row> { header, group, child, empty, emptyGroup };
+        var index = new MaterialsVisibleRows(rows);
+        var expansion = index.CaptureExpansion();
+        var result = index.Filter("клапан", true, false, 1, expanded: expansion);
+        if (!index.TryRememberFilter("клапан", true, false, 1, expansion, result) ||
+            !ReferenceEquals(result, index.FilterCurrent("клапан", true, false, 1)))
+            throw new Exception("Accepted background search must seed the Dispatcher cache.");
+        child.ApplyPresentation(new Row { Parent = group, PositionId = 1, Name = "Клапан",
+            SystemId = 1, NoCostFlag = true, Price = 100m });
+        var refreshed = index.RefreshPatchedRows(rows, [child]);
+        if (!ReferenceEquals(result, refreshed.FilterCurrent("клапан", true, false, 1)))
+            throw new Exception("Unrelated price change must reuse accepted search.");
+        group.IsExpanded = true;
+        if (refreshed.TryRememberFilter("клапан", true, false, 1, expansion, result) ||
+            refreshed.FilterCurrent("клапан", true, false, 1).Count != 3)
+            throw new Exception("Stale disclosure must not seed or publish an accepted search.");
+        if (!refreshed.Filter("", false, false, null).SequenceEqual(new[] { header, group, child, emptyGroup }))
+            throw new Exception("Unfiltered eligibility must hide empty system headers, not merged groups.");
+        group.IsExpanded = false;
+        if (!refreshed.Filter("   ", false, false, null).SequenceEqual(new[] { header, group, emptyGroup }) ||
+            !refreshed.Filter("", false, false, null, export: true).SequenceEqual(new[] { header, group, emptyGroup }))
+            throw new Exception("Cached unfiltered eligibility must preserve disclosure and export semantics.");
     }
 
     private static void CheckSparsePredicateRefresh()

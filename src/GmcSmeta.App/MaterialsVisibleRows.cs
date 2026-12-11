@@ -12,6 +12,9 @@ internal sealed class MaterialsVisibleRows
     // Only rows that are parents of another entry can affect visibility by
     // disclosure. Leaf expansion is not consulted by Filter.
     private readonly int[] _parentIndices;
+    // Unfiltered eligibility depends only on the hierarchy: positions and
+    // merged groups qualify, empty system/supplier headers do not.
+    private readonly bool[] _unfilteredEligible;
     // MaterialsRow presentation is updated in place via reflection, including
     // init-only properties. Keep every search predicate in an immutable entry
     // so a cancelled worker cannot observe a partly updated WPF row.
@@ -47,15 +50,25 @@ internal sealed class MaterialsVisibleRows
         _parentIndices = parents.ToArray();
         _sourceRows = rows as IReadOnlyList<Row>;
         _indexes = indexes;
+        _unfilteredEligible = new bool[_entries.Length];
+        for (var i = _entries.Length - 1; i >= 0; i--)
+        {
+            var entry = _entries[i];
+            if (!entry.IsSystemHeader) _unfilteredEligible[i] = true;
+            if (_unfilteredEligible[i] && entry.Parent >= 0)
+                _unfilteredEligible[entry.Parent] = true;
+        }
     }
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
-        IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes, FilterCache? cache)
+        IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes,
+        bool[] unfilteredEligible, FilterCache? cache)
     {
         _entries = entries;
         _parentIndices = parentIndices;
         _sourceRows = sourceRows;
         _indexes = indexes;
+        _unfilteredEligible = unfilteredEligible;
         _lastUiFilter = cache;
     }
 
@@ -96,7 +109,7 @@ internal sealed class MaterialsVisibleRows
 
     private MaterialsVisibleRows FinishRefresh(IReadOnlyList<Row> rows, Entry[]? updated, FilterCache? cache) =>
         updated is null && ReferenceEquals(rows, _sourceRows) ? this :
-            new(updated ?? _entries, _parentIndices, rows, _indexes, cache);
+            new(updated ?? _entries, _parentIndices, rows, _indexes, _unfilteredEligible, cache);
 
     private bool TryRefreshEntry(int i, Row r, ref Entry[]? updated, ref FilterCache? cache)
     {
@@ -145,6 +158,17 @@ internal sealed class MaterialsVisibleRows
         return rows;
     }
 
+    // Call only on the Dispatcher after the request owner has verified
+    // index identity, revision and filter options. Disclosure is checked
+    // here as well; a stale result must never seed the UI memo.
+    internal bool TryRememberFilter(string? query, bool missing, bool noPrice, long? system,
+        bool[] expansion, List<Row> result)
+    {
+        if (!MatchesExpansion(expansion)) return false;
+        _lastUiFilter = new(query ?? "", missing, noPrice, system, expansion, result);
+        return true;
+    }
+
     private bool MatchesExpansion(bool[] expansion)
     {
         if (expansion.Length != _entries.Length) return false;
@@ -155,14 +179,22 @@ internal sealed class MaterialsVisibleRows
 
     internal void SetNestedExpanded(bool expand)
     {
-        foreach (var e in _entries)
-            if (e.Row.HasChildren)
-                e.Row.IsExpanded = expand || (e.Parent < 0 && e.Row.IsSystemHeader);
+        foreach (var i in _parentIndices)
+        {
+            var e = _entries[i];
+            e.Row.IsExpanded = expand || (e.Parent < 0 && e.Row.IsSystemHeader);
+        }
     }
 
     // Capture disclosure on the Dispatcher. All other filter inputs are
     // frozen in the entries, independent of in-place presentation updates.
-    internal bool[] CaptureExpansion() => _entries.Select(e => e.Row.IsExpanded).ToArray();
+    internal bool[] CaptureExpansion()
+    {
+        var expansion = new bool[_entries.Length];
+        // Leaf flags cannot affect visibility; avoid reading every live row.
+        foreach (var i in _parentIndices) expansion[i] = _entries[i].Row.IsExpanded;
+        return expansion;
+    }
 
     internal List<Row> Filter(string? query, bool onlyMissing, bool onlyNoPrice, long? allowedId,
         bool export = false, bool[]? expanded = null, System.Threading.CancellationToken token = default)
@@ -186,21 +218,25 @@ internal sealed class MaterialsVisibleRows
             (allowedId is null || e.SystemId == allowedId) &&
             (Matches(e.Name) || Matches(e.SystemLabel));
 
-        var eligible = new bool[_entries.Length];
-        // Propagate qualifying descendants before applying disclosure. A collapsed
-        // merged group remains discoverable by its members, not just its first system.
-        for (int i = _entries.Length - 1; i >= 0; i--)
+        var eligible = _unfilteredEligible;
+        if (words.Length != 0 || onlyMissing || onlyNoPrice || allowedId is not null)
         {
-            token.ThrowIfCancellationRequested();
-            var e = _entries[i];
-            if (e.IsSystemHeader)
-                eligible[i] &= e.IsGroup || allowedId is null || allowedId == e.SystemId;
-            else if (e.IsGroup)
-                eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
-            else
-                eligible[i] |= PositionOk(e);
-            if (eligible[i] && e.Parent >= 0)
-                eligible[e.Parent] = true;
+            eligible = new bool[_entries.Length];
+            // Propagate qualifying descendants before applying disclosure. A collapsed
+            // merged group remains discoverable by its members, not just its first system.
+            for (int i = _entries.Length - 1; i >= 0; i--)
+            {
+                token.ThrowIfCancellationRequested();
+                var e = _entries[i];
+                if (e.IsSystemHeader)
+                    eligible[i] &= e.IsGroup || allowedId is null || allowedId == e.SystemId;
+                else if (e.IsGroup)
+                    eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
+                else
+                    eligible[i] |= PositionOk(e);
+                if (eligible[i] && e.Parent >= 0)
+                    eligible[e.Parent] = true;
+            }
         }
 
         var visible = new bool[_entries.Length];
