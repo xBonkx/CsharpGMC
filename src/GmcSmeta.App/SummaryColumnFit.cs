@@ -1,4 +1,6 @@
 using System.Collections.Specialized;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -15,7 +17,8 @@ internal sealed class SummaryColumnFit
     private readonly Func<DataGridColumn, double> _preferred;
     private readonly Func<bool> _manual;
     private readonly Func<bool> _active;
-    private bool _queued;
+    private bool _queued, _running, _requestDuringFit;
+    private long _measurementVersion;
     // Cache identity only: a hidden grid may replace its source without another fit.
     // Never keep a superseded collection (and all its rows) alive here.
     private WeakReference<object>? _measuredSource;
@@ -37,8 +40,12 @@ internal sealed class SummaryColumnFit
         _manual = manual ?? (() => false);
         _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
-        grid.Unloaded += (_, _) => Suspended = false;
-        grid.IsVisibleChanged += (_, _) => Request();
+        grid.Unloaded += (_, _) => { Suspended = false; ++_measurementVersion; };
+        grid.IsVisibleChanged += (_, _) =>
+        {
+            if (!grid.IsVisible) ++_measurementVersion;
+            Request();
+        };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) Request(); };
         grid.Columns.CollectionChanged += (_, _) => Request();
         // Source identity alone is insufficient for a mutable collection.
@@ -51,8 +58,9 @@ internal sealed class SummaryColumnFit
         grid.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ViewportChanged), true);
     }
 
-    private void InvalidateMeasurements()
+    internal void InvalidateMeasurements()
     {
+        ++_measurementVersion;
         _minimums = null;
         Request();
     }
@@ -94,15 +102,56 @@ internal sealed class SummaryColumnFit
             Request();
     }
 
+    private bool CanFit() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;
+
     internal void Request()
     {
-        if (!_active() || _queued || Suspended || !_grid.IsLoaded || !_grid.IsVisible) return;
+        if (!CanFit()) return;
+        if (_running) { _requestDuringFit = true; return; }
+        if (_queued) return;
         _queued = true;
-        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RunQueuedFit));
+    }
+
+    private async void RunQueuedFit()
+    {
+        _queued = false;
+        if (!CanFit() || _running) return;
+        _running = true;
+        _requestDuringFit = false;
+        bool retry = false;
+        try
         {
-            _queued = false;
-            if (_active() && !Suspended && _grid.IsLoaded && _grid.IsVisible) Apply();
-        }));
+            var viewport = Viewer()?.ViewportWidth ?? 0;
+            if (!double.IsFinite(viewport) || viewport <= 0) return;
+            var dpi = VisualTreeHelper.GetDpi(_grid);
+            var input = CaptureInput(dpi.DpiScaleX, dpi.PixelsPerDip);
+            if (!HasMinimums(input))
+            {
+                var version = _measurementVersion;
+                bool Current() => CanFit() && version == _measurementVersion && InputStillCurrent(input);
+                var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current);
+                if (minimums is null || !Current())
+                {
+                    retry = CanFit();
+                    return;
+                }
+                RememberMinimums(input, minimums);
+            }
+            if (CanFit()) Apply(_minimums!);
+        }
+        catch (Exception ex)
+        {
+            // The async Dispatcher callback must not leak an unobserved exception.
+            // Keep previous column widths on failure; a later UI request may retry.
+            Trace.TraceError("Summary column fit failed: {0}", ex.Message);
+            _requestDuringFit = false;
+        }
+        finally
+        {
+            _running = false;
+            if (retry || _requestDuringFit) Request();
+        }
     }
 
     internal static double DefaultPreferred(string key) => key switch
@@ -137,34 +186,82 @@ internal sealed class SummaryColumnFit
     // Measure the formatted values, including group/total rows, once per
     // source/font/DPI change. Cache individual glyph widths rather than
     // allocating FormattedText for every cell of a large document.
+    private sealed class MinimumScan : IDisposable
+    {
+        private readonly GridDisplayWidthMeasure _measure;
+        private readonly Dictionary<DataGridColumn, double> _result;
+        private readonly (DataGridColumn Column, string Key)[] _columns;
+        private readonly double[] _maximums;
+        private readonly IEnumerator<EstimateView.SummaryRow>? _rows;
+
+        internal MinimumScan(DataGrid grid, double dpi)
+        {
+            _measure = new GridDisplayWidthMeasure(grid, dpi);
+            var columns = grid.Columns.ToArray();
+            _result = columns.ToDictionary(c => c, c => BaseMinimum(c.SortMemberPath));
+            foreach (var column in columns)
+            {
+                foreach (var line in HeaderText(column).Split('\n'))
+                    _result[column] = Math.Max(_result[column], Math.Ceiling(_measure.Text(line.TrimEnd('\r')) + 10));
+            }
+            _columns = columns.Where(c => c.SortMemberPath != "name")
+                .Select(c => (Column: c, Key: c.SortMemberPath)).ToArray();
+            _maximums = _columns.Select(c => _result[c.Column]).ToArray();
+            _rows = (grid.ItemsSource as IEnumerable<EstimateView.SummaryRow>)?.GetEnumerator();
+        }
+
+        // Every slice uses the same text cache and exact maximum accumulator.
+        // No sample of the rows, no provisional width published midway.
+        internal bool Advance(int maxRows, double maxMs)
+        {
+            if (_rows is null) return true;
+            var started = Stopwatch.GetTimestamp();
+            for (int n = 0; n < maxRows; n++)
+            {
+                if (!_rows.MoveNext()) return true;
+                var row = _rows.Current;
+                for (int i = 0; i < _columns.Length; i++)
+                {
+                    var value = Value(row, _columns[i].Key);
+                    if (value.Length != 0)
+                        _maximums[i] = Math.Max(_maximums[i], Math.Ceiling(_measure.Text(value) + 14));
+                }
+                if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= maxMs) return false;
+            }
+            return false;
+        }
+
+        internal Dictionary<DataGridColumn, double> Finish()
+        {
+            for (int i = 0; i < _columns.Length; i++)
+                _result[_columns[i].Column] = _maximums[i];
+            return _result;
+        }
+
+        public void Dispose() => _rows?.Dispose();
+    }
+
     internal static Dictionary<DataGridColumn, double> ReadMinimums(DataGrid grid, double dpi)
     {
-        var measure = new GridDisplayWidthMeasure(grid, dpi);
-        var columns = grid.Columns.ToArray();
-        var result = columns.ToDictionary(c => c, c => BaseMinimum(c.SortMemberPath));
-        foreach (var column in columns)
+        using var scan = new MinimumScan(grid, dpi);
+        while (!scan.Advance(int.MaxValue, double.PositiveInfinity)) { }
+        return scan.Finish();
+    }
+
+    internal static async Task<Dictionary<DataGridColumn, double>?> ReadMinimumsInSlicesAsync(
+        DataGrid grid, double dpi, Func<bool> current)
+    {
+        if (!current()) return null;
+        using var scan = new MinimumScan(grid, dpi);
+        while (current())
         {
-            // Summary labels use explicit line breaks and NoWrap. Reserve
-            // the entire longest line, including spaces and currency signs.
-            foreach (var line in HeaderText(column).Split('\n'))
-                result[column] = Math.Max(result[column], Math.Ceiling(measure.Text(line.TrimEnd('\r')) + 10));
+            if (scan.Advance(64, 8))
+                return current() ? scan.Finish() : null;
+            // Keep WPF font measurement on its owning Dispatcher, but allow
+            // queued input/render/layout and saves to run between slices.
+            await Dispatcher.Yield(DispatcherPriority.Background);
         }
-        if (grid.ItemsSource is IEnumerable<EstimateView.SummaryRow> rows)
-        {
-            var measuredColumns = columns.Where(c => c.SortMemberPath != "name")
-                .Select(c => (Column: c, Key: c.SortMemberPath, Minimum: result[c])).ToArray();
-            var maximums = measuredColumns.Select(c => c.Minimum).ToArray();
-            foreach (var row in rows)
-                for (int i = 0; i < measuredColumns.Length; i++)
-                {
-                    var value = Value(row, measuredColumns[i].Key);
-                    if (value.Length != 0)
-                        maximums[i] = Math.Max(maximums[i], Math.Ceiling(measure.Text(value) + 14));
-                }
-            for (int i = 0; i < measuredColumns.Length; i++)
-                result[measuredColumns[i].Column] = maximums[i];
-        }
-        return result;
+        return null;
     }
 
     // Work in integral physical pixels so independent WPF layout rounding
@@ -187,36 +284,66 @@ internal sealed class SummaryColumnFit
         _measuredSource is not null && _measuredSource.TryGetTarget(out var measured) &&
         ReferenceEquals(measured, source);
 
-    internal IReadOnlyDictionary<DataGridColumn, double> GetMinimums(double dpi, double pixelsPerDip)
+    private sealed record MeasurementInput(object? Source, double Size, double Dpi, double PixelsPerDip,
+        FontFamily Family, FontStyle Style, FontStretch Stretch,
+        (DataGridColumn Column, string Key, string Header)[] Columns);
+
+    private MeasurementInput CaptureInput(double dpi, double pixelsPerDip) =>
+        new(_grid.ItemsSource, _grid.FontSize, dpi, pixelsPerDip, _grid.FontFamily, _grid.FontStyle,
+            _grid.FontStretch, _grid.Columns.Select(c => (Column: c, Key: c.SortMemberPath,
+                Header: HeaderText(c))).ToArray());
+
+    private bool InputStillCurrent(MeasurementInput input)
     {
-        var source = _grid.ItemsSource;
-        var columns = _grid.Columns.Select(c => (Column: c, Key: c.SortMemberPath,
-            Header: HeaderText(c))).ToArray();
-        if (_minimums is null || !IsMeasuredSource(source) ||
-            _measuredFontSize != _grid.FontSize || _measuredDpi != dpi || _measuredPixelsPerDip != pixelsPerDip ||
-            !Equals(_measuredFamily, _grid.FontFamily) || _measuredStyle != _grid.FontStyle ||
-            _measuredStretch != _grid.FontStretch || !_measuredColumns.SequenceEqual(columns))
+        var dpi = VisualTreeHelper.GetDpi(_grid);
+        if (!ReferenceEquals(input.Source, _grid.ItemsSource) || input.Size != _grid.FontSize ||
+            input.Dpi != dpi.DpiScaleX || input.PixelsPerDip != dpi.PixelsPerDip ||
+            !Equals(input.Family, _grid.FontFamily) || input.Style != _grid.FontStyle ||
+            input.Stretch != _grid.FontStretch || input.Columns.Length != _grid.Columns.Count) return false;
+        for (int i = 0; i < input.Columns.Length; i++)
         {
-            _minimums = ReadMinimums(_grid, pixelsPerDip);
-            _measuredSource = source is null ? null : new WeakReference<object>(source);
-            _measuredFontSize = _grid.FontSize;
-            _measuredDpi = dpi;
-            _measuredPixelsPerDip = pixelsPerDip;
-            _measuredFamily = _grid.FontFamily;
-            _measuredStyle = _grid.FontStyle;
-            _measuredStretch = _grid.FontStretch;
-            _measuredColumns = columns;
+            var measured = input.Columns[i];
+            var column = _grid.Columns[i];
+            if (!ReferenceEquals(measured.Column, column) || measured.Key != column.SortMemberPath ||
+                measured.Header != HeaderText(column)) return false;
         }
-        return _minimums;
+        return true;
     }
 
-    private void Apply()
+    private bool HasMinimums(MeasurementInput input) => _minimums is not null && IsMeasuredSource(input.Source) &&
+        _measuredFontSize == input.Size && _measuredDpi == input.Dpi && _measuredPixelsPerDip == input.PixelsPerDip &&
+        Equals(_measuredFamily, input.Family) && _measuredStyle == input.Style &&
+        _measuredStretch == input.Stretch && _measuredColumns.SequenceEqual(input.Columns);
+
+    private void RememberMinimums(MeasurementInput input, Dictionary<DataGridColumn, double> minimums)
+    {
+        _minimums = minimums;
+        _measuredSource = input.Source is null ? null : new WeakReference<object>(input.Source);
+        _measuredFontSize = input.Size;
+        _measuredDpi = input.Dpi;
+        _measuredPixelsPerDip = input.PixelsPerDip;
+        _measuredFamily = input.Family;
+        _measuredStyle = input.Style;
+        _measuredStretch = input.Stretch;
+        _measuredColumns = input.Columns;
+    }
+
+    // Synchronous entry point retained for direct parity/diagnostic checks;
+    // the live Dispatcher request above uses the bounded slices instead.
+    internal IReadOnlyDictionary<DataGridColumn, double> GetMinimums(double dpi, double pixelsPerDip)
+    {
+        var input = CaptureInput(dpi, pixelsPerDip);
+        if (!HasMinimums(input))
+            RememberMinimums(input, ReadMinimums(_grid, pixelsPerDip));
+        return _minimums!;
+    }
+
+    private void Apply(IReadOnlyDictionary<DataGridColumn, double> minimums)
     {
         var viewport = Viewer()?.ViewportWidth ?? 0;
         if (!double.IsFinite(viewport) || viewport <= 0) return;
         var dpi = VisualTreeHelper.GetDpi(_grid).DpiScaleX;
         var manual = _manual();
-        var minimums = GetMinimums(dpi, VisualTreeHelper.GetDpi(_grid).PixelsPerDip);
         var visible = _grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
         var inputs = visible.Select(c =>
         {

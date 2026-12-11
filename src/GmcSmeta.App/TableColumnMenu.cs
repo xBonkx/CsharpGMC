@@ -92,6 +92,11 @@ public static class TableColumnMenu
         if (Layouts.TryGetValue(grid, out var layout)) layout.RequestSummaryFit();
     }
 
+    internal static void InvalidateSummaryFit(DataGrid grid)
+    {
+        if (Layouts.TryGetValue(grid, out var layout)) layout.InvalidateSummaryFit();
+    }
+
     internal static void AppendDynamicMenu(DataGrid grid, ItemsControl menu)
     {
         if (!Layouts.TryGetValue(grid, out var layout)) return;
@@ -273,6 +278,11 @@ public static class TableColumnMenu
         private bool OwnsSummaryFit() => _initialized && key == "estimate-summary";
         private bool OwnsLegacyFit() => _initialized && IsLegacyCostKey(key);
         private bool OwnsDocumentFit() => _initialized && key != "estimate-summary" && !IsLegacyCostKey(key);
+
+        internal void InvalidateSummaryFit()
+        {
+            if (OwnsSummaryFit()) _summaryFit?.InvalidateMeasurements();
+        }
 
         internal void RequestSummaryFit()
         {

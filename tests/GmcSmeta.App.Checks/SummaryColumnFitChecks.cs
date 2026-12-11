@@ -111,6 +111,17 @@ internal static class SummaryColumnFitChecks
         grid.ItemsSource = new[] { values[^1] };
         var maximumOnly = SummaryColumnFit.ReadMinimums(grid, 1)[money];
         Require(all == maximumOnly, "Bounded measurement cache lost a late large value.");
+        grid.ItemsSource = values;
+        var checks = 0;
+        var sliced = PumpFit(SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => { checks++; return true; }));
+        Require(sliced is not null && sliced[money] == all && checks > 2,
+            "Sliced fit must yield and preserve the exact late maximum.");
+        var current = true;
+        var interrupted = SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => current);
+        Require(!interrupted.IsCompleted, "Large fit must yield before completion.");
+        current = false;
+        grid.ItemsSource = new[] { values[^1] };
+        Require(PumpFit(interrupted) is null, "Superseded fit must not publish old widths.");
         // Compatibility cost tables use already formatted values, never SQL or
         // live editor text, and keep the original preferred width as a floor.
         var legacy = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
@@ -220,6 +231,15 @@ internal static class SummaryColumnFitChecks
 
     public sealed record WidthFixture(decimal Amount, string Status);
     public sealed record ConverterFixture(long Area, IReadOnlyDictionary<long, decimal> PerAct);
+
+    private static T PumpFit<T>(System.Threading.Tasks.Task<T> task)
+    {
+        var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        task.GetAwaiter().OnCompleted(() => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)));
+        if (!task.IsCompleted) System.Windows.Threading.Dispatcher.PushFrame(frame);
+        return task.GetAwaiter().GetResult();
+    }
 
     private static void Require(bool condition, string message)
     {

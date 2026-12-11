@@ -480,6 +480,10 @@ public partial class EstimateView
 
         if (source is not null && !forceRebind)
         {
+            // In-place presentation updates do not necessarily raise collection
+            // events. Invalidate before patching so a sliced fit cannot mix rows
+            // from two different published projections.
+            TableColumnMenu.InvalidateSummaryFit(grid);
             // Probe without moving/inserting/removing live rows. Unchanged structure
             // still gets the inexpensive in-place presentation update.
             var structural = SummaryRowSequence.Patch(source, built, allowStructure: false);
