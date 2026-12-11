@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -7,6 +8,80 @@ namespace GmcSmeta.Core.Tests;
 /// </summary>
 public sealed class SqlServerCostSummaryProjectionTests
 {
+    [Fact]
+    public void EqualSummaryReadbackChecksAllCollectionsTotalsAndOrigin()
+    {
+        var rows = Enumerable.Range(1, 2500).Select(i => new CostSummaryRow(
+            i, i % 2 + 1, "Позиция " + i, "шт", 2m, "Поставщик",
+            20m, 40m, 6m, 12m, false, false, false, false,
+            10m, 20m, 3m, 6m, false, 10m, false, false) { ComponentCost = 2m }).ToArray();
+        var origin = new CostSummaryOrigin(1, "qa", "GmcSmetaPilot_Equal", "", true);
+        var preview = new CostSummaryData(
+            new (long, string, bool)[] { (1, "П1", false), (2, "П2", true) },
+            rows, new[] { (Name: "Транспорт", Cost: 1m, Sell: 2m, Kind: "trans") },
+            new[] { "Заметка" }, 12m)
+        {
+            SystemParents = new Dictionary<long, long> { [2] = 1 },
+            DocumentTotals = new ContractTotals(1, "kp", "", 20m, 100000m, 12m, 100012m, 120014.4m, 20002.4m, 2500),
+            Origin = origin,
+        };
+        var observed = preview with
+        {
+            Rows = rows.Select(r => r with { }).ToArray(),
+            Systems = preview.Systems.ToArray(), Extra = preview.Extra.ToArray(),
+            Notes = preview.Notes.ToArray(),
+            SystemParents = new Dictionary<long, long>(preview.SystemParents),
+            Origin = origin with { }, DocumentTotals = preview.DocumentTotals! with { },
+        };
+        var reused = SqlServerCostSummary.TryReuseEqualReadback(preview, observed);
+        Assert.NotNull(reused);
+        Assert.NotSame(preview, reused);
+        Assert.Equal(preview, reused);
+        Assert.Same(preview.Rows, reused!.Rows);
+        Assert.Same(preview.Systems, reused.Systems);
+        Assert.Same(preview.Extra, reused.Extra);
+        Assert.Same(preview.Notes, reused.Notes);
+        Assert.Same(preview.SystemParents, reused.SystemParents);
+        Assert.Same(observed.Origin, reused.Origin);
+        Assert.Same(observed.DocumentTotals, reused.DocumentTotals);
+
+        foreach (var different in new[]
+        {
+            observed with { Origin = origin with { ContractId = 2 } },
+            observed with { Origin = origin with { Database = "GmcSmetaPilot_Other" } },
+            observed with { SmrContract = 13m },
+            observed with { DocumentTotals = observed.DocumentTotals! with { DiscountPercent = 1m } },
+            observed with { DocumentTotals = observed.DocumentTotals! with { VatRate = 22m } },
+            observed with { Notes = new[] { "Другая заметка" } },
+            observed with { Extra = new[] { ("Транспорт", 2m, 2m, "trans") } },
+            observed with { SystemParents = new Dictionary<long, long> { [2] = 99 } },
+            observed with { Systems = observed.Systems.Reverse().ToArray() },
+            observed with { Rows = observed.Rows.Reverse().ToArray() },
+            observed with { Rows = observed.Rows.Skip(1).ToArray() },
+        })
+            Assert.Null(SqlServerCostSummary.TryReuseEqualReadback(preview, different));
+
+        foreach (var changed in new[]
+        {
+            rows[0] with { Supplier = "Другой" },
+            rows[0] with { ComponentCost = 3m },
+            rows[0] with { Plan = 11m },
+            rows[0] with { FactPrice = 10m },
+            rows[0] with { CostNote = "Примечание" },
+            rows[0] with { UWsell = 7m },
+            rows[0] with { NoCost = true },
+        })
+        {
+            var next = observed.Rows.ToArray();
+            next[0] = changed;
+            Assert.Null(SqlServerCostSummary.TryReuseEqualReadback(preview, observed with { Rows = next }));
+        }
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerCostSummary.TryReuseEqualReadback(preview, observed, cancellation.Token));
+    }
+
     [Fact]
     public void FinalizeRows_PreservesFoldedComponentCost_AndDoesNotMutateInput()
     {

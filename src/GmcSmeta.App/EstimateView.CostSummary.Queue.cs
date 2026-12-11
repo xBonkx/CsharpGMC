@@ -198,6 +198,7 @@ public partial class EstimateView
                 var expected = revision;
                 var committedBaseline = result.CommittedDocumentBaseline;
                 var options = CaptureSummaryProjectionOptions();
+                var summaryPreview = _costSummaryData;
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
@@ -211,6 +212,10 @@ public partial class EstimateView
                             : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
                         if (head != SqlServerDatabase.Revision(conn)) continue;
                         if (baseline is null || (head != expected && committedBaseline?.MatchesDocument(baseline) != true)) break;
+                        if (summaryPreview is not null &&
+                            SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data) is { } equivalent)
+                            return (Data: equivalent, Baseline: baseline, Revision: head,
+                                Prepared: (PreparedSummaryProjection?)null);
                         return (Data: data, Baseline: baseline, Revision: head,
                             Prepared: PrepareSummaryProjection(data, options, CancellationToken.None));
                     }
@@ -231,9 +236,23 @@ public partial class EstimateView
                 var projection = observed.Data;
                 foreach (var pending in _summaryCellQueue)
                     projection = pending.Preview.Apply(projection);
+                var previousDisplay = _costSummaryData;
                 _costSummaryData = projection;
                 _summaryPreparedProjection = _summaryCellQueue.Count == 0 ? observed.Prepared : null;
-                ScheduleSummaryProjection();
+                // Do not skip a queued newer preview, a dirty search, or an
+                // unpublished/deferred view. Only the exact already published
+                // display may advance its snapshot identity without rebuilding.
+                if (_summaryCellQueue.Count == 0 && observed.Prepared is null &&
+                    previousDisplay is not null && previousDisplay == projection &&
+                    !_summaryProjectionScheduled && !_summarySearchDirty &&
+                    _summaryDeferredRows is null && _summaryPendingView is null &&
+                    _summaryPublishedAmounts is { } published && ReferenceEquals(published.Data, previousDisplay) &&
+                    ReferenceEquals(_summaryIndexedData, previousDisplay))
+                {
+                    _summaryPublishedAmounts = (projection, published.Amounts);
+                    _summaryIndexedData = projection;
+                }
+                else ScheduleSummaryProjection();
             }
             _materialsRevision = "";
             _totalsRevision = "";

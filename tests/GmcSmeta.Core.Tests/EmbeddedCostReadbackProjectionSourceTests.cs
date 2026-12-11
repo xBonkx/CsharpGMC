@@ -32,6 +32,29 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     }
 
     [Fact]
+    public void SummaryEqualReadbackOnlySkipsAlreadyPublishedView()
+    {
+        var queue = Source("EstimateView.CostSummary.Queue.cs");
+        var read = queue.IndexOf("var data = SqlServerCostSummary.Summary(conn, contract);", StringComparison.Ordinal);
+        var fence = queue.IndexOf("if (head != SqlServerDatabase.Revision(conn)) continue;", read, StringComparison.Ordinal);
+        var baseline = queue.IndexOf("if (baseline is null ||", fence, StringComparison.Ordinal);
+        var reuse = queue.IndexOf("SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data)", baseline, StringComparison.Ordinal);
+        var full = queue.IndexOf("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None)", reuse, StringComparison.Ordinal);
+        Assert.True(read >= 0 && fence > read && baseline > fence && reuse > baseline && full > reuse);
+        Assert.Contains("_summaryConfirmedData = observed.Data;", queue);
+        Assert.Contains("projection = pending.Preview.Apply(projection);", queue);
+        foreach (var guard in new[] { "_summaryCellQueue.Count == 0 && observed.Prepared is null",
+            "previousDisplay == projection", "!_summaryProjectionScheduled && !_summarySearchDirty",
+            "_summaryDeferredRows is null && _summaryPendingView is null",
+            "ReferenceEquals(published.Data, previousDisplay)",
+            "ReferenceEquals(_summaryIndexedData, previousDisplay)" })
+            Assert.Contains(guard, queue);
+        Assert.Contains("_summaryPublishedAmounts = (projection, published.Amounts);", queue);
+        Assert.Contains("_summaryIndexedData = projection;", queue);
+        Assert.Contains("else ScheduleSummaryProjection();", queue);
+    }
+
+    [Fact]
     public void MaterialsAllViewsUseDetachedProjectionOnlyForExactAcceptedDataAndOrder()
     {
         var queue = Source("EstimateView.CostTabQueue.cs");

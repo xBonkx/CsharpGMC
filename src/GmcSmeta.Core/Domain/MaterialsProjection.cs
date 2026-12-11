@@ -32,22 +32,12 @@ public static class MaterialsProjection
         token.ThrowIfCancellationRequested();
         // Record equality checks all other stored fields (including lock and
         // transport metadata). Never reuse by price or totals alone.
-        if (preview != (observed with { Systems = preview.Systems, Positions = preview.Positions }) ||
-            preview.Systems.Count != observed.Systems.Count ||
-            preview.Positions.Count != observed.Positions.Count)
+        var equivalent = observed with { Systems = preview.Systems, Positions = preview.Positions };
+        if (preview != equivalent ||
+            !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
+            !CostReadbackEquality.Ordered(preview.Positions, observed.Positions, token))
             return null;
-
-        for (var i = 0; i < preview.Systems.Count; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            if (preview.Systems[i] != observed.Systems[i]) return null;
-        }
-        for (var i = 0; i < preview.Positions.Count; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            if (preview.Positions[i] != observed.Positions[i]) return null;
-        }
-        return observed with { Systems = preview.Systems, Positions = preview.Positions };
+        return equivalent;
     }
 
     /// <summary>Optimistic display only; SQL still validates and executes the

@@ -4,6 +4,30 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerCostSummary
 {
+    /// <summary>Reuse only immutable presentation collections of an exactly
+    /// equal, revision-fenced SQL readback. The returned record is derived
+    /// from observed, preserving its actual origin and document totals.</summary>
+    public static CostSummaryData? TryReuseEqualReadback(CostSummaryData preview, CostSummaryData observed,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        // Compare every scalar/record field, including SQL origin, document
+        // totals and SMR, independently from collection identity.
+        var equivalent = observed with
+        {
+            Systems = preview.Systems, Rows = preview.Rows, Extra = preview.Extra,
+            Notes = preview.Notes, SystemParents = preview.SystemParents,
+        };
+        if (equivalent != preview ||
+            !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
+            !CostReadbackEquality.Ordered(preview.Rows, observed.Rows, token) ||
+            !CostReadbackEquality.Ordered(preview.Extra, observed.Extra, token) ||
+            !CostReadbackEquality.Ordered(preview.Notes, observed.Notes, token) ||
+            !CostReadbackEquality.Mapping(preview.SystemParents, observed.SystemParents, token))
+            return null;
+        return equivalent;
+    }
+
     public static CostSummaryData PreviewSmrMarkup(CostSummaryData data, IReadOnlySet<long> ids, decimal percent)
     {
         return MapSummaryPreview(data, row =>
