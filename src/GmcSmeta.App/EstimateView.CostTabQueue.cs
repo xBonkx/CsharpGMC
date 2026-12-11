@@ -23,6 +23,20 @@ public partial class EstimateView
     private readonly Queue<CostTabEdit<CostMaterialsData>> _materialEdits = new();
     private readonly Queue<CostTabEdit<CostTotalsData>> _totalEdits = new();
 
+    // Capture on the Dispatcher, before a cost tab starts loading. A
+    // transaction receipt can carry a hybrid queue baseline at a newer
+    // revision, so require a fully published estimate and no unsettled input.
+    private CellWriteBaseline? CapturePublishedCostBaseline(string expected, bool forced)
+    {
+        var baseline = _cellWriteBaseline;
+        var settled = !_detached && !_serverConflict && _serverRevision == expected &&
+            !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
+            !HasNestedCacheActivity && !HasActiveEstimateEdit();
+        return CostTabRevisionPolicy.CanReusePublishedBaseline(_contractId, expected,
+            _publishedEstimateRevision, _cellWriteBaselineRevision, baseline, forced, settled)
+            ? baseline : null;
+    }
+
     private bool CostTabCanQueue(string mode)
     {
         var pending = Volatile.Read(ref _pendingWrites);
