@@ -15,6 +15,7 @@ internal sealed class SummaryKpGroupProjection
     private readonly HashSet<string> _marks;
     private readonly IReadOnlyList<Row> _templates;
     internal SummaryGroupAccumulator Amounts { get; }
+    internal int TemplateCount => _templates.Count;
 
     internal SummaryKpGroupProjection(CostSummaryRow[] members, string title, bool collapsed,
         HashSet<string> marks, SummaryGroupAccumulator amounts, IReadOnlyList<Row> templates)

@@ -205,6 +205,7 @@ public partial class EstimateView
         _costSummaryData = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
+        _summaryPublishedKpTemplateCount = 0;
         SummaryUpdateTransferButton();
         _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
         _summarySearchIndex = null;
@@ -375,6 +376,7 @@ public partial class EstimateView
         _summarySearchDirty = false;
         _summaryPublishedAmounts = (input.Data, result.Amounts);
         _summaryPublishedKpGroups = result.KpGroups;
+        _summaryPublishedKpTemplateCount = result.KpGroups?.Values.Sum(group => (long)group.TemplateCount) ?? 0;
         // Missing-kind choices can change while the missing-price filter is off.
         SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(CostMissingPrice.None,
             (mask, key) => mask | SummaryFlag(key)));

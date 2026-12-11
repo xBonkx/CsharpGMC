@@ -56,6 +56,7 @@ public partial class EstimateView : UserControl
     // Row counts are an inexpensive proxy for retained editor size, not bytes.
     // Include the independently materialized materials/summary projections.
     internal long CacheRowWeight => (long)_rows.Count + _materialsBuilt.Count + SummaryRecs.Count +
+        _summaryPublishedKpTemplateCount +
         (ReferenceEquals(_totalsSourceSummary, _costSummaryData) ? 0 : _totalsSourceSummary?.Rows.Count ?? 0);
 
     internal bool CanReleaseCachedView => !IsLoaded && !CacheReadOrWriteInProgress &&

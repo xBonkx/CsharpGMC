@@ -27,6 +27,7 @@ public partial class EstimateView
     private PreparedSummaryProjection? _summaryPreparedProjection;
     private (CostSummaryData Data, CostSummaryAmounts Amounts)? _summaryPublishedAmounts;
     private IReadOnlyDictionary<long, SummaryKpGroupProjection>? _summaryPublishedKpGroups;
+    private long _summaryPublishedKpTemplateCount;
 
     private SummaryProjectionOptions CaptureSummaryProjectionOptions()
     {
@@ -188,7 +189,11 @@ public partial class EstimateView
                 var group = input.CachedKpGroups?.GetValueOrDefault(id);
                 if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
                 {
-                    var records = members.Select(ToRec).ToList();
+                    var records = members.Select(member =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return ToRec(member);
+                    }).ToList();
                     var groupAmounts = AccumulateSummaryGroup(records);
                     var templates = new List<SummaryRow>
                     {

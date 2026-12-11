@@ -90,7 +90,7 @@ internal static class SummaryRowSequenceChecks
         var data = new CostSummaryData(
             new (long Id, string Label, bool IsSub)[] { (1, "П1", false), (2, "П2", false) },
             new[] { Make(1, 1, "А", 1.01m, 2.03m), Make(2, 1, "Б", 3.04m, 5.06m),
-                Make(3, 2, "В", 7.07m, 8.09m) },
+                Make(4, 1, "Г", 0.19m, 0.31m), Make(3, 2, "В", 7.07m, 8.09m) },
             new[] { (Name: "Транспорт", Cost: 2m, Sell: 3m, Kind: "trans") },
             Array.Empty<string>(), 0m);
         var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
@@ -130,10 +130,14 @@ internal static class SummaryRowSequenceChecks
         Equal(Build(filtered), Build(filtered with { CachedKpGroups = null }));
         // Collapse of an earlier group changes stripe parity in later groups.
         var collapse = Input(next) with { CollapsedSystems = new() { 1 }, CachedKpGroups = cached.KpGroups };
-        Equal(Build(collapse), Build(collapse with { CachedKpGroups = null }));
+        var collapsed = Build(collapse);
+        Equal(collapsed, Build(collapse with { CachedKpGroups = null }));
+        Require(ReferenceEquals(collapsed.KpGroups![2], cached.KpGroups![2]) &&
+            collapsed.Rows.Single(r => r.PositionId == 3).IsOdd != fresh.Rows.Single(r => r.PositionId == 3).IsOdd,
+            "An unchanged later group must be reused with its updated stripe parity.");
         var marked = Input(next) with { MarkKinds = new() { "nowcost" }, CachedKpGroups = cached.KpGroups };
         Equal(Build(marked), Build(marked with { CachedKpGroups = null }));
-        var reordered = next with { Rows = new[] { next.Rows[1], next.Rows[0], next.Rows[2] } };
+        var reordered = next with { Rows = new[] { next.Rows[1], next.Rows[0], next.Rows[2], next.Rows[3] } };
         Equal(Build(Input(reordered) with { CachedKpGroups = cached.KpGroups }), Build(Input(reordered)));
     }
 

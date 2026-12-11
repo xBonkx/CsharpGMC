@@ -110,5 +110,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var main = Source("EstimateView.CostSummary.cs");
         Assert.Contains("_summaryPublishedKpGroups = result.KpGroups;", main);
         Assert.Contains("_summaryPublishedKpGroups = null;", main);
+        Assert.Contains("_summaryPublishedKpTemplateCount = 0;", main);
+        Assert.Contains("result.KpGroups?.Values.Sum(group => (long)group.TemplateCount)", main);
+        Assert.Contains("_summaryPublishedKpTemplateCount +", Source("EstimateView.xaml.cs"));
     }
 }
