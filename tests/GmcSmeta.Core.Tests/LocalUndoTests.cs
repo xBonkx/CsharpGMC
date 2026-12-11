@@ -301,6 +301,58 @@ public sealed class LocalUndoTests
         Assert.Null(UndoCellPatch.TryCreate(expected, Ordered(0, 1, 500, secondSystem: 12)));
     }
 
+    private static UndoSnapshot LargeCellReceipt(double price, string otherFormulas = "{}")
+    {
+        var snap = Snap(10, 500);
+        var tables = snap.TableNames.ToDictionary(t => t, t => snap.Rows(t).ToList());
+        var prototype = tables["positions"][0];
+        tables["positions"] = Enumerable.Range(0, 2501).Select(i =>
+            new Dictionary<string, object?>(prototype)
+            {
+                ["id"] = 2L + i,
+                ["price"] = i == 2499 ? price : 500d,
+                ["formulas"] = i == 2500 ? otherFormulas : "{\"qty\":\"=5+5\"}"
+            }).ToList();
+        return new UndoSnapshot(1, tables);
+    }
+
+    [Fact]
+    public void LargeCellReceiptKeepsExactLocalDeltaInBothDirections()
+    {
+        var before = LargeCellReceipt(500, "{\"opaque\":{\"x\":1,\"y\":2}}");
+        var after = LargeCellReceipt(600, "{\"opaque\":{\"y\":2,\"x\":1}}");
+        foreach (var (expected, target) in new[] { (before, after), (after, before) })
+        {
+            var patch = UndoCellPatch.TryCreate(expected, target);
+            Assert.NotNull(patch);
+            var edit = Assert.Single(patch!.Edits);
+            Assert.Equal(2501L, edit.Id);
+            Assert.Equal("price", edit.Field);
+            Assert.True(UndoCellPatch.Equivalent(target, patch.Project(expected, expected)!));
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"opaque\":null}", "{}")]
+    [InlineData("{}", "{\"opaque\":null}")]
+    [InlineData("{\"opaque\":1}", "{\"opaque\":2}")]
+    [InlineData("[]", "[]")]
+    [InlineData("{\"qty\":123}", "{\"qty\":123}")]
+    public void LargeReceiptStillRejectsUnknownOrMalformedOffTargetFormulas(string first, string second)
+    {
+        Assert.Null(UndoCellPatch.TryCreate(LargeCellReceipt(500, first), LargeCellReceipt(600, second)));
+    }
+
+    [Fact]
+    public void MissingNonEditableColumnStillRejectsLocalPatchInBothDirections()
+    {
+        var before = Snap(10, 500);
+        var after = Snap(10, 600);
+        after.Rows("positions")[0]["unknown"] = null;
+        Assert.Null(UndoCellPatch.TryCreate(before, after));
+        Assert.Null(UndoCellPatch.TryCreate(after, before));
+    }
+
     [Fact]
     public void StructuralChangeIsNotAnIndependentCellPatch()
     {
