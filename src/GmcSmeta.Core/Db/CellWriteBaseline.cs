@@ -578,17 +578,26 @@ public sealed class CellWriteBaseline
             var own = ids.Contains(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
             if (!own || field is not ("name" or "unit"))
                 row["catalog_item_id"] = old.GetValueOrDefault("catalog_item_id");
-            var currentFormulas = string.IsNullOrWhiteSpace(Convert.ToString(row.GetValueOrDefault("formulas")))
-                ? new JsonObject() : JsonNode.Parse((string)row["formulas"]!)!.AsObject();
+            var oldText = Convert.ToString(old.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
+            var currentText = Convert.ToString(row.GetValueOrDefault("formulas"));
+            // No formulas is the common case for material prices. Preserve
+            // the old normalization to "{}" without creating JSON objects.
+            var oldEmpty = string.IsNullOrWhiteSpace(oldText) || oldText == "{}";
+            var currentEmpty = string.IsNullOrWhiteSpace(currentText) || currentText == "{}";
+            var currentFormulas = currentEmpty ? null : JsonNode.Parse((string)row["formulas"]!)!.AsObject();
+            // The original implementation reparsed the old row for each of
+            // seven cells while the database-wide write lock was held.
+            var oldFormulas = oldEmpty ? null :
+                (JsonNode.Parse(oldText!) as JsonObject ?? throw new JsonException("Некорректные формулы."));
             foreach (var cell in Cells)
             {
                 if (own && cell == field) continue;
                 row[cell] = old.GetValueOrDefault(cell);
-                var formula = Formula(old, cell);
-                if (formula.Length == 0) currentFormulas.Remove(cell);
-                else currentFormulas[cell] = JsonNode.Parse(formula);
+                var formula = oldFormulas?[cell]?.ToJsonString() ?? "";
+                if (formula.Length == 0) currentFormulas?.Remove(cell);
+                else (currentFormulas ??= new JsonObject())[cell] = JsonNode.Parse(formula);
             }
-            row["formulas"] = currentFormulas.ToJsonString();
+            row["formulas"] = currentFormulas?.ToJsonString() ?? "{}";
         }
         return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), after.Context);
     }
