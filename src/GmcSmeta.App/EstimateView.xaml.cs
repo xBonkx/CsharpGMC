@@ -223,7 +223,8 @@ public partial class EstimateView : UserControl
         _ = ReloadDocumentAsync();
     }
 
-    private void SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent)
+    private void SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
+        List<EditableEstimateRow>? initialRows = null)
     {
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         ResetCellMoneyPreview();
@@ -262,7 +263,8 @@ public partial class EstimateView : UserControl
         // source records, never infer a committed value from the editor.
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
-            nextRows = EstimateRowViewIndex.Reconcile(previousRows, est.Rows, !_inlineStagesOn);
+            nextRows = initialRows is not null && previousRows.Count == 0
+                ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, !_inlineStagesOn);
         if (_rowViewIndex is { } index &&
             (!ReferenceEquals(index.Rows, _rows) || !index.TryAdvance(nextRows)))
             _rowViewIndex = null;
@@ -967,6 +969,8 @@ public partial class EstimateView : UserControl
             // Undo is lazy: only a document edited locally needs its snapshot.
             var needUndoCheckpoint = Volatile.Read(ref _undoCheckpointNeeded) != 0;
             var captureUndo = needUndoCheckpoint && MainWindow.Undo is not null;
+            var prepareInitialRows = _estimate is null && _rows.Count == 0;
+            var prepareInitialArea = _uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible;
             var reusableRevision = allowUnchanged && CanReusePublishedEstimate(_publishedEstimateRevision)
                 ? _publishedEstimateRevision : "";
             try
@@ -1083,6 +1087,18 @@ public partial class EstimateView : UserControl
                     finally { ReloadSqlSlots.Release(); }
                 }, token);
 
+                // SQL resources and the read slot have already been released.
+                // No live view model or WPF object is touched by this worker.
+                List<EditableEstimateRow>? initialRows = null;
+                if (prepareInitialRows && loaded.Estimate is { } initial)
+                {
+                    initialRows = await Task.Run(() =>
+                    {
+                        using var timing = StartupTrace.Measure("estimate_initial_rows_prepare");
+                        return EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token);
+                    }, token);
+                }
+
                 // Scoped Pilot-only test seam. SQL resources are already released.
                 if (DelayedReadCheck is { } pause)
                     await pause(this);
@@ -1149,7 +1165,8 @@ public partial class EstimateView : UserControl
                 var firstLoad = _estimate is null;
                 _publishedEstimateRevision = "";
                 StartupTrace.Mark("estimate_publish_begin");
-                using (StartupTrace.Measure("estimate_ui_publish")) SetDocument(loaded.Estimate, metadata, loaded.StageParent);
+                using (StartupTrace.Measure("estimate_ui_publish"))
+                    SetDocument(loaded.Estimate, metadata, loaded.StageParent, firstLoad ? initialRows : null);
                 StartupTrace.Mark("estimate_publish_end");
                 // A confirmed readback replaces any optimistic, unconfirmed cells.
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
