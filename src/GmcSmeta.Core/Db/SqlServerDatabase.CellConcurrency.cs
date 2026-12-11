@@ -138,7 +138,7 @@ public static partial class SqlServerDatabase
             requireUnlinkedLeaf: field is "qty" or "price" or "work_price") is not null;
     }
 
-    private static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
+    internal static SaveResult? CheckCellBaseline(SqlConnection conn, SqlTransaction tx,
         CellWriteBaseline baseline, long positionId, long? contractId, string field, string input,
         string revision, out CellWriteBaseline? now, bool afterIsolatedConflict = false)
     {

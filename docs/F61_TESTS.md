@@ -1,0 +1,67 @@
+# Тесты Ф61 — постоянный указатель
+
+Связь: **BUG-F61, BUG-F61.01.04, BUG-F61.02.08/.02.09, PERF-026**. Эта страница сохраняет уже написанные сценарии, команды и доказательства, чтобы продолжать крупную задачу без повторного создания оснастки. Статус всей задачи **PARTIAL**; список тестов не означает, что все критерии выполнены.
+
+## Что использовать повторно
+
+| Сценарий | Сохранённые исходники | Проверяет / ограничение |
+|---|---|---|
+| Исходные значения, независимые ячейки, формулы, точное продвижение baseline | [CellWriteBaselineTests](../tests/GmcSmeta.Core.Tests/CellWriteBaselineTests.cs), [CostSummaryBatchValidationTests](../tests/GmcSmeta.Core.Tests/CostSummaryBatchValidationTests.cs) | Адресные xUnit без SQL. 11.12.2026: 58/58 PASS; включён новый сценарий собственной цены после чужого закупа. |
+| Локальные SQL-замеры | [Invoke-F61Timing.ps1](../tools/local-qa/Invoke-F61Timing.ps1), [F61TimingChecks](../tests/GmcSmeta.Pilot.E2E/F61TimingChecks.cs) | Собственный LocalDB, два документа по 2501 строке. **Удалённый сервер запрещён**; этот guard сохранён и отрицательно проверен. |
+| Сетевые два WPF-клиента, Материалы/Сводная | [Invoke-F61Network.ps1](../tools/local-qa/Invoke-F61Network.ps1), [F61NetworkChecks](../tests/GmcSmeta.Pilot.E2E/F61NetworkChecks.cs), [F61NetworkClientChecks](../tests/GmcSmeta.App.Checks/F61NetworkClientChecks.cs) | Разные документы/строки/поля, два ввода подряд в FIFO, конфликт закупа, SQL rollback/recovery, проверка фактических значений/сумм. Два невидимых desktop; pinned TCP/TLS, nonce-каталог, ресурсный guard, очистка. Только маленький разрешённый прогон на общем SQL. |
+| Адресная сетевая регрессия клиентской цены | [F61NetworkPriceChecks](../tests/GmcSmeta.Pilot.E2E/F61NetworkPriceChecks.cs) | 10 проверок: чужой закуп, последовательные цены, настоящий конфликт цены, неблагословление чужого закупа, Undo/Redo, другая строка, rollback, смена идентичности. Итоговый 11.12.2026: 10/10 PASS. |
+| SQL/provider timing | [F61NetworkSqlTrace](../tests/GmcSmeta.App.Checks/F61NetworkSqlTrace.cs), [SqlRevisionTrace](../src/GmcSmeta.Core/Db/SqlRevisionTrace.cs), [StartupTrace](../src/GmcSmeta.Core/StartupTrace.cs) | command/commit без SQL-текста и параметров; wait/hold — клиентские интервалы, DMV — только собственные сессии. Пульсы Dispatcher и глубина очередей в JSON. Подробный файловый trace влияет на время. |
+| Чтение по сети | [RemoteSqlBench](../tools/RemoteSqlBench/Program.cs) | Только чтение отдельной Pilot БД; не заменяет запись, WPF/FIFO и конфликты. Не запускать одновременно с другим замером. |
+| Расширенные совместные SQL/WPF-сценарии | [SQL ConcurrentCellChecks](../tests/GmcSmeta.Pilot.E2E/ConcurrentCellChecks.cs), [WPF ConcurrentCellChecks](../tests/GmcSmeta.App.Checks/ConcurrentCellChecks.cs), [MaterialUndoAcceptanceChecks](../tests/GmcSmeta.App.Checks/MaterialUndoAcceptanceChecks.cs) | Уже существующая большая оснастка релизной/изолированной приёмки. Не подменять ей ограниченный сетевой smoke и не запускать весь набор без отдельно разрешённого релиза. |
+
+## Команды продолжения
+
+Из корня актуального `C:\Users\User\Desktop\CsharpGMC`. Сначала свежий `origin/main`, `AGENTS.md`, `CURRENT_TASK.md` и [сетевая квитанция](BUG_F61_NETWORK_20261211.md). Обычная работа — только нужная адресная проверка; успешные неизменившиеся проверки не повторять автоматически.
+
+Адресные offline-регрессии:
+
+```powershell
+dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj -c Release --filter "FullyQualifiedName~CellWriteBaselineTests|FullyQualifiedName~CostSummaryBatchValidationTests"
+```
+
+Один локальный изолированный замер, без сетевого fallback:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Timing.ps1
+```
+
+Отдельные сетевые режимы (взаимоисключающие). **Все подключаются к общему серверу; наличие скрипта не разрешает тяжёлую нагрузку.** Перед повторным прогоном соблюдать текущие разрешения владельца и оценивать изоляцию/лимиты. Скрипт не получает строку подключения рабочей программы и не допускает произвольный каталог.
+
+```powershell
+# Только master/DMV; без создания БД и запуска WPF
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Network.ps1 -PreflightOnly
+
+# Только 10 адресных SQL-проверок исправленного пути цены; новая синтетическая БД
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Network.ps1 -PriceOnly
+
+# Только Сводная, два WPF-процесса; новая синтетическая БД
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Network.ps1 -SummaryOnly
+
+# Обе вкладки, два WPF-процесса; маленький фиксированный объём
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-qa/Invoke-F61Network.ps1
+```
+
+Прямые exe-режимы: Pilot `--f61-network-preflight`, `--f61-network-price`, `--f61-network-summary`, `--f61-network`; дочерний App.Checks `--f61-network-client` запускается оркестратором с nonce/документами/отдельным desktop. Самостоятельно подставлять рабочие подключения в дочерний режим нельзя.
+
+## Сохранённые доказательства 11.12.2026
+
+- [Подробный отчёт](BUG_F61_NETWORK_20261211.md): проблема, исправление, пределы, все остановки, реальные результаты и оставшиеся критерии.
+- [Сводные результаты и SHA-256 сырых файлов](evidence/F61_NETWORK_20261211.json).
+- [Архив исходных JSON/CSV/логов](evidence/F61_NETWORK_RAW_20261211.zip): **78 файлов**, 10 синтетических запусков, включая неуспешные, логи сборок/58 unit/отрицательного LocalDB guard. Файлов БД и рабочих данных нет. Копии сохранены в Git, а не только в очищаемом `outputs`.
+- [Проверка архива](evidence/F61_NETWORK_ARCHIVE_20261211.json): все 78 записей прочитаны и побайтово проверены через SHA-256; архив SHA-256 `9670a10ad83e593ffcd5f65546134426565dddb1ce985d39c122bf70e195c523`.
+- [Отдельная проверка очистки](evidence/F61_NETWORK_CLEANUP_20261211.json): все 10 точных собственных каталогов отсутствуют. Исходная квитанция первого неудачного cleanup не переписана задним числом.
+- [Дополнительные scope/trace проверки](evidence/F61_NETWORK_SCOPE_UNIT_20261211.log): 13/13 PASS, сохранены отдельно от исходного архива; классы `EstimateSqlMutationScopeTests`, `SqlRevisionTraceSourceTests`.
+- [Первый локальный замер](BUG_F61_TIMING_20261211.md) и [квитанция v1.35.29](RELEASE_V1_35_29_20261211.md): прежние доказательства и ограничения остаются.
+
+Материалы в `be829226981c` прошли собственные блоки; **весь родительский запуск FAIL** из-за последующего ожидания кешированного документа в стенде. Сводная `ca85e43a53ea` — отдельный PASS. Адресная цена `7bc830680818` — PASS. Не объединять эти статусы в вымышленный успешный общий прогон.
+
+## Что ещё не доказано
+
+Устранение общего meta.rev, полная отзывчивость (на стенде остались Dispatcher gaps до 402 мс), стабильные p95/p99, длительная работа, 100+ действий на сценарий, все writers, production schema parity, физический сетевой обрыв COMMIT. Симуляцию SQL THROW нельзя называть физическим обрывом или доказательством неизвестного COMMIT. Следующий измерительный блок не должен одновременно запускать сборки/тесты на клиенте; желательно отделить минимальную телеметрию от подробного файлового trace.
+
+Новые сценарии дописывать к этим сохранённым компонентам и добавлять ссылки сюда, а не создавать очередную несвязанную оснастку. Изменение протокола блокировок требует собственных доказательств совместимости. Полный комплект и выпуск — только по отдельной прямой команде владельца.

@@ -23,6 +23,22 @@ public sealed class CellWriteBaselineTests
         Assert.Null(Baseline().Conflict(Baseline(price: 123), 11, "qty", "25"));
 
     [Fact]
+    public void QueuedSellingPriceAdvancesOnlyItsOwnCellAfterForeignPurchase()
+    {
+        var original = Baseline();
+        var foreign = Baseline();
+        foreign.Snapshot.Rows("positions")[0]["purchase_price"] = 102d;
+        Assert.Null(original.Conflict(foreign, 11, "price", "101"));
+        var committed = Baseline(price: 101);
+        committed.Snapshot.Rows("positions")[0]["purchase_price"] = 102d;
+        var queued = original.Advance(committed, new HashSet<long> { 11L }, "price");
+        Assert.Null(queued.Conflict(committed, 11, "price", "102"));
+        Assert.NotNull(queued.Conflict(committed, 11, "purchase_price", "103"));
+        Assert.NotNull(queued.Conflict(Baseline(price: 103), 11, "price", "102"));
+        Assert.NotNull(queued.Conflict(Baseline(price: 101, locked: true), 11, "price", "102"));
+    }
+
+    [Fact]
     public void OtherRowMayChange() =>
         Assert.Null(Baseline().Conflict(Baseline(second: 25), 11, "qty", "25"));
 

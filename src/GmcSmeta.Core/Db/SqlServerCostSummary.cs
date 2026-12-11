@@ -236,10 +236,23 @@ public static partial class SqlServerCostSummary
         if (!SummaryDocumentWritable(conn, tx, contractId, field))
             return SqlServerDatabase.SaveResult.Fail("Документ подписан, архивирован, является остатком или недоступен.", revision);
         CellWriteBaseline? before = null;
+        // A single selling-price cell has the same dependency rules as SaveCell.
+        // Keep the original queued snapshot; a colleague's purchase price must
+        // neither reject this cell nor become its new expected value.
+        var priceBaseline = field == "price" && edits.Count == 1 ? documentBaseline : null;
         if (documentBaseline is not null)
         {
-            try { before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
-            catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, revision); }
+            if (priceBaseline is not null)
+            {
+                var conflict = SqlServerDatabase.CheckCellBaseline(conn, tx, priceBaseline,
+                    edits[0].PositionId, contractId, field, edits[0].Input, revision, out before);
+                if (conflict is not null) return conflict;
+            }
+            else
+            {
+                try { before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, revision, documentBaseline); }
+                catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, revision); }
+            }
         }
         if (purchaseBaseline is not null)
         {
@@ -311,8 +324,9 @@ public static partial class SqlServerCostSummary
             ? SqlServerDatabase.ReadPurchaseReceiptBaseline(conn, tx, before, edits.Select(e => e.PositionId).ToHashSet())
             : SqlServerDatabase.ReadCellWriteBaseline(conn, tx, contractId);
         if (after is null) return SqlServerDatabase.SaveResult.Fail("Не подтверждён снимок закупа.", revision);
-        var advanced = purchaseBaseline is null || purchaseBaseline.MatchesDocument(before)
-            ? after : purchaseBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
+        var originalBaseline = purchaseBaseline ?? priceBaseline;
+        var advanced = originalBaseline is null || originalBaseline.MatchesDocument(before)
+            ? after : originalBaseline.Advance(after, edits.Select(e => e.PositionId).ToHashSet(), field);
         var receipt = new SqlServerDatabase.SaveResult(true, null, committedRevision)
         {
             CellBefore = before.Snapshot, CellAfter = after.Snapshot,

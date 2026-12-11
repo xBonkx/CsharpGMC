@@ -12,6 +12,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] is "--f61-network" or "--f61-network-preflight" or "--f61-network-summary" or "--f61-network-price")
+            return F61NetworkChecks.Run(args[0] == "--f61-network-preflight", args[0] == "--f61-network-summary", args[0] == "--f61-network-price");
         if (args.Length == 1 && args[0] == "--f61-timing")
             return F61TimingChecks.Run();
         if (args.Length == 1 && args[0] == "--materials-drag-wpf")

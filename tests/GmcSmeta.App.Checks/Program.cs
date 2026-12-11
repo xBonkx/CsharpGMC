@@ -17,6 +17,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--f61-network-client")
+        {
+            var networkApp = CreateApplication();
+            try { F61NetworkClientChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name); return 1; }
+            finally { networkApp.Shutdown(); }
+        }
         if (args.Length == 1 && args[0] == "--materials-drag-check")
         {
             var app = CreateApplication();
