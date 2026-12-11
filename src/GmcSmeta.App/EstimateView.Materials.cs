@@ -172,6 +172,7 @@ public partial class EstimateView
         if (MaterialsView is null && _visibleEstimateMode != "materials") return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         var expected = _serverRevision;
+        var publishedBaseline = CapturePublishedCostBaseline(expected, force);
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         CancelMaterialsSearchProjection();
@@ -195,7 +196,7 @@ public partial class EstimateView
                     return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsPreparedProjection?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.MaterialsData(conn, _contractId, token);
-                var baseline = SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
                     ?? throw new InvalidOperationException("Не прочитан исходный снимок материалов.");
                 if (string.IsNullOrWhiteSpace(revision) ||
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
