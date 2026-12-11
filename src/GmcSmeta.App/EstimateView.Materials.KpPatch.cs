@@ -6,6 +6,94 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private sealed record MaterialsOrderedPublication(CostMaterialsData Data, int Contract, string Mode,
+        string Sort, long OrderVersion, IReadOnlyList<MaterialsRow> Rows,
+        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts);
+    private MaterialsOrderedPublication? _materialsOrderedPublished;
+    private MaterialsKpRowIndex? _materialsOrderedIndex;
+
+    private void RememberMaterialsOrdered(CostMaterialsData? data,
+        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+    {
+        _materialsOrderedPublished = data is null ? null :
+            new(data, _contractId, _materialsMode, _materialsSort, _materialsOrderVersion, _materialsBuilt, counts);
+        if (data is null || _materialsOrderedIndex?.Matches(_materialsBuilt) != true)
+            _materialsOrderedIndex = null;
+    }
+
+    private bool TryPatchMaterialsOrdered(CostMaterialsData data,
+        out (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+    {
+        counts = default;
+        if (_materialsOrderedPublished is not { } previous || previous.Contract != _contractId ||
+            previous.Mode != _materialsMode || previous.Sort != _materialsSort ||
+            previous.OrderVersion != _materialsOrderVersion ||
+            !ReferenceEquals(previous.Rows, _materialsBuilt) ||
+            !ReferenceEquals(_materialsCachedPositions, data.Positions) ||
+            _materialsById.Count != data.Positions.Count ||
+            MaterialsKpPatchPlan.TryCreate(previous.Data, data, orderedMode: _materialsMode) is not { } plan)
+            return false;
+        if (_materialsOrderedIndex?.Matches(_materialsBuilt) != true)
+            _materialsOrderedIndex = new MaterialsKpRowIndex(_materialsBuilt);
+        var patches = PrepareMaterialsOrderedPatch(plan, _materialsOrderedIndex, _materialsById, _materialsLabels);
+        if (patches is null) return false;
+        // Exact original ordered totals, including hidden component rows.
+        // Text-only changes can keep the previously published total.
+        counts = plan.FinancialSystems.Count == 0 ? previous.Counts : MaterialsTileTotals.Count(data.Positions);
+        foreach (var (row, next) in patches) row.ApplyPresentation(next);
+        RememberMaterialsOrdered(data, counts);
+        return true;
+    }
+
+    // Prepare everything before changing live rows. Groups retain the exact
+    // ordered membership of the frozen view; only affected groups are summed.
+    // Large group edits fall back to the existing full projection.
+    internal static List<(MaterialsRow Row, MaterialsRow Next)>? PrepareMaterialsOrderedPatch(
+        MaterialsKpPatchPlan plan, MaterialsKpRowIndex index,
+        IReadOnlyDictionary<long, CostMaterialsPosition> byId, Dictionary<long, string> labels)
+    {
+        var patches = new List<(MaterialsRow Row, MaterialsRow Next)>();
+        var groups = new HashSet<MaterialsRow>();
+        foreach (var (id, position) in plan.Changed)
+        {
+            // Ordered views omit components. Their financial contribution
+            // still participates in the overall totals above.
+            if (position.ParentId is not null) continue;
+            if (index.Position(id) is not { } row || row.Source is not { } old ||
+                old.Id != id || old.SystemId != position.SystemId || old.ParentId != position.ParentId ||
+                !byId.TryGetValue(id, out var current) || !ReferenceEquals(current, position))
+                return null;
+            patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent)));
+            for (var parent = row.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (!parent.IsGroup) return null;
+                groups.Add(parent);
+            }
+        }
+        var budget = 2048;
+        foreach (var group in groups)
+        {
+            var ids = group.MemberIds;
+            if (ids.Length == 0 || ids.Length > budget) return null;
+            budget -= ids.Length;
+            var members = new List<CostMaterialsPosition>(ids.Length);
+            var unique = new HashSet<long>();
+            foreach (var id in ids)
+            {
+                if (!unique.Add(id) || !byId.TryGetValue(id, out var member) ||
+                    member.ParentId is not null || index.Position(id) is not { } live ||
+                    !(ReferenceEquals(live.Parent, group) || ReferenceEquals(live.Parent?.Parent, group)))
+                    return null;
+                members.Add(member);
+            }
+            var next = group.IsSystemHeader
+                ? MaterialsSupplierHeader(members[0].Supplier, members, members.Sum(p => (p.UnitCost ?? 0m) * p.Qty))
+                : MaterialsMergedHeader(members, labels, group.Parent);
+            patches.Add((group, next));
+        }
+        return patches;
+    }
+
     private CostMaterialsData? _materialsKpPublished;
     private MaterialsTileTotals.GroupedCounts? _materialsKpCounts;
     private int _materialsKpContract;

@@ -1,4 +1,6 @@
 using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Row = GmcSmeta.App.EstimateView.MaterialsRow;
 
 internal static class MaterialsVisibleRowsChecks
@@ -42,7 +44,48 @@ internal static class MaterialsVisibleRowsChecks
         CheckReuse();
         CheckSparseIndex();
         CheckPredicateRefresh();
+        CheckOrderedPatch();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckOrderedPatch()
+    {
+        var positions = Enumerable.Range(1, 2500).Select(i =>
+            new CostMaterialsPosition(i, 1, null, "Позиция " + (i % 125), "шт",
+                2m, 100m, 10m, null, "Поставщик " + (i % 25), "", "", false)).ToList();
+        var data = new CostMaterialsData([(1L, "П1", false, (long?)null)], positions, 0m, null, false);
+        var labels = new Dictionary<long, string> { [1] = "П1" };
+        var changed = positions.ToList();
+        changed[0] = changed[0] with { Plan = 21m, CostNote = "Новая" };
+        var next = data with { Positions = changed };
+        foreach (var mode in new[] { "kp", "same", "sup", "sup_same" })
+        {
+            var live = EstimateView.MaterialsBuildOrderedRows(positions, labels, mode, default);
+            var visible = new MaterialsVisibleRows(live);
+            var plan = MaterialsKpPatchPlan.TryCreate(data, next, orderedMode: mode)!;
+            var patches = EstimateView.PrepareMaterialsOrderedPatch(plan, new MaterialsKpRowIndex(live),
+                changed.ToDictionary(p => p.Id), labels);
+            var expectedCount = mode == "sup_same" ? 3 : mode == "kp" ? 1 : 2;
+            if (patches is null || patches.Count != expectedCount)
+                throw new Exception("Only affected rows/groups should be prepared: " + mode);
+            foreach (var (row, update) in patches) row.ApplyPresentation(update);
+            var expected = EstimateView.MaterialsBuildOrderedRows(changed, labels, mode, default);
+            _ = new MaterialsVisibleRows(expected);
+            if (live.Count != expected.Count) throw new Exception("Patch changed structure.");
+            for (var i = 0; i < live.Count; i++)
+            {
+                foreach (var property in typeof(Row).GetProperties())
+                {
+                    var a = property.GetValue(live[i]);
+                    var b = property.GetValue(expected[i]);
+                    if (a is long[] ids && b is long[] other ? !ids.SequenceEqual(other) : !Equals(a, b))
+                        throw new Exception("Ordered patch differs from full build: " + mode + "/" + property.Name);
+                }
+            }
+            if (!ReferenceEquals(visible.FilterCurrent("", false, false, null),
+                visible.ReuseOrBuild(live).FilterCurrent("", false, false, null)))
+                throw new Exception("Stable ordered patch changed visible membership.");
+        }
     }
 
     private static void CheckNested()

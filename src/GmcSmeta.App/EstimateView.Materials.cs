@@ -291,6 +291,13 @@ public partial class EstimateView
             return;
         }
 
+        if (preserveRows && !isKp && prepared is null &&
+            TryPatchMaterialsOrdered(data, out var orderedCounts))
+        {
+            PublishMaterialsRows(orderedCounts, preserveRows);
+            return;
+        }
+
         var groupedCounts = isKp ? prepared?.KpCounts ?? MaterialsTileTotals.CountBySystem(data.Positions) : null;
         var counts = prepared?.Counts ?? groupedCounts?.Total ?? MaterialsTileTotals.Count(data.Positions);
         List<MaterialsRow> built;
@@ -313,6 +320,7 @@ public partial class EstimateView
         else built = MaterialsBuildView(data);
         _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         RememberMaterialsKp(isKp ? data : null, groupedCounts);
+        RememberMaterialsOrdered(isKp ? null : data, counts);
         PublishMaterialsRows(counts, preserveRows);
     }
 
@@ -474,7 +482,7 @@ public partial class EstimateView
         return MaterialsBuildOrderedRows(top, _materialsLabels, _materialsMode, CancellationToken.None);
     }
 
-    private static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
+    internal static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
         Dictionary<long, string> labels, string mode, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -495,16 +503,7 @@ public partial class EstimateView
             {
                 token.ThrowIfCancellationRequested();
                 var members = g.Members;
-                var cost = g.Cost;
-                var header = new MaterialsRow
-                {
-                    IsGroup = true,
-                    IsSystemHeader = true,   // жирная шапка, не редактируется
-                    Name = (g.Supplier.Length == 0 ? "Поставщик не указан" : g.Supplier) + "  ·  " + members.Count + " поз.",
-                    CostSumText = cost != 0m ? MatMoney(Money.Round2(cost)) : "",
-                    RowBackground = g.Supplier.Length == 0 ? "#FEF3C7" : "#F1F4F9",
-                    MemberIds = members.Select(p => p.Id).ToArray(),
-                };
+                var header = MaterialsSupplierHeader(g.Supplier, members, g.Cost);
                 rows.Add(header);
                 if (mode == "sup")
                 {
@@ -538,37 +537,7 @@ public partial class EstimateView
                 rows.Add(MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent));
                 continue;
             }
-            var p0 = ps[0];
-            var merged = GmcSmeta.Core.Domain.MaterialsMerge.Summarize(ps);
-            var (qty, sum, costSum, cov, prices, costs, suppliers, notes, oneMarkup, markupValues) = merged;
-            string Same(decimal? v) => v is decimal value ? MatMoney(value) : "";
-            var group = new MaterialsRow
-            {
-                IsGroup = true,
-                Parent = parent,
-                IsExpanded = false,
-                SystemId = p0.SystemId,
-                Name = p0.Name,
-                Unit = p0.Unit,
-                QtyText = NumberText.QtyText(qty),
-                PriceText = prices.Count == 1 ? MatMoney(prices.First()) : "разные",
-                PriceRaw = "",
-                AmountText = MatMoney(sum),
-                CostText = costs.Count == 1 ? Same(costs.First()) : "разные",
-                CostRaw = "",
-                CostMissing = costs.Any(c => c is null),
-                CostSumText = costSum != 0m ? MatMoney(Money.Round2(costSum)) : "",
-                MarkupText = oneMarkup is decimal mk
-                    ? Math.Round(mk, 0, MidpointRounding.ToEven).ToString("0", Ru)
-                    : markupValues.Count > 1 ? "разные" : "",
-                MarkupRaw = oneMarkup is decimal m1 ? m1.ToString("0.#", Ru) : "",
-                MarginText = costSum != 0m ? MatMoney(Money.Round2(cov - costSum)) : "",
-                Supplier = suppliers.Count == 1 ? suppliers.First() : "разные",
-                NoteText = notes.Count == 1 ? notes.First() : "разные",
-                RowBackground = RowColorPalette.Background(RowColorPalette.Common(ps.Select(p => p.CostColor)), "#E8F0FE"),
-                MemberIds = ps.Select(p => p.Id).ToArray(),
-                SystemLabel = labels.GetValueOrDefault(p0.SystemId),
-            };
+            var group = MaterialsMergedHeader(ps, labels, parent);
             rows.Add(group);
             foreach (var p in ps)
             {
@@ -577,6 +546,56 @@ public partial class EstimateView
             }
         }
         return rows;
+    }
+
+    private static MaterialsRow MaterialsSupplierHeader(string supplier,
+        IReadOnlyList<CostMaterialsPosition> members, decimal cost)
+    {
+        return new MaterialsRow
+        {
+            IsGroup = true,
+            IsSystemHeader = true,   // жирная шапка, не редактируется
+            Name = (supplier.Length == 0 ? "Поставщик не указан" : supplier) + "  ·  " + members.Count + " поз.",
+            CostSumText = cost != 0m ? MatMoney(Money.Round2(cost)) : "",
+            RowBackground = supplier.Length == 0 ? "#FEF3C7" : "#F1F4F9",
+            MemberIds = members.Select(p => p.Id).ToArray(),
+        };
+    }
+
+    private static MaterialsRow MaterialsMergedHeader(IReadOnlyList<CostMaterialsPosition> ps,
+        Dictionary<long, string> labels, MaterialsRow? parent)
+    {
+        var p0 = ps[0];
+        var merged = GmcSmeta.Core.Domain.MaterialsMerge.Summarize(ps);
+        var (qty, sum, costSum, cov, prices, costs, suppliers, notes, oneMarkup, markupValues) = merged;
+        string Same(decimal? v) => v is decimal value ? MatMoney(value) : "";
+        return new MaterialsRow
+        {
+            IsGroup = true,
+            Parent = parent,
+            IsExpanded = false,
+            SystemId = p0.SystemId,
+            Name = p0.Name,
+            Unit = p0.Unit,
+            QtyText = NumberText.QtyText(qty),
+            PriceText = prices.Count == 1 ? MatMoney(prices.First()) : "разные",
+            PriceRaw = "",
+            AmountText = MatMoney(sum),
+            CostText = costs.Count == 1 ? Same(costs.First()) : "разные",
+            CostRaw = "",
+            CostMissing = costs.Any(c => c is null),
+            CostSumText = costSum != 0m ? MatMoney(Money.Round2(costSum)) : "",
+            MarkupText = oneMarkup is decimal mk
+                ? Math.Round(mk, 0, MidpointRounding.ToEven).ToString("0", Ru)
+                : markupValues.Count > 1 ? "разные" : "",
+            MarkupRaw = oneMarkup is decimal m1 ? m1.ToString("0.#", Ru) : "",
+            MarginText = costSum != 0m ? MatMoney(Money.Round2(cov - costSum)) : "",
+            Supplier = suppliers.Count == 1 ? suppliers.First() : "разные",
+            NoteText = notes.Count == 1 ? notes.First() : "разные",
+            RowBackground = RowColorPalette.Background(RowColorPalette.Common(ps.Select(p => p.CostColor)), "#E8F0FE"),
+            MemberIds = ps.Select(p => p.Id).ToArray(),
+            SystemLabel = labels.GetValueOrDefault(p0.SystemId),
+        };
     }
 
     // ------------------------------------------------------------------ sorting

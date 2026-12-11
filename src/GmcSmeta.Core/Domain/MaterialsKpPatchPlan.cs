@@ -11,7 +11,8 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
     internal IReadOnlyList<CostMaterialsPosition>? NextPositions { get; init; }
     internal IReadOnlyList<(CostMaterialsPosition Before, CostMaterialsPosition After)> FinancialChanges { get; init; }
         = Array.Empty<(CostMaterialsPosition, CostMaterialsPosition)>();
-    public static MaterialsKpPatchPlan? TryCreate(CostMaterialsData previous, CostMaterialsData next, int maxChanged = 128)
+    public static MaterialsKpPatchPlan? TryCreate(CostMaterialsData previous, CostMaterialsData next, int maxChanged = 128,
+        string? orderedMode = null)
     {
         if (!ReferenceEquals(previous.Systems, next.Systems) || previous.Positions.Count != next.Positions.Count)
             return null;
@@ -26,6 +27,12 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
             if (old.Id != row.Id || old.SystemId != row.SystemId || old.ParentId != row.ParentId ||
                 old.IsAreaSummary != row.IsAreaSummary) return null;
             if (old == row) continue;
+            // Alternative views can patch only if their grouping keys stay
+            // unchanged. Raw text equality is deliberately conservative.
+            if (row.ParentId is null &&
+                (((orderedMode is "sup" or "sup_same") && old.Supplier != row.Supplier) ||
+                 ((orderedMode is "same" or "sup_same") && (old.Name != row.Name || old.Unit != row.Unit))))
+                return null;
             if (changed.Count >= maxChanged || !changed.TryAdd(row.Id, row)) return null;
             if (old.Qty != row.Qty || old.Price != row.Price || old.UnitCost != row.UnitCost || old.Work != row.Work)
             {

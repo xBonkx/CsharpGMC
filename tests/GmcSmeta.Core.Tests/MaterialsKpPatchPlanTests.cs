@@ -39,6 +39,30 @@ public sealed class MaterialsKpPatchPlanTests
         Assert.Equal(MaterialsTileTotals.Count(rows), MaterialsTileTotals.Count(next));
     }
 
+    [Theory]
+    [InlineData("sup", true, false)]
+    [InlineData("same", false, true)]
+    [InlineData("sup_same", true, true)]
+    [InlineData("kp", false, false)]
+    public void OrderedPatchRejectsChangedGroupingKeys(string mode, bool supplier, bool name)
+    {
+        var data = Data();
+        CostMaterialsData Changed(Func<CostMaterialsPosition, CostMaterialsPosition> edit)
+        {
+            var rows = data.Positions.ToArray();
+            rows[0] = edit(rows[0]);
+            return data with { Positions = rows };
+        }
+        Assert.Equal(supplier, MaterialsKpPatchPlan.TryCreate(data,
+            Changed(p => p with { Supplier = "Другой" }), orderedMode: mode) is null);
+        Assert.Equal(name, MaterialsKpPatchPlan.TryCreate(data,
+            Changed(p => p with { Name = "Новый" }), orderedMode: mode) is null);
+        Assert.Equal(name, MaterialsKpPatchPlan.TryCreate(data,
+            Changed(p => p with { Unit = "м" }), orderedMode: mode) is null);
+        Assert.NotNull(MaterialsKpPatchPlan.TryCreate(data,
+            Changed(p => p with { Plan = 21m }), orderedMode: mode));
+    }
+
     [Fact]
     public void ReorderParentSystemAndLargeEditRequireFullBuild()
     {
