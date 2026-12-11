@@ -99,6 +99,7 @@ public partial class EstimateView
     private CostMaterialsData? _materialsData;
     private MaterialsPreparedProjection? _materialsPreparedProjection;
     private List<CostMaterialsPosition> _materialsTop = new();
+    private IReadOnlyList<CostMaterialsPosition>? _materialsCachedPositions;
     private Dictionary<long, CostMaterialsPosition> _materialsById = new();
     private List<MaterialsRow> _materialsBuilt = new();
     private MaterialsVisibleRows _materialsVisibleRows = new(Array.Empty<MaterialsRow>());
@@ -243,9 +244,17 @@ public partial class EstimateView
         {
             _materialsTop = prepared.Top;
             _materialsById = prepared.ById;
+            _materialsCachedPositions = data.Positions;
             return;
         }
         _materialsPreparedProjection = null;
+        if (ReferenceEquals(_materialsCachedPositions, data.Positions)) return;
+        if (_materialsCachedPositions is { } previous &&
+            MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById))
+        {
+            _materialsCachedPositions = data.Positions;
+            return;
+        }
         var top = new List<CostMaterialsPosition>();
         // A reload replaces the snapshot; deleted rows must not remain rooted
         // or be found by a stale material/group lookup.
@@ -256,6 +265,7 @@ public partial class EstimateView
             _materialsById[p.Id] = p;
         }
         _materialsTop = top;
+        _materialsCachedPositions = data.Positions;
     }
 
     // ------------------------------------------------------------------ build

@@ -92,10 +92,7 @@ public partial class EstimateView
         Func<CostMaterialsPosition, CostMaterialsPosition> project)
     {
         var selected = ids.ToHashSet();
-        return data => data with
-        {
-            Positions = data.Positions.Select(p => selected.Contains(p.Id) ? project(p) : p).ToArray(),
-        };
+        return data => MaterialsProjection.PreviewRows(data, selected, project);
     }
 
     private Task QueueMaterialsChange(Func<CostMaterialsData, CostMaterialsData> preview,

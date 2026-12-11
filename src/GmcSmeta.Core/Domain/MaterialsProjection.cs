@@ -22,6 +22,59 @@ public static class MaterialsProjection
             !sub && cost is null && p.Price != 0m && !p.Work, !sub && p.Price == 0m);
     }
 
+    /// <summary>Optimistic display only; SQL still validates and executes the
+    /// accepted edit even if the display values are already equal.</summary>
+    public static CostMaterialsData PreviewRows(CostMaterialsData data, IReadOnlySet<long> ids,
+        Func<CostMaterialsPosition, CostMaterialsPosition> project)
+    {
+        CostMaterialsPosition[]? next = null;
+        for (var i = 0; i < data.Positions.Count; i++)
+        {
+            var old = data.Positions[i];
+            if (!ids.Contains(old.Id)) continue;
+            var updated = project(old);
+            if (updated == old) continue;
+            next ??= data.Positions.ToArray();
+            next[i] = updated;
+        }
+        return next is null ? data : data with { Positions = next };
+    }
+
+    /// <summary>Refresh Dispatcher-owned lookups for the exact previous snapshot.
+    /// No mutation until the complete stable ID/parent/order proof succeeds.
+    /// Large/ambiguous/structural changes use the caller's full rebuild.</summary>
+    public static bool TryRefreshLookup(IReadOnlyList<CostMaterialsPosition> previous,
+        IReadOnlyList<CostMaterialsPosition> next, List<CostMaterialsPosition> top,
+        Dictionary<long, CostMaterialsPosition> byId, int maxChanged = 128)
+    {
+        if (previous.Count != next.Count || byId.Count != previous.Count) return false;
+        List<(CostMaterialsPosition Row, int TopIndex)>? changes = null;
+        var topIndex = 0;
+        for (var i = 0; i < previous.Count; i++)
+        {
+            var old = previous[i];
+            var row = next[i];
+            var index = old.ParentId is null ? topIndex++ : -1;
+            if (ReferenceEquals(old, row)) continue;
+            if (old.Id != row.Id || old.ParentId != row.ParentId || old.SystemId != row.SystemId ||
+                old.IsAreaSummary != row.IsAreaSummary ||
+                !byId.TryGetValue(old.Id, out var cached) || !ReferenceEquals(cached, old) ||
+                (index >= 0 && (index >= top.Count || !ReferenceEquals(top[index], old))))
+                return false;
+            changes ??= new();
+            if (changes.Count >= maxChanged) return false;
+            changes.Add((row, index));
+        }
+        if (topIndex != top.Count) return false;
+        if (changes is not null)
+            foreach (var (row, index) in changes)
+            {
+                byId[row.Id] = row;
+                if (index >= 0) top[index] = row;
+            }
+        return true;
+    }
+
     public static Dictionary<long, string> SystemLabels(
         IEnumerable<(long Id, string Name, bool IsSub, long? ParentId)> systems)
     {

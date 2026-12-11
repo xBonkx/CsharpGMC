@@ -39,23 +39,51 @@ internal sealed class MaterialsVisibleRows
         _entries = entries.ToArray();
     }
 
-    // Reuse only when all filter inputs and the exact row/parent identities
-    // survived the presentation patch. Money-only changes need no re-index.
+    private MaterialsVisibleRows(Entry[] entries, FilterCache? cache)
+    {
+        _entries = entries;
+        _lastUiFilter = cache;
+    }
+
+    // Only structure changes need a new hierarchy. For stable row identities,
+    // copy-on-write the immutable predicates and keep the old worker snapshot.
     internal MaterialsVisibleRows ReuseOrBuild(IReadOnlyList<Row> rows)
     {
         if (rows.Count != _entries.Length) return new(rows);
+        Entry[]? updated = null;
+        var cache = _lastUiFilter;
         for (var i = 0; i < rows.Count; i++)
         {
             var e = _entries[i];
             var r = rows[i];
             if (!ReferenceEquals(e.Row, r) ||
                 !ReferenceEquals(r.Parent, e.Parent < 0 ? null : _entries[e.Parent].Row) ||
-                r.Name != e.RawName || r.SystemLabel != e.RawSystemLabel ||
                 r.SystemId != e.SystemId || r.IsSystemHeader != e.IsSystemHeader ||
-                r.IsGroup != e.IsGroup || r.NoCostFlag != e.NoCost || r.NoPriceFlag != e.NoPrice)
+                r.IsGroup != e.IsGroup)
                 return new(rows);
+            if (r.Name == e.RawName && r.SystemLabel == e.RawSystemLabel &&
+                r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice) continue;
+            var next = e with
+            {
+                RawName = r.Name,
+                RawSystemLabel = r.SystemLabel,
+                Name = r.Name == e.RawName ? e.Name : r.Name.ToLowerInvariant(),
+                SystemLabel = r.SystemLabel == e.RawSystemLabel ? e.SystemLabel : r.SystemLabel.ToLowerInvariant(),
+                NoCost = r.NoCostFlag,
+                NoPrice = r.NoPriceFlag,
+            };
+            updated ??= (Entry[])_entries.Clone();
+            updated[i] = next;
+            // Keep a cached visible list only if the changed predicate cannot
+            // affect the active filter. Expansion is still checked separately.
+            if (cache is not null &&
+                ((cache.Missing && next.NoCost != e.NoCost) ||
+                 (cache.NoPrice && next.NoPrice != e.NoPrice) ||
+                 (!string.IsNullOrWhiteSpace(cache.Query) &&
+                    (next.Name != e.Name || next.SystemLabel != e.SystemLabel))))
+                cache = null;
         }
-        return this;
+        return updated is null ? this : new(updated, cache);
     }
 
     // Dispatcher-only memo. Background searches and exports use Filter and
@@ -63,14 +91,22 @@ internal sealed class MaterialsVisibleRows
     internal List<Row> FilterCurrent(string? query, bool missing, bool noPrice, long? system)
     {
         query ??= "";
-        var expansion = CaptureExpansion();
         if (_lastUiFilter is { } cached && cached.Query == query &&
             cached.Missing == missing && cached.NoPrice == noPrice && cached.System == system &&
-            cached.Expansion.AsSpan().SequenceEqual(expansion))
+            MatchesExpansion(cached.Expansion))
             return cached.Rows;
+        var expansion = CaptureExpansion();
         var rows = Filter(query, missing, noPrice, system, expanded: expansion);
         _lastUiFilter = new(query, missing, noPrice, system, expansion, rows);
         return rows;
+    }
+
+    private bool MatchesExpansion(bool[] expansion)
+    {
+        if (expansion.Length != _entries.Length) return false;
+        for (var i = 0; i < _entries.Length; i++)
+            if (_entries[i].Row.IsExpanded != expansion[i]) return false;
+        return true;
     }
 
     internal void SetNestedExpanded(bool expand)

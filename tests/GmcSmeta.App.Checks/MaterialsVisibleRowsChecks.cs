@@ -41,6 +41,7 @@ internal static class MaterialsVisibleRowsChecks
         CheckNested();
         CheckReuse();
         CheckSparseIndex();
+        CheckPredicateRefresh();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
     }
 
@@ -100,6 +101,50 @@ internal static class MaterialsVisibleRowsChecks
         if (ReferenceEquals(index, fresh) || fresh.FilterCurrent("", true, false, null).Count != 0 ||
             index.Filter("труба", true, false, null, expanded: [true, true]).Count != 2)
             throw new Exception("Filter predicates must be immutable and changed membership must rebuild.");
+    }
+
+    private static void CheckPredicateRefresh()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "Система" };
+        var first = new Row { Parent = header, PositionId = 1, SystemId = 1, Name = "Труба" };
+        var second = new Row { Parent = header, PositionId = 2, SystemId = 1, Name = "Клапан" };
+        var rows = new[] { header, first, second };
+        var original = new MaterialsVisibleRows(rows);
+        var visible = original.FilterCurrent("", false, false, null);
+        var oldExpansion = original.CaptureExpansion();
+        first.ApplyPresentation(new Row { Parent = header, PositionId = 1, SystemId = 1,
+            Name = "Труба", NoCostFlag = true, NoPriceFlag = true });
+        var refreshed = original.ReuseOrBuild(rows);
+        if (ReferenceEquals(refreshed, original) ||
+            !ReferenceEquals(visible, refreshed.FilterCurrent("", false, false, null)) ||
+            refreshed.Filter("труба", true, true, null).Count != 2 ||
+            original.Filter("труба", true, true, null, expanded: oldExpansion).Count != 0)
+            throw new Exception("Changed missing flags must refresh predicates without invalidating the unfiltered list or old worker.");
+        var missing = refreshed.FilterCurrent("труба", true, false, null);
+        first.ApplyPresentation(new Row { Parent = header, PositionId = 1, SystemId = 1,
+            Name = "Труба", NoCostFlag = true, NoPriceFlag = false });
+        var priceOnly = refreshed.ReuseOrBuild(rows);
+        if (!ReferenceEquals(missing, priceOnly.FilterCurrent("труба", true, false, null)))
+            throw new Exception("Unselected missing-price flag should not invalidate the current filter.");
+        first.ApplyPresentation(new Row { Parent = header, PositionId = 1, SystemId = 1,
+            Name = "Канал", NoCostFlag = true });
+        var renamed = priceOnly.ReuseOrBuild(rows);
+        if (renamed.FilterCurrent("труба", true, false, null).Count != 0 ||
+            renamed.Filter("канал", true, false, null).Count != 2 ||
+            priceOnly.Filter("труба", true, false, null, expanded: oldExpansion).Count != 2)
+            throw new Exception("Changed search text must not contaminate the old immutable index.");
+        var rebuilt = new MaterialsVisibleRows(rows);
+        foreach (var query in new[] { "", "канал", "клапан" })
+        foreach (var noCost in new[] { false, true })
+        foreach (var noPrice in new[] { false, true })
+            if (!MaterialsVisibleRows.SameReferences(renamed.Filter(query, noCost, noPrice, 1),
+                rebuilt.Filter(query, noCost, noPrice, 1)))
+                throw new Exception("Refreshed predicates must match a full rebuild.");
+        var beforeCollapse = renamed.FilterCurrent("", false, false, null);
+        header.IsExpanded = false;
+        if (ReferenceEquals(beforeCollapse, renamed.FilterCurrent("", false, false, null)) ||
+            renamed.FilterCurrent("", false, false, null).Count != 1)
+            throw new Exception("Cached membership must still respect disclosure.");
     }
 
     private static void CheckSparseIndex()

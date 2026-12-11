@@ -11,6 +11,52 @@ public sealed class MaterialsProjectionPolicyTests
         new(id, system, parent, "A", "шт", qty, price, plan, fact, supplier, "", "", work);
 
     [Fact]
+    public void PreviewRowsKeepsIdentityForNoOpAndUnchangedPositions()
+    {
+        var data = new CostMaterialsData(new (long, string, bool, long?)[] { (1, "П1", false, null) },
+            Enumerable.Range(1, 2500).Select(i => P(i)).ToArray(), 0m, null, false);
+        var selected = new HashSet<long> { 2, 4 };
+        Assert.Same(data, MaterialsProjection.PreviewRows(data, selected, p => p with { Price = p.Price }));
+        Assert.Same(data, MaterialsProjection.PreviewRows(data, new HashSet<long> { 9999 }, p => p with { Price = 1m }));
+        var next = MaterialsProjection.PreviewRows(data, selected, p => p with { Price = 1m });
+        Assert.NotSame(data, next);
+        Assert.Same(data.Systems, next.Systems);
+        for (var i = 0; i < data.Positions.Count; i++)
+            if (selected.Contains(data.Positions[i].Id)) Assert.Equal(1m, next.Positions[i].Price);
+            else Assert.Same(data.Positions[i], next.Positions[i]);
+        Assert.Equal(100m, data.Positions[1].Price);
+    }
+
+    [Fact]
+    public void LookupRefreshUpdatesExactRecordsAndRejectsStructuralChangesAtomically()
+    {
+        var previous = Enumerable.Range(1, 2500).Select(i => P(i, parent: i == 2 ? 1 : null)).ToArray();
+        var top = previous.Where(p => p.ParentId is null).ToList();
+        var byId = previous.ToDictionary(p => p.Id);
+        var next = previous.ToArray();
+        next[0] = next[0] with { Price = 4m };
+        next[1] = next[1] with { Fact = 9m };
+        next[2499] = next[2499] with { Name = "Новая" };
+        Assert.True(MaterialsProjection.TryRefreshLookup(previous, next, top, byId));
+        Assert.Same(next[0], top[0]);
+        Assert.Same(next[2499], top[^1]);
+        Assert.Same(next[1], byId[2]);
+        Assert.Same(previous[10], byId[11]);
+        Assert.Equal(2499, top.Count);
+        var invalid = next.ToArray();
+        invalid[0] = invalid[0] with { Price = 8m };
+        invalid[2499] = invalid[2499] with { ParentId = 1 };
+        Assert.False(MaterialsProjection.TryRefreshLookup(next, invalid, top, byId));
+        Assert.Same(next[0], top[0]);
+        Assert.Same(next[0], byId[1]);
+        Assert.False(MaterialsProjection.TryRefreshLookup(next, next.Reverse().ToArray(), top, byId));
+        Assert.False(MaterialsProjection.TryRefreshLookup(next, next.Skip(1).ToArray(), top, byId));
+        var duplicate = new[] { P(1), P(1) };
+        Assert.False(MaterialsProjection.TryRefreshLookup(duplicate, duplicate, duplicate.ToList(),
+            new Dictionary<long, CostMaterialsPosition> { [1] = duplicate[1] }));
+    }
+
+    [Fact]
     public void EffectiveFactAndRawMarkupUseOriginalRounding()
     {
         var values = MaterialsProjection.Position(P(1, fact: 40m));

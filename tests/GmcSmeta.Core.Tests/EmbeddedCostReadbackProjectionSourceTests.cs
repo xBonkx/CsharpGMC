@@ -86,6 +86,22 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.DoesNotContain("SqlServer", sparse);
     }
     [Fact]
+    public void MaterialsReusesLookupsAndImmutableSearchPredicates()
+    {
+        var main = Source("EstimateView.Materials.cs");
+        Assert.Contains("ReferenceEquals(_materialsCachedPositions, data.Positions)", main);
+        Assert.Contains("MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById)", main);
+        Assert.Contains("_materialsCachedPositions = data.Positions;", main);
+        Assert.Contains("MaterialsProjection.PreviewRows(data, selected, project)", Source("EstimateView.Materials.Queue.cs"));
+        var index = Source("MaterialsVisibleRows.cs");
+        Assert.Contains("updated ??= (Entry[])_entries.Clone();", index);
+        Assert.Contains("MatchesExpansion(cached.Expansion)", index);
+        Assert.Contains("cache.Missing && next.NoCost != e.NoCost", index);
+        Assert.Contains("cache.NoPrice && next.NoPrice != e.NoPrice", index);
+        Assert.Contains("!ReferenceEquals(r.Parent, e.Parent < 0 ? null : _entries[e.Parent].Row)", index);
+    }
+
+    [Fact]
     public void SummaryFilterReusesOnlyThePublishedFinancialSnapshotAmounts()
     {
         var projection = Source("EstimateView.CostSummary.Projection.cs");
