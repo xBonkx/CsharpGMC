@@ -187,6 +187,9 @@ public partial class EstimateView
         {
             EnsureMaterialsView();
             var options = CaptureMaterialsProjectionOptions();
+            // Only a cold view has no live rows to reuse or disclosure to preserve.
+            var initialFilter = _materialsBuilt.Count == 0 && MaterialsGrid?.ItemsSource is null
+                ? CaptureMaterialsFilter() : null;
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
@@ -203,7 +206,7 @@ public partial class EstimateView
                     throw new InvalidOperationException("Данные изменились во время чтения материалов. Повторите обновление.");
                 token.ThrowIfCancellationRequested();
                 return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline,
-                    Prepared: (MaterialsPreparedProjection?)PrepareMaterialsProjection(data, options, token));
+                    Prepared: (MaterialsPreparedProjection?)PrepareMaterialsProjection(data, options, token, initialFilter));
             }, token);
             if (token.IsCancellationRequested || version != _materialsLoadVersion ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
@@ -320,10 +323,15 @@ public partial class EstimateView
                 groupedCounts!.BySystem, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
-        _materialsBuilt = preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
+        var initialVisibility = _materialsBuilt.Count == 0 && MaterialsGrid.ItemsSource is null
+            ? prepared?.InitialVisibility : null;
+        // No live rows exist in this branch, so the detached list is exactly
+        // the one indexed by the worker. Refreshes retain the old reuse path.
+        _materialsBuilt = initialVisibility is not null ? built :
+            preserveRows ? ReuseMaterialRows(_materialsBuilt, built) : built;
         RememberMaterialsKp(isKp ? data : null, groupedCounts);
         RememberMaterialsOrdered(isKp ? null : data, orderedTotals);
-        _materialsVisibleRows = _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
+        _materialsVisibleRows = initialVisibility ?? _materialsVisibleRows.ReuseOrBuild(_materialsBuilt);
         PublishMaterialsRows(counts, preserveRows);
     }
 
@@ -641,12 +649,13 @@ public partial class EstimateView
         var scroll = SummaryScroll(grid);
         var vertical = scroll?.VerticalOffset ?? 0;
         var horizontal = scroll?.HorizontalOffset ?? 0;
-        var visible = result.ToHashSet();
+        // A first bind has neither selected nor current material rows.
+        var visible = selected.Length != 0 || current.Item is MaterialsRow ? result.ToHashSet() : null;
         grid.ItemsSource = new ObservableCollection<MaterialsRow>(result);
         foreach (var cell in selected)
-            if (cell.Item is MaterialsRow row && visible.Contains(row))
+            if (cell.Item is MaterialsRow row && visible?.Contains(row) == true)
                 GridSelectionScope.RestoreCell(grid, row, cell.Column);
-        if (current.Item is MaterialsRow item && visible.Contains(item) &&
+        if (current.Item is MaterialsRow item && visible?.Contains(item) == true &&
             current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             grid.CurrentCell = new DataGridCellInfo(item, column);
         scroll?.ScrollToVerticalOffset(vertical);

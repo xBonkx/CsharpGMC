@@ -18,10 +18,11 @@ public partial class EstimateView
         Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows,
         MaterialsProjectionOptions Options, MaterialsTileTotals.GroupedCounts? KpCounts = null,
-        MaterialsTileTotals.TotalCounts? OrderedCounts = null);
+        MaterialsTileTotals.TotalCounts? OrderedCounts = null,
+        MaterialsVisibleRows? InitialVisibility = null);
 
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
-        MaterialsProjectionOptions options, CancellationToken token)
+        MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null)
     {
         token.ThrowIfCancellationRequested();
         var top = new List<CostMaterialsPosition>();
@@ -33,18 +34,23 @@ public partial class EstimateView
             byId[p.Id] = p;
         }
         var labels = MaterialsProjection.SystemLabels(data.Systems);
+        MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows) => initialFilter is { } filter
+            ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token)
+            : null;
         if (options.Mode == "kp" && options.Sort == "kp")
         {
             var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
             var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
-            return new(data, top, byId, labels, grouped.Total, rows, options, grouped);
+            return new(data, top, byId, labels, grouped.Total, rows, options, grouped,
+                InitialVisibility: PrepareVisibility(rows));
         }
 
         var counts = MaterialsTileTotals.CountSnapshot(data.Positions, token);
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
         token.ThrowIfCancellationRequested();
-        return new(data, top, byId, labels, counts.Total, built, options, OrderedCounts: counts);
+        return new(data, top, byId, labels, counts.Total, built, options, OrderedCounts: counts,
+            InitialVisibility: PrepareVisibility(built));
     }
 
     private CancellationTokenSource? _materialsViewProjection;

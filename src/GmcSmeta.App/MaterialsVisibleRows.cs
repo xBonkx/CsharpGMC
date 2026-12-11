@@ -25,13 +25,15 @@ internal sealed class MaterialsVisibleRows
         bool[] Expansion, List<Row> Rows);
     private FilterCache? _lastUiFilter;
 
-    internal MaterialsVisibleRows(IEnumerable<Row> rows)
+    internal MaterialsVisibleRows(IEnumerable<Row> rows, System.Threading.CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var entries = new List<Entry>();
         var indexes = new Dictionary<Row, int>();
         var parents = new HashSet<int>();
         foreach (var row in rows)
         {
+            token.ThrowIfCancellationRequested();
             row.HasChildren = false;
             var parent = -1;
             if (row.Parent is { } p)
@@ -53,11 +55,25 @@ internal sealed class MaterialsVisibleRows
         _unfilteredEligible = new bool[_entries.Length];
         for (var i = _entries.Length - 1; i >= 0; i--)
         {
+            token.ThrowIfCancellationRequested();
             var entry = _entries[i];
             if (!entry.IsSystemHeader) _unfilteredEligible[i] = true;
             if (_unfilteredEligible[i] && entry.Parent >= 0)
                 _unfilteredEligible[entry.Parent] = true;
         }
+    }
+
+    // Only for new, detached rows owned exclusively by the worker. The
+    // index and initial filter are transferred together before any WPF binding.
+    internal static MaterialsVisibleRows PrepareDetached(IReadOnlyList<Row> rows, string query,
+        bool missing, bool noPrice, long? system, System.Threading.CancellationToken token)
+    {
+        var index = new MaterialsVisibleRows(rows, token);
+        var expansion = index.CaptureExpansion();
+        var visible = index.Filter(query, missing, noPrice, system, expanded: expansion, token: token);
+        index._lastUiFilter = new(query, missing, noPrice, system, expansion, visible);
+        token.ThrowIfCancellationRequested();
+        return index;
     }
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
@@ -143,8 +159,9 @@ internal sealed class MaterialsVisibleRows
         return true;
     }
 
-    // Dispatcher-only memo. Background searches and exports use Filter and
-    // never mutate this cache. Disclosure is part of the key.
+    // Dispatcher-only memo after publication. PrepareDetached initializes it
+    // while the worker exclusively owns the new rows; background searches and
+    // exports of published rows use Filter and never mutate this cache.
     internal List<Row> FilterCurrent(string? query, bool missing, bool noPrice, long? system)
     {
         query ??= "";

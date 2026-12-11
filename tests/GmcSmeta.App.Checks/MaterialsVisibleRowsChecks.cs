@@ -47,7 +47,41 @@ internal static class MaterialsVisibleRowsChecks
         CheckOrderedPatch();
         CheckSparsePredicateRefresh();
         CheckAcceptedSearchMemo();
+        CheckDetachedInitialVisibility();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckDetachedInitialVisibility()
+    {
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "П1" };
+        var group = new Row { Parent = header, IsGroup = true, SystemId = 1, Name = "Труба", IsExpanded = false };
+        var rows = new List<Row> { header, group };
+        rows.AddRange(Enumerable.Range(1, 2501).Select(i => new Row
+        {
+            Parent = group, PositionId = i, SystemId = 1, Name = "Клапан", NoCostFlag = i % 2 == 0
+        }));
+        var prepared = System.Threading.Tasks.Task.Run(() => MaterialsVisibleRows.PrepareDetached(
+            rows, "клапан", true, false, 1, default)).GetAwaiter().GetResult();
+        var initial = prepared.FilterCurrent("клапан", true, false, 1);
+        if (!initial.SequenceEqual(new[] { header, group }) || !header.HasChildren || !group.HasChildren ||
+            !ReferenceEquals(initial, prepared.FilterCurrent("клапан", true, false, 1)))
+            throw new Exception("Detached initial index must preserve hierarchy and memo.");
+        // UI options can change before publication: never reuse a mismatched memo.
+        if (prepared.FilterCurrent("нет совпадений", true, false, 1).Count != 0)
+            throw new Exception("Detached initial filter was reused for changed options.");
+        group.IsExpanded = true;
+        var expanded = prepared.FilterCurrent("клапан", true, false, 1);
+        if (expanded.Count != 1252 || !MaterialsVisibleRows.SameReferences(expanded,
+            prepared.Filter("клапан", true, false, 1)))
+            throw new Exception("Detached index failed current disclosure parity.");
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            _ = MaterialsVisibleRows.PrepareDetached(rows, "", false, false, null, cancellation.Token);
+            throw new Exception("Cancelled initial index was not stopped.");
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static void CheckAcceptedSearchMemo()
