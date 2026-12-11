@@ -9,4 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.App/GmcSmeta.App.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
+  </ItemGroup>
 </Project>

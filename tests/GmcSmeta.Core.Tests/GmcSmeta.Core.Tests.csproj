@@ -41,4 +41,7 @@
     <Compile Include="..\..\tools\RemoteSqlBench\SqlOperationProfile.cs" Link="SqlOperationProfile.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
+  </ItemGroup>
 </Project>

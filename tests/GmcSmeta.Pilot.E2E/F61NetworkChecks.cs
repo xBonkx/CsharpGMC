@@ -3,21 +3,21 @@ using System.Text.Json;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using GmcSmeta.F61Diagnostics;
 
-/// <summary>Office LAN diagnostic only; never used by release acceptance.</summary>
+/// <summary>Bounded office or explicit home LAN diagnostic, never used by release acceptance.</summary>
 internal static class F61NetworkChecks
 {
     private sealed record Health(DateTimeOffset Utc, int Active, int Blocked, int Grants, long Runnable, long FreeMb);
-    internal static int Run(bool preflightOnly, bool summaryOnly = false, bool priceOnly = false, bool restrictedProbe = false)
+    internal static int Run(bool preflightOnly, bool summaryOnly = false, bool priceOnly = false, bool restrictedProbe = false,
+        F61NetworkTarget? target = null)
     {
+        target ??= F61NetworkTarget.Office;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_F61Net_" + nonce[..12];
         var directory = Path.GetFullPath(Path.Combine("outputs", "f61-network-" + nonce[..12]));
         Directory.CreateDirectory(directory);
-        var admin = new SqlConnectionStringBuilder {
-            DataSource = "tcp:DIMA,1433", InitialCatalog = "master", IntegratedSecurity = true,
-            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = 5, Pooling = false,
-            ApplicationName = "GMC F61 network observer" };
+        var admin = target.Master();
         var cs = new SqlConnectionStringBuilder(admin.ConnectionString) { InitialCatalog = database,
             ApplicationName = "GMC F61 network " + nonce[..12], Pooling = true, MaxPoolSize = 6 }.ConnectionString;
         var health = new List<Health>();
@@ -65,7 +65,8 @@ internal static class F61NetworkChecks
             using (var cmd = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME),CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(nvarchar(32),CONNECTIONPROPERTY('net_transport')),CONVERT(nvarchar(128),SERVERPROPERTY('ComputerNamePhysicalNetBIOS'))", master) { CommandTimeout = 5 })
             using (var r = cmd.ExecuteReader())
             { r.Read(); identity = r.GetString(0); version = r.GetString(1); transport = r.GetString(2); physicalServer = r.GetString(3); }
-            if (identity != @"DIMA\SQLEXPRESS" || transport != "TCP") throw new InvalidOperationException("Pinned TCP server mismatch");
+            if (!target.MatchesServer(identity, physicalServer, transport))
+                throw new InvalidOperationException("Pinned TCP server mismatch");
             // Addressed negative test: reduce only this nonpooled master session
             // to guest. No login, role, grant or server configuration changes.
             if (restrictedProbe) {
@@ -146,6 +147,8 @@ internal static class F61NetworkChecks
                     start.ArgumentList.Add(Path.Combine(root.FullName, "app/GmcSmeta.App.Checks.exe"));
                 }
                 start.Environment["GMC_F61_NET_CS"] = cs;
+                if (target.Home) start.Environment["GMC_F61_NET_HOME_HOST"] = target.Host;
+                else start.Environment.Remove("GMC_F61_NET_HOME_HOST");
                 start.Environment["GMC_F61_NET_NONCE"] = nonce;
                 start.Environment["GMC_F61_NET_OUT"] = directory;
                 start.Environment["GMC_F61_NET_ROLE"] = role;
@@ -216,8 +219,10 @@ internal static class F61NetworkChecks
                 Tabs = priceOnly ? new[] { "SQL_PRICE_REGRESSION" } : summaryOnly ? new[] { "Summary" } : new[] { "Materials", "Summary" },
                 WpfProcesses = priceOnly || preflightOnly ? 0 : 2,
                 Server = identity, Version = version, Transport = transport,
+                Profile = target.Profile, ExpectedServer = target.Identity, PhysicalServer = physicalServer,
                 Topology = string.Equals(Environment.MachineName, physicalServer, StringComparison.OrdinalIgnoreCase)
-                    ? "SERVER_LOCAL_TCP_SHARED_SQL" : "CLIENT_PC_TCP_SHARED_SQL",
+                    ? (target.Home ? "SERVER_LOCAL_TCP_HOME_SQL" : "SERVER_LOCAL_TCP_SHARED_SQL")
+                    : (target.Home ? "CLIENT_PC_TCP_HOME_SQL" : "CLIENT_PC_TCP_SHARED_SQL"),
                 ClientMachine = Environment.MachineName, ConnectionMs = connectionMs, RoundTripMs = roundTrips,
                 SqlLogin = sqlLogin, CanObserveServer = canObserveServer, CanCreateDatabase = canCreateDatabase,
                 RestrictedSessionProbe = restrictedProbe,

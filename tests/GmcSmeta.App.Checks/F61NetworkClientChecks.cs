@@ -9,6 +9,7 @@ using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using GmcSmeta.F61Diagnostics;
 
 /// <summary>Two real WPF clients using existing cost-tab queues, on hidden desktops.</summary>
 internal static class F61NetworkClientChecks
@@ -19,10 +20,10 @@ internal static class F61NetworkClientChecks
         string Env(string key) => Environment.GetEnvironmentVariable("GMC_F61_NET_" + key) ?? throw new InvalidOperationException("Missing network fixture");
         var nonce = Env("NONCE"); var role = Env("ROLE"); var directory = Env("OUT"); var cs = Env("CS");
         var b = new SqlConnectionStringBuilder(cs);
+        var homeHost = Environment.GetEnvironmentVariable("GMC_F61_NET_HOME_HOST");
+        var target = homeHost is null ? F61NetworkTarget.Office : F61NetworkTarget.ForHome(homeHost);
         Require(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
-            nonce.Length == 32 && nonce.All(Uri.IsHexDigit) && role is "a" or "b" &&
-            b.InitialCatalog == "GmcSmetaPilot_F61Net_" + nonce[..12] && b.DataSource == "tcp:DIMA,1433" &&
-            b.IntegratedSecurity && b.Encrypt.ToString() == "True" && !b.TrustServerCertificate, "Pinned synthetic fixture/desktop/TLS");
+            role is "a" or "b" && target.MatchesFixture(b, nonce), "Pinned synthetic fixture/desktop/TLS");
         var docs = Env("DOCS").Split(',').Select(int.Parse).ToArray();
         var rows = Env("ROWS").Split(',').Select(long.Parse).ToArray();
         var client = role == "a" ? 0 : 1;
@@ -32,6 +33,9 @@ internal static class F61NetworkClientChecks
         // All harness SQL verification is on workers, separate from the measured UI.
         var provenance = Task.Run(() => {
             using var c = new SqlConnection(cs); c.Open();
+            using (var identity = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME),CONVERT(nvarchar(128),SERVERPROPERTY('ComputerNamePhysicalNetBIOS')),CONVERT(nvarchar(32),CONNECTIONPROPERTY('net_transport'))", c) { CommandTimeout = 5 })
+            using (var reader = identity.ExecuteReader())
+                Require(reader.Read() && target.MatchesServer(reader.GetString(0), reader.GetString(1), reader.GetString(2)), "Pinned actual SQL server");
             using var cmd = new SqlCommand("SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@token AND database_name=DB_NAME() AND server_name=@@SERVERNAME", c) { CommandTimeout = 5 };
             cmd.Parameters.AddWithValue("@token", nonce);
             Require(Convert.ToInt32(cmd.ExecuteScalar()) == 1, "Nonce/server/catalog");

@@ -44,7 +44,7 @@ try {
         } else {Copy-Item -LiteralPath $file.FullName -Destination $target}
     }
     $head = (& git rev-parse HEAD).Trim()
-    @{FormatVersion=1;Purpose='F61 bounded portable diagnostic, not a product release';BaseSource=$head;WorkingTree=(& git status --short);BuiltUtc=[DateTime]::UtcNow.ToString('O');Runtime='self-contained win-x64';ExpectedServer='DIMA\SQLEXPRESS';Endpoint='tcp:DIMA,1433';Data='synthetic only';MaxClients=2;RowsPerDocument=2501} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $package 'f61-portable.json') -Encoding utf8
+    @{FormatVersion=1;Purpose='F61 bounded portable diagnostic, not a product release';BaseSource=$head;WorkingTree=(& git status --short);BuiltUtc=[DateTime]::UtcNow.ToString('O');Runtime='self-contained win-x64';ExpectedServer='DIMA\SQLEXPRESS';Endpoint='tcp:DIMA,1433';HomeProfile='Explicit non-office Windows host\GMCF61, TCP 14333, validated TLS';Data='synthetic only';MaxClients=2;RowsPerDocument=2501} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $package 'f61-portable.json') -Encoding utf8
     $packagePrefix = $package.TrimEnd('\')+'\'
     $manifest = @(Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
         @{Path=$_.FullName.Substring($packagePrefix.Length);Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}

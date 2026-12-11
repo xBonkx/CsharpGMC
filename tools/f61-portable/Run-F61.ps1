@@ -1,5 +1,6 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Check','Test','Summary')][string]$Mode = 'Check', [switch]$DetailedTrace)
+param([ValidateSet('Check','Test','Summary')][string]$Mode = 'Check', [switch]$DetailedTrace,
+    [switch]$Home, [string]$HomeServer)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -22,7 +23,19 @@ try {
             throw 'Portable file verification failed. Extract the original ZIP again.'
         }
     }
-    $flag = switch ($Mode) { 'Check' {'--f61-network-preflight'} 'Summary' {'--f61-network-summary'} default {'--f61-network'} }
+    if ($HomeServer -and !$Home) { throw 'Specify -Home for the home SQL profile.' }
+    if ($Home) {
+        if (!$HomeServer) { $HomeServer = Read-Host 'Имя домашнего компьютера с SQL (экземпляр GMCF61)' }
+        $HomeServer = $HomeServer.Trim().ToUpperInvariant()
+        if ($HomeServer -notmatch '^(?=.{1,15}$)(?=.*[A-Z])[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?$' -or
+            $HomeServer -in @('DIMA','SERV','LOCALHOST')) { throw 'Invalid home computer name.' }
+        $flag = switch ($Mode) { 'Check' {'--f61-home-preflight'} 'Summary' {'--f61-home-summary'} default {'--f61-home'} }
+        $nativeArgs = @($flag, $HomeServer)
+    } else {
+        $flag = switch ($Mode) { 'Check' {'--f61-network-preflight'} 'Summary' {'--f61-network-summary'} default {'--f61-network'} }
+        $nativeArgs = @($flag)
+    }
+    $env:GMC_F61_NET_HOME_HOST = $null
     $env:GMC_F61_NET_DETAILED_TRACE = if ($DetailedTrace) { '1' } else { $null }
     $env:GMC_SMETA_SQL_CONNECTION = $null
     $env:GMC_PILOT_E2E_ADMIN = $null
@@ -33,7 +46,7 @@ try {
     $nativePreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        & (Join-Path $root 'app/GmcSmeta.Pilot.E2E.exe') $flag 2>&1 | Tee-Object -FilePath $sessionLog
+        & (Join-Path $root 'app/GmcSmeta.Pilot.E2E.exe') @nativeArgs 2>&1 | Tee-Object -FilePath $sessionLog
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $nativePreference }
     $runs = @(Get-ChildItem (Join-Path $root 'outputs') -Directory | Where-Object {!$before.ContainsKey($_.FullName) -and $_.Name -like 'f61-network-*'})

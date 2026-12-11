@@ -7,11 +7,25 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
+using GmcSmeta.F61Diagnostics;
 
 internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0].StartsWith("--f61-home", StringComparison.Ordinal))
+        {
+            if (args.Length != 2 || args[0] is not ("--f61-home" or "--f61-home-preflight" or "--f61-home-summary"))
+            {
+                Console.Error.WriteLine("Expected a home F61 mode and dedicated SQL computer name.");
+                return 1;
+            }
+            F61NetworkTarget target;
+            try { target = F61NetworkTarget.ForHome(args[1]); }
+            catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 1; }
+            return F61NetworkChecks.Run(args[0] == "--f61-home-preflight",
+                args[0] == "--f61-home-summary", target: target);
+        }
         if (args.Length == 1 && args[0] == "--f61-network-restricted-probe")
             return F61NetworkChecks.Run(preflightOnly: true, restrictedProbe: true);
         if (args.Length == 1 && args[0] is "--f61-network" or "--f61-network-preflight" or "--f61-network-summary" or "--f61-network-price")
