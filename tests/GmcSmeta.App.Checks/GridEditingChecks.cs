@@ -258,6 +258,9 @@ internal static class GridEditingChecks
         var locked = false;
         grid.BeginningEdit += (_, e) =>
         {
+            // Keep a cancel already decided by the panel (native single-click
+            // on the summary name); this handler only adds the owner guard.
+            if (e.Cancel) return;
             var item = (EstimateView.SummaryRow)e.Row.Item;
             e.Cancel = !GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit(item.Kind, e.Column.SortMemberPath,
                 item.IsTransport, item.IsWork, item.MemberIds.Length, item.PositionId, locked);

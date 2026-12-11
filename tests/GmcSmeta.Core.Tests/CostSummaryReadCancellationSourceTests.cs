@@ -28,7 +28,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.Materials.cs", "TimeSpan.FromMilliseconds(150)")]
     [InlineData("EstimateView.CostSummary.cs", "if (_summarySearchDirty) SummaryRebuild();")]
     [InlineData("EstimateView.Materials.cs", "if (_materialsSearchDirty) MaterialsApplyViewFilter();")]
-    [InlineData("EstimateView.Materials.cs", "visible.Contains(row)")]
+    [InlineData("EstimateView.Materials.cs", "visible?.Contains(row) == true")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 1 && expenses is null")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 3 && totals is null")]
     [InlineData("CostSummaryPane.xaml.cs", "activeTab == 0 && materials is null")]

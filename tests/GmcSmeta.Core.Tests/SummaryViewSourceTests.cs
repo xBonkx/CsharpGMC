@@ -82,7 +82,7 @@ public sealed class SummaryViewSourceTests
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
         Assert.Contains("if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));", source);
-        Assert.Contains("else SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(", source);
+        Assert.Contains("SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(", source);
         Assert.Contains("if (_summaryMissingOn == enabled) return;", source);
         Assert.Contains("if (_summaryMode == key || !SummaryViewChangeAllowed()) return;", source);
         Assert.Contains("if (_summarySelectedSystems.SetEquals(selected)) return true;", source);

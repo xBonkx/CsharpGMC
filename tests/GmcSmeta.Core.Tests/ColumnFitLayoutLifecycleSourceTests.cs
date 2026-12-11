@@ -62,10 +62,10 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         var measure = Source("GridDisplayWidthMeasure.cs");
         Assert.Contains("new GridDisplayWidthMeasure(grid, dpi)", summary);
         Assert.Contains("HeaderText(column).Split('\\n')", summary);
-        Assert.Contains("Math.Ceiling(measure.Text(line.TrimEnd('\\r')) + 10)", summary);
-        Assert.Contains("Math.Ceiling(measure.Text(value) + 14)", summary);
+        Assert.Contains("Math.Ceiling(_measure.Text(line.TrimEnd('\\r')) + 10)", summary);
+        Assert.Contains("Math.Ceiling(_measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
-        Assert.Contains("var minimums = GetMinimums(dpi", summary);
+        Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current);", summary);
         Assert.Contains("var fitted = Calculate(inputs, viewport, dpi);", summary);
         Assert.DoesNotContain("manual: true", summary);
         Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
@@ -93,8 +93,9 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit", menu);
         Assert.Contains("LegacyCostPreferred, OwnsLegacyFit", menu);
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
-        Assert.Contains("if (_active() && !Suspended && _grid.IsLoaded && _grid.IsVisible) Apply();",
-            Source("SummaryColumnFit.cs"));
+        var fit = Source("SummaryColumnFit.cs");
+        Assert.Contains("private bool CanFit() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
+        Assert.Contains("if (CanFit()) Apply(_minimums!);", fit);
     }
 
     [Theory]

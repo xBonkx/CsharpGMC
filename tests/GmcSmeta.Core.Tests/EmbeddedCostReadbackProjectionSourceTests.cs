@@ -62,7 +62,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", queue);
         Assert.Contains("queue.Count == 0 ? observed.Prepared : null", queue);
         var materials = Source("EstimateView.Materials.cs");
-        Assert.Contains("PrepareMaterialsProjection(data, options, token)", materials);
+        Assert.Contains("PrepareMaterialsProjection(data, options, token, initialFilter)", materials);
         Assert.Contains("ReferenceEquals(prepared.Data, data)", materials);
         foreach (var guard in new[] { "!ReferenceEquals(prepared.Data, data)",
             "prepared.Options.Contract != _contractId", "prepared.Options.Mode != _materialsMode",
@@ -75,13 +75,13 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("private static List<MaterialsRow> MaterialsBuildKp", materials);
         Assert.Contains("private static MaterialsRow MaterialsPositionRow", materials);
         var start = preparation.IndexOf("private static MaterialsPreparedProjection PrepareMaterialsProjection", StringComparison.Ordinal);
-        var end = preparation.IndexOf("private CancellationTokenSource? _materialsSearchProjection", start, StringComparison.Ordinal);
+        var end = preparation.IndexOf("private CancellationTokenSource? _materialsViewProjection", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var worker = preparation[start..end];
         foreach (var forbidden in new[] { "MaterialsGrid", "Dispatcher", "_materials", "ItemsSource" })
             Assert.DoesNotContain(forbidden, worker);
         Assert.Contains("token.ThrowIfCancellationRequested();", worker);
-        var groupedStart = materials.IndexOf("private static List<MaterialsRow> MaterialsBuildOrderedRows", StringComparison.Ordinal);
+        var groupedStart = materials.IndexOf("internal static List<MaterialsRow> MaterialsBuildOrderedRows", StringComparison.Ordinal);
         var groupedEnd = materials.IndexOf("// ------------------------------------------------------------------ sorting", groupedStart, StringComparison.Ordinal);
         Assert.True(groupedStart >= 0 && groupedEnd > groupedStart);
         var grouped = materials[groupedStart..groupedEnd];
@@ -149,7 +149,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     {
         var projection = Source("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("ReferenceEquals(cached.Data, data)", projection);
-        Assert.Contains("input.CachedAmounts ?? data.Amounts", projection);
+        Assert.Contains("input.CachedAmounts ??", projection);
+        Assert.Contains("CostSummaryAmounts.TryReuseUnchanged(previous.Data, previous.Amounts, data, token)", projection);
         var main = Source("EstimateView.CostSummary.cs");
         Assert.Contains("_summaryPublishedAmounts = (input.Data, result.Amounts)", main);
         Assert.Contains("_summaryPublishedAmounts = null;", main);
@@ -181,7 +182,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
         Assert.Contains("group.AppendRows(built, ref stripe, token)", projection);
         var cache = Source("SummaryKpGroupProjection.cs");
-        Assert.Contains("ReferenceEquals(_members[i], members[i])", cache);
+        Assert.Contains("!ReferenceEquals(_members[i++], member)", cache);
         Assert.Contains("MemberIds = template.MemberIds.ToArray()", cache);
         Assert.Contains("_marks.SetEquals(marks)", cache);
         var main = Source("EstimateView.CostSummary.cs");
