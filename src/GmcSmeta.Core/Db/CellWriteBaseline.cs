@@ -132,8 +132,12 @@ public sealed class CellWriteBaseline
             var text = Convert.ToString(row.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
             return string.IsNullOrWhiteSpace(text) || text == "{}";
         }
-        return EmptyMap(before) && EmptyMap(now)
-            ? SameDependencyValue(before.GetValueOrDefault(field), now.GetValueOrDefault(field))
+        var left = before.GetValueOrDefault(field);
+        var right = now.GetValueOrDefault(field);
+        static bool SqlScalar(object? value) => value is null or string or long or int or short or byte
+            or bool or double or float or decimal or DateTime or Guid;
+        return EmptyMap(before) && EmptyMap(now) && SqlScalar(left) && SqlScalar(right)
+            ? SameDependencyValue(left, right)
             : Cell(before, field) == Cell(now, field);
     }
 
