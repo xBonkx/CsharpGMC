@@ -84,7 +84,7 @@ public sealed class CellWriteBaseline
     // Keep strict canonical JSON semantics (table/row/column order, exact
     // scalar representation and nulls), but do not allocate two document-sized
     // JSON strings under the shared revision lock.
-    private static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now)
+    internal static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now)
     {
         if (ReferenceEquals(before, now)) return true;
         if (before.ContractId != now.ContractId ||
@@ -410,7 +410,7 @@ public sealed class CellWriteBaseline
         var index = positions.FindIndex(p => ReferenceEquals(p, old));
         if (index < 0) return null;
         positions[index] = new Dictionary<string, object?>(row);
-        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context);
+        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables, Snapshot.IsSqlReadback), Context);
     }
 
     private static bool ReceiptRowMatches(Dictionary<string, object?> old,
@@ -454,7 +454,7 @@ public sealed class CellWriteBaseline
             positions[i] = new Dictionary<string, object?>(row);
         }
         return replacements.Count == 0
-            ? new CellWriteBaseline(new UndoSnapshot(ContractId, tables), Context) : null;
+            ? new CellWriteBaseline(new UndoSnapshot(ContractId, tables, Snapshot.IsSqlReadback), Context) : null;
     }
 
     private static bool SameUntouchedReceiptFormulas(object? before, object? after, string field)

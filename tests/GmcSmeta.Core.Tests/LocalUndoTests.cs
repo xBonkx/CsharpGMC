@@ -34,6 +34,62 @@ public sealed class LocalUndoTests
     }
 
     [Fact]
+    public void SqlReceiptHistoryComparisonAndSelectiveUndoPreserve2501Rows()
+    {
+        var positions = Enumerable.Range(1, 2501).Select(i =>
+            new Dictionary<string, object?>
+            {
+                ["id"] = (long)i, ["system_id"] = 11L, ["parent_id"] = null, ["order"] = i,
+                ["qty"] = 1d, ["price"] = 10d, ["purchase_price"] = 2d,
+                ["name"] = "Item", ["unit"] = "шт", ["formulas"] = "{}"
+            }).ToList();
+        UndoSnapshot Create(List<Dictionary<string, object?>> rows) => new(1, new()
+        {
+            ["contract"] = [new() { ["id"] = 1L, ["stage_of"] = null }],
+            ["systems"] = [new() { ["id"] = 11L, ["contract_id"] = 1L, ["parent_id"] = null, ["order"] = 1 }],
+            ["positions"] = rows,
+        }, sqlReadback: true);
+        var before = Create(positions);
+        var changed = positions.ToList();
+        changed[2499] = new(positions[2499]) { ["purchase_price"] = 4d };
+        var after = Create(changed);
+        var independent = changed.ToList();
+        independent[0] = new(changed[0]) { ["price"] = 19d };
+        var colleague = Create(independent);
+        Assert.True(before.SameHistorySnapshot(Create(positions.ToList())));
+        Assert.False(before.SameHistorySnapshot(after));
+        Assert.False(after.SameHistorySnapshot(colleague));
+        var forward = UndoCellPatch.TryCreate(before, after);
+        Assert.NotNull(forward);
+        Assert.Equal("purchase_price", Assert.Single(forward!.Edits).Field);
+        var reverse = UndoCellPatch.TryCreate(after, before);
+        Assert.NotNull(reverse);
+        Assert.Equal(2500L, Assert.Single(reverse!.Edits).Id);
+        var server = new Server(after);
+        var manager = server.Manager();
+        manager.RecordChange(1, before, after);
+        server.State = colleague;
+        manager.ReconcileSnapshot(1, colleague);
+        Assert.Equal(UndoManager.ApplyStatus.Applied, manager.DoUndo(1));
+        Assert.Equal(19d, server.State.Rows("positions")[0]["price"]);
+        Assert.Equal(2d, server.State.Rows("positions")[2499]["purchase_price"]);
+        Assert.Equal(0, server.StrictCalls);
+        Assert.Equal(before.Canonical == after.Canonical, before.SameHistorySnapshot(after));
+    }
+
+    [Fact]
+    public void SharedSqlRowWithMalformedFormulaStillRejectsSelectivePatch()
+    {
+        var row = new Dictionary<string, object?> { ["id"] = 1L, ["formulas"] = "invalid json" };
+        UndoSnapshot Create(double price) => new(1, new()
+        {
+            ["contract"] = [new() { ["id"] = 1L, ["stage_of"] = null }],
+            ["positions"] = [row, new() { ["id"] = 2L, ["price"] = price, ["formulas"] = "{}" }],
+        }, sqlReadback: true);
+        Assert.Null(UndoCellPatch.TryCreate(Create(10), Create(20)));
+    }
+
+    [Fact]
     public void UndoRedoOwnQuantityKeepsColleaguePriceAndFormula()
     {
         var before = Snap(10, 500);

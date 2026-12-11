@@ -104,7 +104,7 @@ public sealed class UndoManager
         {
             if (_restoring.ContainsKey(contractId))
             {
-                if (!_current.TryGetValue(contractId, out var current) || !current.Equals(snapshot))
+                if (!_current.TryGetValue(contractId, out var current) || !current.SameHistorySnapshot(snapshot))
                     InvalidateRestore(contractId);
                 return;
             }
@@ -123,10 +123,10 @@ public sealed class UndoManager
             InvalidateRestore(contractId);
             // A global revision change is not a history discontinuity. Only the
             // actual transaction's before snapshot may break the chain.
-            if (!_current.TryGetValue(contractId, out var cur) || !cur.Equals(before))
+            if (!_current.TryGetValue(contractId, out var cur) || !cur.SameHistorySnapshot(before))
                 ReconcileSnapshot(contractId, before);
             _current[contractId] = before;
-            if (before.Equals(after)) return;
+            if (before.SameHistorySnapshot(after)) return;
             var selective = _applyLocalDb is not null && UndoCellPatch.TryCreate(after, before) is not null &&
                 UndoCellPatch.TryCreate(before, after) is not null;
             Push(_undo, contractId, new Step(before, after, selective));
@@ -157,7 +157,7 @@ public sealed class UndoManager
         lock (_stateGate)
         {
             if (observed is not null && observed.ContractId == contractId &&
-                _current.TryGetValue(contractId, out var current) && current.Equals(observed))
+                _current.TryGetValue(contractId, out var current) && current.SameHistorySnapshot(observed))
                 return true;
             InvalidateRestore(contractId);
             if (_applyLocalDb is null || observed is null || observed.ContractId != contractId)

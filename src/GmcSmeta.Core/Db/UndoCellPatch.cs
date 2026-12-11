@@ -137,6 +137,17 @@ internal sealed partial class UndoCellPatch
             {
                 var old = from[i];
                 var next = to[i];
+                // Narrow receipt projections share untouched SQL rows. Empty
+                // formula maps have no dependencies or cell deltas to parse.
+                // Keep malformed/nonempty formulas and unusual IDs on the
+                // original path, including validation of unchanged rows.
+                if (expected.IsSqlReadback && target.IsSqlReadback &&
+                    ReferenceEquals(old, next) &&
+                    old.GetValueOrDefault("id") is (long or int) &&
+                    (old.GetValueOrDefault("formulas") is null ||
+                        old.GetValueOrDefault("formulas") is string raw &&
+                        (string.IsNullOrWhiteSpace(raw) || raw == "{}")))
+                    continue;
                 var oldFormulas = Formulas(old);
                 var newFormulas = Formulas(next);
                 if (!SameRow(old, next, ignoreCells: true, parsedA: oldFormulas, parsedB: newFormulas))

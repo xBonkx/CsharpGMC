@@ -23,10 +23,28 @@ public sealed class UndoSnapshot
     public int ContractId { get; }
 
     public UndoSnapshot(int contractId, Dictionary<string, List<Dictionary<string, object?>>> tables)
+        : this(contractId, tables, sqlReadback: false) { }
+
+    // Only the SQL reader and audited receipt projections set this flag.
+    // These snapshots are immutable by convention and contain SQL scalars.
+    internal bool IsSqlReadback { get; }
+
+    internal UndoSnapshot(int contractId, Dictionary<string, List<Dictionary<string, object?>>> tables,
+        bool sqlReadback)
     {
         ContractId = contractId;
         _tables = tables;
+        IsSqlReadback = sqlReadback;
     }
+
+    // The local history runs on the Dispatcher after a confirmed write.
+    // Reuse the same exact SQL snapshot comparison as document CAS, without
+    // retaining two large canonical JSON strings for every receipt.
+    // Public/historical snapshots keep their original equality implementation.
+    internal bool SameHistorySnapshot(UndoSnapshot other) =>
+        IsSqlReadback && other.IsSqlReadback && _canonical is null && other._canonical is null
+            ? CellWriteBaseline.SameFullSnapshot(this, other)
+            : Equals(other);
 
     /// <summary>Строки таблицы снимка; для contract — всегда одна строка.</summary>
     public IReadOnlyList<Dictionary<string, object?>> Rows(string table) =>
@@ -153,7 +171,7 @@ public static partial class SqlServerUndo
             throw new InvalidOperationException("Неожиданный результат SQL в снимке Undo.");
         if (tx is null && StartupTrace.Enabled)
             StartupTrace.Sample("undo_snapshot_volume", tables.Values.Sum(rows => (long)rows.Count), SnapshotQueries.Length);
-        return new UndoSnapshot(contractId, tables);
+        return new UndoSnapshot(contractId, tables, sqlReadback: true);
     }
 
     // Only for the non-transactional read before the first local edit.

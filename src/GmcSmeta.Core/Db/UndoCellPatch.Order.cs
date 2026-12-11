@@ -39,8 +39,9 @@ internal sealed partial class UndoCellPatch
             {
                 var old = from[i];
                 var next = to[i];
-                if (!old.Keys.ToHashSet().SetEquals(next.Keys) ||
-                    old.Keys.Any(key => key != "order" && !Equals(old[key], next[key])) ||
+                var sharedSqlRow = expected.IsSqlReadback && target.IsSqlReadback && ReferenceEquals(old, next);
+                if ((!sharedSqlRow && (!old.Keys.ToHashSet().SetEquals(next.Keys) ||
+                    old.Keys.Any(key => key != "order" && !Equals(old[key], next[key])))) ||
                     !old.TryGetValue("id", out var rawId) || rawId is null ||
                     !old.TryGetValue("order", out var before) || before is not int fromOrder ||
                     !next.TryGetValue("order", out var after) || after is not int toOrder)
