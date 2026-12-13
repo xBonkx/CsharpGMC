@@ -30,6 +30,11 @@ internal static class SqlWriteProtocolAdmission
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null)
     {
         AppendRequireEpoch(command, intent);
+        // Current reviewed domain candidates target the owned schema28
+        // fixture only. Schema31/32 compatibility of the ordinary client
+        // is not permission to execute a new S-1 operation.
+        command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28') " +
+            "THROW 51006,'Scoped business schema is not admitted',1; ";
         // A compound adapter cannot silently re-enable a disabled constituent.
         // This is executed only for missing journal evidence, in the same admission batch.
         if (requiredKinds is not null)
