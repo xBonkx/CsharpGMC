@@ -22,9 +22,12 @@ public sealed class SearchAndExcelPreviewCancellationTests
             code.IndexOf("/// <summary>Catalog manage mode", StringComparison.Ordinal)];
         Assert.Contains("await _searchGate.WaitAsync(ct)", search);
         Assert.Contains("finally { _searchGate.Release(); }", search);
-        Assert.Contains("if (_closed || request != _request || ct.IsCancellationRequested) return;", search);
-        Assert.Contains("ReferenceEquals(_searchCancellation, cancellation)", search);
-        Assert.DoesNotContain("_searchCancellation?.Dispose()", search);
+        Assert.Contains("if (_closed || !request.IsCurrent) return;", search);
+        Assert.Contains("using var request = _searchRequest.Begin();", search);
+        Assert.Contains("_searchRequest.Cancel();", search);
+        Assert.Contains("_searchRequest.IsPending || _delay.IsEnabled", search);
+        Assert.Contains("GridSearchDebounce.Create(", search);
+        Assert.DoesNotContain("new CancellationTokenSource()", search);
         Assert.Contains("ItemsControl.ContainerFromElement(_results, source) is ListBoxItem item", search);
     }
 

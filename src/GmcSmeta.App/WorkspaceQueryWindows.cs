@@ -4,8 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Threading;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
@@ -138,11 +138,10 @@ public sealed class GlobalSearchWindow : Window
         ToolTip = "Объект, юридический договор, приложение, ДС, КП или позиция: несколько слов в любом порядке" };
     private readonly TextBlock _status = WorkspaceWindowUi.Hint("Начните печатать — поиск по всей базе");
     private readonly ListBox _results = new();
-    private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(150) };
-    private CancellationTokenSource? _searchCancellation;
+    private readonly GridSearchDebounce _delay;
+    private readonly GridSearchRequestSlot _searchRequest = new();
     private readonly SemaphoreSlim _searchGate = new(1, 1);
     private bool _closed;
-    private int _request;
 
     public SqlServerWorkspaceNavigation.SearchHit? SelectedResult { get; private set; }
 
@@ -178,15 +177,13 @@ public sealed class GlobalSearchWindow : Window
         panel.Children.Add(help);
         panel.Children.Add(_results);
 
-        _delay.Tick += async (_, _) => { _delay.Stop(); await SearchAsync(); };
+        _delay = GridSearchDebounce.Create(() => _ = SearchAsync(), () => !_closed);
         _input.TextChanged += (_, _) =>
         {
-            ++_request;
-            _searchCancellation?.Cancel();
+            _searchRequest.Cancel();
             _results.ItemsSource = null;
             _status.Text = "Поиск…";
-            _delay.Stop();
-            _delay.Start();
+            _delay.Restart();
         };
         _input.PreviewKeyDown += (_, e) =>
         {
@@ -222,19 +219,16 @@ public sealed class GlobalSearchWindow : Window
         {
             _closed = true;
             _delay.Stop();
-            ++_request;
-            _searchCancellation?.Cancel();
+            _searchRequest.Cancel();
         };
     }
 
     private async Task SearchAsync()
     {
         if (_closed) return;
-        var request = ++_request;
-        _searchCancellation?.Cancel();
-        using var cancellation = new CancellationTokenSource();
-        _searchCancellation = cancellation;
-        var ct = cancellation.Token;
+        _delay.Stop();
+        using var request = _searchRequest.Begin();
+        var ct = request.Token;
         var query = _input.Text;
         _status.Text = "Поиск в SQL Server…";
         try
@@ -247,7 +241,7 @@ public sealed class GlobalSearchWindow : Window
                 hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
             }
             finally { _searchGate.Release(); }
-            if (_closed || request != _request || ct.IsCancellationRequested) return;
+            if (_closed || !request.IsCurrent) return;
             _results.ItemsSource = hits;
             var view = CollectionViewSource.GetDefaultView(_results.ItemsSource);
             view.GroupDescriptions.Add(new PropertyGroupDescription("KindTitle"));
@@ -260,18 +254,14 @@ public sealed class GlobalSearchWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_closed && request == _request && !ct.IsCancellationRequested)
+            if (!_closed && request.IsCurrent)
                 _status.Text = "Ошибка поиска: " + ex.Message;
-        }
-        finally
-        {
-            if (ReferenceEquals(_searchCancellation, cancellation)) _searchCancellation = null;
         }
     }
 
     private void OpenSelected()
     {
-        if (_closed || _searchCancellation is not null || _delay.IsEnabled ||
+        if (_closed || _searchRequest.IsPending || _delay.IsEnabled ||
             _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit) return;
         SelectedResult = hit;
         DialogResult = true;
@@ -287,14 +277,13 @@ public sealed class CatalogWindow : Window
     private readonly TextBlock _count = WorkspaceWindowUi.Hint("");
     private readonly DataGrid _items = WorkspaceWindowUi.Table();
     private readonly DataGrid _history = WorkspaceWindowUi.Table();
-    private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly GridSearchDebounce _delay;
     private readonly Button _prev;
     private readonly Button _next;
     private int _page;
     private int _request;
-    private int _historyRequest;
-    private CancellationTokenSource? _pageCancellation;
-    private CancellationTokenSource? _historyCancellation;
+    private readonly GridSearchRequestSlot _pageRequest = new();
+    private readonly GridSearchRequestSlot _historyRequest = new();
     private bool _closed;
     private bool _writing;
     private bool _previewing;
@@ -307,9 +296,8 @@ public sealed class CatalogWindow : Window
     private void InvalidatePage()
     {
         ++_request;
-        ++_historyRequest;
-        _pageCancellation?.Cancel();
-        _historyCancellation?.Cancel();
+        _pageRequest.Cancel();
+        _historyRequest.Cancel();
         _revision = "";
         _history.ItemsSource = null;
         _prev.IsEnabled = _next.IsEnabled = false;
@@ -384,7 +372,8 @@ public sealed class CatalogWindow : Window
         historyPanel.Children.Add(_history);sections.Children.Add(historyPanel); Grid.SetRow(historyPanel, 2);
         root.Children.Add(sections);
 
-        _delay.Tick += async (_, _) => { _delay.Stop(); _page = 0; await ReloadAsync(); };
+        _delay = GridSearchDebounce.Create(() => { _page = 0; _ = ReloadAsync(); },
+            () => !_closed, delayMs: 220);
         _filter.TextChanged += (_, _) =>
         {
             if (_closed) return;
@@ -392,8 +381,7 @@ public sealed class CatalogWindow : Window
             _items.ItemsSource = null;
             _count.Text = "Поиск…";
             _page = 0;
-            _delay.Stop();
-            _delay.Start();
+            _delay.Restart();
         };
         _items.SelectionChanged += async (_, _) => await LoadHistoryAsync();
         Loaded += async (_, _) => { _filter.Focus(); await ReloadAsync(); };
@@ -408,9 +396,8 @@ public sealed class CatalogWindow : Window
             _closed = true;
             _delay.Stop();
             ++_request;
-            ++_historyRequest;
-            _pageCancellation?.Cancel();
-            _historyCancellation?.Cancel();
+            _pageRequest.Cancel();
+            _historyRequest.Cancel();
             _revision = "";
         };
     }
@@ -424,10 +411,8 @@ public sealed class CatalogWindow : Window
         _delay.Stop();
         InvalidatePage();
         _items.ItemsSource = null;
-        var generation = _request;
-        using var cancellation = new CancellationTokenSource();
-        _pageCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _pageRequest.Begin();
+        var token = request.Token;
         try
         {
             _count.Text = "Загрузка…";
@@ -436,7 +421,7 @@ public sealed class CatalogWindow : Window
             // 201st row is a cheap look-ahead; no expensive COUNT over a 50k-item catalog.
             var result = await Task.Run(() => SqlServerWorkspaceNavigation.CatalogSnapshot(
                 _connectionString, search, skip, 201, token: token), token);
-            if (_closed || token.IsCancellationRequested || generation != _request) return;
+            if (_closed || !request.IsCurrent) return;
             var rows = result.Rows;
             _revision = result.Revision;
             _items.ItemsSource = rows.Take(200).ToArray();
@@ -446,31 +431,25 @@ public sealed class CatalogWindow : Window
         }
         catch (Exception ex)
         {
-            if (_closed || token.IsCancellationRequested || generation != _request) return;
+            if (_closed || !request.IsCurrent) return;
             InvalidatePage();
             _items.ItemsSource = null;
             _count.Text = "Не удалось загрузить справочник. Нажмите «Обновить».";
             WorkspaceWindowUi.Error(this, ex, "Справочник");
         }
-        finally
-        {
-            if (ReferenceEquals(_pageCancellation, cancellation)) _pageCancellation = null;
-        }
     }
 
     private async Task LoadHistoryAsync()
     {
-        var request = ++_historyRequest;
-        _historyCancellation?.Cancel();
+        _historyRequest.Cancel();
         _history.ItemsSource = null;
         if (_closed || _writing || string.IsNullOrWhiteSpace(_revision) || Selected is not { } entry) return;
         var id = entry.Id;
         var revision = _revision;
-        using var cancellation = new CancellationTokenSource();
-        _historyCancellation = cancellation;
-        var token = cancellation.Token;
-        bool IsCurrent() => !_closed && !_writing && !token.IsCancellationRequested &&
-            request == _historyRequest && revision == _revision && Selected?.Id == id;
+        using var request = _historyRequest.Begin();
+        var token = request.Token;
+        bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
+            revision == _revision && Selected?.Id == id;
         try
         {
             var rows = await Task.Run(() => SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
@@ -488,10 +467,6 @@ public sealed class CatalogWindow : Window
         catch (Exception ex)
         {
             if (IsCurrent()) WorkspaceWindowUi.Error(this, ex, "История цен");
-        }
-        finally
-        {
-            if (ReferenceEquals(_historyCancellation, cancellation)) _historyCancellation = null;
         }
     }
 

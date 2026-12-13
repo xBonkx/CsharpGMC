@@ -38,23 +38,25 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("CatalogSnapshot(", picker);
         Assert.Contains("PageSize + 1, _expectedRevision", picker);
         Assert.Contains("includeUsageCount: false, token: token", picker);
-        Assert.Contains("_pageCancellation?.Cancel();", picker);
+        Assert.Contains("_pageRequest.Cancel();", picker);
+        Assert.Contains("using var request = _pageRequest.Begin();", picker);
+        Assert.Contains("_delay.Restart();", picker);
         Assert.DoesNotContain("ObservableCollection<CatalogPickRow>", picker);
         Assert.Contains("_rows = page;", picker);
         Assert.Contains("_items.ItemsSource = _rows;", picker);
         Assert.Contains("_add.IsEnabled = false;", picker);
         Assert.Contains("_add.IsEnabled = true;", picker);
-        Assert.Contains("token.IsCancellationRequested || generation != _request", picker);
+        Assert.Contains("if (_closed || !request.IsCurrent) return;", picker);
         Assert.Contains("CatalogSnapshot(", manager);
         var catalog = manager[manager.IndexOf("public sealed class CatalogWindow", StringComparison.Ordinal)..];
-        Assert.Contains("_pageCancellation?.Cancel();", catalog);
+        Assert.Contains("_pageRequest.Cancel();", catalog);
         var search = catalog[catalog.IndexOf("_filter.TextChanged +=", StringComparison.Ordinal)..
             catalog.IndexOf("_items.SelectionChanged +=", StringComparison.Ordinal)];
         Assert.Contains("InvalidatePage();", search);
         Assert.Contains("_items.ItemsSource = null;", search);
         Assert.True(search.IndexOf("_items.ItemsSource = null;", StringComparison.Ordinal) <
-            search.IndexOf("_delay.Start();", StringComparison.Ordinal));
-        Assert.Contains("_historyCancellation?.Cancel();", catalog);
+            search.IndexOf("_delay.Restart();", StringComparison.Ordinal));
+        Assert.Contains("_historyRequest.Cancel();", catalog);
         Assert.Contains("search, skip, 201, token: token), token)", catalog);
         Assert.Contains("PriceHistory(_connectionString, id, revision, token), token)", catalog);
         Assert.Contains("catch (System.Data.DBConcurrencyException)", catalog);
@@ -62,9 +64,11 @@ public sealed class CatalogSnapshotLifecycleTests
         var history = sql[sql.IndexOf("string? expectedRevision, CancellationToken token = default)", StringComparison.Ordinal)..];
         Assert.Contains("before != expectedRevision", history);
         Assert.Contains("before != Revision()", history);
-        Assert.Contains("ReferenceEquals(_pageCancellation, cancellation)", catalog);
-        Assert.Contains("ReferenceEquals(_historyCancellation, cancellation)", catalog);
-        Assert.Contains("request == _historyRequest && revision == _revision && Selected?.Id == id", catalog);
+        Assert.Contains("using var request = _pageRequest.Begin();", catalog);
+        Assert.Contains("using var request = _historyRequest.Begin();", catalog);
+        Assert.Contains("request.IsCurrent &&", catalog);
+        Assert.Contains("revision == _revision && Selected?.Id == id", catalog);
+        Assert.Contains("generation != _request || revision != _revision", catalog);
         Assert.Contains("_writing = true;\n        InvalidatePage();", catalog.Replace("\r\n", "\n"));
         Assert.Contains("if (!_closed) await ReloadAsync();", catalog);
         Assert.Contains("before != expectedRevision", sql);

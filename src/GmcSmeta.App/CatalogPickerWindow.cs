@@ -4,8 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Threading;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -46,15 +46,14 @@ public sealed class CatalogPickerWindow : Window
     private readonly TextBox _filter = new() { MinHeight = 32, ToolTip = "Несколько слов в любом порядке" };
     private readonly TextBlock _count = WorkspaceWindowUi.Hint("");
     private readonly DataGrid _items = WorkspaceWindowUi.Table();
-    private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly GridSearchDebounce _delay;
     private IReadOnlyList<CatalogPickRow> _rows = Array.Empty<CatalogPickRow>();
     private readonly Dictionary<long, CatalogPickRow> _chosen = new();
     private readonly Button _prev;
     private readonly Button _next;
     private readonly Button _add;
     private int _page;
-    private int _request;
-    private CancellationTokenSource? _pageCancellation;
+    private readonly GridSearchRequestSlot _pageRequest = new();
     private bool _closed;
     private bool _pageReady;
     private readonly string _expectedRevision;
@@ -146,22 +145,21 @@ public sealed class CatalogPickerWindow : Window
         _items.ItemsSource = _rows;
         root.Children.Add(_items);
 
-        _delay.Tick += async (_, _) => { _delay.Stop(); _page = 0; await ReloadAsync(); };
+        _delay = GridSearchDebounce.Create(() => { _page = 0; _ = ReloadAsync(); },
+            () => !_closed, delayMs: 220);
         _filter.TextChanged += (_, _) =>
         {
             if (_closed) return;
             InvalidatePage();
             _count.Text = "Поиск…";
-            _delay.Stop();
-            _delay.Start();
+            _delay.Restart();
         };
         Loaded += async (_, _) => { _filter.Focus(); await ReloadAsync(); };
         Closed += (_, _) =>
         {
             _closed = true;
             _delay.Stop();
-            ++_request;
-            _pageCancellation?.Cancel();
+            _pageRequest.Cancel();
             _pageReady = false;
             ReleasePage();
             _chosen.Clear();
@@ -176,8 +174,7 @@ public sealed class CatalogPickerWindow : Window
 
     private void InvalidatePage()
     {
-        ++_request;
-        _pageCancellation?.Cancel();
+        _pageRequest.Cancel();
         _pageReady = false;
         _add.IsEnabled = false;
         _prev.IsEnabled = _next.IsEnabled = false;
@@ -212,10 +209,8 @@ public sealed class CatalogPickerWindow : Window
         if (!CommitPageEdit()) return;
         SavePageState();
         ReleasePage();
-        var generation = _request;
-        using var cancellation = new CancellationTokenSource();
-        _pageCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _pageRequest.Begin();
+        var token = request.Token;
         try
         {
             _count.Text = "Загрузка…";
@@ -225,7 +220,7 @@ public sealed class CatalogPickerWindow : Window
             var snapshot = await Task.Run(() => SqlServerWorkspaceNavigation.CatalogSnapshot(
                 _connectionString, search, skip, PageSize + 1, _expectedRevision,
                 includeUsageCount: false, token: token), token);
-            if (_closed || token.IsCancellationRequested || generation != _request) return;
+            if (_closed || !request.IsCurrent) return;
             var rows = snapshot.Rows;
             var page = new List<CatalogPickRow>(Math.Min(rows.Count, PageSize));
             foreach (var entry in rows.Take(PageSize))
@@ -250,15 +245,11 @@ public sealed class CatalogPickerWindow : Window
         }
         catch (Exception ex)
         {
-            if (!_closed && !token.IsCancellationRequested && generation == _request)
+            if (!_closed && request.IsCurrent)
             {
                 _count.Text = "Поиск не завершён. Измените запрос или откройте справочник заново.";
                 WorkspaceWindowUi.Error(this, ex, Title);
             }
-        }
-        finally
-        {
-            if (ReferenceEquals(_pageCancellation, cancellation)) _pageCancellation = null;
         }
     }
 

@@ -272,3 +272,7 @@
 ## 13.12 — общий захват выделения и CurrentCell (.03/.04)
 - 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: общий GridSelectionScope.CaptureState для закупок/выдачи/КС-2, independent cells/current anchor, reference-exact visible membership перед захватом стабильного ID. Shared restore больше не требует собственного precheck выдачи; empty capture no scan сохраняется. КС-2 сохраняет исключения ID=0 и порядок currentFirst. WPF/source cases added, not run; SQL/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.
 - Приёмка: anchor-only, hidden/foreign row, duplicate stable ID, new snapshot, filter/rebind, КС-2 virtual ID=0.
+
+## 13.12 — общий lifecycle global search и справочника (.05/.11)
+- 13.12.2026 — GRID-UNIFY-01.05/.11 PARTIAL: GlobalSearchWindow, CatalogPickerWindow, CatalogWindow используют общий GridSearchDebounce и GridSearchRequestSlot для search/page/price history, вместо собственных timers/CTS/generation read lifecycle. Сохранены 150/220 мс coalescing чтения, global semaphore gate, SQL revision check, 200+1 pagination, выбранные позиции/количества, stale result/error fences. CatalogWindow _request оставлен для modal/write generation; mutation не отменяется как read. Source tests updated, not run; SQL writers/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.
+- Приёмка: быстрый набор, close/late result, page/history selection race, сохраняемые отметки, rename/delete modal target and revision, unknown commit reconciliation.
