@@ -41,6 +41,14 @@ internal static class S1ScopedNoteOwnerChecks
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
+        SqlScopedNoteOwner.SaveOutcome Receipt(S1ScopedNoteEditor editor, string label)
+        {
+            var task = editor.LastSave ?? throw new InvalidOperationException("Editor did not submit.");
+            var result = Await(task, label);
+            Program.PumpUntil(() => !editor.IsSaving, label + " UI settlement");
+            return result;
+        }
+
         // Two independent owner sessions with coherent initial projections.
         var left = Await(SqlScopedNoteOwner.OpenOwnedAsync(cs, nonce, document, ids, new()), "left bootstrap");
         var right = Await(SqlScopedNoteOwner.OpenOwnedAsync(cs, nonce, document, ids, new()), "right bootstrap");
@@ -61,8 +69,8 @@ internal static class S1ScopedNoteOwnerChecks
             b.Input.Text = "right " + suffix;
             Click(a.SaveButton);
             Click(b.SaveButton);
-            var first = Await(a.LastSave!, "left own receipt");
-            var second = Await(b.LastSave!, "right independent receipt");
+            var first = Receipt(a, "left own receipt");
+            var second = Receipt(b, "right independent receipt");
             Check(first.Published && second.Published && first.Inverse is not null && second.Inverse is not null,
                 "Independent WPF notes failed or exact local inverse missing.");
             Check(a.Input.Text == "left " + suffix && b.Input.Text == "right " + suffix, "Own ACK publication mismatch.");
@@ -86,7 +94,7 @@ internal static class S1ScopedNoteOwnerChecks
             Click(peer.EditButton);
             peer.Input.Text = "peer wins " + suffix;
             Click(peer.SaveButton);
-            Check(Await(peer.LastSave!, "peer receipt").Published, "Peer note was not confirmed.");
+            Check(Receipt(peer, "peer receipt").Published, "Peer note was not confirmed.");
             var blocked = Await(left.RefreshAsync(notes =>
             {
                 foreach (var note in notes) leftEditors[note.PositionId].PublishObserved(note);
@@ -95,7 +103,7 @@ internal static class S1ScopedNoteOwnerChecks
                 "Background read replaced pending editor text.");
 
             Click(a.SaveButton);
-            var conflict = Await(a.LastSave!, "same-field conflict");
+            var conflict = Receipt(a, "same-field conflict");
             var recovery = left.Recovery().Single();
             Check(!conflict.Published && !conflict.UnknownCommit && left.RequiresNewBootstrap &&
                 recovery.Input.Input == "  retained raw " + suffix + "  " &&
