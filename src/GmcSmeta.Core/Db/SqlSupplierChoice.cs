@@ -22,7 +22,7 @@ public sealed class SqlSupplierChoice
     {
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot || id <= 0)
             throw new InvalidOperationException("Supplier capture requires active Snapshot and exact ID.");
-        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
         using var cmd = new SqlCommand("""
             SELECT s.name,p.epoch FROM dbo.suppliers s CROSS JOIN dbo.gmc_write_protocol p
             WHERE s.id=@id AND p.id=1 AND p.protocol_version=2
