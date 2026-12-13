@@ -75,7 +75,7 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Same(page.Cursor, gate.Cursor);
         Assert.False(gate.ConfirmPublished(result));
         var next = gate.TryBegin()!;
-        var unknown = Page(next, [new(SqlWriteEntity.Contract, 99, "locked")]);
+        var unknown = Page(next, [new SqlWriteTarget(SqlWriteEntity.Contract, 99, "locked")]);
         var plan = SqlNoteFeedReadback.Plan(next, unknown);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, plan.State);
         Assert.True(gate.Reject(new(next, unknown, plan.State, [])));
@@ -138,7 +138,7 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(SqlNoteFeedRefreshState.Ready,
             SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P("cost_price")])).State);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
-            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Supplier, 5, "name")])).State);
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new SqlWriteTarget(SqlWriteEntity.Supplier, 5, "name")])).State);
     }
 
     [Fact]
@@ -223,7 +223,7 @@ public sealed class SqlNoteFeedReadbackTests
         var priceTicket = priceGate.TryBegin()!;
         Assert.Empty(SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [Note(1)])).Positions);
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
-            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new(SqlWriteEntity.Position, 999, "unit")])).State);
+            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new SqlWriteTarget(SqlWriteEntity.Position, 999, "unit")])).State);
     }
 
     [Fact]
@@ -391,7 +391,7 @@ public sealed class SqlNoteFeedReadbackTests
         var gate = new SqlNoteFeedPublicationGate(view, Cursor());
         var ticket = gate.TryBegin()!;
         var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
-            [new(SqlWriteEntity.Procurement, 12_500, "cost_price")]));
+            [new SqlWriteTarget(SqlWriteEntity.Procurement, 12_500, "cost_price")]));
         Assert.Equal(new[] { (12_500L, SqlPositionFeedFields.FactCost) }, plan.ProcurementTargets);
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, ids, SqlPositionFeedFields.FactCost,
             map.Take(2499).Append(map[0])));
@@ -425,11 +425,11 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Same(first.Pending, second.Pending);
         gate.SetPending(2, SqlPositionFeedFields.WorkCost, true);
         Assert.Null(gate.TryBegin());
-        Assert.DoesNotContain((2L, SqlPositionFeedFields.WorkCost), second.Pending);
+        Assert.DoesNotContain((2L, SqlPositionFeedFields.WorkCost), second.Pending.ToArray());
         gate.Release(second);
         var third = gate.TryBegin()!;
         Assert.NotSame(second.Pending, third.Pending);
-        Assert.Contains((2L, SqlPositionFeedFields.WorkCost), third.Pending);
+        Assert.Contains((2L, SqlPositionFeedFields.WorkCost), third.Pending.ToArray());
     }
 
     [Fact]
@@ -498,7 +498,7 @@ public sealed class SqlNoteFeedReadbackTests
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
         var ticket = gate.TryBegin()!;
-        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Contract, 7, "transport_cost")]));
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new SqlWriteTarget(SqlWriteEntity.Contract, 7, "transport_cost")]));
         Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
         Assert.Empty(plan.Targets);
     }

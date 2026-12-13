@@ -173,6 +173,6 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Null(receipt.ScopedResult);
         Assert.Same(command.Intent, receipt.ScopedIntent);
         Assert.Equal(0, attempts);
-        Assert.Throws<InvalidOperationException>(() => queue.Enqueue(new ContractCellSaveQueue.Edit(2, "note", "legacy"), gate.Reserve()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => queue.Enqueue(new ContractCellSaveQueue.Edit(2, "note", "legacy"), gate.Reserve()));
     }
 }

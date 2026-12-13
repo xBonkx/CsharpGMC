@@ -47,7 +47,7 @@ public sealed class SqlFinancialArticleSnapshotTests
         var cursor = Cursor();
         var partial = new SqlWriteFeedCursor(cursor.ProtocolEpoch, 10, 2, 1, 12, 11, Guid.NewGuid());
         Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(partial, [], more: true)));
-        Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(partial, Page(partial, new(SqlWriteEntity.Contract, 7, "pnr_cost"))));
+        Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(partial, Page(partial, new SqlWriteTarget(SqlWriteEntity.Contract, 7, "pnr_cost"))));
         Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(new SqlWriteFeedCursor(cursor.ProtocolEpoch, 9, 2, 1), [])));
         Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(new SqlWriteFeedCursor(cursor.ProtocolEpoch, 11, 3, 1), [])));
         Assert.False(SqlFinancialArticleSnapshot.IsCompleteArticleWindow(cursor, new(Cursor(), [])));
@@ -116,16 +116,16 @@ public sealed class SqlFinancialArticleSnapshotTests
         var gate = new SqlNoteFeedPublicationGate(view, Cursor());
         gate.SetFinancialRowPending(7, true);
         var ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.PurchasePrice), ticket.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.PurchasePrice), ticket.Pending.ToArray());
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending.ToArray());
         gate.SetPending(7, SqlPositionFeedFields.PnrCost, true);
         Assert.Null(gate.TryBegin());
         Assert.False(gate.CanPublish(new(ticket, Page(ticket.Cursor), SqlNoteFeedRefreshState.Ready, [])));
         gate.Release(ticket);
         gate.SetFinancialRowPending(7, false);
         var next = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), next.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.PurchasePrice), next.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.PnrCost), next.Pending.ToArray());
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PurchasePrice), next.Pending.ToArray());
         Assert.Throws<ArgumentOutOfRangeException>(() => gate.SetFinancialRowPending(8, true));
     }
 
@@ -168,10 +168,10 @@ public sealed class SqlFinancialArticleSnapshotTests
         var gate = new SqlNoteFeedPublicationGate(view, Cursor());
         gate.SetFinancialRowPending(7, true);
         var ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.FactCost), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.Supplier), ticket.Pending);
-        Assert.DoesNotContain((99L, SqlPositionFeedFields.FactCost), ticket.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.FactCost), ticket.Pending.ToArray());
+        Assert.Contains((7L, SqlPositionFeedFields.Supplier), ticket.Pending.ToArray());
+        Assert.DoesNotContain((99L, SqlPositionFeedFields.FactCost), ticket.Pending.ToArray());
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending.ToArray());
     }
 
     [Fact]
@@ -200,21 +200,21 @@ public sealed class SqlFinancialArticleSnapshotTests
     }
 
     [Fact]
-    public void ClientPendingUsesSameGateAndRejectsClientModeWithoutRoots()
+    public async Task ClientPendingUsesSameGateAndRejectsClientModeWithoutRoots()
     {
-        Assert.Throws<ArgumentException>(() => SqlFinancialArticleSnapshot.CaptureAsync("must not connect", 7,
+        await Assert.ThrowsAsync<ArgumentException>(() => SqlFinancialArticleSnapshot.CaptureAsync("must not connect", 7,
             includeClientAmounts: true));
         var view = SqlNoteFeedView.ForFinancialRows(7, [7, 9], includeClientAmounts: true);
         var gate = new SqlNoteFeedPublicationGate(view, Cursor());
         gate.SetFinancialRowPending(7, true);
         var ticket = gate.TryBegin()!;
-        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.SalePrice), ticket.Pending);
-        Assert.Contains((7L, SqlPositionFeedFields.WorkPrice), ticket.Pending);
-        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.Quantity), ticket.Pending.ToArray());
+        Assert.Contains((7L, SqlPositionFeedFields.SalePrice), ticket.Pending.ToArray());
+        Assert.Contains((7L, SqlPositionFeedFields.WorkPrice), ticket.Pending.ToArray());
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending.ToArray());
         gate.Release(ticket);
         gate.SetFinancialRowPending(7, false);
-        Assert.Empty(gate.TryBegin()!.Pending);
+        Assert.Empty(gate.TryBegin()!.Pending.ToArray());
     }
 
 }
