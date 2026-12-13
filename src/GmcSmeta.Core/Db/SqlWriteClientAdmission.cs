@@ -46,6 +46,19 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
     }
+    // Caller-owned connections can be switched with ChangeDatabase. Do not
+    // authorize an active transaction from its original connection string alone.
+    internal static void RequireScopedPilot(SqlConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        RequireScopedPilot(connection.ConnectionString);
+        var configured = new SqlConnectionStringBuilder(connection.ConnectionString).InitialCatalog;
+        if (connection.State != ConnectionState.Open ||
+            !string.Equals(configured, connection.Database, StringComparison.OrdinalIgnoreCase) ||
+            connection.Database.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("S-1 requires the original admitted open database.");
+    }
+
     internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
     {
         RequireScopedPilot(connectionString);
