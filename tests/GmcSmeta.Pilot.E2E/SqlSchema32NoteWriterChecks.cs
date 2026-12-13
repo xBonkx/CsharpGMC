@@ -114,6 +114,68 @@ internal static class SqlSchema32NoteWriterChecks
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
             tx.Commit();
         }
+        // A caller holding only an operation lock cannot bypass the shared
+        // barrier used by freeze, even with apparently valid session context.
+        void RequireRawGuardRefusal(bool sharedProtocol, string kind)
+        {
+            using var raw = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+            using var tx = raw.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(raw, tx, nonce);
+            var operation = Guid.NewGuid();
+            var requests = new List<SqlWriteScopeRequest>
+            {
+                new(SqlWriteScopeKey.ForOperation(operation), SqlWriteLockMode.Exclusive)
+            };
+            if (sharedProtocol) requests.Add(new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared));
+            SqlWriteScopeLocks.Acquire(raw, tx, new(requests));
+            using var cmd = new SqlCommand("""
+                EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Protocol',@value=2;
+                EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@operation;
+                EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=@session;
+                EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=@epoch;
+                EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Kind',@value=@kind;
+                UPDATE dbo.positions SET note=N'raw bypass must never persist' WHERE id=@row;
+                """, raw, tx);
+            cmd.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = operation;
+            cmd.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = session;
+            cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
+            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = kind;
+            cmd.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+            try
+            {
+                cmd.ExecuteNonQuery();
+                throw new Exception("Raw mutation bypassed protocol barrier or adapter admission.");
+            }
+            catch (SqlException ex) when (ex.Number == 51005) { }
+            // Never commit; disposal rolls back if the trigger did not already do so.
+            // Non-pooled owned transport cannot retain this deliberately constructed context.
+        }
+        RequireRawGuardRefusal(false, SqlSchema32NoteCommand.CommandKind);
+        RequireRawGuardRefusal(true, "unregistered_fixture_kind");
+        Check(Equals(Capture(row).OriginalNote,original.OriginalNote),
+            "Raw guard refusal changed the original note.");
+        Pass("s1_schema32_guard_requires_shared_protocol_and_registered_adapter");
+
+        // A live shared owner must prevent an exclusive freeze; a timed-out
+        // attempt may not change the enabled set or epoch.
+        using (var held = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var tx = held.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(held,tx,nonce);
+            SqlWriteScopeLocks.Acquire(held,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared)]));
+            try
+            {
+                SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch,0);
+                throw new Exception("Freeze succeeded before a shared owner drained.");
+            }
+            catch (SqlWriteScopeLockException) { }
+            Check(Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),1) &&
+                Equals(Scalar("SELECT epoch FROM dbo.gmc_write_protocol WHERE id=1"),epoch),
+                "Timed-out freeze changed adapter admission or epoch.");
+            tx.Rollback();
+        }
+        Pass("s1_schema32_freeze_waits_for_shared_protocol_owner");
+
         var originals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,row),(contract,row+1)]);
         var left = Make(originals[0],session,"schema32 left");
         var right = Make(originals[1],peer,"schema32 right");
@@ -157,11 +219,16 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,afterStop.Intent).State == SqlWriteExecutionState.ConfirmedFenced &&
             Execute(afterStop).State == SqlWriteExecutionState.ConfirmedFenced,
             "Freeze did not preserve terminal evidence or block delayed submission.");
+        RequireRawGuardRefusal(true, SqlSchema32NoteCommand.CommandKind);
+        var repeatedStop = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
+        Check(repeatedStop.DisabledKinds == 0 && repeatedStop.Epoch == epoch,
+            "Repeated fixture stop did not preserve the epoch and disabled state.");
         Check(SqlServerDatabase.Revision(conn) == rev &&
             Equals(Capture(row).OriginalNote.Value,"schema32 left") &&
             Equals(Capture(row+1).OriginalNote.Value,"schema32 right"),
             "Freeze changed confirmed business data.");
         Pass("s1_schema32_note_fifo_drain_freeze_and_receipt_preservation");
+        Pass("s1_schema32_frozen_guard_refuses_raw_dml_and_repeat_stop_preserves_epoch");
         return results.ToArray();
     }
 }

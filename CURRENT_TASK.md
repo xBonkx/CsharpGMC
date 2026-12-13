@@ -1,3 +1,5 @@
+14.12.2026 — S-1.21/.22/.46 PARTIAL: shared protocol barrier and enabled-kind server DML checks, common feed admission, three additional owned schema32 freeze/guard scenarios and one unit prepared; NOT RUN. No DDL/working DB/release, .50 remains NOT STARTED. [Evidence](docs/S1_SCHEMA32_REVIEW_20261214.md).
+
 13.12.2026 — GRID-UNIFY-01.05/.07 PARTIAL: Ctrl+F выбирает связку поля и таблицы одним маршрутом; защита видимости, редактора и выделение запроса общие. Новый синтетический WPF-сценарий подключён к короткому и offline прогонам. 15/15 source xUnit после обновления трёх устаревших проверок ПКМ; App.Checks cross-build PASS, 0 ошибок. WPF/SQL и релиз не запускались. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.01/.02/.03/.05/.11/.12 PARTIAL: на a8b57ca7 собраны реальный App и App.Checks под Windows из Linux (0 ошибок). Исправлены 10 ошибок компиляции тестов Core в двух S‑1 файлах и один неверный ожидаемый тип исключения (`fields`); 125/125 выборочных Core-тестов PASS. Продуктовый код, SQL, WPF-прогон и выпуск не затронуты. [Сборка и тесты](docs/GRID_UNIFY_TODO_20261213.md).
