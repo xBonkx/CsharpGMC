@@ -27,12 +27,27 @@ internal static class PilotContractCopyBatchChecks
             INSERT dbo.positions(system_id,parent_id,name,qty,[order])
               SELECT system_id,id,N'S1 extra child',1,0 FROM dbo.positions WHERE system_id=@system AND name=N'S1 extra root';
             """, ("@system", p.LargeSystem), ("@origin", origin.SystemId.Value));
+        // Two existing sections plus 129 empty headers cross the 128-row boundary.
+        // Section 126 is the last in the first batch; 127/128 refer to it.
+        PilotRunner.Execute(conn, """
+            ;WITH n AS(SELECT TOP(129) ROW_NUMBER() OVER(ORDER BY a.object_id,b.object_id) i
+                FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT dbo.systems(contract_id,name,[order],heading,smr_amount,source_num)
+            SELECT @contract,N'S1 header '+CONVERT(nvarchar(20),i),100000+i,
+                N'heading '+CONVERT(nvarchar(20),i),CASE WHEN i%2=0 THEN NULL ELSE 1.125 END,
+                CONVERT(nvarchar(20),i) FROM n;
+            UPDATE child SET parent_id=parent.id
+                FROM dbo.systems child CROSS JOIN dbo.systems parent
+                WHERE child.contract_id=@contract AND parent.contract_id=@contract
+                    AND ((child.name=N'S1 header 125' AND parent.name=N'S1 header 124')
+                        OR (child.name IN(N'S1 header 127',N'S1 header 128') AND parent.name=N'S1 header 126'));
+            """, ("@contract", p.LargeContract));
         var data = new SqlServerWorkspace.NewContractData("kp", "S1COPY", "", "S1 contract copy", null, null);
         var expectedRevision = p.Revision();
         long copy;
         object[] samples;
         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-        using (var trace = new F61NetworkSqlTrace(conn.Database, () => "contract_copy258"))
+        using (var trace = new F61NetworkSqlTrace(conn.Database, () => "contract_copy259_131systems"))
         {
             copy = SqlServerWorkspace.CopyContract(p.PilotConnection, p.LargeContract, data, expectedRevision);
             samples = trace.Samples.ToArray();
@@ -42,8 +57,8 @@ internal static class PilotContractCopyBatchChecks
         PilotRunner.Check(commandCount < 40, "Contract copy reverted to individual INSERT calls: " + commandCount);
         var output = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_OUT");
         if (!string.IsNullOrWhiteSpace(output)) File.WriteAllText(Path.Combine(output, "contract-copy-provider.json"),
-            JsonSerializer.Serialize(new { Rows = 259, Commands = commandCount, AllocatedBytes = allocatedBytes, ProviderSamples = samples }));
-        PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id", ("@id", copy)) == 2 &&
+            JsonSerializer.Serialize(new { Rows = 259, Systems = 131, Commands = commandCount, AllocatedBytes = allocatedBytes, ProviderSamples = samples }));
+        PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id", ("@id", copy)) == 131 &&
             PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id", ("@id", copy)) == 259,
             "Contract copy lost a section/row or copied purchase-only extras");
         PilotRunner.Check(PilotRunner.Long(conn, """
@@ -75,6 +90,16 @@ internal static class PilotContractCopyBatchChecks
               AND CONVERT(bigint,JSON_VALUE(CASE WHEN ISJSON(dst.extra_json)=1 THEN dst.extra_json ELSE N'{}' END,'$.m2_sys'))=
                 (SELECT id FROM dbo.systems WHERE contract_id=@copy AND name=N'S-10000')
             """, ("@copy", copy)) == 1, "A second source system was omitted or mapped back to the original document");
+        PilotRunner.Check(PilotRunner.Long(conn, """
+            SELECT COUNT_BIG(*) FROM dbo.systems dst JOIN dbo.systems src ON src.name=dst.name
+            WHERE dst.contract_id=@copy AND src.contract_id=@source AND src.name LIKE N'S1 header %'
+                AND dst.[order]=src.[order] AND dst.heading=src.heading AND dst.source_num=src.source_num
+                AND (dst.smr_amount=src.smr_amount OR (dst.smr_amount IS NULL AND src.smr_amount IS NULL))
+                AND ((dst.parent_id IS NULL AND src.parent_id IS NULL) OR EXISTS(
+                    SELECT 1 FROM dbo.systems dp JOIN dbo.systems sp ON sp.name=dp.name
+                    WHERE dp.id=dst.parent_id AND sp.id=src.parent_id AND dp.contract_id=@copy AND sp.contract_id=@source))
+            """, ("@source", p.LargeContract), ("@copy", copy)) == 129,
+            "Section batch lost header fields, NULL amounts or same/cross-batch parent mapping");
         // A malformed source cannot silently detach a child. Contract creation, audit and
         // already inserted destination systems must roll back with the failed copy.
         PilotRunner.Execute(conn, """
