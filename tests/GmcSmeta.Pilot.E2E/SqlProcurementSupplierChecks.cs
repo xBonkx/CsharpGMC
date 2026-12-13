@@ -207,6 +207,29 @@ internal static class SqlProcurementSupplierChecks
             throw new Exception("Cleared actual price did not restore planned cost.");
         Pass("financial_procurement_pending_overlap_and_null_fact_restore_plan");
 
+        // Exercise the same physical FIFO for a financial row editor. Own SQL
+        // acknowledgement must not release protection until the owner resolves it.
+        var financialFifo = new OrderedWriteGate();
+        var financialQueue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, prepared))));
+        var financialInput = Create(a, SqlProcurementField.FactCost, "96");
+        var submission = financialQueue.EnqueueProtected(
+            SqlWriteExecutor.Prepare(financialInput.Intent, financialInput), financialFifo, financialGate);
+        var financialAck = submission.Completion.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        if (!financialAck.Saved || !ReferenceEquals(financialAck.ScopedIntent, financialInput.Intent))
+            throw new Exception("Protected financial write did not retain its exact acknowledgement.");
+        var ownPending = RefreshFinancial();
+        if (ownPending.Next is not null || ownPending.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !financialGate.Reject(ownPending.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Financial acknowledgement released its pending row prematurely.");
+        // The test owner has the exact confirmed receipt and explicitly resolves
+        // the input before publishing the coherent catch-up snapshot.
+        submission.ReleaseAfterOwnerResolution();
+        PublishFinancial(RefreshFinancial());
+        if (financial.Summary.Rows.Single(r => r.Id == a).FactPrice != 96m)
+            throw new Exception("Protected financial write did not reach coherent totals.");
+        Pass("financial_protected_fifo_defers_own_pending_row_then_matches_full_totals");
+
         var unchanged = financial;
         Applied(Execute(Create(a, SqlProcurementField.InvoiceRef, "invoice only financial", peer)));
         Applied(Execute(Create(a, SqlProcurementField.Note, "note only financial", peer)));
