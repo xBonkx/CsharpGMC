@@ -1,0 +1,79 @@
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlSchema32NoteAdmissionTests
+{
+    private const string Nonce = "abcdef0123456789abcdef0123456789";
+    private static SqlWriteIntent Intent(string kind) => new(Guid.NewGuid(), Guid.NewGuid(), kind,
+        [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+        protocolEpoch: Guid.NewGuid());
+
+    [Fact]
+    public void FixtureNoteKindCannotUseOrdinarySchemaAdmission()
+    {
+        using var command = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteProtocolAdmission.AppendEnter(command, Intent(SqlSchema32NoteCommand.CommandKind)));
+        Assert.DoesNotContain("sp_set_session_context", command.CommandText);
+    }
+
+    [Fact]
+    public void OrdinaryKindCannotBorrowFixture32Admission()
+    {
+        using var command = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteProtocolAdmission.AppendEnter(command, Intent(SqlNoteWriteAdapter.CommandKind),
+                schema32FixtureNonce: Nonce));
+        Assert.DoesNotContain("sp_set_session_context", command.CommandText);
+    }
+
+    [Fact]
+    public void Fixture32AdmissionChecksBothMarkersBeforeContextAndRejectsBadNonce()
+    {
+        using var command = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(command, Intent(SqlSchema32NoteCommand.CommandKind),
+            schema32FixtureNonce: Nonce);
+        var schema = command.CommandText.IndexOf("[value]=N'32'", StringComparison.Ordinal);
+        var manifest = command.CommandText.IndexOf("AGR10-expand-1", StringComparison.Ordinal);
+        var context = command.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal);
+        Assert.True(schema >= 0 && manifest > schema && context > manifest);
+        Assert.DoesNotContain("[value]=N'28'", command.CommandText);
+        using var refused = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteProtocolAdmission.AppendEnter(refused, Intent(SqlSchema32NoteCommand.CommandKind),
+                schema32FixtureNonce: "bad"));
+        Assert.DoesNotContain("sp_set_session_context", refused.CommandText);
+    }
+
+    private sealed class WrongAdapter : ISqlWriteAdapter
+    {
+        public string Kind => SqlSchema32NoteCommand.CommandKind;
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) => throw new Exception("Must refuse before preparing scope.");
+        public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) => throw new NotSupportedException();
+        public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            SqlWriteExecutor.Prepare(Intent(SqlSchema32NoteCommand.CommandKind), new WrongAdapter()));
+    }
+
+    [Fact]
+    public void ReconcileAndAdminRoutesRejectWrongKindsAndNonOwnedTargetsBeforeNetwork()
+    {
+        const string ordinary = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        var intent = Intent(SqlSchema32NoteCommand.CommandKind);
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Reconcile(ordinary,intent));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ReconcileOwnedSchema32(
+            ordinary,Nonce,Intent(SqlNoteWriteAdapter.CommandKind)));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ReconcileOwnedSchema32(ordinary,Nonce,intent));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.OpenOwnedFixtureTransport(ordinary,Nonce));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(ordinary,Nonce));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(ordinary,Nonce,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlSchema32NoteCommand.CaptureOwned(ordinary,Nonce,[(1L,1L)]));
+    }
+}
