@@ -22,6 +22,14 @@ internal static class SqlFormulaKeyEvidence
         return Read(obj, field);
     }
 
+    // Coherent projections share the physical map across a row. Extract
+    // selected logical keys in one parse, not a parse per displayed column.
+    internal static IReadOnlyDictionary<string, SqlWriteValue> ReadSelected(SqlWriteValue map, IEnumerable<string> fields)
+    {
+        var obj = Parse(map);
+        return fields.ToDictionary(field => field, field => Read(obj, field), StringComparer.Ordinal);
+    }
+
     private static SqlWriteValue Read(JsonObject obj, string field)
     {
         RequireField(field);

@@ -92,7 +92,7 @@ public sealed class SqlScopedNoteOwner
         // Logical JSON tokens are extracted on a worker; no full formula maps
         // are retained by the UI owner after the initial projection.
         var originals = await Task.Run(() => bootstrap.Notes.Select(o => new Cell(o, null))
-            .Concat(bootstrap.NumericOriginals.Select(o => Cell.From(SqlScopedNumericCell.From(o))))
+            .Concat(SqlScopedNumericCell.FromProjection(bootstrap.NumericOriginals, token).Select(Cell.From))
             .ToDictionary(o => o.Key), token);
         if (Environment.CurrentManagedThreadId != thread)
             throw new InvalidOperationException("Bootstrap must return to the owning UI thread.");
@@ -521,18 +521,21 @@ public sealed class SqlScopedNoteOwner
             if (_stopping || cancellation.IsCancellationRequested) return null;
             if (result.State != SqlNoteFeedRefreshState.Ready)
             {
+                if (source is not null) _financialDirty = true;
                 if (_publication.Reject(result) && result.State == SqlNoteFeedRefreshState.RequiresResync)
                     _requiresBootstrap = true;
                 return result.State;
             }
             if (!_publication.CanPublish(result)) return null;
+            // Cancellation during logical extraction is still cancellation
+            // of a read, not a partial UI publication.
+            SqlScopedNumericCell[] numbers = financial is not null ? financial.Cells :
+                result.NumericOriginals.Count == 0 ? [] :
+                await Task.Run(() => SqlScopedNumericCell.FromProjection(result.NumericOriginals, cancellation.Token), cancellation.Token);
+            RequireOwner();
+            if (_stopping || cancellation.IsCancellationRequested || !_publication.CanPublish(result)) return null;
             try
             {
-                SqlScopedNumericCell[] numbers = financial is not null ? financial.Cells :
-                    result.NumericOriginals.Count == 0 ? [] :
-                    await Task.Run(() => result.NumericOriginals.Select(SqlScopedNumericCell.From).ToArray(), cancellation.Token);
-                RequireOwner();
-                if (_stopping || cancellation.IsCancellationRequested || !_publication.CanPublish(result)) return null;
                 var cells = result.Originals.Select(o => new Cell(o, null))
                     .Concat(numbers.Select(Cell.From)).ToArray();
                 foreach (var cell in cells)
@@ -574,6 +577,11 @@ public sealed class SqlScopedNoteOwner
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        catch
+        {
+            if (_financialSnapshot is not null) _financialDirty = true;
+            throw;
+        }
         finally
         {
             _publication.Release(ticket);

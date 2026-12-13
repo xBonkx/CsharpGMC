@@ -27,6 +27,33 @@ public sealed class SqlScopedNumericCell
     internal static SqlScopedNumericCell From(SqlPurchasePriceOriginal original) =>
         new(original.Identity, original.Field, original.Price, original.FormulaEvidence);
 
+    // One parse per coherent row, even when all four formula fields are
+    // visible. Do not retain the map or any unselected keys in the output.
+    internal static SqlScopedNumericCell[] FromProjection(IReadOnlyList<SqlPurchasePriceOriginal> originals,
+        CancellationToken token)
+    {
+        var cells = new List<SqlScopedNumericCell>(originals.Count);
+        foreach (var row in originals.GroupBy(o => o.PositionId))
+        {
+            token.ThrowIfCancellationRequested();
+            var fields = row.Where(o => SqlPositionNumericPolicy.HasFormula(o.Field)).ToArray();
+            IReadOnlyDictionary<string, SqlWriteValue>? keys = null;
+            if (fields.Length != 0)
+            {
+                var map = fields[0].Formulas;
+                if (fields.Any(o => !ReferenceEquals(o.Formulas, map) && !o.Formulas.Equals(map)))
+                    throw new InvalidDataException("Inconsistent formula evidence in coherent projection.");
+                keys = SqlFormulaKeyEvidence.ReadSelected(map, fields.Select(o => SqlPositionNumericPolicy.Column(o.Field)));
+            }
+            foreach (var original in row)
+                cells.Add(new(original.Identity, original.Field, original.Price,
+                    SqlPositionNumericPolicy.HasFormula(original.Field)
+                        ? keys![SqlPositionNumericPolicy.Column(original.Field)] : SqlWriteValue.From(null)));
+        }
+        token.ThrowIfCancellationRequested();
+        return cells.ToArray();
+    }
+
     internal static string DisplayEvidence(SqlWriteValue value, SqlWriteValue? formula)
     {
         if (formula?.Value is string token && JsonSerializer.Deserialize<string>(token) is { } text)

@@ -39,6 +39,21 @@ public sealed class SqlFinancialArticleSnapshotTests
     }
 
     [Fact]
+    public void SelectedFormulaKeysPreserveMissingNullAndTextWithoutForeignValues()
+    {
+        var map=SqlWriteValue.From("""{"qty":"2*5","price":null,"private":"retain in SQL only"}""");
+        var keys=SqlFormulaKeyEvidence.ReadSelected(map,["qty","price","purchase_price"]);
+        Assert.Equal(3,keys.Count);
+        Assert.Equal("2*5",SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(10d),keys["qty"]));
+        Assert.Equal("null",keys["price"].Value);
+        Assert.Null(keys["purchase_price"].Value);
+        Assert.Equal("12.5",SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(12.5d),keys["price"]));
+        Assert.Equal("",SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(null),keys["purchase_price"]));
+        Assert.DoesNotContain("private",keys.Keys);
+        Assert.Throws<InvalidDataException>(()=>SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From("""{"qty":"1","QTY":"2"}"""),["qty"]));
+    }
+
+    [Fact]
     public void FinancialSelectionRefusesOrdinaryTargetBeforeNetwork()
     {
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";

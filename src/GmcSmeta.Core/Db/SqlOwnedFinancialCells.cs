@@ -94,6 +94,6 @@ internal static class SqlOwnedFinancialCells
                 !fields.TryGetValue(n.PositionId, out var mask) ||
                 (mask & SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(n.Field))) == 0))
             throw new SqlWriteDependencyException("Financial editable projection or epoch changed.");
-        return result.Numbers.Select(SqlScopedNumericCell.From).ToArray();
+        return SqlScopedNumericCell.FromProjection(result.Numbers, token);
     }
 }
