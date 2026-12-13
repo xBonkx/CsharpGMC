@@ -2,7 +2,8 @@ namespace GmcSmeta.Core.Domain;
 
 /// <summary>One authoritative row snapshot, one retained query result. The
 /// structural parent map is built lazily; no editable view state is cached.
-/// UI-thread owned, not a shared global cache.</summary>
+/// Owner-thread cache, not global. A detached fork shares only an immutable
+/// completed parent map and computes its own cancellable match result.</summary>
 public sealed class EstimateSearchIndex
 {
     public EstimateSearchIndex(IReadOnlyList<EstimateRow> rows) =>
@@ -14,12 +15,21 @@ public sealed class EstimateSearchIndex
     private string[]? _lastWords;
     private IReadOnlyList<EstimateRow>? _lastResult;
 
-    private int[] BuildParents()
+    public EstimateSearchIndex ForkForWorker() => new(Rows) { _parents = _parents };
+
+    public bool HasCachedMatch(string? query) =>
+        string.IsNullOrWhiteSpace(query) || (_lastResult is not null &&
+            (string.Equals(query, _lastQuery, StringComparison.Ordinal) ||
+             (_lastWords is not null && GridSearchQuery.Words(query)
+                 .SequenceEqual(_lastWords, StringComparer.OrdinalIgnoreCase))));
+
+    private int[] BuildParents(CancellationToken token)
     {
         var parents = new int[Rows.Count];
         var stack = new List<int>();
         for (var i = 0; i < Rows.Count; i++)
         {
+            token.ThrowIfCancellationRequested();
             while (stack.Count > 0 && Rows[stack[^1]].Level >= Rows[i].Level)
                 stack.RemoveAt(stack.Count - 1);
             parents[i] = stack.Count == 0 ? -1 : stack[^1];
@@ -28,8 +38,9 @@ public sealed class EstimateSearchIndex
         return parents;
     }
 
-    public IReadOnlyList<EstimateRow> Match(string? query)
+    public IReadOnlyList<EstimateRow> Match(string? query, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(query)) return Rows;
         if (_lastResult is not null && string.Equals(query, _lastQuery, StringComparison.Ordinal))
             return _lastResult;
@@ -42,11 +53,12 @@ public sealed class EstimateSearchIndex
             _lastQuery = query;
             return _lastResult;
         }
-        var parents = _parents ??= BuildParents();
+        var parents = _parents ??= BuildParents(token);
         var visible = new bool[Rows.Count];
         int? matchedLevel = null;
         for (var i = 0; i < Rows.Count; i++)
         {
+            token.ThrowIfCancellationRequested();
             var row = Rows[i];
             if (matchedLevel is int level && row.Level <= level) matchedLevel = null;
             if (matchedLevel.HasValue) { visible[i] = true; continue; }
@@ -60,7 +72,11 @@ public sealed class EstimateSearchIndex
 
         var result = new List<EstimateRow>();
         for (var i = 0; i < Rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
             if (visible[i]) result.Add(Rows[i]);
+        }
+        token.ThrowIfCancellationRequested();
         _lastQuery = query;
         _lastWords = words;
         return _lastResult = result.AsReadOnly();

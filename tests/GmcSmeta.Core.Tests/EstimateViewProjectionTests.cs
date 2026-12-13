@@ -26,6 +26,35 @@ public sealed class EstimateViewProjectionTests
     ];
 
     [Fact]
+    public async Task DetachedSearchForkKeepsUiCacheAndProjectionParity()
+    {
+        var rows = Example();
+        var ui = new EstimateSearchIndex(rows);
+        var original = ui.Match("Комплект");
+        var fork = ui.ForkForWorker();
+        var result = await Task.Run(() => fork.Match("Клапан"));
+        Assert.Same(original, ui.Match("Комплект"));
+        Assert.False(ui.HasCachedMatch("Клапан"));
+        Assert.True(fork.HasCachedMatch("КЛАПАН"));
+        Assert.Same(result, fork.Match("клапан"));
+        Assert.Equal(EstimateFilter.Apply(rows, "Клапан"), result);
+        Assert.Same(result, EstimateViewProjection.Apply(rows, "Клапан", searchIndex: fork));
+    }
+
+    [Fact]
+    public void CancelledForkDoesNotReplaceAnyCachedMatch()
+    {
+        var ui = new EstimateSearchIndex(Example());
+        var previous = ui.Match("Комплект");
+        var fork = ui.ForkForWorker();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => fork.Match("Клапан", cancellation.Token));
+        Assert.False(fork.HasCachedMatch("Клапан"));
+        Assert.Same(previous, ui.Match("Комплект"));
+    }
+
+    [Fact]
     public void DefaultView_IsUnchangedAndDoesNotMutateSource()
     {
         var rows = Example();

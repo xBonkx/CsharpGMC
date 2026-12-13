@@ -116,7 +116,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var materials = ReadApp("EstimateView.Materials.cs");
         var summary = ReadApp("EstimateView.CostSummary.cs");
         Assert.Contains("GridSearchDebounce.Create(ApplyPendingSearch,", estimate);
-        Assert.Contains("() => !_detached, HasActiveEstimateEdit", estimate);
+        Assert.Contains("EstimateSearchIsActive, HasActiveEstimateEdit", estimate);
         Assert.Contains("_estimateSearchTimer.Schedule(EstimateSearch.Text)", estimate);
         Assert.Contains("GridSearchDebounce.Create(", materials);
         Assert.Contains("_materialsSearchDebounce.Schedule(MaterialsSearch.Text)", materials);
@@ -127,6 +127,24 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("TimeSpan.FromMilliseconds(150)", helper);
         Assert.Contains("if (_blocked?.Invoke() == true) return;", helper);
         Assert.Contains("if (_active?.Invoke() == false)", helper);
+    }
+
+    [Fact]
+    public void EstimateSearchWorkerUsesDetachedIndexAndLatestRequestBeforePublication()
+    {
+        var editor = ReadEditor();
+        var search = ReadApp("EstimateView.SearchIndex.cs");
+        Assert.Contains("GridSearchRequestSlot _estimateSearchRequest", search);
+        Assert.Contains("var prepared = index.ForkForWorker();", search);
+        Assert.Contains("Task.Run(() => prepared.Match(query, token), token)", search);
+        var guard = search.IndexOf("if (!request.IsCurrent", StringComparison.Ordinal);
+        var publish = search.IndexOf("_estimateSearchIndex = prepared;", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && publish > guard);
+        Assert.Contains("ReferenceEquals(display, _deletePreview ?? _movePreview ?? _estimate)", search[guard..publish]);
+        Assert.Contains("HasActiveEstimateEdit()", search[guard..publish]);
+        Assert.Contains("EstimateSearch.Text", search[guard..publish]);
+        Assert.Contains("UpdateEstimateSearchActivity(active);", editor);
+        Assert.Contains("_estimateSearchRequest.Cancel();", editor);
     }
 
     private static string ReadApp(string file)

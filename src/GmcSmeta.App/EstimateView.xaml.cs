@@ -162,7 +162,7 @@ public partial class EstimateView : UserControl
         };
         _reloadTimer.Tick += RefreshAfterSave;
         _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch,
-            () => !_detached, HasActiveEstimateEdit);
+            EstimateSearchIsActive, HasActiveEstimateEdit);
         Unloaded += (_, _) =>
         {
             _detached = true;
@@ -170,6 +170,7 @@ public partial class EstimateView : UserControl
             _reloadAfterAttach |= _inlineStagesLoading;
             _inlineStagesReadCancellation?.Cancel();
             _estimateSearchTimer.Stop();
+            _estimateSearchRequest.Cancel();
             if (!HasUnsettledCacheWrites)
             {
                 _reloadAfterAttach = EstimateEditorPolicy.NeedsReloadOnDetach(
@@ -602,6 +603,7 @@ public partial class EstimateView : UserControl
 
     private void CancelInactiveCostReads(string active)
     {
+        UpdateEstimateSearchActivity(active);
         if (active != "summary" && !_summaryBusy) CancelSummaryRead();
         if (active != "materials") CancelMaterialsRead();
         if (active != "totals") CancelTotalsRead();
@@ -713,12 +715,10 @@ public partial class EstimateView : UserControl
     {
         if (_estimateSearchTimer is null || _estimate is null) return;
         _searchPending = true;
+        _estimateSearchRequest.Cancel();
         _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
         _estimateSearchTimer.Schedule(EstimateSearch.Text);
     }
-
-    // The shared scheduler guards active editing before replacing ItemsSource.
-    private void ApplyPendingSearch() => ApplyFilter();
 
     internal void FocusPositionFromSearch(int positionId)
     {
@@ -782,6 +782,7 @@ public partial class EstimateView : UserControl
     private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false, bool bulkReadback = false)
     {
         _estimateSearchTimer?.Stop();
+        _estimateSearchRequest.Cancel();
         _searchPending = false;
         var display = _deletePreview ?? _movePreview ?? _estimate;
         if (display is null) return;
