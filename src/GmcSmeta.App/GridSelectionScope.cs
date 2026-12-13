@@ -85,10 +85,13 @@ internal static class GridSelectionScope
         // Never discard an active, uncommittable editor to retarget a command.
         if (!GridEditInteraction.TryCommitEditor(grid)) return false;
         if (!IsCurrentVisibleCell(grid, cell)) return false;
+        using var fence = new CellRestoreFence(grid);
         grid.UnselectAllCells();
+        if (!fence.IsCurrent || !IsCurrentVisibleCell(grid, cell)) return false;
         grid.CurrentCell = cell;
+        if (!fence.IsCurrent || !IsCurrentVisibleCell(grid, cell)) return false;
         if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
-        return ContainsCell(grid, cell);
+        return fence.IsCurrent && ContainsCell(grid, cell);
     }
 
     internal static object? Primary(DataGrid grid)
@@ -267,11 +270,18 @@ internal static class GridSelectionScope
         Func<bool> isCurrent)
     {
         using var fence = new CellRestoreFence(grid);
-        foreach (var cell in cells)
+        if (!fence.IsCurrent || !isCurrent()) return false;
+        var columns = grid.Columns.Where(column => column.Visibility == Visibility.Visible).ToHashSet();
+        var candidates = cells.Where(cell => cell.IsValid && columns.Contains(cell.Column)).ToArray();
+        // Validate distinct row references once. A large rectangular selection
+        // must not call Items.IndexOf for every cell of the same row.
+        var wanted = candidates.Select(cell => cell.Item).ToHashSet(ReferenceEqualityComparer.Instance);
+        var missing = MissingCurrentRows(grid, wanted);
+        foreach (var cell in candidates)
         {
             if (!fence.IsCurrent || !isCurrent()) return false;
-            if (cell.IsValid && cell.Column is not null)
-                RestoreCell(grid, cell.Item, cell.Column);
+            if (missing?.Contains(cell.Item) == true || cell.Column.Visibility != Visibility.Visible) continue;
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
         }
         return fence.IsCurrent && isCurrent();
     }

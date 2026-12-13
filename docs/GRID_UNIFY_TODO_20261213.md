@@ -306,3 +306,6 @@
 
 ## 13.12 — stale sort reset и deferred fit guard (.04/.05/.06/.10/.12)
 - 13.12.2026 — GRID-UNIFY-01.04/.05/.06/.10/.12 PARTIAL: native third-click sort reset now has weak per-grid generation fence, visible/source/column and post-refresh ownership checks. Summary sliced fit shares pending editor guard, defers until actual layout after edit, no timers; retained measurement cache, profile/DPI and width rules. Stages local search shares blocked predicate rather than dropping a pending query at active edit. Updated stale stage source checks. Tests/build/WPF not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
+
+## 13.12 — пакетная проверка восстановленных ячеек (.03/.04/.12)
+- 13.12.2026 — GRID-UNIFY-01.03/.04/.12 PARTIAL: common RestoreResolvedCells validates requested distinct row refs once per rectangle and retains exact membership, visible-column and owner checks before each mutation. Materials no longer constructs full visible result hash set just for restore. Single-cell retarget now fenced across Unselect/CurrentCell events. WPF/source regression exercises first accepted cell then retired owner. Build/tests not run; SQL/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.

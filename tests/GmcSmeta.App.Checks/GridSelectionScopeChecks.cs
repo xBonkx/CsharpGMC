@@ -96,11 +96,13 @@ internal static class GridSelectionScopeChecks
         Require(!GridSelectionScope.SelectSingleCell(grid, staleCell) &&
             grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, b),
             "A stale target must not clear or move the real selection.");
-        var calls = 0;
         Require(!GridSelectionScope.RestoreResolvedCells(grid,
-            new[] { new DataGridCellInfo(b, first), new DataGridCellInfo(c, first) },
-            () => ++calls == 1) && grid.SelectedCells.Count == 1,
-            "A retired restore must not add the next cell.");
+            new[] { new DataGridCellInfo(a, first), new DataGridCellInfo(c, first) },
+            () => !grid.SelectedCells.Contains(new DataGridCellInfo(a, first))) &&
+            grid.SelectedCells.Count == 2 && grid.SelectedCells.Contains(new DataGridCellInfo(a, first)) &&
+            !grid.SelectedCells.Contains(new DataGridCellInfo(c, first)),
+            "A retired restore must preserve the first accepted cell and not add the next cell.");
+        grid.SelectedCells.Remove(new DataGridCellInfo(a, first));
         Require(!GridSelectionScope.RestoreResolvedCells(grid,
             Array.Empty<DataGridCellInfo>(), () => false),
             "An empty retired restore must not authorize viewport publication.");

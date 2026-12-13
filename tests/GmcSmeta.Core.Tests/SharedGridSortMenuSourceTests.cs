@@ -82,6 +82,10 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("!IsCurrentRow(grid, item)", scope);
         Assert.Contains("if (!fence.IsCurrent || !isCurrent()) return false;", scope);
         Assert.Contains("return fence.IsCurrent && isCurrent();", scope);
+        var restore = scope[scope.IndexOf("internal static bool RestoreResolvedCells", StringComparison.Ordinal)..];
+        Assert.Contains("var missing = MissingCurrentRows(grid, wanted);", restore);
+        Assert.DoesNotContain("RestoreCell(grid, cell.Item, cell.Column)", restore);
+        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)", Read("EstimateView.Materials.cs"));
     }
 
     [Fact]
