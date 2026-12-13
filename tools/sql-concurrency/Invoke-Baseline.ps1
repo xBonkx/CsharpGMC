@@ -1,6 +1,6 @@
 [CmdletBinding()]
-param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe)
-if ($ProtocolProbe -and $LegacyBatchProbe) { throw "Choose one bounded probe mode" }
+param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe)
+if (([int]$ProtocolProbe.IsPresent + [int]$LegacyBatchProbe.IsPresent + [int]$ProcurementBatchProbe.IsPresent) -gt 1) { throw "Choose one bounded probe mode" }
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
@@ -13,7 +13,8 @@ $taskPreviousOut = $env:GMC_SQL_CONCUR_OUT
 $taskPreviousSha = $env:GMC_SQL_CONCUR_SHA
 $taskPreviousPilotReport = $env:GMC_PILOT_E2E_REPORT_DIR
 try {
-    & dotnet build (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj') --nologo -v quiet
+    $taskProject = if ($ProcurementBatchProbe) { 'GmcSmeta.Procurement.SqlChecks' } else { 'GmcSmeta.Pilot.E2E' }
+    & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw 'Baseline harness build failed' }
     & $taskLocalDb.Source create $taskInstance
     if ($LASTEXITCODE -ne 0) { throw 'Dedicated LocalDB creation failed' }
@@ -24,8 +25,8 @@ try {
     $env:GMC_SQL_CONCUR_OUT = $taskRun
     $env:GMC_SQL_CONCUR_SHA = (& git -C $taskRoot rev-parse HEAD).Trim()
     $env:GMC_PILOT_E2E_REPORT_DIR = $taskRun
-    $taskMode = if ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } else { '--sql-concurrency-baseline' }
-    & dotnet (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/bin/Debug/net10.0/GmcSmeta.Pilot.E2E.dll') $taskMode
+    $taskMode = if ($ProcurementBatchProbe) { '--retained-s1' } elseif ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } else { '--sql-concurrency-baseline' }
+    & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) $taskMode
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
 } finally {
     $env:GMC_SQL_CONCUR_ADMIN = $taskPreviousAdmin

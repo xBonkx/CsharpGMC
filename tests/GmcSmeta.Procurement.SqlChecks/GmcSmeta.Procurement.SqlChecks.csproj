@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
+    <Compile Include="../GmcSmeta.Pilot.E2E/PilotSchema.cs" Link="PilotSchema.cs" />
   </ItemGroup>
 </Project>

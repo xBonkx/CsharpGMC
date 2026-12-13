@@ -5,7 +5,7 @@ using System.Globalization;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
-internal static class Program
+internal static partial class Program
 {
     private static int checks;
     private static readonly string PasswordSafeDatabasePrefix = "GmcSmetaPilot_ProcurementCI_";
@@ -42,166 +42,9 @@ internal static class Program
     private static void AssertCannotSave(SqlServerDatabase.SaveResult result, string details) =>
         Check(!result.Saved, details);
 
-    private static void Schema(string cs)
+    private static void Run(string connection, string? provenanceToken = null)
     {
-        Execute(cs, @"
-CREATE TABLE dbo.meta ([key] NVARCHAR(128) NOT NULL PRIMARY KEY,[value] NVARCHAR(300) NOT NULL);
-INSERT dbo.meta([key],[value]) VALUES(N'rev',N'test-first');
-CREATE TABLE dbo.objects (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    name NVARCHAR(255) NOT NULL,
-    address NVARCHAR(255) NOT NULL DEFAULT N'',
-    archived BIT NOT NULL DEFAULT 0);
-INSERT dbo.objects(name,address) VALUES(N'Объект вентиляция',N'Тестовый адрес');
-CREATE TABLE dbo.companies (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    name NVARCHAR(255) NOT NULL,
-    legal_full NVARCHAR(MAX) NOT NULL DEFAULT N'');
-CREATE TABLE dbo.contracts (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    object_id BIGINT NOT NULL,
-    kind NVARCHAR(16) NOT NULL,
-    name NVARCHAR(255) NOT NULL,
-    ks_site_part NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    number NVARCHAR(64) NOT NULL DEFAULT N'',
-    [date] NVARCHAR(32) NOT NULL DEFAULT N'',
-    vat_rate FLOAT NOT NULL DEFAULT 22,
-    smr_amount FLOAT NOT NULL DEFAULT 0,
-    transport_amount FLOAT NOT NULL DEFAULT 0,
-    source_file NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    source_sheet NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    [order] INT NOT NULL DEFAULT 0,
-    created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
-    company_id BIGINT NULL,
-    base_contract_id BIGINT NULL,
-    smr_mode NVARCHAR(16) NOT NULL DEFAULT N'sum',
-    smr_percent FLOAT NOT NULL DEFAULT 0,
-    note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    kp_phase NVARCHAR(30) NOT NULL DEFAULT N'',
-    stage_rest BIT NOT NULL DEFAULT 0,
-    form NVARCHAR(32) NOT NULL DEFAULT N'',
-    m2_mode NVARCHAR(16) NOT NULL DEFAULT N'',
-    pnr_amount FLOAT NOT NULL DEFAULT 0,
-    transport_note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    locked BIT NOT NULL DEFAULT 0,
-    locked_by NVARCHAR(255) NOT NULL DEFAULT N'');
-INSERT dbo.contracts(object_id,kind,name,[order]) VALUES
-    (1,N'main',N'Тестовый договор',1),
-    (1,N'main',N'Чужой тестовый договор',2);
-CREATE TABLE dbo.systems (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    contract_id BIGINT NOT NULL,
-    name NVARCHAR(255) NOT NULL,
-    [order] INT NOT NULL DEFAULT 0,
-    parent_id BIGINT NULL,
-    smr_amount FLOAT NULL,
-    heading NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    source_num NVARCHAR(255) NOT NULL DEFAULT N'',
-    stage_sys_src NVARCHAR(255) NULL);
-INSERT dbo.systems(contract_id,name,[order]) VALUES
-    (1,N'ОВ-1',1),(2,N'Чужая система',1);
-CREATE TABLE dbo.positions (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    system_id BIGINT NOT NULL,
-    parent_id BIGINT NULL,
-    catalog_item_id BIGINT NULL,
-    num NVARCHAR(64) NOT NULL DEFAULT N'',
-    basis NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    name NVARCHAR(255) NOT NULL DEFAULT N'',
-    unit NVARCHAR(32) NOT NULL DEFAULT N'шт',
-    qty FLOAT NOT NULL DEFAULT 1,
-    price FLOAT NOT NULL DEFAULT 0,
-    purchase_price FLOAT NULL,
-    note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    extra_json NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    source_row INT NULL,
-    [order] INT NOT NULL DEFAULT 0,
-    out_of_kp BIT NOT NULL DEFAULT 0,
-    formulas NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    stage_src NVARCHAR(255) NULL,
-    area_manual FLOAT NULL,
-    work_price FLOAT NULL,
-    cost_note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    cost_color NVARCHAR(32) NOT NULL DEFAULT N'',
-    work_sell FLOAT NULL,
-    work_cost FLOAT NULL);
-INSERT dbo.positions(system_id,name,unit,qty,[order]) VALUES
-    (1,N'Воздуховод',N'м²',10,0),
-    (1,N'Отвод',N'шт',5,1),
-    (1,N'Тройник',N'шт',3,2),
-    (2,N'Чужая позиция',N'шт',1,0);
-CREATE TABLE dbo.suppliers (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,name NVARCHAR(255) NOT NULL);
-CREATE TABLE dbo.procurement (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    position_id BIGINT NOT NULL UNIQUE,
-    supplier_id BIGINT NULL,
-    stage NVARCHAR(32) NOT NULL DEFAULT N'',
-    order_ref NVARCHAR(255) NOT NULL DEFAULT N'',
-    invoice_ref NVARCHAR(255) NOT NULL DEFAULT N'',
-    paid_date DATE NULL,
-    cost_price FLOAT NULL,
-    due_date DATE NULL,
-    replacement NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    direct_to_site BIT NOT NULL DEFAULT 0,
-    source NVARCHAR(12) NOT NULL DEFAULT N'buy',
-    updated_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
-    updated_by NVARCHAR(255) NOT NULL DEFAULT N'');
-CREATE TABLE dbo.shipments (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    object_id BIGINT NOT NULL,
-    number NVARCHAR(50) NOT NULL,
-    [date] DATE NULL,
-    recipient NVARCHAR(255) NOT NULL DEFAULT N'',
-    issued_by NVARCHAR(255) NOT NULL DEFAULT N'',
-    note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    fixed BIT NOT NULL DEFAULT 0,
-    fixed_at DATETIME2 NULL,
-    fixed_by NVARCHAR(255) NULL);
-CREATE TABLE dbo.shipment_lines (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    shipment_id BIGINT NOT NULL,position_id BIGINT NOT NULL,qty FLOAT NOT NULL);
-CREATE TABLE dbo.movements (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    position_id BIGINT NOT NULL,
-    kind NVARCHAR(30) NOT NULL,
-    qty FLOAT NOT NULL,
-    [date] DATE NULL,
-    doc NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    note NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    [user] NVARCHAR(255) NOT NULL DEFAULT N'',
-    shipment_id BIGINT NULL);
-CREATE TABLE dbo.change_log (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    ts DATETIME2 NOT NULL,
-    [user] NVARCHAR(255) NOT NULL,
-    entity NVARCHAR(40) NOT NULL,
-    entity_id BIGINT NOT NULL,
-    action NVARCHAR(40) NOT NULL,
-    details NVARCHAR(MAX) NOT NULL DEFAULT N'',
-    contract_id BIGINT NULL,
-    object_id BIGINT NULL);
-CREATE TABLE dbo.act_lines (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    position_id BIGINT NOT NULL);
-CREATE TABLE dbo.catalog_items (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    [key] NVARCHAR(600) NOT NULL,
-    name NVARCHAR(255) NOT NULL,
-    unit NVARCHAR(32) NOT NULL);
-CREATE TABLE dbo.price_history (
-    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
-    item_id BIGINT NOT NULL,contract_id BIGINT NULL,
-    price FLOAT NOT NULL,purchase_price FLOAT NULL,
-    [date] NVARCHAR(32) NOT NULL DEFAULT N'',
-    created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME());
-");
-    }
-
-    private static void Run(string connection)
-    {
-        Schema(connection);
+        PrepareSchema(connection, provenanceToken ?? Guid.NewGuid().ToString("N"));
         var initial = Revision(connection);
         // Reject stale, unknown and invalid movements before touching any row.
         AssertCannotSave(SqlServerProcurement.AddMovements(connection, 1,
@@ -562,8 +405,10 @@ SELECT 1,N'QA-delete-'+CONVERT(nvarchar(20),n),1,1,10000+n FROM nums;");
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--retained-s1") return RunRetainedS1();
+        if (args.Length != 0) return 1;
         var cs = Environment.GetEnvironmentVariable("GMC_PROCUREMENT_CI_SQL");
         if (string.IsNullOrWhiteSpace(cs))
         {

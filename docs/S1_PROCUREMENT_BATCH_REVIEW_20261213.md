@@ -1,0 +1,15 @@
+# S-1 — SQL-ревизия пакетных закупок и ведомостей выдачи
+
+13.12.2026 · PARTIAL .28/.29/.38/.40. [План](SQL_CONCURRENCY_TODO_20261213.md). Счётчики34 PARTIAL/20 NOT STARTED без изменения; переключение WPF на scoped protocol не выполнено.
+
+Исполнен существующий набор GmcSmeta.Procurement.SqlChecks, включая подготовленные во время паузы chunk-boundary cases: **81/81 PASS**. Проверены2500 incoming movements и audits, чужая цель во втором target chunk без частичного DML;257-row new/repeated direct issue с late overrun, точными количествами и сохранением movement ID/автора;257 shipment-pane add/fix/remove/add/unfix/remove, сохранность невыбранной строки;257 extra-delete preview в исходном порядке, последняя priced row блокирует всю группу, после снятия blocker удалены все цели и ровно257 audit rows. Исходные stale/archive/lock/foreign scope/concurrent-editor cases также прошли.
+
+Первый запуск остановлен действующим production/schema guard: старый test-local SQL даже не содержал schema_version и больше не соответствовал реальным readers. Guard не ослаблен. Удалён устаревший дублирующий Schema SQL; тестовый проект линкует единственный PilotSchema.cs, seed workspace создаётся существующими public APIs, ожидаемые fixture IDs проверяются явно. Общие scenario assertions не менялись. Обычный CI entrypoint и retained entrypoint вызывают один Run с одним fixture builder; обычный lifecycle с DROP здесь не запускался.
+
+Новый `--retained-s1` допускает только GMC_SQL_CONCUR_ADMIN fresh owned GmcSqlConcur LocalDB/master/Integrated Security, проверяет IsLocalDB и отсутствие пользовательских БД. Генерирует новую ProcurementCI DB, записывает provenance и JSON evidence; не переходит в старый CI finally/DROP. Общий wrapper получил взаимоисключающий `-ProcurementBatchProbe`, собирает нужный проект, создаёт и затем останавливает только свой instance. Негативная проверка не-owned endpoint: exit1,0 checks,DatabaseCreated=false, до SQL.
+
+Итоговые артефакты: `baseline-20261213T114913Z/procurement.json`, `procurement-batch-final.log`; LocalDB `GmcSqlConcur_03541c08`, БД `GmcSmetaPilot_ProcurementCI_a11055b5ce`, base69ebb05d + этот блок. DB retained/stopped, hosts untouched. Первый отрицательный и предварительный PASS fixtures также сохранены/остановлены.2500 movements в итоговом прогоне заняли598ms на LocalDB (один образец, без warmup/распределения и сравнения, не SLA/сетевой замер).
+
+Размер Program.cs сокращён с624 до469 физических строк, shared fixture31, retained lifecycle69; не добавлена вторая реализация доменной записи. Сборка target project PASS; полный suite/WPF/реальная сеть не запускались.
+
+Открыто: trigger/реальная schema31/32 compatibility, неизвестный physical COMMIT и history UI, scoped lifecycle структурных/ledger operations, полная матрица writers, p50/p95/resource сравнение. Legacy global revision и исходные transaction/receipt guards сохранены. Прохождение этих тестов доказывает проверенные chunk boundaries и доменные инварианты, не отсутствие глобальной сериализации и не готовность cutover.
