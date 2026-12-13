@@ -39,7 +39,12 @@ internal static class PilotCases
             p.RunCase(caseName + "-2500-plus-rows-live-wpf", () => PilotMaterialUndoAcceptance.Run(p));
             return;
         }
-        if (caseName == "shipment-live")
+        if (caseName == "director-acts-live")
+    {
+        p.RunCase("perf034-020-director-and-acts-live-wpf", () => PilotDirectorActsLiveAcceptance.Run(p));
+        return;
+    }
+    if (caseName == "shipment-live")
         {
             p.RunCase("perf027-028-shipments-background-read-live-wpf", () => PilotShipmentLiveAcceptance.Run(p));
             return;

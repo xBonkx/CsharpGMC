@@ -388,7 +388,16 @@ internal static class Program
                 finally { shipmentDesignApp.Shutdown(); }
                 return 0;
             }
-            if (args.Length == 2 && args[0] == "--shipment-live-check")
+            if (args.Length == 2 && args[0] == "--director-acts-live-check")
+        {
+            // PERF-034/020: the director summary and the acts editor against a disposable pilot database.
+            var directorActsApp = CreateApplication();
+            VisualRenderingPolicy.Install();
+            try { DirectorActsLiveChecks.Run(args[1]); }
+            finally { directorActsApp.Shutdown(); }
+            return 0;
+        }
+        if (args.Length == 2 && args[0] == "--shipment-live-check")
             {
                 // PERF-027/028: the production pane against a disposable pilot database.
                 var shipmentLiveApp = CreateApplication();

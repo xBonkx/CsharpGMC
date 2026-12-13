@@ -74,6 +74,19 @@ internal sealed class ShipmentLiveSqlCounter : IObserver<DiagnosticListener>,
         lock (_gate) return _pending.Count(p => p.Value.Phase == phase && p.Value.Read == read);
     }
 
+    /// <summary>Commands of one step still on the server apart from the guarded open and the revision.</summary>
+    internal int PendingOther(string phase)
+    {
+        lock (_gate) return _pending.Count(p => p.Value.Phase == phase &&
+            p.Value.Read is not ("OpenValidate" or "Revision"));
+    }
+
+    /// <summary>Finished commands of one step that ended with an error or were cancelled.</summary>
+    internal int Failures(string phase)
+    {
+        lock (_gate) return _samples.Count(s => s.Phase == phase && s.Failed);
+    }
+
     /// <summary>Removes and returns the finished commands of one UI step.</summary>
     internal Sample[] Take(string phase)
     {
@@ -106,6 +119,7 @@ internal sealed class ShipmentLiveSqlCounter : IObserver<DiagnosticListener>,
         if (text.Contains("WITH selected_positions", StringComparison.Ordinal)) return "IssuableRows";
         if (text.Contains("kind IN (N'main',N'dop') ORDER BY id", StringComparison.Ordinal)) return "DocumentsOf";
         if (text.Contains("FROM dbo.objects WHERE id=@id", StringComparison.Ordinal)) return "CanWriteObject";
+        if (text.Contains("SELECT id,name FROM dbo.objects WHERE archived=0", StringComparison.Ordinal)) return "DirectorRows";
         if (text.Contains("N'rev'", StringComparison.Ordinal)) return "Revision";
         if (text.Contains("N'schema_version'", StringComparison.Ordinal)) return "OpenValidate";
         return "other";

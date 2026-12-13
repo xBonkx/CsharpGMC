@@ -75,15 +75,18 @@ internal static class ShipmentLiveSupport
         private readonly ManualResetEventSlim _release = new();
         private readonly Task _worker;
 
-        internal SqlDelay(string connection)
+        /// <param name="table">The table whose first read must wait; a name, never user input.</param>
+        internal SqlDelay(string connection, string table = "dbo.shipments")
         {
+            Require(table.Length is > 0 and < 64 &&
+                table.All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '[' or ']'), "Not a table name: " + table);
             _worker = Task.Run(() =>
             {
                 using var conn = new SqlConnection(connection);
                 conn.Open();
                 using var tx = conn.BeginTransaction();
                 using (var cmd = new SqlCommand(
-                    "SELECT TOP(1) 1 FROM dbo.shipments WITH (TABLOCKX, HOLDLOCK)", conn, tx))
+                    "SELECT TOP(1) 1 FROM " + table + " WITH (TABLOCKX, HOLDLOCK)", conn, tx))
                     cmd.ExecuteScalar();
                 _acquired.Set();
                 _release.Wait(TimeSpan.FromSeconds(30));
@@ -218,17 +221,17 @@ internal static class ShipmentLiveSupport
         Require(new FileInfo(path).Length > 2000, "The rendered pane is empty: " + path);
     }
 
-    /// <summary>Shipment phase marks this process wrote to the startup trace, by name.</summary>
-    internal static Dictionary<string, int> ShipmentMarks()
+    /// <summary>Phase marks of one prefix this process wrote to the startup trace, by name.</summary>
+    internal static Dictionary<string, int> ShipmentMarks(string prefix = "shipment_")
     {
         var counts = new Dictionary<string, int>();
         var directory = Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
-        if (string.IsNullOrWhiteSpace(directory)) return counts;
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return counts;
         foreach (var file in Directory.GetFiles(directory, $"startup-{Environment.ProcessId}-*.csv"))
             foreach (var line in File.ReadLines(file).Skip(1))
             {
                 var phase = line.Split(',')[2];
-                if (phase.StartsWith("shipment_", StringComparison.Ordinal))
+                if (phase.StartsWith(prefix, StringComparison.Ordinal))
                     counts[phase] = counts.GetValueOrDefault(phase) + 1;
             }
         return counts;
