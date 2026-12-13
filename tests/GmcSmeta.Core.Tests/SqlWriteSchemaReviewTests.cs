@@ -101,4 +101,31 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Throws<InvalidOperationException>(() => CaptureOwned(
             "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True", Guid.NewGuid().ToString("N")));
     }
+    [Fact]
+    public void RestoredCopyReviewRejectsOrdinaryTargetsAndRequiresExactDedicatedName()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string server = @"(localdb)\GmcSqlConcur_1234abcd";
+        const string catalog = "GmcSmetaPilot_S1Review_abcdef012345";
+        string Cs(string dataSource, string database, bool integrated = true) =>
+            new Microsoft.Data.SqlClient.SqlConnectionStringBuilder
+            { DataSource = dataSource, InitialCatalog = database, IntegratedSecurity = integrated }.ConnectionString;
+        RequireRestoredReviewTarget(Cs(server,catalog),nonce); // shape only, no connection
+        Assert.Throws<InvalidOperationException>(() => RequireRestoredReviewTarget(Cs("localhost",catalog),nonce));
+        Assert.Throws<InvalidOperationException>(() => RequireRestoredReviewTarget(Cs(server,"GmcSmetaPilot_Test_Agreement_01"),nonce));
+        Assert.Throws<InvalidOperationException>(() => RequireRestoredReviewTarget(Cs(server,"GmcSmetaPilot_SqlConcur_abcdef012345"),nonce));
+        Assert.Throws<InvalidOperationException>(() => RequireRestoredReviewTarget(Cs(server,catalog,false),nonce));
+        Assert.Throws<InvalidOperationException>(() => RequireRestoredReviewTarget(Cs(server,catalog),Guid.NewGuid().ToString("N")));
+    }
+
+    [Fact]
+    public void CancelledRestoredReviewDoesNotOpenSql()
+    {
+        const string cs = @"Data Source=(localdb)\GmcSqlConcur_1234abcd;Initial Catalog=GmcSmetaPilot_S1Review_abcdef012345;Integrated Security=True";
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => CaptureRestoredReviewCopy(cs,
+            "abcdef0123456789abcdef0123456789",cts.Token));
+    }
+
 }
