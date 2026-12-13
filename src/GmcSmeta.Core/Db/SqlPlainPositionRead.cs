@@ -1,0 +1,96 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal enum SqlPlainPositionField { Note, PurchasePrice }
+
+/// <summary>Shared guarded original reader for the narrow schema28 plain KP candidates.</summary>
+internal static class SqlPlainPositionRead
+{
+    // No meta HOLDLOCK/range lock: v2 state/membership scopes protect absence/eligibility.
+    // Unconverted business writers are rejected by the admitted database's DML guards.
+    private const string CandidateSql = """
+        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}}
+        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+        JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+        JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
+        CROSS JOIN dbo.gmc_write_protocol pm
+        WHERE c.id=requested.contract_id AND pm.id=1 AND pm.protocol_version=2
+          AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
+          AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
+          AND c.company_id IS NULL AND c.form IN (N'',N'kp')
+          {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
+          AND p.parent_id IS NULL AND p.stage_src IS NULL
+          AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
+        ORDER BY requested.ordinal;
+        """;
+
+
+    internal static IReadOnlyList<T> Read<T>(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
+        Func<SqlDataReader, long, long, T> project)
+    {
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("Active original-read transaction required.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        var template = field switch
+        {
+            SqlPlainPositionField.Note => CandidateSql.Replace("{{value}}", "p.note")
+                .Replace("{{extra}}", "").Replace("{{lockPredicate}}", "AND c.locked=0"),
+            // Purchase price is editable even in signed documents. All other narrow
+            // eligibility/ownership restrictions remain identical. Do not fetch the note.
+            SqlPlainPositionField.PurchasePrice => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+                .Replace("{{extra}}", ",p.purchase_price,p.formulas").Replace("{{lockPredicate}}", ""),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+        using var command = new SqlCommand { Connection = conn, Transaction = tx };
+        var values = new string[targets.Count];
+        for (var index = 0; index < targets.Count; index++)
+        {
+            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix + ")";
+            command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
+            command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = targets[index].ContractId;
+        }
+        command.CommandText = template.Replace("{{targets}}", string.Join(",", values));
+        using var reader = command.ExecuteReader();
+        var result = new T[targets.Count];
+        for (var index = 0; index < targets.Count; index++)
+        {
+            if (!reader.Read() || reader.GetInt32(10) != index)
+                throw new SqlWriteDependencyException("Position is missing, protected, linked or outside the supported original scope.");
+            result[index] = project(reader, targets[index].ContractId, targets[index].PositionId);
+        }
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous or unexpected position original result.");
+        return Array.AsReadOnly(result);
+    }
+
+    internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
+        now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
+        now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
+        now.Name.Equals(before.Name) && now.Unit.Equals(before.Unit) &&
+        now.CatalogId.Equals(before.CatalogId) && now.Form.Equals(before.Form);
+
+    internal static IEnumerable<SqlWriteScopeRequest> IdentityScopes(SqlNoteWriteBaseline original) => [
+        new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)];
+
+    internal static SqlWriteScopeRequest FieldScope(SqlWriteTarget target, SqlWriteLockMode mode) =>
+        new(new(target.Entity, target.Id, SqlWriteScopeRole.Field, target.Field), mode);
+}

@@ -24,31 +24,7 @@ public sealed class SqlNoteWriteBaseline
     internal string ContractName { get; }
     internal string SystemName { get; }
 
-    // No meta HOLDLOCK/range lock: v2 state/membership scopes protect absence/eligibility.
-    // Unconverted business writers are rejected by the admitted database's DML guards.
-    private const string CandidateSql = """
-        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form,requested.ordinal
-        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
-        JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-        JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
-        CROSS JOIN dbo.gmc_write_protocol pm
-        WHERE c.id=requested.contract_id AND pm.id=1 AND pm.protocol_version=2
-          AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
-          AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
-          AND c.company_id IS NULL AND c.form IN (N'',N'kp')
-          AND c.locked=0 AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
-          AND p.parent_id IS NULL AND p.stage_src IS NULL
-          AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
-          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
-        ORDER BY requested.ordinal;
-        """;
-
-    private SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId)
+    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId)
     {
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
@@ -102,7 +78,7 @@ public sealed class SqlNoteWriteBaseline
         return ReadCurrentMany(connection, transaction, requested);
     }
 
-    private static (long ContractId, long PositionId)[] BoundedTargets(IEnumerable<(long ContractId, long PositionId)> targets)
+    internal static (long ContractId, long PositionId)[] BoundedTargets(IEnumerable<(long ContractId, long PositionId)> targets)
     {
         var requested = targets.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
         if (requested.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
@@ -115,28 +91,8 @@ public sealed class SqlNoteWriteBaseline
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets)
     {
-        if (targets.Count is < 1 or > MaxRefreshPositions)
-            throw new ArgumentOutOfRangeException(nameof(targets));
-        using var command = new SqlCommand { Connection = conn, Transaction = tx };
-        var values = new string[targets.Count];
-        for (var index = 0; index < targets.Count; index++)
-        {
-            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix + ")";
-            command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
-            command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = targets[index].ContractId;
-        }
-        command.CommandText = CandidateSql.Replace("{{targets}}", string.Join(",", values));
-        using var reader = command.ExecuteReader();
-        var result = new SqlNoteWriteBaseline[targets.Count];
-        for (var index = 0; index < targets.Count; index++)
-        {
-            if (!reader.Read() || reader.GetInt32(10) != index)
-                throw new SqlWriteDependencyException("Note target is missing, protected, linked or outside the supported original scope.");
-            result[index] = new(reader, targets[index].ContractId, targets[index].PositionId);
-        }
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous or unexpected note original result.");
-        return Array.AsReadOnly(result);
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Note,
+            static (reader, contractId, positionId) => new SqlNoteWriteBaseline(reader, contractId, positionId));
     }
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId, string input, Guid? atomicGroupId = null)
@@ -172,7 +128,7 @@ public sealed class SqlNoteWriteBaseline
     internal SqlNoteWriteBaseline WithConfirmedValue(SqlWriteValue after) =>
         after.Equals(OriginalNote) ? this : new(this, after);
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true)
     {
         SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
@@ -186,7 +142,7 @@ public sealed class SqlNoteWriteBaseline
         yield return Expected(SqlWriteEntity.Contract, ContractId, "kind", "kp");
         yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "company_id", null);
-        yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
+        if (requireUnsigned) yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "base_contract_id", null);

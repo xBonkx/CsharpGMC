@@ -91,16 +91,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared))));
     }
 
-    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) => [
-        new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Field, "note"), SqlWriteLockMode.Exclusive)];
+    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) =>
+        SqlPlainPositionRead.IdentityScopes(original).Append(
+            SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position, original.PositionId, "note"), SqlWriteLockMode.Exclusive));
 
     public void Validate(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
@@ -113,9 +106,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         {
             var before = originals[index];
             var now = current[index];
-            if (now.ProtocolEpoch != before.ProtocolEpoch || now.SystemId != before.SystemId || now.ObjectId != before.ObjectId ||
-                !now.Name.Equals(before.Name) || !now.Unit.Equals(before.Unit) ||
-                !now.CatalogId.Equals(before.CatalogId) || !now.Form.Equals(before.Form))
+            if (!SqlPlainPositionRead.SameIdentity(before, now))
                 throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
         }
         var firstConflict = -1;
