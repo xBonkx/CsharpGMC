@@ -310,6 +310,7 @@ public partial class EstimateView
     // manufacture history from a later readback that could contain a colleague's edit.
     private void AcceptMoveReceipt(SqlServerDatabase.SaveResult receipt)
     {
+        _cellCommittedImage = null;
         _cellWriteBaseline = receipt.CellBaseline;
         _cellWriteBaselineRevision = receipt.Revision;
         if (receipt.CellBefore is not null && receipt.CellAfter is not null)

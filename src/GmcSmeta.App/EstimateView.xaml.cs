@@ -1141,6 +1141,7 @@ public partial class EstimateView : UserControl
                 var identityChanged = !MatchesDocumentIdentity(metadata);
                 if (!identityChanged) _doc = metadata;
                 _serverRevision = loaded.Revision;
+                _cellCommittedImage = null; // published read replaces the retained receipt
                 _cellWriteBaseline = loaded.CellBaseline;
                 _cellWriteBaselineRevision = loaded.Revision;
                 _serverConflict = identityChanged;

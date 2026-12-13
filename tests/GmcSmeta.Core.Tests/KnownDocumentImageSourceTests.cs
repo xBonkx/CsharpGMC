@@ -80,6 +80,38 @@ public sealed class KnownDocumentImageSourceTests
         Assert.Equal(0, Count(source, "currentDocument: _knownDocument)"));
     }
 
+
+    [Fact]
+    public void EstimateCellWriterUsesOnlyAnImageCertifiedUnderTheRevisionLock()
+    {
+        var writer = Read("src/GmcSmeta.Core/Db/SqlServerDatabase.cs");
+        var start = writer.IndexOf("public static SaveResult SaveCell(", StringComparison.Ordinal);
+        var end = writer.IndexOf("internal static string? ValidateCellInput", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var scope = writer[start..end];
+        var locked = scope.IndexOf("currentRev = Convert.ToString(revCmd.ExecuteScalar()", StringComparison.Ordinal);
+        var fresh = scope.IndexOf("FreshImage(currentDocument, currentDocumentRevision, baseline.ContractId, currentRev)", StringComparison.Ordinal);
+        var compare = scope.IndexOf("field, input, currentRev, out before, afterIsolatedConflict, current: fenced)", StringComparison.Ordinal);
+        var receipt = scope.IndexOf("ReadCellReceiptBaseline(conn, tx, before, positionId, field)", StringComparison.Ordinal);
+        Assert.True(locked >= 0 && fresh > locked && compare > fresh && receipt > compare);
+        Assert.Contains("CommittedDocumentBaseline = after", scope);
+        Assert.Contains("baseline.Advance(after, positionId, field)", scope);
+    }
+
+    [Fact]
+    public void EstimateQueueKeepsCommittedImageSeparateAndClearsItOnReconciliation()
+    {
+        var queue = Read("src/GmcSmeta.App/EstimateView.QueueSave.cs");
+        Assert.Contains("var baseline = _cellWriteBaselineRevision == revision ? _cellWriteBaseline : null;", queue);
+        Assert.Contains("known.Revision == revision", queue);
+        Assert.Contains("currentDocument: current, currentDocumentRevision: revision", queue);
+        Assert.Contains("_cellCommittedImage = result.CommittedDocumentBaseline is { } committed", queue);
+        Assert.Contains("_cellCommittedImage = null;", queue);
+        Assert.Contains("_cellCommittedImage = null;", Read("src/GmcSmeta.App/EstimateView.xaml.cs"));
+        Assert.Contains("_cellCommittedImage = null;", Read("src/GmcSmeta.App/EstimateView.BatchMove.cs"));
+        Assert.Contains("_cellCommittedImage = null;", Read("src/GmcSmeta.App/EstimateView.SystemCopy.cs"));
+    }
+
     private static int Count(string text, string part)
     {
         var count = 0;

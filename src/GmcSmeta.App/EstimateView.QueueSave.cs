@@ -13,6 +13,8 @@ public partial class EstimateView
     private bool _saveAwaitingReadback;
     private CellWriteBaseline? _cellWriteBaseline;
     private string _cellWriteBaselineRevision = "";
+    private sealed record CellCommittedImage(CellWriteBaseline Baseline, string Revision);
+    private CellCommittedImage? _cellCommittedImage;
     private readonly System.Collections.Concurrent.ConcurrentQueue<SqlServerDatabase.SaveResult> _cellUndoReceipts = new();
     private Window? _saveClosingHost;
 
@@ -31,6 +33,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             _serverConflict = true;
+            _cellCommittedImage = null;
             InvalidateSparseReadback();
             // Failure while preparing the Undo baseline cannot be a lost
             // COMMIT of this cell: SaveCell has not been called.
@@ -61,12 +64,17 @@ public partial class EstimateView
             return ContractCellSaveQueue.Receipt.Reject(
                 "Смета устарела. Обнови документ прежде чем повторять правку.");
         SqlServerWorkspace.RequirePilotDatabase(_sqlConnectionString);
+        var revision = _serverRevision;
+        var baseline = _cellWriteBaselineRevision == revision ? _cellWriteBaseline : null;
+        var current = _cellCommittedImage is { } known && known.Revision == revision
+            ? known.Baseline : baseline;
         var result = SqlServerDatabase.SaveCell(
-            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, _serverRevision, _contractId,
-            _cellWriteBaselineRevision == _serverRevision ? _cellWriteBaseline : null,
-            afterIsolatedConflict: edit.AfterIsolatedConflict);
+            _sqlConnectionString, edit.PositionId, edit.Field, edit.Input, revision, _contractId,
+            baseline, afterIsolatedConflict: edit.AfterIsolatedConflict,
+            currentDocument: current, currentDocumentRevision: revision);
         if (!result.Saved)
         {
+            _cellCommittedImage = null;
             _serverConflict = true; // publish before releasing any next reservation
             InvalidateSparseReadback(); // unknown outcome: mandatory full readback
             return ContractCellSaveQueue.Receipt.Reject(
@@ -76,6 +84,8 @@ public partial class EstimateView
         _serverRevision = result.Revision;
         _cellWriteBaseline = result.CellBaseline;
         _cellWriteBaselineRevision = result.Revision;
+        _cellCommittedImage = result.CommittedDocumentBaseline is { } committed
+            ? new(committed, result.Revision) : null;
         if (result.MergedConcurrentChanges || result.CellBefore is not null)
             _cellUndoReceipts.Enqueue(result); // Undo state belongs to the dispatcher, not this SQL worker.
         if (result.MergedConcurrentChanges)

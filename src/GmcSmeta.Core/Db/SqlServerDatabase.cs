@@ -244,7 +244,8 @@ public static partial class SqlServerDatabase
     /// <summary>Save a single cell, including text and catalog bookkeeping, in one SQL transaction.</summary>
     public static SaveResult SaveCell(string connectionString, long positionId, string field,
                                       string input, string expectedRevision, long? expectedContractId = null,
-                                      CellWriteBaseline? baseline = null, bool afterIsolatedConflict = false)
+                                      CellWriteBaseline? baseline = null, bool afterIsolatedConflict = false,
+                                      CellWriteBaseline? currentDocument = null, string? currentDocumentRevision = null)
     {
         if (afterIsolatedConflict && (baseline is null || !CellWriteBaseline.SupportsQueueContinuation(field)))
             return SaveResult.Fail("Нет исходных данных для продолжения очереди.", expectedRevision);
@@ -271,8 +272,11 @@ public static partial class SqlServerDatabase
         CellWriteBaseline? before = null;
         if (baseline is not null && CellWriteBaseline.Supports(field))
         {
+            // Keep the original queued comparison baseline separate from the
+            // authoritative document image. Only the locked revision can certify reuse.
+            var fenced = FreshImage(currentDocument, currentDocumentRevision, baseline.ContractId, currentRev);
             var conflict = CheckCellBaseline(conn, tx, baseline, positionId, expectedContractId,
-                field, input, currentRev, out before, afterIsolatedConflict);
+                field, input, currentRev, out before, afterIsolatedConflict, current: fenced);
             if (conflict is not null) return conflict;
         }
         else if (merged)

@@ -116,6 +116,7 @@ public partial class EstimateView
             {
                 // Destination writer is not reserved; do not manufacture Undo.
                 MainWindow.Undo?.Forget(target.Id);
+                _cellCommittedImage = null;
                 _cellWriteBaseline = null;
                 _serverRevision = result.Save.Revision;
             }
