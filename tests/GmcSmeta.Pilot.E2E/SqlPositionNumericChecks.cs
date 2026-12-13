@@ -163,6 +163,66 @@ internal static class SqlPositionNumericChecks
             !SqlFormulaKeyEvidence.Read(o.Formulas, "work_price").Equals(SqlFormulaKeyEvidence.Read(originals[i].Formulas, "work_price"))).Any())
             throw new Exception("Numeric group inverse failed.");
         Pass("numeric_work_group_uses_shared_set_based_writer_and_own_inverse");
+
+        // A linked/structural change after display must fail closed instead of
+        // applying the narrow scalar adapter to an area/child calculation.
+        var staleQty = Create(Read(id, SqlPositionNumericField.Quantity), "99");
+        var beforeQty = Read(id, SqlPositionNumericField.Quantity).Price;
+        void Children(bool before, bool after)
+        {
+            var intent = new SqlWriteIntent(Guid.NewGuid(), peer, "note_state_probe",
+                [new(new(SqlWriteEntity.Position, id, "has_children"), SqlWriteValue.From(before), SqlWriteValue.From(after))],
+                protocolEpoch: epoch);
+            Applied(SqlWriteExecutor.Execute(cs, intent, new SqlNoteAdapterChecks.StateProbeAdapter()));
+        }
+        Children(false, true);
+        try
+        {
+            var refusal = Execute(staleQty);
+            if (refusal.State != SqlWriteExecutionState.Rejected || refusal.Conflict is not null)
+                throw new Exception("New area/child scope was treated as independent quantity edit.");
+            try { _ = Read(id, SqlPositionNumericField.Quantity); throw new Exception("Linked original exposed."); }
+            catch (SqlWriteDependencyException) { }
+        }
+        finally { Children(true, false); }
+        if (!Read(id, SqlPositionNumericField.Quantity).Price.Equals(beforeQty))
+            throw new Exception("Rejected structural change modified quantity.");
+        Pass("numeric_new_child_dependency_rejects_stale_quantity_without_mutation");
+
+        // Real concurrent connections: while one transaction holds row A's
+        // physical map scope, another field of A can wait, but B must progress.
+        var heldQty = Create(Read(id, SqlPositionNumericField.Quantity), "11*2");
+        var sameRowSale = Create(Read(id, SqlPositionNumericField.SalePrice), "12*3", peer);
+        var otherRowWork = Create(Read(id + 1, SqlPositionNumericField.WorkPrice), "13*4", Guid.NewGuid());
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var held = Task.Run(() => SqlWriteExecutor.Execute(cs, heldQty.Intent,
+                new SqlWriteAdmissionChecks.HeldProbeAdapter(heldQty, entered, release)));
+            Task<SqlWriteExecutionResult>? same = null;
+            Task<SqlWriteExecutionResult>? other = null;
+            try
+            {
+                if (!entered.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Numeric held scope was not acquired.");
+                same = Task.Run(() => Execute(sameRowSale));
+                other = Task.Run(() => Execute(otherRowWork));
+                if (!other.Wait(TimeSpan.FromSeconds(5)) || other.Result.State != SqlWriteExecutionState.ConfirmedApplied)
+                    throw new Exception("Held numeric row blocked unrelated row.");
+            }
+            finally
+            {
+                release.Set();
+                if (!held.Wait(TimeSpan.FromSeconds(10)) || same is not null && !same.Wait(TimeSpan.FromSeconds(10)) ||
+                    other is not null && !other.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Concurrent numeric tasks did not complete.");
+            }
+            Applied(held.Result);
+            Applied(same!.Result);
+        }
+        RequireValue(id, SqlPositionNumericField.Quantity, 22, "=11*2");
+        RequireValue(id, SqlPositionNumericField.SalePrice, 36, "=12*3");
+        RequireValue(id + 1, SqlPositionNumericField.WorkPrice, 52, "=13*4");
+        Pass("numeric_concurrent_connections_preserve_both_same_row_keys_and_progress_other_row");
         return outcomes.ToArray();
     }
 }
