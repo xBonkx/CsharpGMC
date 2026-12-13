@@ -2,8 +2,11 @@ using System.Collections.Frozen;
 
 namespace GmcSmeta.Core.Db;
 
+[Flags]
+public enum SqlPositionFeedFields { Note = 1, PurchasePrice = 2 }
+
 /// <summary>
-/// Exact note-only projection membership captured with a completed Snapshot bootstrap.
+/// Exact plain-position projection membership captured with a completed Snapshot bootstrap.
 /// Reuse for polls; replace the entire view on any structural or visibility change.
 /// Not a generic document or aggregate notification scope.
 /// </summary>
@@ -11,12 +14,17 @@ public sealed class SqlNoteFeedView
 {
     public long ContractId { get; }
     internal FrozenSet<long> Positions { get; }
+    public SqlPositionFeedFields Fields { get; }
 
-    public SqlNoteFeedView(long contractId, IEnumerable<long> positions)
+    public SqlNoteFeedView(long contractId, IEnumerable<long> positions,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.Note)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(positions);
+        if (fields == 0 || (fields & ~(SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
+        Fields = fields;
         Positions = positions.ToFrozenSet();
         if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
     }
@@ -27,9 +35,10 @@ public sealed class SqlNoteFeedReadTicket
 {
     public SqlNoteFeedView View { get; }
     public SqlWriteFeedCursor Cursor { get; }
-    internal FrozenSet<long> Pending { get; }
+    internal FrozenSet<(long Id, SqlPositionFeedFields Field)> Pending { get; }
 
-    internal SqlNoteFeedReadTicket(SqlNoteFeedView view, SqlWriteFeedCursor cursor, FrozenSet<long> pending)
+    internal SqlNoteFeedReadTicket(SqlNoteFeedView view, SqlWriteFeedCursor cursor,
+        FrozenSet<(long Id, SqlPositionFeedFields Field)> pending)
     { View = view; Cursor = cursor; Pending = pending; }
 }
 
@@ -45,7 +54,7 @@ public sealed class SqlNoteFeedPublicationGate
     private SqlWriteFeedCursor _cursor;
     private SqlNoteFeedReadTicket? _active;
     private bool _retired;
-    private readonly HashSet<long> _pending = [];
+    private readonly HashSet<(long Id, SqlPositionFeedFields Field)> _pending = [];
     private bool _requiresResync;
     private bool _closed;
     public SqlWriteFeedCursor Cursor { get { RequireOwner(); return _cursor; } }
@@ -66,11 +75,23 @@ public sealed class SqlNoteFeedPublicationGate
         return _active = new(_view, _cursor, _pending.ToFrozenSet());
     }
 
-    public void SetPending(long positionId, bool pending)
+    // Existing row-wide callers retain conservative protection for every projected field.
+    public void SetPending(long positionId, bool pending) => SetPending(positionId, _view.Fields, pending);
+
+    /// <summary>Track only the editor's exact field group; price and formulas are inseparable.</summary>
+    public void SetPending(long positionId, SqlPositionFeedFields fields, bool pending)
     {
         RequireOwner();
         if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
-        if (pending ? _pending.Add(positionId) : _pending.Remove(positionId)) Retire();
+        if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
+        var changed = false;
+        if ((fields & SqlPositionFeedFields.Note) != 0)
+            changed |= pending ? _pending.Add((positionId, SqlPositionFeedFields.Note)) :
+                _pending.Remove((positionId, SqlPositionFeedFields.Note));
+        if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
+            changed |= pending ? _pending.Add((positionId, SqlPositionFeedFields.PurchasePrice)) :
+                _pending.Remove((positionId, SqlPositionFeedFields.PurchasePrice));
+        if (changed) Retire();
     }
 
     // Call before local input/baseline changes even if the pending set itself does not change.

@@ -62,8 +62,11 @@ public sealed class SqlPurchasePriceOriginal
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<SqlPurchasePriceOriginal> originals) =>
-        SqlPlainPositionRead.Read(conn, tx, originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
-            SqlPlainPositionField.PurchasePrice, Project);
+        ReadCurrentTargets(conn, tx, originals.Select(o => (o.ContractId, o.PositionId)).ToArray());
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentTargets(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets) =>
+        SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 

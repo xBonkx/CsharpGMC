@@ -11,19 +11,24 @@ public sealed class SqlNoteFeedRefreshResult
     public SqlWriteFeedPage Page { get; }
     public SqlNoteFeedRefreshState State { get; }
     public IReadOnlyList<SqlNoteWriteBaseline> Originals { get; }
+    public IReadOnlyList<SqlPurchasePriceOriginal> PurchasePrices { get; }
     public string? Reason { get; }
 
     internal SqlNoteFeedRefreshResult(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page,
-        SqlNoteFeedRefreshState state, IReadOnlyList<SqlNoteWriteBaseline> originals, string? reason = null)
-    { Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason; }
+        SqlNoteFeedRefreshState state, IReadOnlyList<SqlNoteWriteBaseline> originals, string? reason = null,
+        IReadOnlyList<SqlPurchasePriceOriginal>? purchasePrices = null)
+    { Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason; PurchasePrices = purchasePrices ?? []; }
 }
 
-internal sealed record SqlNoteFeedPlan(SqlNoteFeedRefreshState State, long[] Positions, string? Reason = null);
+internal sealed record SqlNoteFeedPlan(SqlNoteFeedRefreshState State, long[] Positions, string? Reason = null)
+{
+    internal long[] PurchasePositions { get; init; } = [];
+}
 
 /// <summary>
-/// Candidate read-only note refresh. One caller-owned Snapshot for the feed and targeted originals.
+/// Candidate read-only position refresh. One caller-owned Snapshot for the feed and targeted originals.
 /// Invoke off the UI thread; never publish before successful transaction completion.
-/// Only the current note-only protocol is supported. Unknown fields require a new bootstrap.
+/// Supports plain note and purchase-price projections only. Unknown fields require a new bootstrap.
 /// </summary>
 public static class SqlNoteFeedReadback
 {
@@ -63,15 +68,22 @@ public static class SqlNoteFeedReadback
         var plan = Plan(ticket, page);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
             return new(ticket, page, plan.State, [], plan.Reason);
-        if (plan.Positions.Length == 0) return new(ticket, page, SqlNoteFeedRefreshState.Ready, []);
+        if (plan.Positions.Length == 0 && plan.PurchasePositions.Length == 0)
+            return new(ticket, page, SqlNoteFeedRefreshState.Ready, []);
         try
         {
-            var originals = SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction,
-                plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray());
+            IReadOnlyList<SqlNoteWriteBaseline> originals = plan.Positions.Length == 0 ? [] :
+                SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction,
+                    plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray());
             token.ThrowIfCancellationRequested();
-            if (originals.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
+            IReadOnlyList<SqlPurchasePriceOriginal> prices = plan.PurchasePositions.Length == 0 ? [] :
+                SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
+                    plan.PurchasePositions.Select(id => (ticket.View.ContractId, id)).ToArray());
+            token.ThrowIfCancellationRequested();
+            if (originals.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
+                prices.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                 return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
-            return new(ticket, page, SqlNoteFeedRefreshState.Ready, originals);
+            return new(ticket, page, SqlNoteFeedRefreshState.Ready, originals, purchasePrices: prices);
         }
         catch (SqlWriteDependencyException)
         {
@@ -83,6 +95,7 @@ public static class SqlNoteFeedReadback
     {
         if (page.RequiresResync) return new(SqlNoteFeedRefreshState.RequiresResync, [], page.Reason);
         var positions = new HashSet<long>();
+        var prices = new HashSet<long>();
         var overlaps = false;
         var oversized = false;
         foreach (var notification in page.Notifications)
@@ -91,27 +104,35 @@ public static class SqlNoteFeedReadback
                 return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
             foreach (var target in notification.Targets)
             {
-                // A note-only view cannot safely infer structural/aggregate ownership from
-                // future adapters. Never discard unknown addresses, even outside the view.
-                if (target.Entity != SqlWriteEntity.Position || target.Field != "note")
+                // Only known independent field groups can be ignored outside a
+                // narrow projection. Unknown structural/aggregate targets fail closed.
+                if (target.Entity != SqlWriteEntity.Position)
                     return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
-                if (!ticket.View.Positions.Contains(target.Id)) continue;
-                if (ticket.Pending.Contains(target.Id)) overlaps = true;
-                // Keep memory bounded even for a large page with many unique addresses.
+                var field = target.Field switch
+                {
+                    "note" => SqlPositionFeedFields.Note,
+                    "purchase_price" or "formulas" => SqlPositionFeedFields.PurchasePrice,
+                    _ => (SqlPositionFeedFields)0
+                };
+                if (field == 0) return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
+                if ((ticket.View.Fields & field) == 0 || !ticket.View.Positions.Contains(target.Id)) continue;
+                if (ticket.Pending.Contains((target.Id, field))) overlaps = true;
+                // One bounded budget across both projections; repeated price/formula
+                // notifications for one row count as one original.
                 if (!oversized)
                 {
-                    positions.Add(target.Id);
-                    oversized = positions.Count > SqlNoteWriteBaseline.MaxRefreshPositions;
+                    (field == SqlPositionFeedFields.Note ? positions : prices).Add(target.Id);
+                    oversized = positions.Count + prices.Count > SqlNoteWriteBaseline.MaxRefreshPositions;
                 }
             }
         }
         // Never skip an overlapping edit by advancing its page cursor. The first
         // integration deliberately defers the entire mixed page, not the writer.
-        if (overlaps) return new(SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingNoteInput");
+        if (overlaps) return new(SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingPositionInput");
         if (oversized)
             return page.Notifications.Count > 1
                 ? new(SqlNoteFeedRefreshState.ReducePageSize, [], "RefreshTargetBudget")
                 : new(SqlNoteFeedRefreshState.RequiresResync, [], "SingleOperationExceedsRefreshBudget");
-        return new(SqlNoteFeedRefreshState.Ready, positions.Order().ToArray());
+        return new(SqlNoteFeedRefreshState.Ready, positions.Order().ToArray()) { PurchasePositions = prices.Order().ToArray() };
     }
 }

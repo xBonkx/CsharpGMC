@@ -95,6 +95,49 @@ public sealed class SqlNoteFeedReadbackTests
     }
 
     [Fact]
+    public void MixedProjectionDeduplicatesPriceAndFormulaAndKeepsNoteIndependent()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2],
+            SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.Note, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget Price(long id) => new(SqlWriteEntity.Position, id, "purchase_price");
+        SqlWriteTarget Formula(long id) => new(SqlWriteEntity.Position, id, "formulas");
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [Price(1), Formula(1), Price(100)], [Price(1), Note(2)]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Equal(new long[] { 1 }, plan.PurchasePositions);
+        Assert.Equal(new long[] { 2 }, plan.Positions);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1), Price(2)])).State);
+        gate.Release(ticket);
+        gate.SetPending(1, SqlPositionFeedFields.Note, false);
+        gate.SetPending(1, SqlPositionFeedFields.PurchasePrice, true);
+        ticket = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Formula(1)])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)])).State);
+    }
+
+    [Fact]
+    public void NarrowProjectionIgnoresOnlyKnownIndependentFields()
+    {
+        var noteGate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
+        var noteTicket = noteGate.TryBegin()!;
+        var price = new SqlWriteTarget(SqlWriteEntity.Position, 1, "purchase_price");
+        var ignored = SqlNoteFeedReadback.Plan(noteTicket, Page(noteTicket, [price]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, ignored.State);
+        Assert.Empty(ignored.Positions);
+        Assert.Empty(ignored.PurchasePositions);
+        var priceGate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.PurchasePrice), Cursor());
+        var priceTicket = priceGate.TryBegin()!;
+        Assert.Empty(SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [Note(1)])).Positions);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new(SqlWriteEntity.Position, 999, "qty")])).State);
+    }
+
+    [Fact]
     public void OversizedPageDoesNotAllocateUnboundedReadbackOrAdvanceCursor()
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, Enumerable.Range(1, 500).Select(i => (long)i)), Cursor());
