@@ -51,7 +51,7 @@ internal static class SqlPositionCopy
         IEnumerable<Source> Order(IEnumerable<Source> group)
         {
             var selected = group.Where(row => row.Parent is null && !row.Outside);
-            var children = group.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside).ToArray();
+            var children = group.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside);
             if (!wholeContract) return selected.Concat(children);
             var byParent = children.ToLookup(row => row.Parent!.Value);
             return Interleave(selected, byParent);
@@ -101,7 +101,6 @@ internal static class SqlPositionCopy
             if (!expected.Add(row.Id) || made.ContainsKey(row.Id)) throw new DBConcurrencyException("Повтор исходной позиции при копировании.");
             var suffix = index.ToString(CultureInfo.InvariantCulture);
             var source = "@id" + suffix;
-            var oldParent = "@oldParent" + suffix;
             // A pair is immutable within this batch and may be reused by all
             // rows of that source system. Cross-system batches still bind exact IDs.
             if (!systemParameters.TryGetValue(row.System, out var bound))
@@ -113,10 +112,13 @@ internal static class SqlPositionCopy
             }
             var (sourceSystem, targetSystem) = bound;
             command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
-            command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = row.Parent is long original ? original : DBNull.Value;
             var parent = "NULL";
+            var parentPredicate = "p.parent_id IS NULL";
             if (row.Parent is long parentId)
             {
+                var oldParent = "@oldParent" + suffix;
+                command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = parentId;
+                parentPredicate = "p.parent_id=" + oldParent;
                 if (made.TryGetValue(parentId, out var mapped))
                 {
                     parent = "@parent" + suffix;
@@ -145,7 +147,7 @@ internal static class SqlPositionCopy
                   p.purchase_price,p.note,{extra},p.source_row,p.[order],0,p.formulas,p.area_manual,
                   p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
                 FROM dbo.positions p WHERE p.id={source} AND p.system_id={sourceSystem} AND ISNULL(p.out_of_kp,0)=0
-                  AND ((p.parent_id IS NULL AND {oldParent} IS NULL) OR p.parent_id={oldParent});
+                  AND {parentPredicate};
                 IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy',1;
                 """);
             earlier.Add(row.Id);
