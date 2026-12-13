@@ -49,9 +49,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
         RequireIntent(intent);
-        if (result.State != SqlWriteExecutionState.ConfirmedApplied || result.Receipt is not { } receipt ||
-            receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
-            receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != originals.Length)
+        var receipt = SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, result);
+        if (receipt.Changes.Count != originals.Length)
             throw new InvalidOperationException("Only this exact confirmed group can advance its originals.");
         var advanced = new SqlNoteWriteBaseline[originals.Length];
         for (var index = 0; index < originals.Length; index++)
