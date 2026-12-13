@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -38,39 +39,105 @@ public static partial class SqlServerCostSummary
         if (contractId <= 0 || positionId <= 0 || !SupportsCostRowDelta(field) ||
             string.IsNullOrWhiteSpace(committedRevision) ||
             !CostSummaryOrigin.Matches(baseline, conn, contractId)) return null;
-        var rows = baseline.Rows.ToArray();
-        var index = Array.FindIndex(rows, row => row.Id == positionId);
-        if (index < 0 || rows.Count(row => row.Id == positionId) != 1) return null;
+        CostSummaryRow? previous = null;
+        foreach (var row in baseline.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.Id != positionId) continue;
+            if (previous is not null) return null;
+            previous = row;
+        }
+        if (previous is null) return null;
         string Revision() => SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
         if (Revision() != committedRevision) return null;
         using var timing = StartupTrace.Measure("cost_targeted_row_readback");
-        CostSummaryRow observed;
-        using (var cmd = new SqlCommand(SummaryPositionsSelectSql + " AND p.id=@position" + SummaryPositionsOrderSql + ";" +
-            SummaryComponentsSelectSql + " AND p.parent_id=@position" + SummaryComponentsOrderSql, conn))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-            using var registration = SqlReadCancellation.Register(cmd, token);
-            using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-            if (!reader.Read()) return null;
-            observed = MapSummaryPosition(reader);
-            if (reader.Read() || !reader.NextResult()) return null;
-            while (reader.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                if (!reader.IsDBNull(5) && Convert.ToBoolean(reader.GetValue(5), CultureInfo.InvariantCulture))
-                    continue; // global outside-estimate extra does not belong to this root
-                var cost = CostOf(reader, 6, 4);
-                if (cost is null) continue;
-                var qty = reader.IsDBNull(2) ? 0m :
-                    Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
-                observed = FoldSummaryComponent(observed, qty, cost.Value);
-            }
-        }
+        var observed = ReadSelectedCostRowsCore(conn, null, contractId, [positionId], token)?.Single();
+        if (observed is null || Revision() != committedRevision || !CanPatchCostRow(previous, observed, field)) return null;
         token.ThrowIfCancellationRequested();
-        observed = FinalizeRows(new[] { observed }).Single();
-        if (Revision() != committedRevision || !CanPatchCostRow(rows[index], observed, field)) return null;
-        rows[index] = observed;
-        return baseline with { Rows = rows };
+        // Preserve the same immutable row buffer and direct predecessor proof
+        // used by previews. Do not copy all rows before SQL validation.
+        return MapSummaryPreview(baseline, new HashSet<long> { positionId }, _ => observed);
+    }
+
+    /// <summary>Selected top-level cost rows and their component costs in one
+    /// caller-owned Snapshot. No document totals or publication permission.
+    /// Missing/ambiguous targets fail as a whole; request order is preserved.</summary>
+    public static IReadOnlyList<CostSummaryRow> ReadSelectedCostRows(SqlConnection conn, SqlTransaction tx,
+        long contractId, IEnumerable<long> positionIds, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var ids = ValidateCostRowSelection(contractId, positionIds);
+        return ReadSelectedCostRowsCore(conn, tx, contractId, ids, token) ??
+            throw new SqlWriteDependencyException("Selected financial row is missing, ambiguous or exceeds the component budget.");
+    }
+
+    public static Task<IReadOnlyList<CostSummaryRow>> ReadSelectedCostRowsAsync(string connectionString,
+        long contractId, IEnumerable<long> positionIds, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var ids = ValidateCostRowSelection(contractId, positionIds);
+        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) =>
+            ReadSelectedCostRowsCore(conn, tx, contractId, ids, ct) ??
+                throw new SqlWriteDependencyException("Selected financial row is missing, ambiguous or exceeds the component budget."), token);
+    }
+
+    internal static long[] ValidateCostRowSelection(long contractId, IEnumerable<long> positionIds)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        ArgumentNullException.ThrowIfNull(positionIds);
+        var ids = positionIds.Take(SqlNoteWriteBaseline.MaxRefreshPositions + 1).ToArray();
+        if (ids.Length is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
+            throw new ArgumentException("One to 256 distinct top-level cost positions required.", nameof(positionIds));
+        return ids;
+    }
+
+    // Same root mapper, component rounding and finalizer as the full Summary.
+    // Both result sets are scoped by the same typed IDs; no per-row SQL loop.
+    // Legacy caller keeps its pre/post revision fence; new caller owns Snapshot.
+    private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
+        long contractId, long[] ids, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        var parameters = new string[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            parameters[i] = "@position" + i.ToString(CultureInfo.InvariantCulture);
+            cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
+        }
+        var selection = "(" + string.Join(",", parameters) + ")";
+        cmd.CommandText = SummaryPositionsSelectSql + " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
+            SummaryComponentsSelectSql + " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
+        var rows = new Dictionary<long, CostSummaryRow>(ids.Length);
+        var expected = ids.ToHashSet();
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var row = MapSummaryPosition(reader);
+            if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
+        }
+        if (rows.Count != ids.Length || !reader.NextResult()) return null;
+        var components = 0;
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (++components > 100_000) return null;
+            if (!reader.IsDBNull(5) && Convert.ToBoolean(reader.GetValue(5), CultureInfo.InvariantCulture))
+                continue; // global outside-estimate extra does not belong to this root
+            var cost = CostOf(reader, 6, 4);
+            if (cost is null) continue;
+            if (reader.IsDBNull(0) || !rows.TryGetValue(SqlInteger.ReadInt64(reader, 0), out var owner)) return null;
+            var qty = reader.IsDBNull(2) ? 0m :
+                Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
+            rows[owner.Id] = FoldSummaryComponent(owner, qty, cost.Value);
+        }
+        if (reader.NextResult()) return null;
+        token.ThrowIfCancellationRequested();
+        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id])).ToArray());
     }
 }
