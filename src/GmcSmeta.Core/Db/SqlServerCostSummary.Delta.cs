@@ -28,7 +28,7 @@ public static partial class SqlServerCostSummary
     internal static bool CanPatchPlanningRow(CostSummaryRow previous, CostSummaryRow observed,
         SqlPositionFeedFields fields)
     {
-        if (fields == 0 || (fields & ~SqlNoteFeedView.FinancialProjectionFields) != 0) return false;
+        if (fields == 0 || (fields & ~(SqlNoteFeedView.FinancialProjectionFields | SqlNoteFeedView.FinancialClientFields)) != 0) return false;
         var normalized = observed;
         if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
             normalized = normalized with { Plan = previous.Plan, UCost = previous.UCost,
@@ -44,6 +44,15 @@ public static partial class SqlServerCostSummary
         if ((fields & SqlPositionFeedFields.WorkSell) != 0)
             normalized = normalized with { UWsell = previous.UWsell, WSell = previous.WSell,
                 NowSell = previous.NowSell };
+        if ((fields & SqlPositionFeedFields.Quantity) != 0)
+            normalized = normalized with { Qty = previous.Qty, MCost = previous.MCost,
+                MSell = previous.MSell, WCost = previous.WCost, WSell = previous.WSell,
+                NoCost = previous.NoCost };
+        if ((fields & SqlPositionFeedFields.SalePrice) != 0)
+            normalized = normalized with { UPrice = previous.UPrice, MSell = previous.MSell,
+                NoPrice = previous.NoPrice, NoCost = previous.NoCost };
+        // work_price is used by authoritative contract Totals, not this row's
+        // planning work_sell or work_cost. No extra row effect is permitted.
         return normalized == previous;
     }
 
