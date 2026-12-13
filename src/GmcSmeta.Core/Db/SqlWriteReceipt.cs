@@ -71,7 +71,15 @@ internal static class SqlWriteReceiptCodec
     internal static byte[] Encode(SqlWriteReceipt receipt)
     {
         if (receipt.Changes.Count > MaxChanges) throw new InvalidOperationException("Receipt target limit exceeded.");
-        using var buffer = new MemoryStream();
+        var size = 72; // v1 header
+        foreach (var change in receipt.Changes)
+        {
+            size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
+            size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.ScalarSize(change.Before));
+            size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.ScalarSize(change.After));
+        }
+        var payload = new byte[size];
+        using var buffer = new MemoryStream(payload, writable: true);
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
             writer.Write(Version);
@@ -84,10 +92,10 @@ internal static class SqlWriteReceiptCodec
                 SqlWriteBinaryCodec.Target(writer, change.Target);
                 SqlWriteBinaryCodec.Scalar(writer, change.Before);
                 SqlWriteBinaryCodec.Scalar(writer, change.After);
-                if (buffer.Length > MaxPayloadBytes) throw new InvalidOperationException("Receipt payload budget exceeded.");
             }
         }
-        return buffer.ToArray();
+        if (buffer.Position != payload.Length) throw new InvalidOperationException("Receipt encoding size mismatch.");
+        return payload;
     }
 
     internal static SqlWriteReceipt Decode(byte[] payload, SqlWriteIntent intent)
