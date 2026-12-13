@@ -96,7 +96,11 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("LegacyCostPreferred, OwnsLegacyFit", menu);
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
         var fit = Source("SummaryColumnFit.cs");
-        Assert.Contains("private bool CanFit() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
+        Assert.Contains("private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;", fit);
+        Assert.Contains("private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasPendingEdit(_grid);", fit);
+        Assert.Contains("if (!CanFit()) { _requestAfterEdit = true; return; }", fit);
+        Assert.Contains("if (_requestAfterEdit) return;", fit);
+        Assert.Contains("if (retry || _requestDuringFit || (FitOwnerActive() && !CanFit())) Request();", fit);
         Assert.Contains("if (CanFit()) Apply(_minimums!);", fit);
     }
 

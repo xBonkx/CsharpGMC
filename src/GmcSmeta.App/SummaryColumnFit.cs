@@ -17,7 +17,7 @@ internal sealed class SummaryColumnFit
     private readonly Func<DataGridColumn, double> _preferred;
     private readonly Func<bool> _manual;
     private readonly Func<bool> _active;
-    private bool _queued, _running, _requestDuringFit;
+    private bool _queued, _running, _requestDuringFit, _requestAfterEdit;
     private long _measurementVersion;
     // Cache identity only: a hidden grid may replace its source without another fit.
     // Never keep a superseded collection (and all its rows) alive here.
@@ -67,7 +67,12 @@ internal sealed class SummaryColumnFit
 
     private void ObserveMetrics()
     {
-        if (!_active() || !_grid.IsLoaded || !_grid.IsVisible || Suspended || _grid.ActualWidth <= 0) return;
+        if (!FitOwnerActive() || _grid.ActualWidth <= 0) return;
+        if (_requestAfterEdit)
+        {
+            Request();
+            if (_requestAfterEdit) return;
+        }
         var dpi = VisualTreeHelper.GetDpi(_grid);
         var metrics = (_grid.FontFamily, _grid.FontSize, _grid.FontStyle, _grid.FontStretch,
             dpi.DpiScaleX, dpi.PixelsPerDip);
@@ -101,11 +106,14 @@ internal sealed class SummaryColumnFit
             Request();
     }
 
-    private bool CanFit() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;
+    private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;
+    private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasPendingEdit(_grid);
 
     internal void Request()
     {
-        if (!CanFit()) return;
+        if (!FitOwnerActive()) return;
+        if (!CanFit()) { _requestAfterEdit = true; return; }
+        _requestAfterEdit = false;
         if (_running) { _requestDuringFit = true; return; }
         if (_queued) return;
         _queued = true;
@@ -115,7 +123,8 @@ internal sealed class SummaryColumnFit
     private async void RunQueuedFit()
     {
         _queued = false;
-        if (!CanFit() || _running) return;
+        if (!CanFit()) { if (FitOwnerActive()) _requestAfterEdit = true; return; }
+        if (_running) return;
         _running = true;
         _requestDuringFit = false;
         bool retry = false;
@@ -149,7 +158,7 @@ internal sealed class SummaryColumnFit
         finally
         {
             _running = false;
-            if (retry || _requestDuringFit) Request();
+            if (retry || _requestDuringFit || (FitOwnerActive() && !CanFit())) Request();
         }
     }
 

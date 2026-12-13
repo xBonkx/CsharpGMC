@@ -169,10 +169,11 @@ public sealed class StagesDialogLifecycleTests
     public void SearchUsesLocalViewAndRetainsExactValues()
     {
         var code = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("TimeSpan.FromMilliseconds(150)", code);
+        Assert.Contains("GridSearchDebounce.Create(ApplyStageSearch,", code);
+        Assert.Contains("() => GridEditInteraction.HasPendingEdit(StagesGrid)", code);
+        Assert.Contains("_searchTimer.Restart();", code);
         Assert.Contains("_table.DefaultView.RowFilter = expression;", code);
-        Assert.Contains("CollectionViewSource.GetDefaultView(StagesGrid.ItemsSource)", code);
-        Assert.Contains("IEditableCollectionView { IsEditingItem: true }", code);
+        Assert.Contains("GridEditInteraction.HasPendingEdit(StagesGrid)", code);
         Assert.Contains("record[\"__QtyExact\"] = row.Qty;", code);
         Assert.Contains("record[exactColumns[i]] = quantity;", code);
         Assert.Contains("record[\"__RestExact\"] = row.Rest;", code);

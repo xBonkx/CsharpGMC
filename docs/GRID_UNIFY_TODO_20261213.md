@@ -303,3 +303,6 @@
 
 ## 13.12 — общая память раскрытия групп закупок/выдачи (.06/.07/.12)
 - 13.12.2026 — GRID-UNIFY-01.06/.07/.12 PARTIAL: GridGroupExpansion shares stable-key collapse/expand in procurement and shipments; string domain identities vs composite contract/system remain separate. Nest-safe restore depth suppresses programmatic/routed events during recycled container binding, preserves default expanded and explicit user changes. No SQL, sort or filter rule changes. Pure/source tests prepared, not run; 12 PARTIAL/0 DONE.
+
+## 13.12 — stale sort reset и deferred fit guard (.04/.05/.06/.10/.12)
+- 13.12.2026 — GRID-UNIFY-01.04/.05/.06/.10/.12 PARTIAL: native third-click sort reset now has weak per-grid generation fence, visible/source/column and post-refresh ownership checks. Summary sliced fit shares pending editor guard, defers until actual layout after edit, no timers; retained measurement cache, profile/DPI and width rules. Stages local search shares blocked predicate rather than dropping a pending query at active edit. Updated stale stage source checks. Tests/build/WPF not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.

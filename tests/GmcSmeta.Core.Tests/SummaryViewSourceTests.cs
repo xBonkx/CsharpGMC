@@ -152,6 +152,10 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("!grid.Columns.Contains(sortColumn) || sortColumn.Visibility != Visibility.Visible", source);
         Assert.Contains("sortColumn.SortMemberPath != sortMemberPath", source);
         Assert.Contains("sortColumn.SortDirection != ListSortDirection.Descending", source);
+        Assert.Contains("ConditionalWeakTable<DataGrid, SortGeneration>", source);
+        Assert.Contains("var requested = ++generation.Value;", source);
+        Assert.Contains("generation.Value != requested || !grid.IsLoaded || !grid.IsVisible", source);
+        Assert.Contains("if (generation.Value != requested || !ReferenceEquals(grid.ItemsSource, itemsSource)) return;", source);
     }
 
     [Fact]

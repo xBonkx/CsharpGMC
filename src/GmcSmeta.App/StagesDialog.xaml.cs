@@ -40,7 +40,8 @@ public partial class StagesDialog : Window
         _fullId = fullId;
         _fullTitle = fullTitle;
         _searchTimer = GridSearchDebounce.Create(ApplyStageSearch,
-            () => !_closed && !_building && !_quantityWriteBusy && _table is not null);
+            () => !_closed && !_building && !_quantityWriteBusy && _table is not null,
+            () => GridEditInteraction.HasPendingEdit(StagesGrid));
         InitializeComponent();
         CaptionText.Text = $"Этапы: {fullTitle}";
         Loaded += InitialLoadAsync;

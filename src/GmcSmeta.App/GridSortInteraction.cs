@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,6 +11,9 @@ namespace GmcSmeta.App;
 
 internal static class GridSortInteraction
 {
+    private sealed class SortGeneration { internal long Value; }
+    private static readonly ConditionalWeakTable<DataGrid, SortGeneration> Generations = new();
+
     internal static void Install() =>
         EventManager.RegisterClassHandler(typeof(DataGrid), ButtonBase.ClickEvent,
             new RoutedEventHandler(OnHeaderClick), handledEventsToo: true);
@@ -28,7 +32,12 @@ internal static class GridSortInteraction
     {
         // Custom projections handle their own order, including EstimateView.
         // Leave Shift multi-sort, custom comparers and grouped views unchanged.
-        if (e.Handled || sender is not DataGrid grid || grid.Name == "EstimateGrid" ||
+        if (sender is not DataGrid grid) return;
+        // Every newer header sort retires the prior deferred reset, even
+        // when that newer sort uses a custom adapter or a modifier.
+        var generation = Generations.GetValue(grid, static _ => new SortGeneration());
+        var requested = ++generation.Value;
+        if (e.Handled || grid.Name == "EstimateGrid" ||
             grid.ItemsSource is null || Keyboard.Modifiers != ModifierKeys.None ||
             e.Column.SortDirection != ListSortDirection.Descending ||
             CollectionViewSource.GetDefaultView(grid.ItemsSource) is not ListCollectionView view ||
@@ -47,7 +56,8 @@ internal static class GridSortInteraction
         e.Handled = true;
         grid.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
         {
-            if (!grid.IsLoaded || !grid.IsEnabled || grid.ItemsSource is null ||
+            if (generation.Value != requested || !grid.IsLoaded || !grid.IsVisible ||
+                !grid.IsEnabled || grid.ItemsSource is null ||
                 !ReferenceEquals(grid.ItemsSource, itemsSource) ||
                 !ReferenceEquals(CollectionViewSource.GetDefaultView(grid.ItemsSource), view) ||
                 !grid.Columns.Contains(sortColumn) || sortColumn.Visibility != Visibility.Visible ||
@@ -63,6 +73,8 @@ internal static class GridSortInteraction
                 return;
 
             view.SortDescriptions.Clear();
+            // Refresh can synchronously rebind or initiate another sort.
+            if (generation.Value != requested || !ReferenceEquals(grid.ItemsSource, itemsSource)) return;
             foreach (var column in grid.Columns) column.SortDirection = null;
         }));
     }
