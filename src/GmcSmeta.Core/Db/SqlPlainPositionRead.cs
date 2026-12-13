@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-internal enum SqlPlainPositionField { Note, PurchasePrice }
+internal enum SqlPlainPositionField { Note, Numeric }
 
 /// <summary>Shared guarded original reader for the narrow schema28 plain KP candidates.</summary>
 internal static class SqlPlainPositionRead
@@ -35,7 +35,8 @@ internal static class SqlPlainPositionRead
 
     internal static IReadOnlyList<T> Read<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
-        Func<SqlDataReader, long, long, T> project)
+        Func<SqlDataReader, long, long, T> project,
+        SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice)
     {
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -49,8 +50,9 @@ internal static class SqlPlainPositionRead
                 .Replace("{{extra}}", "").Replace("{{lockPredicate}}", "AND c.locked=0"),
             // Purchase price is editable even in signed documents. All other narrow
             // eligibility/ownership restrictions remain identical. Do not fetch the note.
-            SqlPlainPositionField.PurchasePrice => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
-                .Replace("{{extra}}", ",p.purchase_price,p.formulas").Replace("{{lockPredicate}}", ""),
+            SqlPlainPositionField.Numeric => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+                .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "],p.formulas")
+                .Replace("{{lockPredicate}}", SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0" : ""),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
