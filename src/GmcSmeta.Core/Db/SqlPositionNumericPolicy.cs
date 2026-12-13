@@ -31,6 +31,26 @@ internal static class SqlPositionNumericPolicy
             yield return new(new(SqlWriteEntity.Position, original.PositionId, "out_of_kp"), SqlWriteValue.From(false));
     }
 
+    internal static void RequireMarkupPercent(decimal percent)
+    {
+        if (percent < -100m || percent > 10000m)
+            throw new ArgumentOutOfRangeException(nameof(percent));
+    }
+
+    internal static SqlWriteValue PrepareMarkup(SqlWriteValue sell, SqlWriteValue cost, decimal percent)
+    {
+        RequireMarkupPercent(percent);
+        if (sell.Value is not (null or double) || cost.Value is not (null or double))
+            throw new ArgumentException("SQL-native cost and sell originals required.");
+        if (cost.Value is null or 0d) return sell; // legacy skipped row, exact no-op evidence
+        var price = SqlServerCostOperations.PriceFromMarkup(Convert.ToDecimal(cost.Value,
+            System.Globalization.CultureInfo.InvariantCulture), percent);
+        if (price < 0m || price > NumberText.MaxNumber)
+            throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
+        if (sell.Value is double old && Convert.ToDecimal(old) == price) return sell;
+        return SqlWriteValue.From((double)price);
+    }
+
     internal static (SqlWriteValue Value, SqlWriteValue Formula) Prepare(SqlPositionNumericField field,
         SqlWriteValue original, SqlWriteValue originalFormula, string input)
     {

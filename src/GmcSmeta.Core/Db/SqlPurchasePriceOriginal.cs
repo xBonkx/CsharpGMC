@@ -17,6 +17,8 @@ public sealed class SqlPurchasePriceOriginal
     public SqlPositionNumericField Field { get; }
     public SqlWriteValue Price { get; } // historical name; scalar for Field
     public SqlWriteValue NumericValue => Price;
+    /// <summary>Null reference means not captured; a captured SQL NULL is a SqlWriteValue.</summary>
+    public SqlWriteValue? MarkupCost { get; }
     /// <summary>Raw evidence for SQL CAS; never replace the whole UI formula map from a field refresh.</summary>
     public SqlWriteValue Formulas { get; }
     /// <summary>Logical value of just this field's formula, not a document snapshot.</summary>
@@ -24,8 +26,11 @@ public sealed class SqlPurchasePriceOriginal
         ? SqlFormulaKeyEvidence.Read(Formulas, SqlPositionNumericPolicy.Column(Field)) : SqlWriteValue.From(null);
 
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
-        SqlPositionNumericField field)
+        SqlPositionNumericField field, SqlWriteValue? markupCost = null)
     {
+        if (markupCost is not null && (field != SqlPositionNumericField.WorkSell || markupCost.Value is not (null or double)))
+            throw new ArgumentException("Exact markup cost requires a work-sell original.");
+        MarkupCost = markupCost;
         _ = SqlPositionNumericPolicy.Column(field);
         Field = field;
         if (price.Value is not (null or double) || formulas.Value is not (null or string))
@@ -36,10 +41,10 @@ public sealed class SqlPurchasePriceOriginal
     }
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false)
     {
         long bytes = 0;
-        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field);
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost);
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
         {
@@ -52,7 +57,8 @@ public sealed class SqlPurchasePriceOriginal
             bytes += length * 2;
             return new(new SqlNoteWriteBaseline(reader, contractId, positionId),
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
-                SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field);
+                SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field,
+                includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
         }
     }
 
@@ -87,6 +93,18 @@ public sealed class SqlPurchasePriceOriginal
         return ReadBounded(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets), field);
     }
 
+    /// <summary>Capture both source cost and destination sell from one caller-owned displayed Snapshot.</summary>
+    public static IReadOnlyList<SqlPurchasePriceOriginal> ReadMarkupOriginals(SqlConnection conn, SqlTransaction tx,
+        IEnumerable<(long ContractId, long PositionId)> targets)
+    {
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(tx);
+        ArgumentNullException.ThrowIfNull(targets);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Displayed markup originals require an active Snapshot.");
+        return ReadBounded(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets), SqlPositionNumericField.WorkSell, includeMarkupCost: true);
+    }
+
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<SqlPurchasePriceOriginal> originals) =>
         ReadCurrentTargets(conn, tx, originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
@@ -94,11 +112,11 @@ public sealed class SqlPurchasePriceOriginal
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentTargets(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets,
-        SqlPositionNumericField field = SqlPositionNumericField.PurchasePrice) =>
-        ReadBounded(conn, tx, targets, field);
+        SqlPositionNumericField field = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false) =>
+        ReadBounded(conn, tx, targets, field, includeMarkupCost);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 
     internal SqlPurchasePriceOriginal WithConfirmedValues(SqlWriteValue price, SqlWriteValue formulas) =>
-        price.Equals(Price) && formulas.Equals(Formulas) ? this : new(Identity, price, formulas, Field);
+        price.Equals(Price) && formulas.Equals(Formulas) ? this : new(Identity, price, formulas, Field, MarkupCost);
 }

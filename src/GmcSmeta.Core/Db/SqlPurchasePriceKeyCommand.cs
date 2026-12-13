@@ -16,16 +16,20 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public string Kind => Intent.Kind;
     public SqlWriteIntent Intent { get; }
     public SqlPositionNumericField Field { get; }
-    private sealed record Basis(SqlNoteWriteBaseline Identity, SqlWriteValue Price, SqlWriteValue Formula);
+    public const string MarkupKind = "position_work_sell_markup";
+    public const string MarkupHistoryKind = "position_work_sell_markup_history";
+    private sealed record Basis(SqlNoteWriteBaseline Identity, SqlWriteValue Price, SqlWriteValue Formula, SqlWriteValue? MarkupCost);
     private readonly Basis[] originals;
     private readonly SqlWriteScopePlan scope;
     private readonly string[] details;
     private readonly SqlCostGroupOriginal? displayGroup;
+    private readonly bool markup;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null)
     {
         this.displayGroup = displayGroup;
+        markup = originals[0].MarkupCost is not null;
         Field = field;
         this.originals = originals;
         Intent = intent;
@@ -80,16 +84,31 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operationId, clientSessionId, inputs, atomicGroupId, displayGroup);
     }
 
-    private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
-        Guid operationId, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group,
+    /// <summary>Markup uses a frozen cost/sell pair and exact fixed selection;
+    /// pass a full captured group when the selection came from a group row.</summary>
+    public static SqlPurchasePriceKeyCommand CreateMarkup(IEnumerable<SqlPurchasePriceOriginal> originals,
+        Guid operationId, Guid clientSessionId, decimal percent, Guid atomicGroupId,
         SqlCostGroupOriginal? displayGroup = null)
     {
-        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(originals);
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        return CreateCore(originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+            operationId, clientSessionId, null, atomicGroupId, displayGroup, percent);
+    }
+
+    private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
+        Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
+        SqlCostGroupOriginal? displayGroup = null, decimal? markupPercent = null)
+    {
+        if (markupPercent is null) ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(o => o is null) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProtocolEpoch).Distinct().Count() != 1 ||
             rows.Select(o => o.Field).Distinct().Count() != 1 ||
-            inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId)))
+            (markupPercent is null
+                ? inputs!.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId))
+                : rows.Any(o => o.Field != SqlPositionNumericField.WorkSell || o.MarkupCost is null)))
             throw new ArgumentException("Exact bounded group of distinct displayed originals required.");
         displayGroup?.RequireTargets(rows);
         Array.Sort(rows, (a, b) => a.PositionId.CompareTo(b.PositionId));
@@ -103,15 +122,19 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         {
             var row = rows[i];
             var formula = row.FormulaEvidence;
-            var original = originals[i] = new(row.Identity, row.Price, formula);
-            var desired = SqlPositionNumericPolicy.Prepare(field, row.Price, formula, inputs[row.PositionId]);
+            var original = originals[i] = new(row.Identity, row.Price, formula, markupPercent is null ? null : row.MarkupCost);
+            var desired = markupPercent is decimal percent
+                ? (Value: SqlPositionNumericPolicy.PrepareMarkup(row.Price, row.MarkupCost!, percent), Formula: formula)
+                : SqlPositionNumericPolicy.Prepare(field, row.Price, formula, inputs![row.PositionId]);
             if (hasFormula)
                 changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
             changes[i * stride + stride - 1] = new(Target(original, column), row.Price, desired.Value);
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
-        var intent = new SqlWriteIntent(operationId, session, SqlPositionNumericPolicy.Kind(field), changes,
+        if (markupPercent is not null)
+            dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
+        var intent = new SqlWriteIntent(operationId, session, markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
             dependencies, group, rows[0].ProtocolEpoch);
         return new(originals, intent, field, displayGroup);
     }
@@ -142,9 +165,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 !f.Before.Equals(formula.Expected) || !f.After.Equals(formula.Desired)) ||
                 p.Target != price.Target || !p.Before.Equals(price.Expected) || !p.After.Equals(price.Desired))
                 throw new InvalidOperationException("Logical numeric receipt mismatch.");
-            advanced[i] = new(originals[i].Identity, p.After, f?.After ?? SqlWriteValue.From(null));
+            advanced[i] = new(originals[i].Identity, p.After, f?.After ?? SqlWriteValue.From(null), originals[i].MarkupCost);
         }
-        return new(advanced, step.CreateInverse(operationId, SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
+        return new(advanced, step.CreateInverse(operationId, markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -175,7 +198,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // the shared scope is already present in IdentityScopes for every target.
         displayGroup?.RequireCurrent(connection, transaction);
         var current = SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
-            originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(), Field);
+            originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(), Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
         long physicalBytes = 0;
@@ -187,6 +210,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var now = current[i];
             if (!SqlPlainPositionRead.SameIdentity(old.Identity, now.Identity))
                 throw new SqlWriteDependencyException("Price identity, ownership or protocol changed.");
+            if (markup && !old.MarkupCost!.Equals(now.MarkupCost))
+                throw new SqlWriteDependencyException("Displayed work cost changed; recalculate markup before saving.");
             var (formula, price) = Changes(i);
             var actualFormula = now.FormulaEvidence;
             void Check(SqlWriteChange change, SqlWriteValue actual)

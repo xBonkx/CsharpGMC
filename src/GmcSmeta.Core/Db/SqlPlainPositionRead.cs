@@ -36,8 +36,10 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<T> Read<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
-        SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice)
+        SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false)
     {
+        if (includeMarkupCost && (field != SqlPlainPositionField.Numeric || numericField != SqlPositionNumericField.WorkSell))
+            throw new ArgumentException("Markup cost is only read with work sell.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new ArgumentOutOfRangeException(nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -52,7 +54,8 @@ internal static class SqlPlainPositionRead
             // eligibility/ownership restrictions remain identical. Do not fetch the note.
             SqlPlainPositionField.Numeric => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
-                    (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))"))
+                    (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
+                    (includeMarkupCost ? ",p.work_cost" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
