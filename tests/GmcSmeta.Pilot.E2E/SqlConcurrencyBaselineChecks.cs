@@ -14,7 +14,7 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
@@ -80,6 +80,14 @@ internal static class SqlConcurrencyBaselineChecks
                 using var first = new SqlCommand("SELECT MIN(id) FROM dbo.positions WHERE system_id=@system", seed);
                 first.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
                 rows[i] = Convert.ToInt64(first.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+
+            if (schemaReview)
+            {
+                phase = "schema32_review";
+                protocolResults = SqlSchema32ReviewChecks.Run(cs, nonce, docs[0], rows[0], output);
+                status = "PASS";
+                return 0;
             }
 
             if (protocolProbe)
@@ -186,10 +194,10 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, ProtocolResults = protocolResults,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
                 RowsPerDocument = rowsPerDocument, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Scope = schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, ProviderSamples = trace.Samples.ToArray()
             };
             File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
