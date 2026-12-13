@@ -246,9 +246,16 @@ public static partial class Totals
     private static void AccumulatePosition(ref decimal systemSum, ref decimal workSum,
         decimal qty, decimal price, decimal workPrice, bool roundRows)
     {
+        var (material, work) = PositionContribution(qty, price, workPrice, roundRows);
+        systemSum += material;
+        workSum += work;
+    }
+
+    private static (decimal Material, decimal Work) PositionContribution(decimal qty, decimal price,
+        decimal workPrice, bool roundRows)
+    {
         var amount = qty * price;
-        systemSum += roundRows ? Money.Round2(amount) : amount;
-        workSum += qty * workPrice;
+        return (roundRows ? Money.Round2(amount) : amount, qty * workPrice);
     }
 
     private static IReadOnlyList<ContractTotals> Calculate(TagRules tags,
