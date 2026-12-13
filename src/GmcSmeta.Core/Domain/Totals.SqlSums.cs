@@ -16,7 +16,7 @@ public static partial class Totals
 
     private static SqlSums ReadSqlSums(DbDataReader reader, TagRules rules,
         IReadOnlyList<ContractRow> contracts, IReadOnlyDictionary<int, List<SystemRow>> systems,
-        CancellationToken token = default)
+        CancellationToken token = default, ClientCapture? clientCapture = null)
     {
         var ownership = new Dictionary<int, (int ContractId, bool RoundRows)>();
         foreach (var contract in contracts)
@@ -34,8 +34,12 @@ public static partial class Totals
             var systemId = SqlInteger.ReadInt32(reader, 0);
             if (!ownership.TryGetValue(systemId, out var owner)) continue;
             var qty = Dec(reader, 1);
-            var amount = qty * Dec(reader, 2);
-            var work = qty * Dec(reader, 3);
+            var price = Dec(reader, 2);
+            var workPrice = Dec(reader, 3);
+            var amount = qty * price;
+            var work = qty * workPrice;
+            if (clientCapture is not null)
+                clientCapture.Add(new ClientRow(SqlInteger.ReadInt64(reader, 4), systemId, qty, price, workPrice));
             sums.MaterialBySystem[systemId] = sums.MaterialBySystem.GetValueOrDefault(systemId) +
                 (owner.RoundRows ? Money.Round2(amount) : amount);
             // Do not sum work by system first: the original decimal work
