@@ -51,19 +51,19 @@ public sealed record SqlWriteFeedPage
 /// </summary>
 public static class SqlWriteNotificationFeed
 {
-    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction)
+    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction, CancellationToken token = default)
     {
-        var metadata = ReadMetadata(connection, transaction);
+        var metadata = ReadMetadata(connection, transaction, token);
         if (!metadata.Ready) throw new InvalidOperationException("Notification tracking or immutable journal admission is unavailable.");
         return new(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table);
     }
 
     public static SqlWriteFeedPage Read(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteFeedCursor cursor, int pageSize = 64)
+        SqlWriteFeedCursor cursor, int pageSize = 64, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(cursor);
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        var metadata = ReadMetadata(connection, transaction);
+        var metadata = ReadMetadata(connection, transaction, token);
         if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
         if (cursor.ProtocolEpoch != metadata.Epoch) return new(cursor, [], reason: "ProtocolEpochChanged");
         if (cursor.TrackingStartVersion != metadata.Begin || cursor.JournalTableObjectId != metadata.Table)
@@ -89,6 +89,7 @@ public static class SqlWriteNotificationFeed
         command.Parameters.Add("@upper", SqlDbType.BigInt).Value = upper;
         command.Parameters.Add("@after", SqlDbType.BigInt).Value = cursor.AfterVersion;
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = (object?)cursor.AfterOperation ?? DBNull.Value;
+        token.ThrowIfCancellationRequested();
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         var events = new List<SqlWriteNotification>();
         var processed = 0;
@@ -97,6 +98,7 @@ public static class SqlWriteNotificationFeed
         var more = false;
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             if (processed == pageSize) { more = true; break; }
             var version = reader.GetInt64(0);
             var operation = reader.GetGuid(1);
@@ -122,6 +124,7 @@ public static class SqlWriteNotificationFeed
             afterVersion = version;
             afterOperation = operation;
         }
+        token.ThrowIfCancellationRequested();
         // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
         var next = more ? new SqlWriteFeedCursor(metadata.Epoch, cursor.Version, metadata.Begin, metadata.Table, upper, afterVersion, afterOperation)
             : new SqlWriteFeedCursor(metadata.Epoch, upper, metadata.Begin, metadata.Table);
@@ -130,7 +133,7 @@ public static class SqlWriteNotificationFeed
 
     private sealed record Metadata(Guid Epoch, long Minimum, long Current, bool Ready, long Begin = 0, int Table = 0);
 
-    private static Metadata ReadMetadata(SqlConnection connection, SqlTransaction transaction)
+    private static Metadata ReadMetadata(SqlConnection connection, SqlTransaction transaction, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
@@ -149,8 +152,11 @@ public static class SqlWriteNotificationFeed
             FROM dbo.gmc_write_protocol p LEFT JOIN sys.change_tracking_tables ct
               ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations') WHERE p.id=1 AND p.protocol_version=2;
             """, connection, transaction);
+        token.ThrowIfCancellationRequested();
         using var reader = command.ExecuteReader();
+        token.ThrowIfCancellationRequested();
         if (!reader.Read()) return new(Guid.Empty, 0, 0, false);
+        token.ThrowIfCancellationRequested();
         var epoch = reader.GetGuid(0);
         var ready = epoch != Guid.Empty && !reader.IsDBNull(1) && !reader.IsDBNull(2) && reader.GetInt32(3) == 1 && !reader.IsDBNull(4) && !reader.IsDBNull(5);
         return new(epoch, ready ? reader.GetInt64(1) : 0, ready ? reader.GetInt64(2) : 0, ready,
