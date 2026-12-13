@@ -137,6 +137,7 @@ internal static class SqlSummaryPlanningChecks
             throw new Exception("Planning refresh read unrelated formula or touched pending quantity.");
         publication.Close();
         Pass("summary_planning_mixed_refresh_only_reads_requested_scalars");
+        outcomes.AddRange(SqlCostGroupMarkupChecks.Run(cs, epoch, session, document, row));
         return outcomes.ToArray();
     }
 }
