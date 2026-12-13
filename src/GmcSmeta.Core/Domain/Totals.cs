@@ -115,6 +115,8 @@ public static partial class Totals
         }
         Next();
         var contracts = ReadContractRows(r, schema31);
+        if (clientCapture is not null && contracts.Count != 1)
+            throw new InvalidOperationException("Exact client capture requires one contract.");
         Next();
         var systems = ReadSystemRows(r);
         Next();
@@ -122,24 +124,7 @@ public static partial class Totals
         Next();
         var counts = ReadCountRows(r);
         token.ThrowIfCancellationRequested();
-        var result = FinishSqlSums(rules, contracts, systems, sums, counts);
-        if (clientCapture is not null && contracts.Count == 1 && result.Count == 1)
-        {
-            var c = contracts[0];
-            decimal systemsSmr = 0m;
-            if (systems.TryGetValue(c.Id, out var sections))
-                foreach (var section in sections)
-                {
-                    token.ThrowIfCancellationRequested();
-                    systemsSmr += section.SmrAmount;
-                }
-            clientCapture.Finish(new TotalsContract(c.Id, c.Kind, c.Form, c.VatRate, c.SmrMode,
-                c.SmrAmount, c.SmrPercent, c.Transport, c.Pnr, c.DiscountPercent),
-                rules.Has(c.Form, "round_rows"), rules.Has(c.Form, "vat_top"), systemsSmr,
-                counts.GetValueOrDefault(c.Id), result[0]);
-        }
-        token.ThrowIfCancellationRequested();
-        return result;
+        return FinishSqlSums(rules, contracts, systems, sums, counts, clientCapture);
     }
 
     /// <summary>
