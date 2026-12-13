@@ -10,10 +10,11 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
+    private readonly bool exactHistory;
 
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
-    internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind)
+    internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         this.originals = originals.Take(MaxPositions + 1).ToArray();
@@ -23,6 +24,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
+        this.exactHistory = exactHistory;
     }
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId,
@@ -31,10 +33,15 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(inputs);
         if (inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exactly one input for each original required.", nameof(inputs));
-        var commands = originals.Select(o => o.CreateIntent(operationId, clientSessionId, inputs[o.PositionId], atomicGroupId)).ToArray();
-        return new(operationId, clientSessionId, Kind, commands.SelectMany(c => c.Changes),
-            commands.SelectMany(c => c.Expectations), atomicGroupId, originals[0].ProtocolEpoch);
+        return CreateExactIntent(operationId, clientSessionId,
+            originals.ToDictionary(o => o.PositionId, o => o.DesiredFromInput(inputs[o.PositionId])), atomicGroupId);
     }
+
+    private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,
+        IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
+        new(operationId, clientSessionId, Kind,
+            originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, "note"), o.OriginalNote, desired[o.PositionId])),
+            originals.SelectMany(o => o.Dependencies()), atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
@@ -60,8 +67,13 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (intent.Changes.Count != originals.Length || intent.Changes.Any(c =>
             c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != "note" || c.Desired.Value is not (null or string)))
             throw new ArgumentException("Exact note group required.", nameof(intent));
-        var canonical = CreateIntent(intent.OperationId, intent.ClientSessionId,
-            intent.Changes.ToDictionary(c => c.Target.Id, c => (string?)c.Desired.Value ?? ""), intent.AtomicGroupId);
+        if (originals.Any(o => !intent.Changes.Any(c => c.Target.Id == o.PositionId)))
+            throw new ArgumentException("Exact note target set required.", nameof(intent));
+        var canonical = exactHistory
+            ? CreateExactIntent(intent.OperationId, intent.ClientSessionId,
+                intent.Changes.ToDictionary(c => c.Target.Id, c => c.Desired), intent.AtomicGroupId)
+            : CreateIntent(intent.OperationId, intent.ClientSessionId,
+                intent.Changes.ToDictionary(c => c.Target.Id, c => (string?)c.Desired.Value ?? ""), intent.AtomicGroupId);
         if (canonical.RequestFingerprint != intent.RequestFingerprint)
             throw new ArgumentException("Submitted group does not match these displayed originals.", nameof(intent));
     }

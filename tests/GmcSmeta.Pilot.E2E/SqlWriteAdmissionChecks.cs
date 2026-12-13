@@ -144,6 +144,7 @@ internal static class SqlWriteAdmissionChecks
         Pass("unreviewed_business_trigger_rejected_before_receipt_can_misstate_actual_after");
         results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlNoteBatchChecks.Run(cs, epoch, session, document, row, setPhase));
+        results.AddRange(SqlNoteHistoryChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
         SqlWriteValue ReadScalar(long target, string field)
@@ -233,7 +234,7 @@ internal static class SqlWriteAdmissionChecks
         public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) => inner.Apply(connection, transaction, intent);
     }
 
-    private sealed class NoteProbeAdapter(int document, string kind = "note_probe", string field = "note") : ISqlWriteAdapter
+    internal sealed class NoteProbeAdapter(int document, string kind = "note_probe", string field = "note") : ISqlWriteAdapter
     {
         public string Kind => kind;
         internal int ApplyCount { get; private set; }

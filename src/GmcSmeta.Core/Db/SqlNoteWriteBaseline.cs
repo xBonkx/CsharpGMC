@@ -115,12 +115,17 @@ public sealed class SqlNoteWriteBaseline
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId, string input, Guid? atomicGroupId = null)
     {
+        var desired = DesiredFromInput(input);
+        return new(operationId, clientSessionId, SqlNoteWriteAdapter.CommandKind,
+            [new(new(SqlWriteEntity.Position, PositionId, "note"), OriginalNote, desired)], Dependencies(), atomicGroupId, ProtocolEpoch);
+    }
+
+    internal SqlWriteValue DesiredFromInput(string input)
+    {
         ArgumentNullException.ThrowIfNull(input);
         var trimmed = input.Trim();
         // Preserve the existing no-op semantics of an empty edit over a SQL NULL note.
-        var desired = OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
-        return new(operationId, clientSessionId, SqlNoteWriteAdapter.CommandKind,
-            [new(new(SqlWriteEntity.Position, PositionId, "note"), OriginalNote, desired)], Dependencies(), atomicGroupId, ProtocolEpoch);
+        return OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
     }
 
     /// <summary>
