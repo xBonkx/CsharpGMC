@@ -6,15 +6,26 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Shared bounded selection and worker lifetime for read-only scoped feed snapshots.</summary>
 internal static class SqlFeedSnapshot
 {
+    internal const int MaxLargeRows = 2500;
+
+    internal static int RowsPerBatch(SqlPositionFeedFields fields) =>
+        SqlNoteWriteBaseline.MaxRefreshPositions / System.Numerics.BitOperations.PopCount((uint)fields);
+
+    internal static IEnumerable<ArraySegment<long>> Batches(long[] ids, SqlPositionFeedFields fields)
+    {
+        var size = RowsPerBatch(fields);
+        for (var start = 0; start < ids.Length; start += size)
+            yield return new ArraySegment<long>(ids, start, Math.Min(size, ids.Length - start));
+    }
+
     internal static long[] ValidateSelection(long contractId, IEnumerable<long> positions,
-        SqlPositionFeedFields fields, SqlPositionFeedFields allowed)
+        SqlPositionFeedFields fields, SqlPositionFeedFields allowed, bool large = false)
     {
         ArgumentNullException.ThrowIfNull(positions);
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         if (fields == 0 || (fields & ~allowed) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
-        var fieldCount = System.Numerics.BitOperations.PopCount((uint)fields);
-        var maxRows = SqlNoteWriteBaseline.MaxRefreshPositions / (int)fieldCount;
+        var maxRows = large ? MaxLargeRows : RowsPerBatch(fields);
         var ids = positions.Take(maxRows + 1).ToArray();
         if (ids.Length > maxRows || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
             throw new ArgumentException("Exact bounded feed projection required.", nameof(positions));
@@ -80,16 +91,43 @@ public sealed class SqlPositionFeedBootstrap
         token.ThrowIfCancellationRequested();
         if (ids.Length == 0)
             return new(new SqlNoteFeedView(contractId, ids, fields), cursor, [], []);
-        var result = SqlPositionFeedProjection.Read(conn, tx, contractId,
-            ids.Select(id => (id, fields)).ToArray(), token);
+        var notes = new List<SqlNoteWriteBaseline>();
+        var numbers = new List<SqlPurchasePriceOriginal>();
+        var budget = new SqlFeedProjectionBudget();
+        var numericGroups = System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
+        foreach (var batch in SqlFeedSnapshot.Batches(ids, fields))
+        {
+            token.ThrowIfCancellationRequested();
+            var result = SqlPositionFeedProjection.Read(conn, tx, contractId,
+                batch.Select(id => (id, fields)).ToArray(), token, budget);
+            var noteCount = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
+            if (result.Notes.Count != noteCount || result.Numbers.Count != batch.Count * numericGroups ||
+                result.Notes.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch) ||
+                result.Numbers.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
+                throw new SqlWriteDependencyException("Position bootstrap projection or epoch changed.");
+            notes.AddRange(result.Notes);
+            numbers.AddRange(result.Numbers);
+        }
         token.ThrowIfCancellationRequested();
-        var noteCount = (fields & SqlPositionFeedFields.Note) != 0 ? ids.Length : 0;
-        var numericCount = ids.Length * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
-        if (result.Notes.Count != noteCount || result.Numbers.Count != numericCount ||
-            result.Notes.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch) ||
-            result.Numbers.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
-            throw new SqlWriteDependencyException("Position bootstrap projection or epoch changed.");
-        return new(new SqlNoteFeedView(contractId, ids, fields), cursor, result.Notes, result.Numbers);
+        return new(new SqlNoteFeedView(contractId, ids, fields), cursor, notes.AsReadOnly(), numbers.AsReadOnly());
+    }
+
+    /// <summary>Explicit large narrow projection, at most 2500 selected rows.
+    /// All batches share one Snapshot, cursor and cumulative text budget.
+    /// No intermediate publication or independent per-batch cursor is allowed.</summary>
+    public static SqlPositionFeedBootstrap CaptureLarge(SqlConnection conn, SqlTransaction tx,
+        long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
+        => CaptureCore(conn, tx, contractId, ValidateLargeSelection(contractId, positions, fields), fields, default);
+
+    internal static long[] ValidateLargeSelection(long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
+        => SqlFeedSnapshot.ValidateSelection(contractId, positions, fields, SqlPositionFeedFields.All, large: true);
+
+    public static Task<SqlPositionFeedBootstrap> CaptureLargeAsync(string connectionString,
+        long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields, CancellationToken token = default)
+    {
+        var ids = ValidateLargeSelection(contractId, positions, fields);
+        return SqlFeedSnapshot.RunAsync(connectionString,
+            (conn, tx, ct) => CaptureCore(conn, tx, contractId, ids, fields, ct), token);
     }
 
     public static Task<SqlPositionFeedBootstrap> CaptureAsync(string connectionString,
