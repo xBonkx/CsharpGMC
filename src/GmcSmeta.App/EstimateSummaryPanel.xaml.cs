@@ -48,7 +48,6 @@ public partial class EstimateSummaryPanel : Grid
     private void SummaryMarkupAll_Click(object sender, RoutedEventArgs e) => Owner?.SummaryMarkupAll_Click(sender, e);
     private void SummarySystemFilter_Click(object sender, RoutedEventArgs e) => Owner?.SummarySystemFilter_Click(sender, e);
     private void SummarySearch_TextChanged(object sender, TextChangedEventArgs e) => Owner?.SummarySearch_TextChanged(sender, e);
-    private void ClearSummarySearch_Click(object sender, RoutedEventArgs e) => Owner?.ClearSummarySearch_Click(sender, e);
     private void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         // WPF can also request edit on a single click of an already selected

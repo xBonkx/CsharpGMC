@@ -45,11 +45,11 @@ Assert.True(rowHeight is null || (rowHeight.Value?.Contains("Binding") ?? false)
     [Fact]
     public void ClearSearchKeepsExistingFilterWiring()
     {
-        Assert.Contains("ClearMaterialsSearch_Click", Source("EstimateMaterialsPanel.xaml"));
+        Assert.Contains("local:GridSearchChrome.Enabled=\"True\"", Source("EstimateMaterialsPanel.xaml"));
         Assert.Contains("view.MaterialsSearch.TextChanged += MaterialsSearch_TextChanged", Source("EstimateView.MaterialsPanel.cs"));
         Assert.Contains("TextChanged=\"MaterialsSearch_Changed\"", Source("CostSummaryPane.xaml"));
         var source = Source("MainWorkspaceSearchUi.cs");
-        Assert.Contains("GridSearchDebounce.ClearAndFocus(MaterialsSearch);", source);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(search);", Source("GridSearchChrome.cs"));
         Assert.Contains("MaterialSearch.Clear();", source);
     }
 

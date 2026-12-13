@@ -2,14 +2,6 @@ using System.Windows;
 
 namespace GmcSmeta.App;
 
-public partial class EstimateMaterialsPanel
-{
-    private void ClearMaterialsSearch_Click(object sender, RoutedEventArgs e)
-    {
-        GridSearchDebounce.ClearAndFocus(MaterialsSearch);
-    }
-}
-
 public partial class CostSummaryPane
 {
     private void ClearCostMaterialSearch_Click(object sender, RoutedEventArgs e)

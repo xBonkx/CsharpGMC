@@ -715,11 +715,6 @@ public partial class EstimateView
         _summarySearchDebounce.Schedule(SummarySearch.Text);
     }
 
-    internal void ClearSummarySearch_Click(object sender, RoutedEventArgs e)
-    {
-        GridSearchDebounce.ClearAndFocus(SummarySearch);
-    }
-
     internal void SummaryMissing_Changed(object sender, RoutedEventArgs e)
     {
         var enabled = SummaryMissingToggle?.IsChecked == true;

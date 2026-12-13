@@ -36,7 +36,15 @@ public sealed class IconRoleSourceTests
                     $"{Path.GetFileName(file)}: search icon {style ?? width}");
             }
         }
-        Assert.True(checkedIcons >= 15, "Expected the leading search icons of the windows and panes.");
+        // Opt-in search fields now share a single icon in the theme, not a local Viewbox.
+        XNamespace local = "clr-namespace:GmcSmeta.App";
+        var sharedConsumers = files.Sum(file => XDocument.Load(file).Descendants(W + "TextBox")
+            .Count(e => (string?)e.Attribute(local + "GridSearchChrome.Enabled") == "True"));
+        Assert.True(sharedConsumers >= 3);
+        var sharedIcon = XDocument.Load(AppPath("Theme", "ActionStyles.xaml")).Descendants(W + "Viewbox")
+            .Single(v => v.Descendants(W + "Path").Any(p => (string?)p.Attribute("Data") == "{StaticResource GlyphSearch}"));
+        Assert.Equal("{StaticResource LayoutSmallSearchIcon}", (string?)sharedIcon.Attribute("Style"));
+        Assert.True(checkedIcons + sharedConsumers >= 15, "Expected the leading search icons of the windows and panes.");
         var metrics = XDocument.Load(AppPath("Theme", "LayoutMetrics.xaml"));
         var role = metrics.Descendants().Single(e => (string?)e.Attribute(X + "Key") == "LayoutSmallSearchIcon");
         Assert.Equal("16", (string?)role.Elements(W + "Setter").Single(e => (string?)e.Attribute("Property") == "Width").Attribute("Value"));

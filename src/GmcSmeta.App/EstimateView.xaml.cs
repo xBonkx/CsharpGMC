@@ -720,11 +720,6 @@ public partial class EstimateView : UserControl
     // The shared scheduler guards active editing before replacing ItemsSource.
     private void ApplyPendingSearch() => ApplyFilter();
 
-    private void ClearEstimateSearch_Click(object sender, RoutedEventArgs e)
-    {
-        GridSearchDebounce.ClearAndFocus(EstimateSearch);
-    }
-
     internal void FocusPositionFromSearch(int positionId)
     {
         _positionFromSearch = positionId;

@@ -155,8 +155,10 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Equal("34", (string?)search.Parent.Attribute("MinHeight"));
         Assert.Equal("34", Value(Key(app, "PythonIconSearch"), "MinHeight"));
         Assert.Equal("30,0,32,0", (string?)Assert.Single(Key(app, "PythonIconSearch").Descendants(W + "ScrollViewer")).Attribute("Margin"));
-        Assert.Contains(search.Parent.Elements(W + "TextBlock"), e => (string?)e.Attribute("Text") == "Найти в смете…");
-        Assert.Contains(search.Parent.Elements(W + "Button"), e => (string?)e.Attribute("Click") == "ClearEstimateSearch_Click");
+        XNamespace local = "clr-namespace:GmcSmeta.App";
+        Assert.Equal("True", (string?)search.Attribute(local + "GridSearchChrome.Enabled"));
+        Assert.Equal("Найти в смете…", (string?)search.Attribute(local + "GridSearchChrome.Placeholder"));
+        Assert.Single(search.Parent.Elements());
     }
 
     [Fact]

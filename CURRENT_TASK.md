@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.05 PARTIAL: единый opt-in GridSearchChrome/PythonIconSearch КП/Материалов/Сводной, общая иконка/placeholder/clear и focus, сохранены TextChanged и размеры панелей. Source и WPF smoke подготовлены, не запускались. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: общий временный search disclosure КП/Материалов/Сводной, ручная свёртка и возврат обычных folds, вложенные группы сохранены. Unit и App.Checks подготовлены, не запускались. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: общий GridSearchRequestSlot Материалов/Сводной, единое ownership/cancellation устаревшего поиска, guards сохранены; три unit cases подготовлены, не запускались. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

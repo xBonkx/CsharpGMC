@@ -92,36 +92,10 @@
                   
                   ToolTip="Показать строки одной системы"/>
         <Grid Width="200" MinHeight="34" Margin="6,0,6,0">
-                    <TextBox x:Name="MaterialsSearch" Style="{StaticResource PythonIconSearch}"
-                             AutomationProperties.Name="Найти позицию…"  ToolTip="Найти позицию…"/>
-                    <Viewbox Style="{StaticResource SvgGlyphViewbox}" HorizontalAlignment="Left"
-                             Margin="8,0,0,0" Width="16" Height="16"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#64748B"/></Canvas></Viewbox>
-                    <TextBlock Text="Найти позицию…" Foreground="{StaticResource UiMutedTextBrush}" Margin="30,0,32,0"
-                               VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                                <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=MaterialsSearch}" Value="">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger></Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                    <Button Content="Очистить" ContentTemplate="{StaticResource IconOnlyX}" Click="ClearMaterialsSearch_Click"
-                            ToolTip="Очистить поиск" AutomationProperties.Name="Очистить поиск"
-                            Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="0" Margin="0,0,3,0"
-                            HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
-                                <Setter Property="Background" Value="Transparent"/>
-                                <Setter Property="BorderThickness" Value="0"/>
-                                <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=MaterialsSearch}" Value="">
-                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                </DataTrigger></Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                    </Button>
-                </Grid>
+            <TextBox x:Name="MaterialsSearch" Style="{StaticResource PythonIconSearch}"
+                     local:GridSearchChrome.Enabled="True"
+                     AutomationProperties.Name="Найти позицию…" ToolTip="Найти позицию…"/>
+        </Grid>
         <Button x:Name="MaterialsExportButton" Style="{StaticResource PythonToolbarButton}"  MinWidth="36" AutomationProperties.Name="Экспорт материалов"
                 ToolTip="Сохранить закуп-розница: Excel с закупочными и розничными ценами и маржой (только для нас)">
             <Viewbox Style="{StaticResource SvgGlyphViewbox}" Margin="0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphDownload}" Stroke="#2563EB"/></Canvas></Viewbox>

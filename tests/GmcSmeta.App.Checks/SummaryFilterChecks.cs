@@ -30,6 +30,7 @@ internal static class SummaryFilterChecks
     internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
     {
         CheckSharedSearchScheduling();
+        CheckSharedChromeIsolation();
         var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "sum_vis_01_a06"));
         if (writeEvidence) Directory.CreateDirectory(output);
 
@@ -123,6 +124,30 @@ internal static class SummaryFilterChecks
             "hides on input, and the 26×26 clear action that appears only for a query, clears the text " +
             "and returns keyboard focus; the system filter is untouched; 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("SUM-VIS-01 A06 evidence: " + output);
+    }
+
+    private static void CheckSharedChromeIsolation()
+    {
+        var a = new TextBox { Text = "Клапан" };
+        var b = new TextBox { Text = "Труба" };
+        var button = new Button();
+        GridSearchChrome.SetEnabled(a, true);
+        GridSearchChrome.SetEnabled(b, true);
+        GridSearchChrome.SetClearTarget(button, a);
+        GridSearchChrome.SetClearTarget(button, b);
+        var changes = 0;
+        b.TextChanged += (_, _) => changes++;
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Require(a.Text == "Клапан" && b.Text == "" && changes == 1,
+            "Shared clear must affect only its current target and raise TextChanged exactly once.");
+        b.Text = "Решетка";
+        GridSearchChrome.SetEnabled(b, false);
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Require(b.Text == "Решетка", "Non-opted-in fields must not be cleared by shared chrome.");
+        GridSearchChrome.SetClearTarget(button, null);
+        GridSearchChrome.SetEnabled(b, true);
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Require(b.Text == "Решетка", "Detached clear target must not retain an event handler.");
     }
 
     private static void CheckSharedSearchScheduling()

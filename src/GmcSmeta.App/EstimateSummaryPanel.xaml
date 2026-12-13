@@ -156,36 +156,11 @@
                 <TextBlock x:Name="SummarySystemFilterText" Text="Все системы" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </Button>
-        <Grid Width="200" MinHeight="34"><TextBox x:Name="SummarySearch" Style="{StaticResource PythonIconSearch}" AutomationProperties.Name="Найти позицию"
-                 TextChanged="SummarySearch_TextChanged"
-                 ToolTip="Только строки с этим в названии (или системе / поставщике) — например «решетк»"/>
-            <Viewbox Style="{StaticResource LayoutSmallSearchIcon}" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,0,0,0" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphSearch}" Stroke="#94A3B8"/></Canvas></Viewbox>
-            <TextBlock Text="Найти позицию…" Foreground="{StaticResource UiMutedTextBrush}" Margin="30,0,32,0"
-                       VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="Visibility" Value="Collapsed"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding Text, ElementName=SummarySearch}" Value="">
-                                <Setter Property="Visibility" Value="Visible"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
-            <Button Content="Очистить" ContentTemplate="{StaticResource IconOnlyX}" Click="ClearSummarySearch_Click"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Width="26" Height="26" Padding="0"
-                    ToolTip="Очистить поиск" AutomationProperties.Name="Очистить поиск позиций">
-                <Button.Style>
-                    <Style TargetType="Button" BasedOn="{StaticResource PythonToolbarButton}">
-                        <Setter Property="MinHeight" Value="0"/>
-                        <Setter Property="MinWidth" Value="0"/>
-                        <Setter Property="Background" Value="Transparent"/>
-                        <Setter Property="BorderThickness" Value="0"/>
-                        <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=SummarySearch}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                    </Style>
-                </Button.Style>
-            </Button>
+        <Grid Width="200" MinHeight="34">
+            <TextBox x:Name="SummarySearch" Style="{StaticResource PythonIconSearch}" AutomationProperties.Name="Найти позицию"
+                     local:GridSearchChrome.Enabled="True" local:GridSearchChrome.ClearName="Очистить поиск позиций"
+                     TextChanged="SummarySearch_TextChanged"
+                     ToolTip="Только строки с этим в названии (или системе / поставщике) — например «решетк»"/>
         </Grid>
         </WrapPanel>
     </local:SummaryToolbarPanel>
