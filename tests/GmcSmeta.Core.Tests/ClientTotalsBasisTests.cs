@@ -114,4 +114,41 @@ public sealed class ClientTotalsBasisTests
         cancel.Cancel();
         Assert.Throws<OperationCanceledException>(() => basis.TryAdvance(fields, Changed(row), cancel.Token));
     }
+    [Theory]
+    [InlineData("sum", false)]
+    [InlineData("percent", false)]
+    [InlineData("systems", false)]
+    [InlineData("pos", false)]
+    [InlineData("sum", true)]
+    [InlineData("percent", true)]
+    [InlineData("systems", true)]
+    [InlineData("pos", true)]
+    public void RepriceContractTermsReusesExactContributionsAndCanonicalModes(string mode, bool roundRows)
+    {
+        var rules = Rules(roundRows, roundRows);
+        var contract = new TotalsContract(17, "kp", "qa", 22m, mode, 120m, 17.5m, 7m, 8m, 2.5m);
+        TotalsSystem[] systems = [new(1, 7m), new(2, 11m)];
+        var rows = Enumerable.Range(1, 2500).Select(i => new Totals.ClientRow(i, i % 2 + 1,
+            i % 7 == 0 ? -1.25m : 2.5m, 1.005m + i / 100m, 0.125m)).ToArray();
+        var canonical = Canonical(contract, rules, systems, rows, rows.Length);
+        var basis = Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(contract, roundRows, roundRows,
+            18m, rows.Length, rows, canonical));
+        Assert.True(basis.MatchesTerms(mode, 8m, 7m, 120m, 17.5m));
+        Assert.False(basis.MatchesTerms(mode, 9m, 7m, 120m, 17.5m));
+        Assert.Null(basis.TryReprice("unknown", 8m, 7m, 120m, 17.5m));
+        Assert.Same(basis, basis.TryReprice(mode, 8m, 7m, 120m, 17.5m));
+        var next = contract with { Pnr = 55.125m, Transport = 77.5m, SmrAmount = 333m, SmrPercent = 7.25m };
+        var repriced = Assert.IsType<Totals.ClientBasis>(basis.TryReprice(mode, next.Pnr, next.Transport,
+            next.SmrAmount, next.SmrPercent));
+        Assert.Equal(Canonical(next, rules, systems, rows, rows.Length), repriced.Document);
+        Assert.True(repriced.MatchesTerms(mode, next.Pnr, next.Transport, next.SmrAmount, next.SmrPercent));
+        var row = rows[0] with { Qty = 19m, WorkPrice = 7.225m };
+        var advanced = Assert.IsType<Totals.ClientBasis>(repriced.TryAdvance(
+            new Dictionary<long, SqlPositionFeedFields> { [row.Id] = SqlPositionFeedFields.Quantity | SqlPositionFeedFields.WorkPrice },
+            new Dictionary<long, Totals.ClientRow> { [row.Id] = row }, default));
+        rows[0] = row;
+        Assert.Equal(Canonical(next, rules, systems, rows, rows.Length), advanced.Document);
+        Assert.Equal(canonical, basis.Document);
+    }
+
 }
