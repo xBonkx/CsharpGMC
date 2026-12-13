@@ -57,7 +57,7 @@ public sealed class SqlProcurementFieldOriginal
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field)
     {
         long bytes = 0;
-        return SqlPlainPositionRead.ReadProcurement(conn, tx, targets, field, (reader, contract, position) =>
+        return SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, targets, field, (reader, contract, position) =>
         {
             if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar && !reader.IsDBNull(12))
             {

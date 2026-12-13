@@ -1,0 +1,113 @@
+using System.Data;
+using System.Globalization;
+using System.Text;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal static class SqlProcurementFieldSql
+{
+    internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteIntent intent, IReadOnlyList<SqlProcurementFieldOriginal> originals)
+    {
+        if (originals.Count is < 1 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new ArgumentException("Bounded procurement group required.");
+        var field = originals[0].Field;
+        var column = SqlProcurementFieldPolicy.Column(field);
+        var storage = SqlProcurementFieldPolicy.Storage(field);
+        var stage = SqlProcurementFieldPolicy.HasStage(field);
+        if (originals.Any(o => o.Field != field) || intent.Changes.Count != originals.Count * (stage ? 2 : 1))
+            throw new ArgumentException("Exact procurement evidence required.");
+        string Exact(string left, string right, bool text) => text
+            ? $"(({left} COLLATE Latin1_General_100_BIN2={right} COLLATE Latin1_General_100_BIN2 AND DATALENGTH({left})=DATALENGTH({right})) OR ({left} IS NULL AND {right} IS NULL))"
+            : $"(({left}={right}) OR ({left} IS NULL AND {right} IS NULL))";
+        var guard = "p.position_id=r.position_id AND " +
+            Exact("p.[" + column + "]", "r.b", storage.Type == SqlDbType.NVarChar) +
+            (stage ? " AND " + Exact("p.stage", "r.bs", true) : "");
+        using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @requested TABLE(id bigint PRIMARY KEY,position_id bigint NOT NULL,b ")
+            .Append(storage.SqlType).Append(",a ").Append(storage.SqlType)
+            .Append(",bs nvarchar(16),as_ nvarchar(16),changed bit NOT NULL,details nvarchar(max)); ")
+            .Append("DECLARE @actual TABLE(id bigint PRIMARY KEY,b ").Append(storage.SqlType).Append(",a ")
+            .Append(storage.SqlType).Append(",bs nvarchar(16),as_ nvarchar(16)); ")
+            .Append("INSERT @requested(id,position_id,b,a,bs,as_,changed,details) VALUES ");
+        var changedCount = 0;
+        for (var i = 0; i < originals.Count; i++)
+        {
+            var o = originals[i];
+            var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, o, i);
+            var suffix = i.ToString(CultureInfo.InvariantCulture);
+            var changed = !change.Expected.Equals(change.Desired) ||
+                stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired);
+            if (i != 0) sql.Append(',');
+            sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(",@b").Append(suffix)
+                .Append(",@a").Append(suffix);
+            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = o.ProcurementId;
+            cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = o.PositionId;
+            cmd.Parameters.Add("@b" + suffix, storage.Type, storage.Size).Value = change.Expected.Value ?? DBNull.Value;
+            cmd.Parameters.Add("@a" + suffix, storage.Type, storage.Size).Value = change.Desired.Value ?? DBNull.Value;
+            if (stageChange is not null)
+            {
+                sql.Append(",@bs").Append(suffix).Append(",@as").Append(suffix);
+                cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, 16).Value = stageChange.Expected.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, 16).Value = stageChange.Desired.Value ?? DBNull.Value;
+            }
+            else sql.Append(",NULL,NULL");
+            if (changed)
+            {
+                changedCount++;
+                sql.Append(",1,@details").Append(suffix).Append(')');
+                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
+                    $"{column}: {change.Desired.Value}" + (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
+                        ? $"; stage → {stageChange.Desired.Value}" : "");
+            }
+            else sql.Append(",0,NULL)");
+        }
+        sql.AppendLine(";");
+        if (changedCount > 0)
+        {
+            cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
+            cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+            cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
+            sql.Append("UPDATE p SET [").Append(column).Append("]=r.a")
+                .Append(stage ? ",stage=r.as_" : "").Append(",updated_at=SYSDATETIME(),updated_by=@user ")
+                .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
+                .Append(stage ? "],deleted.stage,inserted.stage" : "],NULL,NULL")
+                .Append(" INTO @actual FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
+                .Append(guard).AppendLine(";");
+            sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded procurement changed',1;");
+        }
+        if (changedCount < originals.Count)
+        {
+            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
+                .Append(stage ? "],p.stage,p.stage" : "],NULL,NULL")
+                .Append(" FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ")
+                .Append(guard).AppendLine(";");
+        }
+        cmd.Parameters.Add("@expected_count", SqlDbType.Int).Value = originals.Count;
+        sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded procurement changed',1;");
+        if (changedCount > 0)
+            sql.AppendLine("""
+                INSERT dbo.change_log(ts,[user],entity,entity_id,action,details)
+                SELECT @ts,@user,N'procurement',r.position_id,N'update',r.details
+                FROM @requested r WHERE r.changed=1 ORDER BY r.id OFFSET 0 ROWS;
+                IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded procurement audit incomplete',1;
+                """);
+        sql.AppendLine("SELECT id,b,a,bs,as_ FROM @actual ORDER BY id;");
+        cmd.CommandText = sql.ToString();
+        using var reader = cmd.ExecuteReader();
+        return new SqlWriteReceipt(intent, Actual());
+
+        SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
+        IEnumerable<SqlWriteAppliedChange> Actual()
+        {
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                yield return new(new(SqlWriteEntity.Procurement, id, column), Value(1), Value(2));
+                if (stage) yield return new(new(SqlWriteEntity.Procurement, id, "stage"), Value(3), Value(4));
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected procurement evidence.");
+        }
+    }
+}
