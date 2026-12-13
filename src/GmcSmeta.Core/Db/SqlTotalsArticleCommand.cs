@@ -1,0 +1,260 @@
+using System.Data;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Internal cost articles of the Totals tab, not customer sums or SMR modes.</summary>
+public enum SqlTotalsArticle { PnrCost, TransportCost, ConsumablesCost, OtherCost, ReserveCost }
+
+internal static class SqlTotalsArticlePolicy
+{
+    internal static readonly SqlTotalsArticle[] Articles = Enum.GetValues<SqlTotalsArticle>();
+
+    internal static string Column(SqlTotalsArticle article) => article switch
+    {
+        SqlTotalsArticle.PnrCost => "pnr_cost",
+        SqlTotalsArticle.TransportCost => "transport_cost",
+        SqlTotalsArticle.ConsumablesCost => "consumables_cost",
+        SqlTotalsArticle.OtherCost => "other_cost",
+        SqlTotalsArticle.ReserveCost => "reserve_cost",
+        _ => throw new ArgumentOutOfRangeException(nameof(article))
+    };
+
+    internal static SqlWriteValue Prepare(decimal? amount)
+    {
+        // Legacy Totals validation rejects negative amounts, but permits NULL
+        // and zero distinctly. Do not silently round or impose a new maximum.
+        if (amount < 0m) throw new ArgumentOutOfRangeException(nameof(amount));
+        return SqlWriteValue.From(amount is null ? null : (object)(double)amount.Value);
+    }
+}
+
+/// <summary>Exact five small SQL-native values, captured with document identity.
+/// Not a document total or the transport calculator (which also owns its note).</summary>
+public sealed class SqlTotalsArticleOriginal
+{
+    public long ContractId { get; }
+    public long ObjectId { get; }
+    public Guid ProtocolEpoch { get; }
+    internal SqlWriteValue Form { get; }
+    private readonly SqlWriteValue[] values;
+
+    private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values)
+    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; }
+
+    public SqlWriteValue Value(SqlTotalsArticle article)
+    {
+        _ = SqlTotalsArticlePolicy.Column(article);
+        return values[(int)article];
+    }
+
+    internal SqlWriteTarget Target(SqlTotalsArticle article) =>
+        new(SqlWriteEntity.Contract, ContractId, SqlTotalsArticlePolicy.Column(article));
+
+    internal bool SameIdentity(SqlTotalsArticleOriginal other) =>
+        ContractId == other.ContractId && ObjectId == other.ObjectId &&
+        ProtocolEpoch == other.ProtocolEpoch && Form.Equals(other.Form);
+
+    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "object_id"), SqlWriteValue.From(ObjectId));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "kind"), SqlWriteValue.From("kp"));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "company_id"), SqlWriteValue.From(null));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_of"), SqlWriteValue.From(null));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "base_contract_id"), SqlWriteValue.From(null));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_rest"), SqlWriteValue.From(false));
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "kp_archived"), SqlWriteValue.From(false));
+        yield return new(new(SqlWriteEntity.Object, ObjectId, "archived"), SqlWriteValue.From(false));
+    }
+
+    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes() => [
+        new(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)];
+
+    public static SqlTotalsArticleOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        return Read(conn, tx, contractId, token);
+    }
+
+    public static Task<SqlTotalsArticleOriginal> CaptureAsync(string connectionString, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
+
+    internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot))
+            throw new InvalidOperationException("Active original-read transaction required.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        token.ThrowIfCancellationRequested();
+        using var cmd = new SqlCommand("""
+            SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost
+            FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id CROSS JOIN dbo.gmc_write_protocol pm
+            WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
+              AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
+              AND c.kind=N'kp' AND c.form IN (N'',N'kp') AND c.company_id IS NULL
+              AND c.stage_of IS NULL AND c.base_contract_id IS NULL AND ISNULL(c.stage_rest,0)=0
+              AND o.archived=0
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
+        token.ThrowIfCancellationRequested();
+        var values = new SqlWriteValue[SqlTotalsArticlePolicy.Articles.Length];
+        for (var i = 0; i < values.Length; i++)
+            values[i] = SqlWriteValue.From(reader.IsDBNull(i + 3) ? null : reader.GetDouble(i + 3));
+        var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
+            reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values);
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous totals article original.");
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
+    {
+        var next = (SqlWriteValue[])values.Clone();
+        foreach (var article in SqlTotalsArticlePolicy.Articles)
+        {
+            var target = Target(article);
+            var change = receipt.Changes.SingleOrDefault(c => c.Target == target);
+            if (change is null) continue;
+            if (!Value(article).Equals(change.Before)) throw new InvalidOperationException("Article receipt lost its original.");
+            next[(int)article] = change.After;
+        }
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next);
+    }
+}
+
+/// <summary>Single or explicit atomic internal article edit, with one guarded
+/// update and exact receipt. A change to another article or position is not
+/// an expected-value dependency. Existing legacy writers are not switched.</summary>
+public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
+{
+    public const string CommandKind = "totals_internal_articles";
+    public const string HistoryKind = "totals_internal_articles_history";
+    private readonly SqlTotalsArticleOriginal original;
+    private readonly SqlWriteScopePlan scope;
+    public SqlWriteIntent Intent { get; }
+    public string Kind => Intent.Kind;
+
+    private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent)
+    {
+        this.original = original;
+        Intent = intent;
+        scope = new(original.IdentityScopes()
+            .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
+            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    public static SqlTotalsArticleCommand Create(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
+        IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId = null)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(amounts);
+        if (amounts.Count is < 1 or > 5 || amounts.Count > 1 && atomicGroupId is null)
+            throw new ArgumentException("Explicit identity required for a bounded article group.");
+        var changes = amounts.Select(pair => new SqlWriteChange(original.Target(pair.Key),
+            original.Value(pair.Key), SqlTotalsArticlePolicy.Prepare(pair.Value)));
+        return new(original, new(operationId, session, CommandKind, changes, original.Dependencies(),
+            atomicGroupId, original.ProtocolEpoch));
+    }
+
+    public SqlTotalsArticleCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
+    {
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind);
+        return new(original.Advance(result.Receipt!), inverse);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (Intent.RequestFingerprint != intent.RequestFingerprint)
+            throw new ArgumentException("Exact prepared totals article intent required.", nameof(intent));
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        // Apply reads/validates once, under the same already acquired scopes.
+    }
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId);
+        if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
+        SqlWriteConflict? conflict = null;
+        var conflicts = 0;
+        var articles = intent.Changes.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
+        for (var i = 0; i < articles.Length; i++)
+        {
+            var change = intent.Changes[i];
+            var observed = current.Value(articles[i]);
+            if (observed.Equals(change.Expected)) continue;
+            conflict ??= new(change.Target, change.Expected, observed, change.Desired, Isolated: false);
+            conflicts++;
+        }
+        if (conflict is not null) throw new SqlWriteConflictException(conflict with { Isolated = conflicts == 1 });
+        if (intent.Changes.All(c => c.Expected.Equals(c.Desired)))
+            return new(intent, intent.Changes.Select((c, i) => new SqlWriteAppliedChange(c.Target, current.Value(articles[i]), current.Value(articles[i]))));
+
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
+        cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        var setters = new List<string>();
+        var guards = new List<string>();
+        var output = new List<string>();
+        var audit = new List<string>();
+        for (var i = 0; i < articles.Length; i++)
+        {
+            var change = intent.Changes[i];
+            var column = "[" + SqlTotalsArticlePolicy.Column(articles[i]) + "]";
+            var suffix = i.ToString(CultureInfo.InvariantCulture);
+            var before = "@before" + suffix;
+            cmd.Parameters.Add(before, SqlDbType.Float).Value = change.Expected.Value ?? DBNull.Value;
+            guards.Add("(" + column + "=" + before + " OR (" + column + " IS NULL AND " + before + " IS NULL))");
+            output.Add("deleted." + column);
+            output.Add("inserted." + column);
+            if (change.Expected.Equals(change.Desired)) continue;
+            var after = "@after" + suffix;
+            cmd.Parameters.Add(after, SqlDbType.Float).Value = change.Desired.Value ?? DBNull.Value;
+            setters.Add(column + "=" + after);
+            var details = "@details" + suffix;
+            cmd.Parameters.Add(details, SqlDbType.NVarChar, -1).Value =
+                change.Target.Field + ": «" + Display(change.Expected) + "» → «" + Display(change.Desired) + "»";
+            audit.Add("(@ts,@user,N'contract',@id,N'update'," + details + ",@id,NULL)");
+        }
+        var actualColumns = Enumerable.Range(0, output.Count).Select(i => "v" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(" +
+            string.Join(",", actualColumns.Select(c => c + " float NULL")) + "); UPDATE dbo.contracts SET " +
+            string.Join(",", setters) + " OUTPUT " + string.Join(",", output) + " INTO @actual WHERE id=@id AND object_id=@object AND " +
+            string.Join(" AND ", guards) + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded totals article changed',1; " +
+            "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
+            string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
+            " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + " FROM @actual;";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
+        var actual = new SqlWriteAppliedChange[articles.Length];
+        for (var i = 0; i < actual.Length; i++)
+            actual[i] = new(intent.Changes[i].Target, ReadValue(i * 2), ReadValue(i * 2 + 1));
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
+        return new(intent, actual);
+
+        SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
+        static string Display(SqlWriteValue value) => value.Value is double d ? d.ToString("R", CultureInfo.InvariantCulture) : "";
+    }
+}
