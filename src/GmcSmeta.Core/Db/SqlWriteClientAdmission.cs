@@ -46,4 +46,22 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
     }
+    internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
+    {
+        RequireScopedPilot(connectionString);
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
+                @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+            !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
+            !builder.IntegratedSecurity)
+            throw new InvalidOperationException("Owned SQL concurrency fixture required.");
+    }
+
+    internal const string OwnedFixturePredicate = """
+        CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
+        AND (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
+             AND database_name=DB_NAME() AND server_name=@@SERVERNAME)=1
+        """;
+
 }
