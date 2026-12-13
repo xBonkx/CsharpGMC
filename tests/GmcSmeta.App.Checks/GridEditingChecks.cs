@@ -27,7 +27,7 @@ internal static class GridEditingChecks
         var font = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(
             (double)Application.Current.FindResource("UiBodySize"), .95, 1.2);
         var editorStyle = (Style)Application.Current.FindResource("PythonGridEditor");
-        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false,
+        var grid = new DataGrid { Name = "EstimateGrid", AutoGenerateColumns = false, CanUserAddRows = false,
             FontSize = font.Body, FontFamily = (FontFamily)Application.Current.FindResource("UiFontFamily") };
         grid.Columns.Add(new DataGridTextColumn { Binding = new Binding(nameof(Row.Value)), Width = 240,
             EditingElementStyle = editorStyle });
@@ -94,7 +94,33 @@ internal static class GridEditingChecks
             GridEditInteraction.FindTextEditor(target)!.Text = "Сохранено";
             Require(grid.CommitEdit(DataGridEditingUnit.Row, true) && row.Value == "Сохранено",
                 "Native commit lost the entered text.");
-            Console.WriteLine("Grid routed double-click, adjacent/repeated cells, cancel, commit and edit guards passed (no SQL).");
+            foreach (var cell in cells)
+            {
+                grid.CurrentCell = new DataGridCellInfo(row, cell.Column);
+                Require(cell.Focus(), "KP cell focus");
+                Click(cell, 1);
+                var first = cell.Column is DataGridTemplateColumn ? "=" : "П";
+                var inputEvent = TypeAtCell(cell, first);
+                Require(inputEvent.Handled && cell.IsEditing, "KP one click + typing must start edit");
+                var inputEditor = GridEditInteraction.FindTextEditor(cell)!;
+                Pump();
+                Require(inputEditor.IsKeyboardFocusWithin && inputEditor.Text == first &&
+                    inputEditor.SelectionLength == 0, "KP first character must survive deferred focus");
+                var next = first == "=" ? "2" : "р";
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, inputEditor, next));
+                Pump();
+                Require(inputEditor.Text == first + next, "KP next character appends without replacing the first");
+                Require(grid.CommitEdit(DataGridEditingUnit.Row, true) && row.Value == first + next,
+                    "KP native commit must preserve typed value");
+                Pump();
+            }
+            grid.CurrentCell = new DataGridCellInfo(row, cells[1].Column);
+            cells[1].Focus();
+            grid.BeginningEdit += reject;
+            TypeAtCell(cells[1], "Н");
+            Require(!cells[1].IsEditing, "KP typing must respect BeginningEdit guard");
+            grid.BeginningEdit -= reject;
+            Console.WriteLine("Grid routed double-click, adjacent/repeated cells, cancel, commit, direct KP typing and edit guards passed (no SQL).");
         }
         finally { host.Close(); }
     }
@@ -306,6 +332,18 @@ internal static class GridEditingChecks
             // not just the shared preview handler.
             Require(!grid.BeginEdit(MouseClickArgs(1)) && !nameCell.IsEditing,
                 "Native single-click must not open the name editor.");
+            var firstName = TypeAtCell(nameCell, "Н");
+            Require(firstName.Handled && nameCell.IsEditing, "Summary click and type must open name editor.");
+            var directNameEditor = GridEditInteraction.FindTextEditor(nameCell)!;
+            Pump();
+            Require(directNameEditor.Text == "Н" && directNameEditor.SelectionLength == 0 &&
+                directNameEditor.IsKeyboardFocusWithin, "Summary first character survives queued focus.");
+            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, directNameEditor, "о"));
+            Pump();
+            Require(directNameEditor.Text == "Но", "Summary second character appends.");
+            Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) && saved == "Но", "Summary typing commits through native event.");
+            GridEditInteraction.FinishIdleRowEdit(grid); Pump();
+            grid.CurrentCell = new DataGridCellInfo(row, name); nameCell.Focus();
             Click(nameCell, 2); Pump();
             var nameEditor = GridEditInteraction.FindTextEditor(nameCell);
             Require(nameCell.IsEditing && nameEditor is { IsKeyboardFocusWithin: true },
@@ -474,6 +512,14 @@ internal static class GridEditingChecks
             Require(!cell.IsEditing, "Single click must retain read-only guard");
         }
         finally { host.Close(); }
+    }
+
+    private static TextCompositionEventArgs TypeAtCell(DataGridCell cell, string text)
+    {
+        var input = new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, cell, text))
+            { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+        cell.RaiseEvent(input);
+        return input;
     }
 
     private static void Click(UIElement source, int count) => source.RaiseEvent(MouseClickArgs(count));

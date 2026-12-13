@@ -28,6 +28,19 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void EstimateMaterialsAndSummaryShareDirectTypingWithoutLateReselection()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        Assert.Contains("grid.Name is not (\"EstimateGrid\" or \"SummaryGrid\" or \"MaterialsGrid\"", shared);
+        Assert.Contains("ReferenceEquals(cell.DataContext, current.Item)", shared);
+        Assert.Contains("column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit()", shared);
+        Assert.Contains("EditingCellContent(grid) is not { } content", shared);
+        Assert.Contains("if (retry && editor.IsKeyboardFocusWithin) return true;", shared);
+        Assert.Contains("FocusCurrentEditor(retry: true);", shared);
+        Assert.Contains("editor.CaretIndex = start + e.Text.Length;", shared);
+    }
+
+    [Fact]
     public void SummaryNamesRequireDoubleMouseClickWithoutBlockingKeyboard()
     {
         var shared = Source("GridEditInteraction.cs");

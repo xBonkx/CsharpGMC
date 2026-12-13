@@ -21,23 +21,39 @@ internal static class GridEditInteraction
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.Name is not ("SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") ||
+        if (sender is not DataGrid grid || grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") ||
             grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
             IsEditorInput(e.OriginalSource as DependencyObject) ||
             Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
             grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
         // The procurement status is a choice editor, not a text input.
         if (grid.Name == "BuyGrid" && column.Header?.ToString() == "Статус ▾") return;
-        // BeginEdit still raises the original row/lock/revision guards. Explicitly
-        // deliver the first character to template editors instead of losing it on the cell.
-        if (!grid.BeginEdit()) return;
-        if (column.GetCellContent(current.Item) is ContentPresenter presenter) presenter.ApplyTemplate();
-        if (FindTextEditor(column.GetCellContent(current.Item)) is not { } editor || !editor.Focus()) return;
-        editor.SelectAll();
+        // Only the focused current cell may start an edit, not a header or nested grid.
+        var source = e.OriginalSource as DependencyObject;
+        var cell = source as DataGridCell ?? (source is null ? null : Ancestor<DataGridCell>(source));
+        if (cell is null || cell.IsReadOnly || !cell.IsEnabled || Ancestor<DataGrid>(cell) != grid ||
+            cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item)) return;
+        // Reuse the native row/lock/revision guards and the existing edit transaction.
+        // Template editors need the typing event for formula/selection policy; native
+        // text columns must not consume the same character a second time.
+        var wasEditing = cell.IsEditing;
+        if (!wasEditing && !(column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit())) return;
+        if (!ReferenceEquals(grid.CurrentCell.Item, current.Item) || grid.CurrentCell.Column != column ||
+            EditingCellContent(grid) is not { } content) return;
+        if (content is ContentPresenter presenter) presenter.ApplyTemplate();
+        if (FindTextEditor(content) is not { } editor) return;
+        var selectAll = !wasEditing || !editor.IsKeyboardFocusWithin;
+        if (!editor.Focus()) return;
+        if (selectAll) editor.SelectAll();
         var forwarded = new TextCompositionEventArgs(e.Device, e.TextComposition)
             { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
         editor.RaiseEvent(forwarded);
-        if (!forwarded.Handled) { editor.SelectedText = e.Text; editor.CaretIndex = e.Text.Length; }
+        if (!forwarded.Handled)
+        {
+            var start = editor.SelectionStart;
+            editor.SelectedText = e.Text;
+            editor.CaretIndex = start + e.Text.Length;
+        }
         e.Handled = true;
     }
 
@@ -88,7 +104,7 @@ internal static class GridEditInteraction
         // Template columns can enter edit without focusing their inner TextBox.
         // Prefer synchronous focus so the very next Ctrl+V or keystroke is
         // delivered to the editor. Retry once after template realization.
-        bool FocusCurrentEditor()
+        bool FocusCurrentEditor(bool retry = false)
         {
             if (!grid.IsLoaded || !grid.IsKeyboardFocusWithin ||
                 !ReferenceEquals(grid.CurrentCell.Item, item) || grid.CurrentCell.Column != column ||
@@ -98,6 +114,9 @@ internal static class GridEditInteraction
             if (element is ContentPresenter presenter) presenter.ApplyTemplate();
             if (FindTextEditor(element) is not { IsLoaded: true } editor)
                 return false;
+            // The first keystroke may have already transferred focus while the
+            // template was being realized. A queued retry must not select that text.
+            if (retry && editor.IsKeyboardFocusWithin) return true;
             if (!editor.IsKeyboardFocusWithin && !editor.Focus()) return false;
             // Do not replace the first character or the '=' formula trigger.
             if (e.EditingEventArgs is not TextCompositionEventArgs) editor.SelectAll();
@@ -107,7 +126,7 @@ internal static class GridEditInteraction
         if (FocusCurrentEditor()) return;
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            FocusCurrentEditor();
+            FocusCurrentEditor(retry: true);
         }));
     }
 
