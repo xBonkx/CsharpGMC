@@ -94,12 +94,12 @@ internal static class SqlSystemSmrTransfer
     // NULL/float CAS and actual OUTPUT are checked before the caller commits.
     // The legacy transaction remains responsible for revision/undo/audit.
     internal static IReadOnlyList<SqlWriteAppliedChange> Apply(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<Change> changes)
+        long contractId, IReadOnlyList<Change> changes, bool retainReceipt = true)
     {
         if (changes.Any(c => c.Id <= 0 || !IsAmount(c.Before) || !IsAmount(c.After)) ||
             changes.Select(c => c.Id).Distinct().Count() != changes.Count)
             throw new ArgumentException("Distinct exact system amounts required.", nameof(changes));
-        var actual = new List<SqlWriteAppliedChange>(changes.Count);
+        var actual = retainReceipt ? new List<SqlWriteAppliedChange>(changes.Count) : null;
         foreach (var chunk in changes.Chunk(BatchSize))
         {
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -129,12 +129,12 @@ internal static class SqlSystemSmrTransfer
                 var after = ReadValue(r, 2);
                 if (!expected.Remove(id, out var change) || !before.Equals(change.Before) || !after.Equals(change.After))
                     throw new DBConcurrencyException("System SMR output does not match exact transfer.");
-                actual.Add(new(new(SqlWriteEntity.System, id, "smr_amount"), before, after));
+                actual?.Add(new(new(SqlWriteEntity.System, id, "smr_amount"), before, after));
             }
             if (r.NextResult() || expected.Count != 0)
                 throw new DBConcurrencyException("System changed during SMR transfer.");
         }
-        return actual;
+        return actual is null ? Array.Empty<SqlWriteAppliedChange>() : actual;
     }
 
     private static bool IsAmount(SqlWriteValue value) => value.Value is null or double;
