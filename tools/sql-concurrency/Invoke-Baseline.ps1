@@ -12,6 +12,8 @@ $taskPreviousAdmin = $env:GMC_SQL_CONCUR_ADMIN
 $taskPreviousOut = $env:GMC_SQL_CONCUR_OUT
 $taskPreviousSha = $env:GMC_SQL_CONCUR_SHA
 $taskPreviousPilotReport = $env:GMC_PILOT_E2E_REPORT_DIR
+$taskMayHaveWpfChild = $ProtocolProbe.IsPresent -and -not [string]::IsNullOrWhiteSpace($env:GMC_S1_WPF_CHECK_EXE)
+$taskRunnerSucceeded = $false
 try {
     $taskProject = if ($ProcurementBatchProbe) { 'GmcSmeta.Procurement.SqlChecks' } else { 'GmcSmeta.Pilot.E2E' }
     & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
@@ -28,12 +30,17 @@ try {
     $taskMode = if ($ProcurementBatchProbe) { '--retained-s1' } elseif ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } elseif ($Schema32Review) { '--sql-concurrency-schema32-review' } else { '--sql-concurrency-baseline' }
     & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) $taskMode
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
+    $taskRunnerSucceeded = $true
 } finally {
     $env:GMC_SQL_CONCUR_ADMIN = $taskPreviousAdmin
     $env:GMC_SQL_CONCUR_OUT = $taskPreviousOut
     $env:GMC_SQL_CONCUR_SHA = $taskPreviousSha
     $env:GMC_PILOT_E2E_REPORT_DIR = $taskPreviousPilotReport
-    if ($taskState.Created) {
+    if ($taskState.Created -and $taskMayHaveWpfChild -and -not $taskRunnerSucceeded) {
+        # The child may have a pending SQL COMMIT. Do not stop its server.
+        $taskState['RetainedRunningForInspection'] = $true
+        Write-Warning ('Owned protocol fixture left running; inspect and drain the WPF child before stopping: ' + $taskInstance)
+    } elseif ($taskState.Created) {
         # Stop only the exact instance created above; preserve its database files and registration.
         & $taskLocalDb.Source stop $taskInstance
         $taskState.Stopped = $LASTEXITCODE -eq 0
