@@ -85,7 +85,7 @@ internal static class SqlConcurrencyBaselineChecks
             if (protocolProbe)
             {
                 phase = "protocol_probe";
-                protocolResults = SqlConcurrencyProtocolChecks.Run(cs, nonce, docs[0], rows[0], rows[0] + 1);
+                protocolResults = SqlConcurrencyProtocolChecks.Run(cs, nonce, docs[0], rows[0], rows[0] + 1, value => commandPhase.Value = value);
                 status = "PASS";
                 return 0;
             }

@@ -8,7 +8,7 @@ using Microsoft.Data.SqlClient;
 /// </summary>
 internal static class SqlConcurrencyProtocolChecks
 {
-    internal static string[] Run(string cs, string nonce, int document, long row, long otherRow)
+    internal static string[] Run(string cs, string nonce, int document, long row, long otherRow, Action<string?>? setPhase = null)
     {
         var builder = new SqlConnectionStringBuilder(cs);
         if (!builder.DataSource.StartsWith("(localdb)\\GmcSqlConcur_", StringComparison.OrdinalIgnoreCase) ||
@@ -169,7 +169,7 @@ internal static class SqlConcurrencyProtocolChecks
             throw new InvalidOperationException("Repeat poll did not expose the same operation identities.");
         Pass("repeat_poll_keeps_operation_identity");
         results.AddRange(SqlWriteJournalChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow));
-        results.AddRange(SqlWriteAdmissionChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow));
+        results.AddRange(SqlWriteAdmissionChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow, setPhase));
         return results.ToArray();
     }
 

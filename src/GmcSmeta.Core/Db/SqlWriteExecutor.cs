@@ -46,12 +46,10 @@ public static class SqlWriteExecutor
         var plan = new SqlWriteScopePlan(domain.Requests.Concat([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
             new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
-        return Run(connectionString, intent, plan, (conn, tx) =>
+        return Run(connectionString, intent, plan, (conn, tx, prior) =>
         {
-            var prior = SqlWriteReceiptStore.Lookup(conn, tx, intent);
             if (prior.State != SqlWriteJournalState.NotRecorded)
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
-            SqlWriteProtocolAdmission.Enter(conn, tx, intent);
             adapter.Validate(conn, tx, intent);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
@@ -66,9 +64,8 @@ public static class SqlWriteExecutor
         var plan = new SqlWriteScopePlan([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
             new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]);
-        return Run(connectionString, intent, plan, (conn, tx) =>
+        return Run(connectionString, intent, plan, (conn, tx, found) =>
         {
-            var found = SqlWriteReceiptStore.Lookup(conn, tx, intent);
             if (found.State != SqlWriteJournalState.NotRecorded)
                 return (found, found.State == SqlWriteJournalState.Recorded);
             // An old epoch plus missing history can mean expired evidence; never invent non-commit.
@@ -78,7 +75,7 @@ public static class SqlWriteExecutor
     }
 
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
-        Func<SqlConnection, SqlTransaction, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling)
+        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
 
@@ -89,8 +86,8 @@ public static class SqlWriteExecutor
         {
             conn = SqlServerDatabase.Open(connectionString);
             tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteScopeLocks.Acquire(conn, tx, plan);
-            var outcome = work(conn, tx);
+            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling);
+            var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
             commitStarted = true;

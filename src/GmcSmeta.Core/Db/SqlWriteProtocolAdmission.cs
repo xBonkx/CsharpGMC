@@ -16,8 +16,15 @@ internal static class SqlWriteProtocolAdmission
 
     internal static void Enter(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
+        using var command = new SqlCommand { Connection = conn, Transaction = tx };
+        AppendEnter(command, intent);
+        command.ExecuteNonQuery();
+    }
+
+    internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent)
+    {
         if (intent.ProtocolEpoch is not Guid epoch) throw new InvalidOperationException("Epoch-bound write intent required.");
-        using var command = new SqlCommand("""
+        command.CommandText += """
             IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch)
               THROW 51006,'Write protocol epoch mismatch',1;
             IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
@@ -40,12 +47,12 @@ internal static class SqlWriteProtocolAdmission
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@operation;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=@session;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=@epoch;
-            """, conn, tx);
+            """;
         command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
-        command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
+        if (!command.Parameters.Contains("@operation"))
+            command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = intent.Kind;
-        command.ExecuteNonQuery();
     }
 
     internal static void Clear(SqlConnection conn)

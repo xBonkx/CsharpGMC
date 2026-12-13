@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 /// <summary>Installs the candidate guards ONLY in the caller's newly created, nonce-checked protocol fixture.</summary>
 internal static class SqlWriteAdmissionChecks
 {
-    internal static string[] Run(string cs, Guid session, int document, long row)
+    internal static string[] Run(string cs, Guid session, int document, long row, Action<string?>? setPhase = null)
     {
         using var conn = new SqlConnection(cs);
         conn.Open();
@@ -28,6 +28,30 @@ internal static class SqlWriteAdmissionChecks
         if (reconciled.State != SqlWriteExecutionState.ConfirmedApplied || !reconciled.AlreadyRecorded)
             throw new InvalidOperationException("Executor reconciliation lost committed receipt.");
         Pass("executor_duplicate_and_reconciliation_do_not_reapply");
+        using (var disableAdapter = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=N'note_probe'", conn))
+            disableAdapter.ExecuteNonQuery();
+        try
+        {
+            var known = SqlWriteExecutor.Execute(cs, intent, adapter);
+            if (known.State != SqlWriteExecutionState.ConfirmedApplied || !known.AlreadyRecorded || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Recorded evidence incorrectly required renewed adapter admission.");
+            var fresh = SqlWriteExecutor.Execute(cs, Intent("executor note", "disabled attempt"), adapter);
+            if (fresh.State != SqlWriteExecutionState.Rejected || fresh.SqlErrorNumber != 51006 || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Trailing admission error was ignored after the empty journal result.");
+        }
+        finally
+        {
+            using var enableAdapter = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'note_probe'", conn);
+            enableAdapter.ExecuteNonQuery();
+        }
+        Pass("batched_preparation_reads_terminal_evidence_but_propagates_late_admission_error");
+        var reused = new SqlWriteIntent(intent.OperationId, session, intent.Kind,
+            [new(new(SqlWriteEntity.Position, row, "note"), SqlWriteValue.From("pending note"), SqlWriteValue.From("changed request"))], protocolEpoch: epoch);
+        var reusedResult = SqlWriteExecutor.Execute(cs, reused, adapter);
+        if (reusedResult.State != SqlWriteExecutionState.Rejected || reusedResult.ErrorType != nameof(InvalidDataException) || adapter.ApplyCount != 1)
+            throw new InvalidOperationException("Batched preparation accepted operation reuse with different content.");
+        Pass("batched_preparation_rejects_reused_operation_before_domain_mutation");
+
         var missing = Intent("executor note", "delayed note");
         if (SqlWriteExecutor.Reconcile(cs, missing).State != SqlWriteExecutionState.ConfirmedFenced ||
             SqlWriteExecutor.Execute(cs, missing, adapter).State != SqlWriteExecutionState.ConfirmedFenced || adapter.ApplyCount != 1)
@@ -118,7 +142,7 @@ internal static class SqlWriteAdmissionChecks
             drop.ExecuteNonQuery();
         }
         Pass("unreviewed_business_trigger_rejected_before_receipt_can_misstate_actual_after");
-        results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row));
+        results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row, setPhase));
         return results.ToArray();
 
         SqlWriteValue ReadScalar(long target, string field)

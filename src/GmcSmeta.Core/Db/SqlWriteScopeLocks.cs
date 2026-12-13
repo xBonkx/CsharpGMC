@@ -27,6 +27,16 @@ public static class SqlWriteScopeLocks
     public static void Acquire(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
     {
+        using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        AppendAcquisition(command, plan, lockTimeoutMs);
+        using var reader = command.ExecuteReader();
+        ReadAcquisition(reader);
+    }
+
+    internal static void AppendAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
+    {
+        var connection = command.Connection;
+        var transaction = command.Transaction;
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(plan);
@@ -36,7 +46,6 @@ public static class SqlWriteScopeLocks
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
         SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
 
-        using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
         var sql = new StringBuilder("DECLARE @result int;\n");
         for (var index = 0; index < plan.Requests.Count; index++)
@@ -53,13 +62,13 @@ public static class SqlWriteScopeLocks
         }
         sql.Append("SELECT 0,-1;");
         command.CommandText = sql.ToString();
-        int code, failedIndex;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read()) throw new InvalidOperationException("SQL scope acquisition returned no result; rollback required.");
-            code = reader.GetInt32(0);
-            failedIndex = reader.GetInt32(1);
-        }
+    }
+
+    internal static void ReadAcquisition(SqlDataReader reader)
+    {
+        if (!reader.Read()) throw new InvalidOperationException("SQL scope acquisition returned no result; rollback required.");
+        var code = reader.GetInt32(0);
+        var failedIndex = reader.GetInt32(1);
         if (code < 0) throw new SqlWriteScopeLockException(code, failedIndex);
     }
 }

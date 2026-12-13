@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 /// <summary>Real note domain adapter on a guarded synthetic fixture; state mutators below are test-only.</summary>
 internal static class SqlNoteAdapterChecks
 {
-    internal static string[] Run(string cs, Guid epoch, Guid session, int document, long row)
+    internal static string[] Run(string cs, Guid epoch, Guid session, int document, long row, Action<string?>? setPhase = null)
     {
         using var conn = new SqlConnection(cs);
         conn.Open();
@@ -36,10 +36,14 @@ internal static class SqlNoteAdapterChecks
             if (result.State != SqlWriteExecutionState.ConfirmedApplied)
                 throw new InvalidOperationException("Synthetic state mutation failed: " + result.ErrorType + "/" + result.SqlErrorNumber);
         }
+        setPhase?.Invoke("real_note/original");
         var original = Read();
+        setPhase?.Invoke(null);
         var originalText = original.OriginalNote;
         var firstIntent = original.CreateIntent(Guid.NewGuid(), session, "  core note  ");
+        setPhase?.Invoke("real_note/write");
         var first = SqlWriteExecutor.Execute(cs, firstIntent, new SqlNoteWriteAdapter(original));
+        setPhase?.Invoke(null);
         if (first.State != SqlWriteExecutionState.ConfirmedApplied || first.Receipt!.Changes[0].After.Value is not "core note" ||
             !original.OriginalNote.Equals(originalText)) throw new InvalidOperationException("Real note write/trim/original freeze failed.");
         var advanced = original.AdvanceConfirmed(firstIntent, first);

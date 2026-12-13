@@ -30,9 +30,24 @@ public static class SqlWriteReceiptStore
     {
         Validate(connection, transaction, intent);
         using var command = Command(connection, transaction, intent);
-        command.CommandText = RequireOperationLock + "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt),receipt " +
-            "FROM dbo.gmc_write_operations WHERE operation_id=@operation";
+        command.CommandText = LookupSql;
         using var reader = command.ExecuteReader();
+        return ReadLookup(reader, intent);
+    }
+
+    internal static string LookupSql => RequireOperationLock +
+        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt),receipt " +
+        "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
+
+    internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
+    {
+        Validate(command.Connection!, command.Transaction!, intent);
+        AddOperationParameters(command, intent);
+        command.CommandText += LookupSql;
+    }
+
+    internal static SqlWriteJournalResult ReadLookup(SqlDataReader reader, SqlWriteIntent intent)
+    {
         if (!reader.Read()) return SqlWriteJournalResult.Missing();
         if (reader.GetGuid(0) != intent.ClientSessionId ||
             !((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)) ||
@@ -92,9 +107,14 @@ public static class SqlWriteReceiptStore
     private static SqlCommand Command(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        AddOperationParameters(command, intent);
+        return command;
+    }
+
+    private static void AddOperationParameters(SqlCommand command, SqlWriteIntent intent)
+    {
         command.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
-        return command;
     }
 
     private static void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
