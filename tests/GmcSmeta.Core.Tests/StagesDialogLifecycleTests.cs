@@ -180,11 +180,11 @@ public sealed class StagesDialogLifecycleTests
     }
 
     [Fact]
-    public void DistributionReadBatchesAllocationsButMutationPathKeepsTransactionQueries()
+    public void DistributionAndMutationShareBatchWithCallerTransaction()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx, batchRead: false)", sql);
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, batchRead: true, token: token)", sql);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx)", sql);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, token: token)", sql);
         Assert.Contains("WHERE c.stage_of=@full AND ISNULL(c.stage_rest,0)=0", sql);
         Assert.Contains("!map.TryAdd(srcId, qty)", sql);
         Assert.Contains("p.parent_id IS NULL AND p.out_of_kp=0", sql);

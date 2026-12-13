@@ -38,25 +38,26 @@ public static partial class SqlServerStages
         if (selected.Length != ids.Count)
             return (SqlServerDatabase.SaveResult.Fail("Не все выбранные позиции принадлежат полному КП.", rev), 0);
 
+        var existing = StageExistingRowReader.ReadStage(conn, tx, stageId, ids);
         var changed = 0;
         foreach (var row in selected)
         {
             if (putRest && !StageAllocationCommandPolicy.HasTransferableRest(row.Rest)) continue;
-            var mine = StageRowId(conn, tx, stageId, row.SrcId);
+            existing.TryGetValue(row.SrcId, out var mine);
             if (!putRest && mine is null) continue;
             var qty = putRest
-                ? (mine is long id ? CurrentQty(conn, tx, id) : 0m) + row.Rest
+                ? (mine?.Quantity ?? 0m) + row.Rest
                 : 0m;
             // Existing quantity and document dependency guards apply to each row.
             // An exception rolls back the entire selected batch.
-            SetQtyCore(conn, tx, stageId, fullId, row, qty, mine);
+            SetQtyCore(conn, tx, stageId, fullId, row, qty, mine?.Id);
             changed++;
         }
 
         if (changed == 0)
         {
-            var noChange = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
-                expectedRevision, rev, rev, documentBefore);
+            var noChange = SqlServerDatabase.UnchangedDocumentWriteReceipt(documentBefore?.ContractId ?? 0,
+                expectedRevision, rev, documentBefore);
             tx.Commit();
             return (noChange, 0);
         }

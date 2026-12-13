@@ -24,6 +24,57 @@ internal static class StageExistingRowReader
         return ReadUnique(reader);
     }
 
+    // Same exact parent-row scope as Read. The caller owns a serializable
+    // transaction; no independent connection. Bulk callers consume each
+    // stage/source once and still perform the live dependency checks on DML.
+    internal static Dictionary<long, Row> ReadStage(SqlConnection conn, SqlTransaction tx, long stageId,
+        IEnumerable<long>? selectedSources = null)
+    {
+        const string sql = "SELECT p.stage_src,p.id,p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0";
+        var result = new Dictionary<long, Row>();
+        void ReadBatch(long[]? ids)
+        {
+            using var cmd = new SqlCommand(sql, conn, tx);
+            cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+            if (ids is not null)
+            {
+                var names = new string[ids.Length];
+                for (var index = 0; index < ids.Length; index++)
+                {
+                    names[index] = "@src" + index.ToString(CultureInfo.InvariantCulture);
+                    cmd.Parameters.Add(names[index], SqlDbType.BigInt).Value = ids[index];
+                }
+                cmd.CommandText += " AND p.stage_src IN (" + string.Join(",", names) + ")";
+            }
+            using var reader = cmd.ExecuteReader();
+            ReadStageRows(reader, result);
+        }
+        if (selectedSources is null) ReadBatch(null);
+        else foreach (var chunk in selectedSources.Distinct().Chunk(500)) ReadBatch(chunk);
+        return result;
+    }
+
+    internal static Dictionary<long, Row> ReadStageRows(IDataReader reader)
+    {
+        var result = new Dictionary<long, Row>();
+        ReadStageRows(reader, result);
+        return result;
+    }
+
+    private static void ReadStageRows(IDataReader reader, Dictionary<long, Row> result)
+    {
+        while (reader.Read())
+        {
+            var source = SqlInteger.ReadInt64(reader, 0);
+            var id = SqlInteger.ReadInt64(reader, 1);
+            var qty = reader.IsDBNull(2) ? 0m :
+                Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
+            if (!result.TryAdd(source, new Row(id, qty)))
+                throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
+        }
+    }
+
     internal static Row? ReadUnique(IDataReader reader)
     {
         if (!reader.Read()) return null;

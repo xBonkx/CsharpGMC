@@ -482,6 +482,47 @@ internal static class PilotCases
         using var conn = p.Conn();
         PilotRunner.Check(SqlServerStages.StagesOf(conn, p.SmallContract)
             .Any(x => x.Id == stage), "Public stage disappeared on connection reopen");
+
+        // A separate owned document exercises a rest refresh across two field
+        // batches without changing quantities or recreating row identities.
+        var cs = p.PilotConnection;
+        var full = SqlServerWorkspace.CreateEmptyContract(cs, p.ObjectId,
+            new SqlServerWorkspace.NewContractData("kp", "QA-REST-BATCH", "", "QA rest batch", null, null), p.Revision());
+        var system = SqlServerDatabase.AddSection(cs, full, "QA rest", false, null, p.Revision()).SystemId!.Value;
+        var source = SqlServerDatabase.AddPosition(cs, full, system, null, null, p.Revision()).PositionId!.Value;
+        PilotRunner.Check(SqlServerDatabase.SaveCell(cs, source, "qty", "4", p.Revision()).Saved, "Rest seed quantity");
+        var remainder = SqlServerStages.CreateRest(cs, full, p.Revision());
+        var restSystem = PilotRunner.Long(conn, "SELECT id FROM dbo.systems WHERE contract_id=@id", ("@id", remainder));
+        PilotRunner.Execute(conn, """
+            ;WITH n AS(SELECT TOP(256) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT dbo.positions(system_id,name,qty,price,[order])
+            SELECT @system,N'Before batch',4,7,i FROM n;
+            INSERT dbo.positions(system_id,stage_src,name,qty,price,[order])
+            SELECT @rest,p.id,p.name,p.qty,p.price,p.[order]
+            FROM dbo.positions p WHERE p.system_id=@system AND p.id<>@source;
+            """, ("@system", system), ("@rest", restSystem), ("@source", source));
+        List<(long Id, long Source)> Identities()
+        {
+            using var cmd = new SqlCommand("SELECT id,stage_src FROM dbo.positions WHERE system_id=@id ORDER BY id", conn);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = restSystem;
+            using var reader = cmd.ExecuteReader();
+            var result = new List<(long, long)>();
+            while (reader.Read()) result.Add((SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1)));
+            return result;
+        }
+        var identities = Identities();
+        PilotRunner.Check(identities.Count == 257, "Rest identity fixture");
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET name=N'Before batch',note=N'Before note' WHERE system_id=@id", ("@id", restSystem));
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET name=N'After batch',note=N'Exact rest note' WHERE system_id=@id", ("@id", system));
+        var changed = SqlServerStages.SyncRest(cs, full, p.Revision());
+        PilotRunner.Check(changed == 257 && PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@id AND name=N'After batch' AND note=N'Exact rest note' AND qty=4", ("@id", restSystem)) == 257,
+            "Rest field batch across 250-row boundary");
+        PilotRunner.Check(identities.SequenceEqual(Identities()),
+            "Rest field synchronization replaced identities");
+        PilotRunner.Check(SqlServerStages.SyncRest(cs, full, p.Revision()) == 0, "Rest unchanged field batch should be a no-op");
+
     }
 
     private static void StageLinkedPrices(PilotRunner p)

@@ -139,7 +139,7 @@ public static partial class SqlServerDatabase
 
     // Shared typed, bounded audit writer. One row per explicitly selected
     // target; the caller retains its existing atomic transaction and receipt.
-    private static void LogPositionChanges(SqlConnection conn, SqlTransaction tx,
+    internal static void LogPositionChanges(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string action, IEnumerable<(long Id, string Details)> rows)
     {
         foreach (var chunk in rows.Chunk(250))

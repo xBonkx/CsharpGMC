@@ -94,30 +94,30 @@ public static partial class SqlServerStages
 
         var byId = table.ToDictionary(x => x.SrcId);
         var objectId = ObjectOfContract(conn, tx, fullId);
-        using var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@ts,@user,N'position',@id,N'edit',@details,@contract,@object)", conn, tx);
-        log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-        log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        log.Parameters.Add("@id", SqlDbType.BigInt);
-        log.Parameters.Add("@details", SqlDbType.NVarChar, -1);
-        log.Parameters.Add("@contract", SqlDbType.BigInt).Value = fullId;
-        log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        var existing = changes.GroupBy(change => change.StageIndex).ToDictionary(group => group.Key,
+            group => StageExistingRowReader.ReadStage(conn, tx, stages[group.Key].Id,
+                group.Select(change => change.PositionId)));
+        var audit = new List<(long Id, string Details)>(250);
 
         foreach (var change in changes)
         {
             var stage = stages[change.StageIndex];
             var row = byId[change.PositionId];
-            var rowId = StageRowId(conn, tx, stage.Id, change.PositionId);
-            SetQtyCore(conn, tx, stage.Id, fullId, row, change.After, rowId);
-            log.Parameters["@id"].Value = change.PositionId;
-            log.Parameters["@details"].Value =
+            existing[change.StageIndex].TryGetValue(change.PositionId, out var current);
+            SetQtyCore(conn, tx, stage.Id, fullId, row, change.After, current?.Id);
+            audit.Add((change.PositionId,
                 $"Массовое распределение: {stage.Name} / " +
                 $"{row.Name[..Math.Min(row.Name.Length, 70)]}: " +
                 $"{change.Before.ToString("0.######", CultureInfo.InvariantCulture)} → " +
-                $"{change.After.ToString("0.######", CultureInfo.InvariantCulture)}";
-            log.ExecuteNonQuery();
+                $"{change.After.ToString("0.######", CultureInfo.InvariantCulture)}"));
+            if (audit.Count == 250)
+            {
+                SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
+                audit.Clear();
+            }
         }
+        if (audit.Count != 0)
+            SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
 
         foreach (var index in touchedStages)
             RefreshMoney(conn, tx, fullId, stages[index].Id);

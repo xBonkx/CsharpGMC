@@ -622,7 +622,7 @@ public static partial class SqlServerStages
         SqlConnection conn, long fullId, SqlTransaction? tx = null)
     {
         var stages = StagesOf(conn, fullId, rest: false, tx: tx);
-        return (stages, ReadStageTableRows(conn, fullId, stages, tx, batchRead: false));
+        return (stages, ReadStageTableRows(conn, fullId, stages, tx));
     }
 
     /// <summary>Read-only distribution; caller verifies the revision before/after.</summary>
@@ -636,17 +636,17 @@ public static partial class SqlServerStages
         token.ThrowIfCancellationRequested();
         var all = ReadStagesOf(conn, fullId, true, null, token);
         var stages = all.Where(stage => !stage.Rest).ToList();
-        return (stages, ReadStageTableRows(conn, fullId, stages, null, batchRead: true, token: token),
+        return (stages, ReadStageTableRows(conn, fullId, stages, null, token: token),
             all.FirstOrDefault(stage => stage.Rest));
     }
 
     private static List<StageTableRow> ReadStageTableRows(SqlConnection conn, long fullId,
-        List<StageInfo> stages, SqlTransaction? tx, bool batchRead, CancellationToken token = default)
+        List<StageInfo> stages, SqlTransaction? tx, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var maps = stages.Select(_ => new Dictionary<long, decimal>()).ToList();
         var formulas = stages.ToDictionary(s => s.Id, _ => new Dictionary<long, string>());
-        if (batchRead && stages.Count > 0)
+        if (stages.Count > 0)
         {
             var byId = stages.Select((stage, index) => (stage.Id, Index: index))
                 .ToDictionary(x => x.Id, x => maps[x.Index]);
@@ -655,7 +655,7 @@ public static partial class SqlServerStages
                 "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id " +
                 "WHERE c.stage_of=@full AND ISNULL(c.stage_rest,0)=0 " +
                 "AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-                "ORDER BY sy.contract_id,p.id", conn);
+                "ORDER BY sy.contract_id,p.id", conn, tx);
             read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);
@@ -672,28 +672,6 @@ public static partial class SqlServerStages
                     throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
                 var formula = EstimateCellFormula.Read(r.IsDBNull(3) ? "" : r.GetString(3), "qty");
                 if (formula.Length > 0) formulas[stageId][srcId] = formula;
-            }
-        }
-        else for (var index = 0; index < stages.Count; index++)
-        {
-            var stage = stages[index];
-            var map = maps[index];
-            using var read = new SqlCommand(
-                "SELECT stage_src, qty, p.formulas FROM dbo.positions p " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
-            read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage.Id;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
-            while (r.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var srcId = SqlInteger.ReadInt64(r, 0);
-                var qty = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-                if (!map.TryAdd(srcId, qty))
-                    throw new InvalidOperationException("Повторяющаяся исходная позиция в этапе. Проверьте распределение.");
-                var formula = EstimateCellFormula.Read(r.IsDBNull(2) ? "" : r.GetString(2), "qty");
-                if (formula.Length > 0) formulas[stage.Id][srcId] = formula;
             }
         }
         var projection = new StageDistributionProjection(stages, maps, formulas);
@@ -868,10 +846,11 @@ public static partial class SqlServerStages
         if (StageWriteProblem(conn, tx, fullId, stageId) is { } problem)
             return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var (_, rows) = StageTable(conn, fullId, tx);
+        var existing = StageExistingRowReader.ReadStage(conn, tx, stageId);
         foreach (var row in rows)
         {
-            var mine = StageRowId(conn, tx, stageId, row.SrcId);
-            if (mine is not null) SetQtyCore(conn, tx, stageId, fullId, row, 0m, mine.Value);
+            if (existing.TryGetValue(row.SrcId, out var mine))
+                SetQtyCore(conn, tx, stageId, fullId, row, 0m, mine.Id);
         }
         RefreshMoney(conn, tx, fullId, stageId);
         var rest = RestDoc(conn, tx, fullId);
@@ -973,12 +952,13 @@ public static partial class SqlServerStages
         var changed = 0;
         var (_, rows) = StageTable(conn, fullId, tx);
         var sourceIds = rows.Select(row => row.SrcId).ToHashSet();
-        var originalRestRows = StageRowsOf(conn, tx, restId);
-        var restBySource = originalRestRows.ToDictionary(row => row.SrcId, row => row.RowId);
+        var restBySource = StageExistingRowReader.ReadStage(conn, tx, restId);
+        var fieldSync = new List<(long Destination, long Source)>(250);
         foreach (var row in rows)
         {
             var want = StageAllocationCommandPolicy.ComputedRest(row.Rest);
-            long? mine = restBySource.TryGetValue(row.SrcId, out var existing) ? existing : null;
+            restBySource.TryGetValue(row.SrcId, out var existing);
+            long? mine = existing?.Id;
             if (mine is null)
             {
                 if (want > 0m)
@@ -996,20 +976,29 @@ public static partial class SqlServerStages
                 DropStageRow(conn, tx, mine.Value);
                 changed++;
             }
-            else if (!StageAllocationCommandPolicy.MatchesQuantity(CurrentQty(conn, tx, mine.Value), want))
+            else if (!StageAllocationCommandPolicy.MatchesQuantity(existing!.Quantity, want))
             {
                 SetQtyCore(conn, tx, restId, fullId, row, want, mine.Value);
                 changed++;
             }
             if (mine is long id && want > (decimal)Eps)
-                changed += SyncSameFields(conn, tx, id, row.SrcId);
+            {
+                fieldSync.Add((id, row.SrcId));
+                if (fieldSync.Count == 250)
+                {
+                    changed += SyncSameFields(conn, tx, fullId, restId, fieldSync);
+                    fieldSync.Clear();
+                }
+            }
         }
+        if (fieldSync.Count != 0)
+            changed += SyncSameFields(conn, tx, fullId, restId, fieldSync);
         // Строки, удалённые из полного КП, уходят и из остатка.
-        foreach (var (rowId, srcId) in originalRestRows)
+        foreach (var (srcId, existing) in restBySource)
         {
             if (!sourceIds.Contains(srcId))
             {
-                DropStageRow(conn, tx, rowId);
+                DropStageRow(conn, tx, existing.Id);
                 changed++;
             }
         }
@@ -1018,36 +1007,55 @@ public static partial class SqlServerStages
         return changed;
     }
 
-    private static int SyncSameFields(SqlConnection conn, SqlTransaction tx, long stageRowId, long srcId)
+    private static int SyncSameFields(SqlConnection conn, SqlTransaction tx, long fullId,
+        long restId, IReadOnlyList<(long Destination, long Source)> pairs)
     {
-        var changed = 0;
-        using (var update = new SqlCommand(
-            "UPDATE dst SET dst.name=src.name, dst.unit=src.unit, dst.price=src.price, " +
-            "dst.purchase_price=src.purchase_price, dst.note=src.note, dst.work_price=src.work_price, " +
-            "dst.area_manual=src.area_manual, dst.num=src.num " +
-            "FROM dbo.positions dst JOIN dbo.positions src ON src.id=@src " +
-            "WHERE dst.id=@id AND (dst.name<>src.name OR dst.unit<>src.unit OR dst.price<>src.price " +
-            "OR ISNULL(dst.purchase_price,0)<>ISNULL(src.purchase_price,0) OR dst.note<>src.note " +
-            "OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0) OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) " +
-            "OR dst.num<>src.num)", conn, tx))
+        if (pairs.Count is < 1 or > 250) throw new ArgumentOutOfRangeException(nameof(pairs));
+        using var update = new SqlCommand { Connection = conn, Transaction = tx };
+        update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        update.Parameters.Add("@rest", SqlDbType.BigInt).Value = restId;
+        var values = new string[pairs.Count];
+        for (var index = 0; index < pairs.Count; index++)
         {
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageRowId;
-            update.Parameters.Add("@src", SqlDbType.BigInt).Value = srcId;
-            changed = update.ExecuteNonQuery();
+            values[index] = $"(@dst{index},@src{index})";
+            update.Parameters.Add($"@dst{index}", SqlDbType.BigInt).Value = pairs[index].Destination;
+            update.Parameters.Add($"@src{index}", SqlDbType.BigInt).Value = pairs[index].Source;
         }
-        return changed;
+        // Keep the previous field comparison and NULL/zero semantics. Exact
+        // source/destination pairs, both document memberships and row links
+        // are verified before the set-based update; no inferred IDs.
+        update.CommandText = "SET NOCOUNT ON; DECLARE @pairs TABLE(dst bigint PRIMARY KEY,src bigint NOT NULL UNIQUE); " +
+            "INSERT @pairs(dst,src) VALUES " + string.Join(",", values) + ";" + """
+            IF (SELECT COUNT_BIG(*) FROM @pairs v JOIN dbo.positions dst ON dst.id=v.dst
+                JOIN dbo.positions src ON src.id=v.src JOIN dbo.systems d ON d.id=dst.system_id
+                JOIN dbo.systems s ON s.id=src.system_id
+                WHERE d.contract_id=@rest AND s.contract_id=@full AND dst.stage_src=src.id
+                  AND dst.parent_id IS NULL AND src.parent_id IS NULL
+                  AND dst.out_of_kp=0 AND src.out_of_kp=0)<>(SELECT COUNT_BIG(*) FROM @pairs)
+                THROW 51007,'Rest field scope changed',1;
+            UPDATE dst SET dst.name=src.name, dst.unit=src.unit, dst.price=src.price,
+                dst.purchase_price=src.purchase_price, dst.note=src.note, dst.work_price=src.work_price,
+                dst.area_manual=src.area_manual, dst.num=src.num
+            FROM @pairs v JOIN dbo.positions dst ON dst.id=v.dst JOIN dbo.positions src ON src.id=v.src
+            WHERE (dst.name<>src.name OR dst.unit<>src.unit OR dst.price<>src.price
+                OR ISNULL(dst.purchase_price,0)<>ISNULL(src.purchase_price,0) OR dst.note<>src.note
+                OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0)
+                OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) OR dst.num<>src.num);
+            SELECT @@ROWCOUNT;
+            """;
+        return SqlInteger.RequireInt32(update.ExecuteScalar());
     }
 
     private static int PutRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long stageId)
     {
         var n = 0;
         var (_, rows) = StageTable(conn, fullId, tx);
+        var existing = StageExistingRowReader.ReadStage(conn, tx, stageId);
         foreach (var row in rows)
         {
             if (!StageAllocationCommandPolicy.HasTransferableRest(row.Rest)) continue;
-            var mine = StageRowId(conn, tx, stageId, row.SrcId);
-            var current = mine is long id ? CurrentQty(conn, tx, id) : 0m;
-            SetQtyCore(conn, tx, stageId, fullId, row, current + row.Rest, mine);
+            existing.TryGetValue(row.SrcId, out var mine);
+            SetQtyCore(conn, tx, stageId, fullId, row, (mine?.Quantity ?? 0m) + row.Rest, mine?.Id);
             n++;
         }
         return n;
@@ -1090,23 +1098,6 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
         var value = cmd.ExecuteScalar();
         return value is null or DBNull ? 0m : Money.FromDouble(Convert.ToDouble(value, CultureInfo.InvariantCulture));
-    }
-
-    private static long? StageRowId(SqlConnection conn, SqlTransaction tx, long stageId, long srcId) =>
-        StageExistingRowReader.Read(conn, tx, stageId, srcId)?.Id;
-
-    private static List<(long RowId, long SrcId)> StageRowsOf(SqlConnection conn, SqlTransaction tx, long stageId)
-    {
-        var list = new List<(long, long)>();
-        using var cmd = new SqlCommand(
-            "SELECT p.id, p.stage_src FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx);
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-            list.Add((SqlInteger.ReadInt64(r, 0),
-                SqlInteger.ReadInt64(r, 1)));
-        return list;
     }
 
     private static long? RestDoc(SqlConnection conn, SqlTransaction tx, long fullId)

@@ -52,4 +52,34 @@ public sealed class StageExistingRowReaderTests
         Assert.Contains("sy.contract_id=@stage AND p.stage_src=@src", sql);
         Assert.Contains("p.parent_id IS NULL AND p.out_of_kp=0", sql);
     }
+    [Fact]
+    public void StageMapPreservesSourceIdentityZeroAndPrecision()
+    {
+        using var table = new DataTable();
+        table.Columns.Add("src", typeof(long));
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("qty", typeof(double));
+        table.Rows.Add(10L, 5000000000L, DBNull.Value);
+        table.Rows.Add(11L, 5000000001L, 12.345678d);
+        using var reader = table.CreateDataReader();
+        var rows = StageExistingRowReader.ReadStageRows(reader);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new StageExistingRowReader.Row(5000000000L, 0m), rows[10L]);
+        Assert.Equal(new StageExistingRowReader.Row(5000000001L, 12.345678m), rows[11L]);
+        Assert.False(rows.ContainsKey(12L));
+    }
+
+    [Fact]
+    public void StageMapRejectsDuplicateSource()
+    {
+        using var table = new DataTable();
+        table.Columns.Add("src", typeof(long));
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("qty", typeof(double));
+        table.Rows.Add(10L, 42L, 1d);
+        table.Rows.Add(10L, 43L, 1d);
+        using var reader = table.CreateDataReader();
+        Assert.Throws<InvalidOperationException>(() => StageExistingRowReader.ReadStageRows(reader));
+    }
+
 }

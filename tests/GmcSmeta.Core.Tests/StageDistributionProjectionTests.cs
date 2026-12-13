@@ -61,9 +61,9 @@ public sealed class StageDistributionProjectionTests
             root = root.Parent;
         Assert.NotNull(root);
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.cs"));
-        Assert.Equal(2, code.Split("!map.TryAdd(srcId, qty)", StringSplitOptions.None).Length - 1);
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx, batchRead: false)", code);
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, batchRead: true, token: token)", code);
+        Assert.Equal(1, code.Split("!map.TryAdd(srcId, qty)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx)", code);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, token: token)", code);
         Assert.Contains("rows.Add(projection.Project(", code);
     }
 }
