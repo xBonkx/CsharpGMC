@@ -3,7 +3,12 @@ using System.Collections.Frozen;
 namespace GmcSmeta.Core.Db;
 
 [Flags]
-public enum SqlPositionFeedFields { Note = 1, PurchasePrice = 2 }
+public enum SqlPositionFeedFields
+{
+    Note = 1, PurchasePrice = 2, Quantity = 4, SalePrice = 8, WorkPrice = 16,
+    Numeric = PurchasePrice | Quantity | SalePrice | WorkPrice,
+    All = Note | Numeric
+}
 
 /// <summary>
 /// Exact plain-position projection membership captured with a completed Snapshot bootstrap.
@@ -21,7 +26,7 @@ public sealed class SqlNoteFeedView
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(positions);
-        if (fields == 0 || (fields & ~(SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice)) != 0)
+        if (fields == 0 || (fields & ~SqlPositionFeedFields.All) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
         Fields = fields;
@@ -85,12 +90,9 @@ public sealed class SqlNoteFeedPublicationGate
         if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
         if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
         var changed = false;
-        if ((fields & SqlPositionFeedFields.Note) != 0)
-            changed |= pending ? _pending.Add((positionId, SqlPositionFeedFields.Note)) :
-                _pending.Remove((positionId, SqlPositionFeedFields.Note));
-        if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
-            changed |= pending ? _pending.Add((positionId, SqlPositionFeedFields.PurchasePrice)) :
-                _pending.Remove((positionId, SqlPositionFeedFields.PurchasePrice));
+        foreach (var field in SqlPositionFeedProjection.FieldGroups)
+            if ((fields & field) != 0)
+                changed |= pending ? _pending.Add((positionId, field)) : _pending.Remove((positionId, field));
         if (changed) Retire();
     }
 

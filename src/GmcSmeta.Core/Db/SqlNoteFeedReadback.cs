@@ -12,23 +12,30 @@ public sealed class SqlNoteFeedRefreshResult
     public SqlNoteFeedRefreshState State { get; }
     public IReadOnlyList<SqlNoteWriteBaseline> Originals { get; }
     public IReadOnlyList<SqlPurchasePriceOriginal> PurchasePrices { get; }
+    public IReadOnlyList<SqlPurchasePriceOriginal> NumericOriginals { get; }
     public string? Reason { get; }
 
     internal SqlNoteFeedRefreshResult(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page,
         SqlNoteFeedRefreshState state, IReadOnlyList<SqlNoteWriteBaseline> originals, string? reason = null,
-        IReadOnlyList<SqlPurchasePriceOriginal>? purchasePrices = null)
-    { Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason; PurchasePrices = purchasePrices ?? []; }
+        IReadOnlyList<SqlPurchasePriceOriginal>? numericOriginals = null)
+    {
+        Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason;
+        NumericOriginals = numericOriginals ?? [];
+        PurchasePrices = Array.AsReadOnly(NumericOriginals.Where(o => o.Field == SqlPositionNumericField.PurchasePrice).ToArray());
+    }
 }
 
 internal sealed record SqlNoteFeedPlan(SqlNoteFeedRefreshState State, long[] Positions, string? Reason = null)
 {
-    internal long[] PurchasePositions { get; init; } = [];
+    internal (long Id, SqlPositionFeedFields Fields)[] Targets { get; init; } = [];
+    internal long[] PurchasePositions => Targets.Where(t => (t.Fields & SqlPositionFeedFields.PurchasePrice) != 0)
+        .Select(t => t.Id).ToArray();
 }
 
 /// <summary>
 /// Candidate read-only position refresh. One caller-owned Snapshot for the feed and targeted originals.
 /// Invoke off the UI thread; never publish before successful transaction completion.
-/// Supports plain note and purchase-price projections only. Unknown fields require a new bootstrap.
+/// Supports plain note and numeric field projections only, not aggregate views. Unknown fields require bootstrap.
 /// </summary>
 public static class SqlNoteFeedReadback
 {
@@ -68,22 +75,16 @@ public static class SqlNoteFeedReadback
         var plan = Plan(ticket, page);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
             return new(ticket, page, plan.State, [], plan.Reason);
-        if (plan.Positions.Length == 0 && plan.PurchasePositions.Length == 0)
+        if (plan.Targets.Length == 0)
             return new(ticket, page, SqlNoteFeedRefreshState.Ready, []);
         try
         {
-            IReadOnlyList<SqlNoteWriteBaseline> originals = plan.Positions.Length == 0 ? [] :
-                SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction,
-                    plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray());
+            var projection = SqlPositionFeedProjection.Read(connection, transaction, ticket.View.ContractId, plan.Targets);
             token.ThrowIfCancellationRequested();
-            IReadOnlyList<SqlPurchasePriceOriginal> prices = plan.PurchasePositions.Length == 0 ? [] :
-                SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
-                    plan.PurchasePositions.Select(id => (ticket.View.ContractId, id)).ToArray());
-            token.ThrowIfCancellationRequested();
-            if (originals.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
-                prices.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
+            if (projection.Notes.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch) ||
+                projection.Numbers.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                 return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
-            return new(ticket, page, SqlNoteFeedRefreshState.Ready, originals, purchasePrices: prices);
+            return new(ticket, page, SqlNoteFeedRefreshState.Ready, projection.Notes, numericOriginals: projection.Numbers);
         }
         catch (SqlWriteDependencyException)
         {
@@ -94,8 +95,8 @@ public static class SqlNoteFeedReadback
     internal static SqlNoteFeedPlan Plan(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page)
     {
         if (page.RequiresResync) return new(SqlNoteFeedRefreshState.RequiresResync, [], page.Reason);
-        var positions = new HashSet<long>();
-        var prices = new HashSet<long>();
+        var targets = new Dictionary<long, SqlPositionFeedFields>();
+        var count = 0;
         var overlaps = false;
         var oversized = false;
         foreach (var notification in page.Notifications)
@@ -108,21 +109,19 @@ public static class SqlNoteFeedReadback
                 // narrow projection. Unknown structural/aggregate targets fail closed.
                 if (target.Entity != SqlWriteEntity.Position)
                     return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
-                var field = target.Field switch
+                var fields = SqlPositionFeedProjection.GroupFor(target.Field);
+                if (fields == 0) return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
+                fields &= ticket.View.Fields;
+                if (fields == 0 || !ticket.View.Positions.Contains(target.Id)) continue;
+                foreach (var field in SqlPositionFeedProjection.FieldGroups)
                 {
-                    "note" => SqlPositionFeedFields.Note,
-                    "purchase_price" or "formulas" or SqlFormulaKeyEvidence.PurchaseTarget => SqlPositionFeedFields.PurchasePrice,
-                    _ => (SqlPositionFeedFields)0
-                };
-                if (field == 0) return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
-                if ((ticket.View.Fields & field) == 0 || !ticket.View.Positions.Contains(target.Id)) continue;
-                if (ticket.Pending.Contains((target.Id, field))) overlaps = true;
-                // One bounded budget across both projections; repeated price/formula
-                // notifications for one row count as one original.
-                if (!oversized)
-                {
-                    (field == SqlPositionFeedFields.Note ? positions : prices).Add(target.Id);
-                    oversized = positions.Count + prices.Count > SqlNoteWriteBaseline.MaxRefreshPositions;
+                    if ((fields & field) == 0) continue;
+                    if (ticket.Pending.Contains((target.Id, field))) overlaps = true;
+                    if (oversized) continue;
+                    targets.TryGetValue(target.Id, out var existing);
+                    if ((existing & field) != 0) continue;
+                    targets[target.Id] = existing | field;
+                    oversized = ++count > SqlNoteWriteBaseline.MaxRefreshPositions;
                 }
             }
         }
@@ -133,6 +132,9 @@ public static class SqlNoteFeedReadback
             return page.Notifications.Count > 1
                 ? new(SqlNoteFeedRefreshState.ReducePageSize, [], "RefreshTargetBudget")
                 : new(SqlNoteFeedRefreshState.RequiresResync, [], "SingleOperationExceedsRefreshBudget");
-        return new(SqlNoteFeedRefreshState.Ready, positions.Order().ToArray()) { PurchasePositions = prices.Order().ToArray() };
+        var ordered = targets.OrderBy(p => p.Key).Select(p => (Id: p.Key, Fields: p.Value)).ToArray();
+        return new(SqlNoteFeedRefreshState.Ready,
+            ordered.Where(t => (t.Fields & SqlPositionFeedFields.Note) != 0).Select(t => t.Id).ToArray())
+        { Targets = ordered };
     }
 }

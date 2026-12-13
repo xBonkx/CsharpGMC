@@ -18,7 +18,7 @@ public sealed class SqlPurchasePriceOriginal
     public SqlWriteValue Price { get; } // historical name; scalar for Field
     public SqlWriteValue Formulas { get; }
 
-    private SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
+    internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field)
     {
         _ = SqlPositionNumericPolicy.Column(field);

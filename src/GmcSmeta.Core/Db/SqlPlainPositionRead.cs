@@ -12,7 +12,7 @@ internal static class SqlPlainPositionRead
     // Unconverted business writers are rejected by the admitted database's DML guards.
     private const string CandidateSql = """
         SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}}
-        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}})
         JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
         CROSS JOIN dbo.gmc_write_protocol pm
@@ -55,16 +55,50 @@ internal static class SqlPlainPositionRead
                 .Replace("{{lockPredicate}}", SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0" : ""),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
+        return ReadCore(conn, tx, targets, template, project, null);
+    }
+
+    // The projected rows are selected once, even when several fields of the same row
+    // have changed. The raw JSON column is fetched at most once per requested row.
+    internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
+        Func<SqlDataReader, long, long, T> project)
+    {
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Projection read requires active Snapshot.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        var template = CandidateSql.Replace("{{value}}", "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
+            .Replace("{{extra}}", """
+                ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
+                ,CASE WHEN (requested.mask & 4)<>0 THEN p.qty END
+                ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END
+                ,CASE WHEN (requested.mask & 16)<>0 THEN p.work_price END
+                ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
+                """)
+            .Replace("{{lockPredicate}}", "AND ((requested.mask & 29)=0 OR c.locked=0)");
+        return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
+            template, project, targets.Select(t => (int)t.Fields).ToArray());
+    }
+
+    private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, string template,
+        Func<SqlDataReader, long, long, T> project, int[]? masks)
+    {
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
         var values = new string[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix + ")";
+            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix +
+                (masks is null ? "" : "," + masks[index].ToString(System.Globalization.CultureInfo.InvariantCulture)) + ")";
             command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
             command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = targets[index].ContractId;
         }
-        command.CommandText = template.Replace("{{targets}}", string.Join(",", values));
+        command.CommandText = template.Replace("{{targets}}", string.Join(",", values))
+            .Replace("{{maskColumn}}", masks is null ? "" : ",mask");
         using var reader = command.ExecuteReader();
         var result = new T[targets.Count];
         for (var index = 0; index < targets.Count; index++)
