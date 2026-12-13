@@ -56,4 +56,39 @@ public sealed class SqlWriteCompactReceiptTests
             Assert.Equal(original.Expected, inverse.Desired);
         }
     }
+
+    [Fact]
+    public void ConfirmedReceiptGuardRejectsForeignOperationSessionAndUnconfirmedOutcome()
+    {
+        var intent = Intent();
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var confirmed = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.Same(receipt, SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, confirmed));
+        Assert.False(SqlWriteReceipt.IsConfirmed(Guid.NewGuid(), intent, confirmed));
+        Assert.False(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId, Intent(), confirmed));
+        Assert.False(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId, intent, new(SqlWriteExecutionState.Unconfirmed, receipt)));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent,
+            new(SqlWriteExecutionState.ConfirmedApplied)));
+        var changed = new SqlWriteIntent(intent.OperationId, intent.ClientSessionId, "different_kind", intent.Changes,
+            intent.Expectations, intent.AtomicGroupId, intent.ProtocolEpoch);
+        Assert.False(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId, changed, confirmed));
+    }
+
+    [Fact]
+    public void CompactUndoKeepsInterleavedAndTrailingUnwrittenOriginals()
+    {
+        SqlWriteTarget Target(long id) => new(SqlWriteEntity.Position, id, "note");
+        var old = SqlWriteValue.From("old");
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "group",
+            [new(Target(2), old, SqlWriteValue.From("new")), new(Target(4), old, old)],
+            [new(Target(1), old), new(Target(3), old), new(Target(5), old)]);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var inverse = SqlWriteUndoStep.FromConfirmed(intent.ClientSessionId, intent,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt)).CreateInverse(Guid.NewGuid(), "history");
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, inverse.Expectations.Select(e => e.Target.Id));
+        Assert.Equal(new long[] { 2, 4 }, inverse.Changes.Select(c => c.Target.Id));
+        Assert.All(inverse.Expectations.Where(e => e.Target.Id != 2), e => Assert.Equal(old, e.Expected));
+        Assert.Equal(SqlWriteValue.From("new"), inverse.Expectations.Single(e => e.Target.Id == 2).Expected);
+    }
+
 }
