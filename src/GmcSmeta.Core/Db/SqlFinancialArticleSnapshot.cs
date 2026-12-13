@@ -137,6 +137,7 @@ public sealed class SqlFinancialArticleSnapshot
 
         var missingCostDelta = 0;
         var basis = clientBasis;
+        var clientCalculation = SqlClientCalculation.None;
         var clientRows = basis is not null && rows.Count != 0 ? new Dictionary<long, DomainTotals.ClientRow>(rows.Count) : null;
         if (rows.Count != 0)
         {
@@ -166,11 +167,15 @@ public sealed class SqlFinancialArticleSnapshot
                 ? basis.TryAdvance(rows, clientRows, token) : null;
             ContractTotals? observed;
             if (nextBasis is not null)
+            {
                 observed = nextBasis.Document;
+                clientCalculation = SqlClientCalculation.ExactDelta;
+            }
             else
             {
                 // Out-of-proof values retain canonical ordered SQL calculation.
                 // Rebuild evidence during that same scan; no extra query.
+                clientCalculation = SqlClientCalculation.FullNumericRead;
                 var capture = new DomainTotals.ClientCapture();
                 observed = DomainTotals.ReadSqlBatch(conn,
                     new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
@@ -199,7 +204,7 @@ public sealed class SqlFinancialArticleSnapshot
             totals = SqlServerCostTotals.ApplyFinancialAmounts(totals, amounts.Amounts, document, noCost);
         }
         token.ThrowIfCancellationRequested();
-        return new(readback, new(original, View, page.Cursor, amounts, totals, basis));
+        return new(readback, new(original, View, page.Cursor, amounts, totals, basis), clientCalculation);
     }
 
     internal static bool SameClientContext(ContractTotals before, ContractTotals after) =>
@@ -314,10 +319,14 @@ public sealed class SqlFinancialArticleSnapshot
     }
 }
 
+internal enum SqlClientCalculation { None, ExactDelta, FullNumericRead }
+
 public sealed class SqlFinancialArticleRefresh
 {
     public SqlNoteFeedRefreshResult Readback { get; }
     public SqlFinancialArticleSnapshot? Next { get; }
-    internal SqlFinancialArticleRefresh(SqlNoteFeedRefreshResult readback, SqlFinancialArticleSnapshot? next)
-    { Readback = readback; Next = next; }
+    internal SqlClientCalculation ClientCalculation { get; }
+    internal SqlFinancialArticleRefresh(SqlNoteFeedRefreshResult readback, SqlFinancialArticleSnapshot? next,
+        SqlClientCalculation clientCalculation = SqlClientCalculation.None)
+    { Readback = readback; Next = next; ClientCalculation = clientCalculation; }
 }
