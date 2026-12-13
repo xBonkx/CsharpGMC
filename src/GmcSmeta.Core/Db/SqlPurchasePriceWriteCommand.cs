@@ -90,10 +90,8 @@ public sealed class SqlPurchasePriceWriteCommand : ISqlWriteAdapter
 
     public IReadOnlyList<SqlPurchasePriceOriginal> AdvanceConfirmedMany(SqlWriteExecutionResult result)
     {
-        ArgumentNullException.ThrowIfNull(result);
-        if (result.State != SqlWriteExecutionState.ConfirmedApplied || result.Receipt is not { } receipt ||
-            receipt.OperationId != Intent.OperationId || receipt.ClientSessionId != Intent.ClientSessionId ||
-            receipt.RequestFingerprint != Intent.RequestFingerprint || receipt.Changes.Count != Originals.Count * 2)
+        var receipt = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        if (receipt.Changes.Count != Originals.Count * 2)
             throw new InvalidOperationException("Only this exact confirmed price receipt can advance its originals.");
         var advanced = new SqlPurchasePriceOriginal[Originals.Count];
         for (var index = 0; index < Originals.Count; index++)
