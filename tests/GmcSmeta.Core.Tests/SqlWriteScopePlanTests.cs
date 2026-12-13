@@ -52,4 +52,35 @@ public sealed class SqlWriteScopePlanTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new SqlWriteScopeKey(SqlWriteEntity.Position, 0, SqlWriteScopeRole.State));
         Assert.Throws<ArgumentOutOfRangeException>(() => new SqlWriteScopeKey(SqlWriteEntity.Position, 1, (SqlWriteScopeRole)999));
     }
+    [Fact]
+    public void LockBindingUsesOneParameterPerScopeAndClosedModeLiterals()
+    {
+        var plan = new SqlWriteScopePlan([Parent(), Field(1)]);
+        using var command = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(command, plan, 123);
+        Assert.Equal(3, command.Parameters.Count);
+        Assert.Equal(123, command.Parameters["@timeout"].Value);
+        Assert.Equal(plan.Requests[0].Key.Resource, command.Parameters["@resource0"].Value);
+        Assert.Equal(plan.Requests[1].Key.Resource, command.Parameters["@resource1"].Value);
+        Assert.Contains("@Resource=@resource0,@LockMode=N'Shared'", command.CommandText);
+        Assert.Contains("@Resource=@resource1,@LockMode=N'Exclusive'", command.CommandText);
+        Assert.DoesNotContain(plan.Requests[0].Key.Resource, command.CommandText);
+        Assert.DoesNotContain(plan.Requests[1].Key.Resource, command.CommandText);
+        Assert.DoesNotContain("\\n", command.CommandText);
+        Assert.EndsWith("SELECT 0,-1;", command.CommandText);
+    }
+
+    [Fact]
+    public void LockBindingPreservesBudgetAndOrderAtMaximumPlan()
+    {
+        var plan = new SqlWriteScopePlan(Enumerable.Range(1, 1000).Reverse().Select(i => Field(i)));
+        using var command = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(command, plan, 0);
+        Assert.Equal(1001, command.Parameters.Count);
+        Assert.Equal(plan.Requests[999].Key.Resource, command.Parameters["@resource999"].Value);
+        Assert.Throws<ArgumentException>(() => SqlWriteScopeLocks.BindAcquisition(
+            command, new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i => Field(i))), 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteScopeLocks.BindAcquisition(command, plan, 15001));
+    }
+
 }
