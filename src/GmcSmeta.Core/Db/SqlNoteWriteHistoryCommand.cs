@@ -24,8 +24,12 @@ public sealed class SqlNoteWriteHistoryCommand : ISqlWriteAdapter
 
     public static SqlNoteWriteHistoryCommand CreateInverse(Guid ownerSession,
         IEnumerable<SqlNoteWriteBaseline> sourceOriginals, SqlWriteIntent source, SqlWriteExecutionResult result, Guid operationId)
+        => CreateInverse(ownerSession, sourceOriginals, source, result, operationId, allowUnchanged: false);
+
+    internal static SqlNoteWriteHistoryCommand CreateInverse(Guid ownerSession,
+        IEnumerable<SqlNoteWriteBaseline> sourceOriginals, SqlWriteIntent source, SqlWriteExecutionResult result, Guid operationId, bool allowUnchanged)
     {
-        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, source, result);
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, source, result, allowUnchanged);
         if (source.Kind is not (SqlNoteWriteAdapter.CommandKind or SqlNoteWriteBatchAdapter.CommandKind or CommandKind))
             throw new ArgumentException("A supported confirmed note operation is required.", nameof(source));
         var sourceAdapter = new SqlNoteWriteBatchAdapter(sourceOriginals, source.Kind, exactHistory: source.Kind == CommandKind);
