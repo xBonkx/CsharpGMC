@@ -1,0 +1,188 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlTotalsArticleChecks
+{
+    internal static string[] Run(string cs, Guid epoch, Guid session, int document, long row)
+    {
+        using var conn = new SqlConnection(cs);
+        conn.Open();
+        using (var register = new SqlCommand("""
+            INSERT dbo.gmc_write_adapters VALUES (N'totals_internal_articles',2,1),(N'totals_internal_articles_history',2,1)
+            """, conn)) register.ExecuteNonQuery();
+        var outcomes = new List<string>();
+        var peer = Guid.NewGuid();
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS " + name); }
+        SqlTotalsArticleOriginal Read() => SqlTotalsArticleOriginal.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        SqlTotalsArticleCommand Create(SqlTotalsArticleOriginal original, SqlTotalsArticle article, decimal? amount, Guid? actor = null) =>
+            SqlTotalsArticleCommand.Create(original, Guid.NewGuid(), actor ?? session,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = amount });
+        SqlWriteExecutionResult Execute(SqlTotalsArticleCommand command) =>
+            SqlWriteExecutor.Execute(cs, command.Intent, command);
+        SqlWriteExecutionResult Applied(SqlWriteExecutionResult result)
+        {
+            if (result.State != SqlWriteExecutionState.ConfirmedApplied)
+                throw new Exception("Internal article failed: " + result.ErrorType + "/" + result.SqlErrorNumber);
+            return result;
+        }
+        void Set(SqlTotalsArticle article, decimal? amount) => Applied(Execute(Create(Read(), article, amount, peer)));
+        void Expect(SqlTotalsArticle article, object? value)
+        {
+            if (!Read().Value(article).Equals(SqlWriteValue.From(value)))
+                throw new Exception("Unexpected article " + article);
+        }
+        void PeerNote(string input)
+        {
+            var note = SqlNoteWriteBaseline.ReadOriginal(cs, document, row + 900);
+            Applied(SqlWriteExecutor.Execute(cs, note.CreateIntent(Guid.NewGuid(), peer, input), new SqlNoteWriteAdapter(note)));
+        }
+        object? Scalar(string column)
+        {
+            if (column is not ("transport_note" or "transport_amount" or "smr_amount")) throw new ArgumentException("Probe column.");
+            using var cmd = new SqlCommand("SELECT [" + column + "] FROM dbo.contracts WHERE id=@id", conn);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = document;
+            return cmd.ExecuteScalar();
+        }
+        long Journal(Guid operation)
+        {
+            using var query = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation", conn);
+            query.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = operation;
+            return (long)query.ExecuteScalar()!;
+        }
+
+        var transportNote = Scalar("transport_note");
+        var transportAmount = Scalar("transport_amount");
+        var smrAmount = Scalar("smr_amount");
+        var before = Read();
+        var group = SqlTotalsArticleCommand.Create(before, Guid.NewGuid(), session,
+            new Dictionary<SqlTotalsArticle, decimal?> {
+                [SqlTotalsArticle.TransportCost] = 123.456m, [SqlTotalsArticle.PnrCost] = 0m,
+                [SqlTotalsArticle.ConsumablesCost] = null }, Guid.NewGuid());
+        Set(SqlTotalsArticle.OtherCost, 313m);
+        PeerNote("independent article peer note");
+        var ack = Applied(Execute(group));
+        if (ack.Receipt?.Changes.Count != 3 || Journal(group.Intent.OperationId) != 1)
+            throw new Exception("Atomic article receipt incomplete.");
+        Expect(SqlTotalsArticle.TransportCost, 123.456d);
+        Expect(SqlTotalsArticle.PnrCost, 0d);
+        Expect(SqlTotalsArticle.ConsumablesCost, null);
+        Expect(SqlTotalsArticle.OtherCost, 313d);
+        if (!Equals(Scalar("transport_note"), transportNote) || !Equals(Scalar("transport_amount"), transportAmount) ||
+            !Equals(Scalar("smr_amount"), smrAmount))
+            throw new Exception("Direct Totals cost changed transport calculator or client amounts.");
+        var duplicate = Applied(Execute(group));
+        if (!duplicate.AlreadyRecorded || Journal(group.Intent.OperationId) != 1)
+            throw new Exception("Article duplicate did not preserve original receipt.");
+        Pass("totals_articles_atomic_group_preserves_independent_position_and_contract_fields");
+
+        Set(SqlTotalsArticle.OtherCost, 314m);
+        var inverse = group.CreateInverse(session, ack, Guid.NewGuid());
+        var undone = Applied(Execute(inverse));
+        foreach (var article in new[] { SqlTotalsArticle.TransportCost, SqlTotalsArticle.PnrCost, SqlTotalsArticle.ConsumablesCost })
+            Expect(article, before.Value(article).Value);
+        Expect(SqlTotalsArticle.OtherCost, 314d);
+        Applied(Execute(inverse.CreateInverse(session, undone, Guid.NewGuid())));
+        Expect(SqlTotalsArticle.TransportCost, 123.456d);
+        Expect(SqlTotalsArticle.OtherCost, 314d);
+        Pass("totals_articles_exact_own_undo_redo_preserves_foreign_article");
+
+        var staleBasis = Read();
+        var stale = SqlTotalsArticleCommand.Create(staleBasis, Guid.NewGuid(), session,
+            new Dictionary<SqlTotalsArticle, decimal?> {
+                [SqlTotalsArticle.TransportCost] = 400m, [SqlTotalsArticle.ReserveCost] = 500m }, Guid.NewGuid());
+        Set(SqlTotalsArticle.TransportCost, 401m);
+        var refusal = Execute(stale);
+        if (refusal.State != SqlWriteExecutionState.Rejected || refusal.Conflict is not { Isolated: true } conflict ||
+            conflict.Target.Field != "transport_cost" || !conflict.Current.Equals(SqlWriteValue.From(401d)) ||
+            Journal(stale.Intent.OperationId) != 0)
+            throw new Exception("Article conflict evidence missing.");
+        Expect(SqlTotalsArticle.ReserveCost, staleBasis.Value(SqlTotalsArticle.ReserveCost).Value);
+        Expect(SqlTotalsArticle.TransportCost, 401d);
+        if (SqlWriteExecutor.Reconcile(cs, stale.Intent).State != SqlWriteExecutionState.ConfirmedFenced ||
+            Execute(stale).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("Rejected article was replayed after its fence.");
+        Pass("totals_articles_same_field_rejects_complete_group_and_fences_replay");
+
+        // The narrow internal cost path intentionally remains editable when signed.
+        void State(SqlWriteEntity entity, long id, string field, bool old, bool next)
+        {
+            var intent = new SqlWriteIntent(Guid.NewGuid(), peer, "note_state_probe",
+                [new(new(entity, id, field), SqlWriteValue.From(old), SqlWriteValue.From(next))], protocolEpoch: epoch);
+            Applied(SqlWriteExecutor.Execute(cs, intent, new SqlNoteAdapterChecks.StateProbeAdapter()));
+        }
+        State(SqlWriteEntity.Contract, document, "locked", false, true);
+        try { Set(SqlTotalsArticle.PnrCost, 11m); Expect(SqlTotalsArticle.PnrCost, 11d); }
+        finally { State(SqlWriteEntity.Contract, document, "locked", true, false); }
+        var protectedBasis = Read();
+        var protectedCommand = Create(protectedBasis, SqlTotalsArticle.PnrCost, 12m);
+        State(SqlWriteEntity.Contract, document, "kp_archived", false, true);
+        try
+        {
+            var result = Execute(protectedCommand);
+            if (result.State != SqlWriteExecutionState.Rejected || result.Conflict is not null ||
+                result.ErrorType != nameof(SqlWriteDependencyException))
+                throw new Exception("Archived document allowed an internal article edit.");
+        }
+        finally { State(SqlWriteEntity.Contract, document, "kp_archived", true, false); }
+        Pass("totals_articles_signed_cost_exception_and_archived_document_guard");
+
+        var bootstrap = SqlTotalsArticleFeed.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        var gate = new SqlNoteFeedPublicationGate(bootstrap.View, bootstrap.Cursor);
+        gate.SetPending(document, SqlPositionFeedFields.PnrCost, true);
+        PeerNote("article feed unrelated position");
+        Set(SqlTotalsArticle.OtherCost, 315m);
+        Set(SqlTotalsArticle.ReserveCost, 316m);
+        var ticket = gate.TryBegin()!;
+        SqlNoteFeedRefreshResult refresh;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            refresh = SqlNoteFeedReadback.Read(conn, snapshot, ticket);
+            snapshot.Commit();
+        }
+        if (refresh.State != SqlNoteFeedRefreshState.Ready ||
+            refresh.ArticleFields != (SqlPositionFeedFields.OtherCost | SqlPositionFeedFields.ReserveCost) ||
+            refresh.ArticleOriginal is null || !gate.CanPublish(refresh))
+            throw new Exception("Article feed lost exact changed fields or blocked independent input.");
+        var merged = bootstrap.Original.MergeObserved(refresh);
+        if (!merged.Value(SqlTotalsArticle.OtherCost).Equals(SqlWriteValue.From(315d)) ||
+            !merged.Value(SqlTotalsArticle.ReserveCost).Equals(SqlWriteValue.From(316d)) ||
+            !merged.Value(SqlTotalsArticle.PnrCost).Equals(bootstrap.Original.Value(SqlTotalsArticle.PnrCost)) ||
+            !gate.ConfirmPublished(refresh))
+            throw new Exception("Article feed overwrote a pending field or lost the cursor.");
+        Set(SqlTotalsArticle.PnrCost, 17m);
+        ticket = gate.TryBegin()!;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            refresh = SqlNoteFeedReadback.Read(conn, snapshot, ticket);
+            snapshot.Commit();
+        }
+        if (refresh.State != SqlNoteFeedRefreshState.DeferredPendingInput || refresh.ArticleOriginal is not null ||
+            !gate.Reject(refresh) || !ReferenceEquals(gate.Cursor, ticket.Cursor))
+            throw new Exception("Pending article update incorrectly advanced cursor.");
+        gate.Close();
+        Pass("totals_articles_feed_merges_only_changed_fields_and_defers_pending_overlap");
+
+        var queueBasis = Read();
+        var failed = Create(queueBasis, SqlTotalsArticle.PnrCost, 21m);
+        var independent = Create(queueBasis, SqlTotalsArticle.OtherCost, 22m);
+        var overlapping = Create(queueBasis, SqlTotalsArticle.PnrCost, 23m);
+        Set(SqlTotalsArticle.PnrCost, 24m);
+        var fifo = new OrderedWriteGate();
+        using var hold = fifo.Reserve();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, prepared))));
+        var tasks = new[] { failed, independent, overlapping }.Select(command =>
+            queue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent, command), fifo.Reserve())).ToArray();
+        hold.Dispose();
+        var receipts = Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        queue.WhenIdleAsync().GetAwaiter().GetResult();
+        if (receipts[0].Saved || !receipts[0].IsolatedConflict || !receipts[1].Saved || receipts[2].Saved ||
+            !ReferenceEquals(receipts[2].ScopedIntent, overlapping.Intent) || !queue.Blocked)
+            throw new Exception("Article FIFO lost independent continuation or overlapping input.");
+        Expect(SqlTotalsArticle.PnrCost, 24d);
+        Expect(SqlTotalsArticle.OtherCost, 22d);
+        Pass("totals_articles_fifo_continues_independent_article_after_isolated_conflict");
+        return outcomes.ToArray();
+    }
+}
