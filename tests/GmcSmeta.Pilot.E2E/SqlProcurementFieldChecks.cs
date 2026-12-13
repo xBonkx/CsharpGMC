@@ -95,24 +95,43 @@ internal static class SqlProcurementFieldChecks
             Expect(a, SqlProcurementField.OrderRef, "A-12");
             Pass("procurement_changed_order_stage_rejects_stale_operation");
 
-            var costBasis = Read(a, SqlProcurementField.FactCost);
+            var queueBootstrap = SqlProcurementFeedBootstrap.CaptureAsync(cs, document, [a],
+                SqlPositionFeedFields.FactCost | SqlPositionFeedFields.ProcurementNote).GetAwaiter().GetResult();
+            var publication = new SqlNoteFeedPublicationGate(queueBootstrap.View, queueBootstrap.Cursor);
+            var costBasis = queueBootstrap.Originals.Single(o => o.Field == SqlProcurementField.FactCost);
             var stale = Create(costBasis, "10");
-            var independent = Create(Read(a, SqlProcurementField.Note), "independent queued note");
+            var independent = Create(queueBootstrap.Originals.Single(o => o.Field == SqlProcurementField.Note), "independent queued note");
             Applied(Execute(Create(costBasis, "11", peer)));
             var gate = new OrderedWriteGate();
             using var hold = gate.Reserve();
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
                 prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs, prepared))));
-            var first = queue.EnqueueScoped(SqlWriteExecutor.Prepare(stale.Intent, stale), gate.Reserve());
-            var second = queue.EnqueueScoped(SqlWriteExecutor.Prepare(independent.Intent, independent), gate.Reserve());
+            var first = queue.EnqueueProtected(SqlWriteExecutor.Prepare(stale.Intent, stale), gate, publication);
+            var second = queue.EnqueueProtected(SqlWriteExecutor.Prepare(independent.Intent, independent), gate, publication);
+            var protectedRead = publication.TryBegin()!;
+            if (protectedRead.Pending.Count != 2)
+                throw new Exception("Protected procurement FIFO did not retain both field groups.");
+            publication.Release(protectedRead);
             hold.Dispose();
-            var results = Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            var results = Task.WhenAll(first.Completion, second.Completion).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
             queue.WhenIdleAsync().GetAwaiter().GetResult();
             if (!results[0].IsolatedConflict || !results[1].Saved || !queue.Blocked)
                 throw new Exception("Procurement FIFO lost independent queued edit.");
             Expect(a, SqlProcurementField.FactCost, 11d);
             Expect(a, SqlProcurementField.Note, "independent queued note");
             Pass("procurement_fifo_continues_independent_same_row_note_after_cost_conflict");
+            // Simulate publication of the acknowledged note in this test owner.
+            // Retain the rejected cost until explicit resolution.
+            second.ReleaseAfterOwnerResolution();
+            var pendingTicket = publication.TryBegin()!;
+            if (!pendingTicket.Pending.SetEquals(new[] { (a, SqlPositionFeedFields.FactCost) }))
+                throw new Exception("Confirmed note released rejected cost protection.");
+            var pendingRead = SqlNoteFeedReadback.ReadAsync(cs, pendingTicket, default).GetAwaiter().GetResult();
+            if (pendingRead.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+                !publication.Reject(pendingRead) || !ReferenceEquals(publication.Cursor, queueBootstrap.Cursor))
+                throw new Exception("Protected procurement FIFO allowed stale publication.");
+            publication.Close();
+            Pass("procurement_protected_fifo_retains_rejected_input_and_feed_cursor");
 
             var both = SqlProcurementFieldOriginal.ReadOriginals(cs, [(document, a), (document, b)], SqlProcurementField.FactCost);
             SqlProcurementFieldCommand Group(IReadOnlyList<SqlProcurementFieldOriginal> rows, string input) =>
