@@ -17,6 +17,7 @@ public sealed class SqlCostGroupOriginal
     private const int MaxKeyChars = 4096;
     private const int MaxScannedRows = 100_000;
     public long ContractId { get; }
+    public Guid ProtocolEpoch { get; private set; }
     public SqlCostGroupMode Mode { get; }
     public long? SystemId { get; }
     public string Name { get; }
@@ -62,7 +63,7 @@ public sealed class SqlCostGroupOriginal
         if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Displayed group requires active Snapshot.");
         var result = new SqlCostGroupOriginal(contractId, mode, systemId, name, unit, supplier, displayedIds);
-        result.RequireCurrent(connection, transaction);
+        result.ProtocolEpoch = result.RequireCurrent(connection, transaction);
         return result;
     }
 
@@ -77,12 +78,12 @@ public sealed class SqlCostGroupOriginal
     internal void RequireTargets(IEnumerable<SqlPurchasePriceOriginal> originals)
     {
         var rows = originals.ToArray();
-        if (rows.Any(o => o.ContractId != ContractId) ||
+        if (rows.Any(o => o.ContractId != ContractId || o.ProtocolEpoch != ProtocolEpoch) ||
             !rows.Select(o => o.PositionId).Order().SequenceEqual(PositionIds))
             throw new ArgumentException("Numeric originals do not exactly cover the captured group.");
     }
 
-    internal void RequireCurrent(SqlConnection connection, SqlTransaction transaction)
+    internal Guid RequireCurrent(SqlConnection connection, SqlTransaction transaction)
     {
         SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
         if (!ReferenceEquals(transaction.Connection, connection) ||
@@ -92,11 +93,12 @@ public sealed class SqlCostGroupOriginal
         // cannot be assumed equivalent (case, trailing spaces, Unicode).
         // Read only identity columns, not financial values or document snapshots.
         using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,p.name,p.unit,sup.name
+            SELECT p.id,p.system_id,p.name,p.unit,sup.name,pm.epoch
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
-            WHERE sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
+            CROSS JOIN dbo.gmc_write_protocol pm
+            WHERE pm.id=1 AND pm.protocol_version=2 AND sy.contract_id=@contract AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
               AND (@system IS NULL OR sy.id=@system)
             ORDER BY p.id;
             """, connection, transaction);
@@ -106,12 +108,17 @@ public sealed class SqlCostGroupOriginal
         var index = 0;
         var scanned = 0;
         long previous = 0;
+        Guid? epoch = null;
         while (reader.Read())
         {
             var id = SqlInteger.ReadInt64(reader, 0);
             if (++scanned > MaxScannedRows || id <= previous)
                 throw new SqlWriteDependencyException("Ambiguous or oversized group membership.");
             previous = id;
+            var actualEpoch = reader.GetGuid(5);
+            epoch ??= actualEpoch;
+            if (actualEpoch == Guid.Empty || epoch != actualEpoch || ProtocolEpoch != Guid.Empty && ProtocolEpoch != actualEpoch)
+                throw new SqlWriteDependencyException("Group protocol epoch changed.");
             string Text(int ordinal)
             {
                 if (reader.IsDBNull(ordinal)) return "";
@@ -123,7 +130,8 @@ public sealed class SqlCostGroupOriginal
             if (index >= PositionIds.Count || PositionIds[index++] != id)
                 throw new SqlWriteDependencyException("Displayed cost group membership changed.");
         }
-        if (index != PositionIds.Count || reader.NextResult())
+        if (index != PositionIds.Count || epoch is null || reader.NextResult())
             throw new SqlWriteDependencyException("Displayed cost group membership changed.");
+        return epoch.Value;
     }
 }

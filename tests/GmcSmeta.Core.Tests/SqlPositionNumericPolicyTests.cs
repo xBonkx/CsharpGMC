@@ -44,6 +44,26 @@ public sealed class SqlPositionNumericPolicyTests
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, SqlWriteValue.From("1"), input.Formula, "1"));
     }
 
+    [Theory]
+    [InlineData(100, 25, 125)]
+    [InlineData(100, -100, 0)]
+    [InlineData(1.235, 0, 1.24)]
+    public void MarkupUsesExistingPythonRounding(double cost, int percent, double expected)
+    {
+        var result = SqlPositionNumericPolicy.PrepareMarkup(SqlWriteValue.From(null), SqlWriteValue.From(cost), percent);
+        Assert.Equal(expected, result.Value);
+    }
+
+    [Fact]
+    public void MarkupSkippedRowsRetainExactOriginalAndRejectInvalidRange()
+    {
+        var sell = SqlWriteValue.From(12d);
+        Assert.Same(sell, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(null), 10));
+        Assert.Same(sell, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(0d), 10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(1d), -101));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(-1d), 10));
+    }
+
     [Fact]
     public void UnknownEnumDoesNotBecomeSqlIdentifier()
     {
