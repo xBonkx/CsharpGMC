@@ -24,17 +24,46 @@ internal static class SqlSystemSmrTransfer
         """;
 
     internal static IReadOnlyList<Entry> Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, int? limit = null)
+        CancellationToken token = default) =>
+        ReadCore(conn, tx, contractId, token, scoped: false).Entries;
+
+    internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries) ReadScoped(
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token)
     {
-        using var cmd = new SqlCommand(ReadSql, conn, tx);
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
+        var result = ReadCore(conn, tx, contractId, token, scoped: true);
+        return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."), result.Entries);
+    }
+
+    private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped)
+    {
+        const string dependencies = """
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id
+              AND (a.signed=1 OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=a.id)))
+              OR EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=@id AND sy.stage_sys_src IS NOT NULL)
+              THEN 1 ELSE 0 END;
+            """;
+        using var cmd = new SqlCommand((scoped ? SqlTotalsArticleOriginal.OriginalSql + dependencies : "") + ReadSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        SqlTotalsArticleOriginal? identity = null;
+        if (scoped)
+        {
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token);
+            if (!identity.Locked.Equals(SqlWriteValue.From(false)) ||
+                identity.SmrMode.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
+                throw new SqlWriteDependencyException("SMR transfer requires an unsigned ordinary KP with known mode.");
+            if (!reader.NextResult() || !reader.Read() || SqlFlag.Read(reader, 0) || reader.Read())
+                throw new SqlWriteDependencyException("SMR transfer has act or linked system dependencies.");
+            if (!reader.NextResult()) throw new InvalidDataException("Missing transfer amounts.");
+        }
         var amounts = new List<(long Id, decimal Amount)>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (limit.HasValue && amounts.Count == limit.Value)
+            if (scoped && amounts.Count == BatchSize)
                 throw new SqlWriteDependencyException("SMR transfer exceeds bounded system scope.");
             amounts.Add((SqlInteger.ReadInt64(reader, 0), Money.FromDouble(FinanceReader.PythonRound(
                 Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2))));
@@ -52,7 +81,7 @@ internal static class SqlSystemSmrTransfer
         }
         if (reader.NextResult() || originals.Count != amounts.Count)
             throw new SqlWriteDependencyException("SMR system membership changed.");
-        return amounts.Select(a => new Entry(a.Id, a.Amount, originals[a.Id])).ToArray();
+        return (identity, amounts.Select(a => new Entry(a.Id, a.Amount, originals[a.Id])).ToArray());
     }
 
     private static SqlWriteValue ReadValue(SqlDataReader reader, int ordinal) =>
