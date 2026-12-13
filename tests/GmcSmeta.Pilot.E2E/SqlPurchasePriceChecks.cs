@@ -253,6 +253,7 @@ internal static class SqlPurchasePriceChecks
         publication.Close();
         Pass("purchase_feed_defers_formula_only_change_during_price_edit_and_replays_afterward");
         outcomes.AddRange(SqlPurchasePriceKeyChecks.Run(cs, epoch, session, document, row, setPhase));
+        outcomes.AddRange(SqlPositionNumericChecks.Run(cs, epoch, session, document, row));
         return outcomes.ToArray();
     }
 
