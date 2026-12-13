@@ -138,6 +138,15 @@ internal static class SqlProcurementSupplierChecks
             throw new Exception("Deferred procurement read was lost.");
         gate.Close();
         Pass("procurement_feed_coalesces_actual_ids_and_replays_pending_note");
+
+        var large = SqlProcurementFeedBootstrap.CaptureLargeAsync(cs, document, [b, a],
+            SqlPositionFeedFields.ProcurementAll).GetAwaiter().GetResult();
+        if (large.Originals.Count != 14 ||
+            !large.Originals.Select(o => o.PositionId).Distinct().SequenceEqual(new[] { b, a }) ||
+            large.Originals.Select(o => o.ProcurementId).Distinct().Count() != 2 ||
+            large.Originals.Any(o => o.ProtocolEpoch != large.Cursor.ProtocolEpoch))
+            throw new Exception("Large procurement entry point lost identity or field groups.");
+        Pass("procurement_large_bootstrap_entry_point_preserves_exact_map_and_fields");
         return outcomes.ToArray();
     }
 
