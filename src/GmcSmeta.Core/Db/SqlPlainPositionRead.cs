@@ -42,11 +42,11 @@ internal static class SqlPlainPositionRead
     // Review-only query: never returns writable baseline objects or uses
     // a synthetic protocol epoch. Schema32 introduces agreement ownership.
     // Keep linked/mapped contracts outside the first narrow note candidate.
-    internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx,
+    internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default)
     {
-        SqlWriteClientAdmission.RequireScopedPilot(conn);
-        if (!ReferenceEquals(tx.Connection, conn) || targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact bounded review target set required.", nameof(targets));
