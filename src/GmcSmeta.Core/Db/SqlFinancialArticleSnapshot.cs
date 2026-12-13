@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using DomainTotals = GmcSmeta.Core.Domain.Totals;
 
 namespace GmcSmeta.Core.Db;
 
@@ -15,10 +16,13 @@ public sealed class SqlFinancialArticleSnapshot
     public CostSummaryData Summary => Amounts.Data;
     public CostTotalsData Totals { get; }
     public CostSummaryAmounts.Snapshot Amounts { get; }
+    private readonly DomainTotals.ClientBasis? clientBasis;
+    internal bool HasExactClientBasis => clientBasis is not null;
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,
-        SqlWriteFeedCursor cursor, CostSummaryAmounts.Snapshot amounts, CostTotalsData totals)
-    { Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals; }
+        SqlWriteFeedCursor cursor, CostSummaryAmounts.Snapshot amounts, CostTotalsData totals,
+        DomainTotals.ClientBasis? clientBasis = null)
+    { Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals; this.clientBasis = clientBasis; }
 
     public static Task<SqlFinancialArticleSnapshot> CaptureAsync(string connectionString, int contractId,
         CancellationToken token = default, bool includePlanningRows = false, bool includeClientAmounts = false)
@@ -39,8 +43,9 @@ public sealed class SqlFinancialArticleSnapshot
         // The narrow article original has already validated schema28 in this
         // transaction. The exact existing financial readers own all formulas.
         var procurements = includePlanningRows ? new Dictionary<long, long>() : null;
+        var capture = includeClientAmounts ? new DomainTotals.ClientCapture() : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var documentTotals, out var rules,
-            token, transaction: tx, rehearsalSchema: 28, financialProcurements: procurements);
+            token, transaction: tx, rehearsalSchema: 28, financialProcurements: procurements, clientCapture: capture);
         if (documentTotals is null || documentTotals.Id != contractId)
             throw new SqlWriteDependencyException("Financial document totals missing.");
         // The freshly built lists are local to this bootstrap. Wrap instead of
@@ -60,7 +65,10 @@ public sealed class SqlFinancialArticleSnapshot
             !totals.Lines.SequenceEqual(verifiedTotals.Lines))
             throw new SqlWriteDependencyException("Article financial baseline differs from canonical full projection.");
         token.ThrowIfCancellationRequested();
-        return new(articles.Original, view, articles.Cursor, amounts, totals);
+        var basis = capture?.Basis;
+        if (basis is not null && (view.FinancialRows is null || !basis.MatchesRoots(view.FinancialRows) ||
+            !basis.MatchesDisplayed(summary.Rows))) basis = null;
+        return new(articles.Original, view, articles.Cursor, amounts, totals, basis);
     }
 
     private static IReadOnlyList<T> Freeze<T>(IReadOnlyList<T> source) =>
@@ -105,7 +113,7 @@ public sealed class SqlFinancialArticleSnapshot
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
         if (readback.ArticleFields == 0 && rows.Count == 0)
-            return new(readback, new(Original, View, page.Cursor, Amounts, Totals));
+            return new(readback, new(Original, View, page.Cursor, Amounts, Totals, clientBasis));
 
         var original = Original;
         var summary = Summary;
@@ -128,12 +136,14 @@ public sealed class SqlFinancialArticleSnapshot
         }
 
         var missingCostDelta = 0;
+        var basis = clientBasis;
+        var clientRows = basis is not null && rows.Count != 0 ? new Dictionary<long, DomainTotals.ClientRow>(rows.Count) : null;
         if (rows.Count != 0)
         {
             try
             {
                 var observedRows = SqlServerCostSummary.ReadFinancialRootRows(conn, tx, View,
-                    rows.Keys.OrderBy(id => id), token);
+                    rows.Keys.OrderBy(id => id), token, clientRows);
                 var patched = SqlServerCostSummary.TryPatchPlanningRows(summary, rows, observedRows,
                     out missingCostDelta, token);
                 if (patched is null) return Resync("UnexpectedFinancialRowChange");
@@ -143,16 +153,37 @@ public sealed class SqlFinancialArticleSnapshot
         }
         var document = summary.DocumentTotals;
         if (document is null) return Resync("FinancialDocumentTotalsMissing");
+        if (clientRows is not null && basis is not null)
+        {
+            // Unexpected numeric changes are a dependency violation, NOT a
+            // precision fallback. Refuse publication even if a full sum works.
+            if (!basis.MatchesChanges(rows, clientRows, token))
+                return Resync("UnexpectedClientNumericChange");
+        }
         if (rows.Values.Any(fields => (fields & SqlNoteFeedView.FinancialClientFields) != 0))
         {
-            // Recompute only the authoritative numeric contract projection in
-            // this same Snapshot. No full Summary text/component/metadata reload.
-            var observed = GmcSmeta.Core.Domain.Totals.ReadSqlBatch(conn,
-                new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
-                rehearsalSchema: 28, token: token, transaction: tx).SingleOrDefault();
-            if (observed is null || !SameClientContext(document, observed) ||
-                rules.Has(observed.Form, "vat_top") != totals.VatTop)
+            var nextBasis = basis is not null && clientRows is not null
+                ? basis.TryAdvance(rows, clientRows, token) : null;
+            ContractTotals? observed;
+            if (nextBasis is not null)
+                observed = nextBasis.Document;
+            else
+            {
+                // Out-of-proof values retain canonical ordered SQL calculation.
+                // Rebuild evidence during that same scan; no extra query.
+                var capture = new DomainTotals.ClientCapture();
+                observed = DomainTotals.ReadSqlBatch(conn,
+                    new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
+                    rehearsalSchema: 28, token: token, transaction: tx, clientCapture: capture).SingleOrDefault();
+                if (observed is null || rules.Has(observed.Form, "vat_top") != totals.VatTop)
+                    return Resync("FinancialClientContextChanged");
+                nextBasis = capture.Basis;
+                if (nextBasis is not null && (View.FinancialRows is null || !nextBasis.MatchesRoots(View.FinancialRows) ||
+                    !nextBasis.MatchesDisplayed(summary.Rows))) nextBasis = null;
+            }
+            if (observed is null || !SameClientContext(document, observed))
                 return Resync("FinancialClientContextChanged");
+            basis = nextBasis;
             if (observed != document)
             {
                 document = observed;
@@ -168,7 +199,7 @@ public sealed class SqlFinancialArticleSnapshot
             totals = SqlServerCostTotals.ApplyFinancialAmounts(totals, amounts.Amounts, document, noCost);
         }
         token.ThrowIfCancellationRequested();
-        return new(readback, new(original, View, page.Cursor, amounts, totals));
+        return new(readback, new(original, View, page.Cursor, amounts, totals, basis));
     }
 
     internal static bool SameClientContext(ContractTotals before, ContractTotals after) =>
