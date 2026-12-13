@@ -5,7 +5,9 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Versioned, culture-independent request identity; not authentication or permission evidence.</summary>
 internal static class SqlWriteFingerprint
 {
-    internal static string Compute(SqlWriteIntent intent)
+    internal static string Compute(SqlWriteIntent intent) => Compute(intent, out _);
+
+    internal static string Compute(SqlWriteIntent intent, out int encodedBytes)
     {
         using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -32,6 +34,7 @@ internal static class SqlWriteFingerprint
                 SqlWriteBinaryCodec.Scalar(writer, expected.Expected);
             }
         }
+        encodedBytes = checked((int)buffer.Length);
         return buffer.Finish();
     }
 

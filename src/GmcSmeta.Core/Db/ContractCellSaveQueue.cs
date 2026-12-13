@@ -23,16 +23,25 @@ public sealed class ContractCellSaveQueue
     public readonly record struct Receipt(bool Saved, string Revision, string? Error, bool UnknownCommit = false)
     {
         public bool IsolatedConflict { get; init; }
+        // Candidate protocol keeps identity and recovery input, even for an unsent operation.
+        internal SqlWriteIntent? ScopedIntent { get; init; }
+        internal SqlWriteExecutionResult? ScopedResult { get; init; }
         public static Receipt Success(string revision) => new(true, revision, null);
         public static Receipt Reject(string error, string revision = "", bool unknownCommit = false) =>
             new(false, revision, error, unknownCommit);
     }
 
-    private sealed record Entry(Edit Edit, TaskCompletionSource<Receipt> Completion, OrderedWriteGate.Ticket? Reservation);
+    private sealed record Entry(Edit? Edit, TaskCompletionSource<Receipt> Completion,
+        OrderedWriteGate.Ticket? Reservation, SqlWritePreparedCommand? Command = null)
+    {
+        internal int PayloadBytes => Command?.Intent.EncodedPayloadBytes ?? 0;
+    }
 
     private readonly object _sync = new();
     private readonly Queue<Entry> _items = new();
-    private readonly Func<Edit, OrderedWriteGate.Ticket?, Task<Receipt>> _write;
+    private readonly Func<Edit, OrderedWriteGate.Ticket?, Task<Receipt>>? _write;
+    private readonly SqlWriteQueueMode? _scoped;
+    private int _pendingPayloadBytes;
     private readonly TimeSpan _debounce;
     private TaskCompletionSource<bool>? _idle;
     private bool _running;
@@ -55,6 +64,14 @@ public sealed class ContractCellSaveQueue
             throw new ArgumentOutOfRangeException(nameof(debounce));
     }
 
+    // Candidate constructor: exactly the same queue, drain and idle lifecycle.
+    // Mixing old and new protocol writers within one queue is forbidden.
+    internal ContractCellSaveQueue(SqlWriteQueueMode scoped)
+    {
+        _scoped = scoped ?? throw new ArgumentNullException(nameof(scoped));
+        _debounce = TimeSpan.Zero;
+    }
+
     public int PendingCount { get { lock (_sync) return _outstanding; } }
     public bool Blocked { get { lock (_sync) return _blocked; } }
     public string? LastError { get { lock (_sync) return _firstFailure?.Error; } }
@@ -64,19 +81,50 @@ public sealed class ContractCellSaveQueue
 
     public Task<Receipt> Enqueue(Edit edit, OrderedWriteGate.Ticket? reservation = null)
     {
+        if (_scoped is not null)
+        {
+            reservation?.Dispose();
+            throw new InvalidOperationException("Legacy edits are not admitted to a scoped queue.");
+        }
+        return EnqueueCore(edit with { AfterIsolatedConflict = false }, reservation, null);
+    }
+
+    internal Task<Receipt> EnqueueScoped(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(reservation);
+        if (_scoped is null)
+        {
+            reservation.Dispose();
+            throw new InvalidOperationException("Scoped edits are not admitted to a legacy queue.");
+        }
+        return EnqueueCore(null, reservation, command);
+    }
+
+    private Task<Receipt> EnqueueCore(Edit? edit, OrderedWriteGate.Ticket? reservation, SqlWritePreparedCommand? command)
+    {
         lock (_sync)
         {
-            if (_blocked)
+            if (_blocked || command is not null && !_scoped!.Owns(command.Intent))
             {
                 reservation?.Dispose();
                 return Task.FromResult(Receipt.Reject(
-                    "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
-                    _firstFailure?.Revision ?? ""));
+                    "Правка не отправлена: предыдущая операция не подтверждена или изменился контекст SQL.",
+                    _firstFailure?.Revision ?? "") with { ScopedIntent = command?.Intent });
+            }
+            var bytes = command?.Intent.EncodedPayloadBytes ?? 0;
+            if (command is not null && (_outstanding >= SqlWriteQueueMode.MaxPendingCommands ||
+                bytes > SqlWriteBinaryCodec.MaxPayloadBytes - _pendingPayloadBytes))
+            {
+                reservation?.Dispose();
+                return Task.FromResult(Receipt.Reject("Правка не отправлена: достигнут предел очереди SQL.") with
+                    { ScopedIntent = command.Intent });
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            _items.Enqueue(new Entry(edit with { AfterIsolatedConflict = false }, completion, reservation));
+            _items.Enqueue(new Entry(edit, completion, reservation, command));
             _outstanding++;
+            _pendingPayloadBytes += bytes;
             _idle ??= new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             if (!_running)
@@ -105,6 +153,8 @@ public sealed class ContractCellSaveQueue
         {
             if (_outstanding != 0 || _running)
                 throw new InvalidOperationException("Нельзя возобновлять очередь до завершения записи.");
+            if (_scoped is not null && _firstFailure is { UnknownCommit: true })
+                throw new InvalidOperationException("Scoped unknown COMMIT requires exact journal reconciliation and a new queue context.");
             _blocked = false;
             _firstFailure = null;
         }
@@ -117,6 +167,7 @@ public sealed class ContractCellSaveQueue
         // Each cell is still a separate transaction, not a SQL batch.
         if (_debounce > TimeSpan.Zero)
             await Task.Delay(_debounce).ConfigureAwait(false);
+        var scopedBurst = _scoped?.CreateBurst();
         var conflictedRows = new HashSet<long>();
         OrderedWriteGate.Ticket? previous = null;
         while (true)
@@ -136,25 +187,33 @@ public sealed class ContractCellSaveQueue
             Receipt receipt;
             try
             {
+                if (entry.Command is { } command)
+                {
+                    receipt = await _scoped!.DispatchAsync(scopedBurst!, command, entry.Reservation!).ConfigureAwait(false);
+                }
+                else
+                {
+                var edit = entry.Edit!.Value;
                 var isolating = conflictedRows.Count != 0;
                 // Do not cross a reserved non-cell operation, even if it later
                 // gets rejected. The original FIFO proof would be lost.
                 var contiguous = previous is null ? entry.Reservation is null :
                     entry.Reservation?.ImmediatelyFollows(previous) == true;
-                if (isolating && (!contiguous || !entry.Edit.IsIndependentDirect))
+                if (isolating && (!contiguous || !edit.IsIndependentDirect))
                     receipt = Receipt.Reject("Правка не отправлена: после конфликта требуется сверка зависимых операций.");
-                else if (isolating && conflictedRows.Contains(entry.Edit.PositionId))
+                else if (isolating && conflictedRows.Contains(edit.PositionId))
                     receipt = Receipt.Reject("Правка не отправлена: эта строка уже имеет конфликт.") with
                         { IsolatedConflict = true };
                 else
-                    receipt = await _write(entry.Edit with { AfterIsolatedConflict = isolating },
+                    receipt = await _write!(edit with { AfterIsolatedConflict = isolating },
                         entry.Reservation).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
                 // A network fault can occur after the server committed.
                 // Conservatively require readback and never blind-retry.
-                receipt = Receipt.Reject(ex.Message, unknownCommit: true);
+                receipt = Receipt.Reject(ex.Message, unknownCommit: true) with { ScopedIntent = entry.Command?.Intent };
             }
             finally { entry.Reservation?.Dispose(); }
             previous = entry.Reservation;
@@ -164,11 +223,13 @@ public sealed class ContractCellSaveQueue
                 // Only a positively classified direct conflict can continue.
                 // Unknown COMMIT always wins, even if a writer mislabels it.
                 var isolated = !receipt.Saved && !receipt.UnknownCommit &&
-                    receipt.IsolatedConflict && entry.Edit.IsIndependentDirect;
+                    receipt.IsolatedConflict && (entry.Command is not null
+                        ? scopedBurst!.CanDrainAfterConflict
+                        : entry.Edit!.Value.IsIndependentDirect);
                 if (!receipt.Saved)
                 {
                     _blocked = true; // reject new submissions until full readback
-                    if (isolated) conflictedRows.Add(entry.Edit.PositionId);
+                    if (isolated && entry.Edit is { } legacy) conflictedRows.Add(legacy.PositionId);
                     if (_firstFailure is null || (_firstFailure.Value.IsolatedConflict && !isolated))
                         _firstFailure = receipt with
                         {
@@ -179,15 +240,17 @@ public sealed class ContractCellSaveQueue
                 // UI continuation, including the first failed entry.
                 entry.Completion.TrySetResult(receipt);
                 _outstanding--;
+                _pendingPayloadBytes -= entry.PayloadBytes;
                 if (!receipt.Saved && !isolated)
                 {
                     while (_items.TryDequeue(out var skipped))
                     {
                         _outstanding--;
+                        _pendingPayloadBytes -= skipped.PayloadBytes;
                         skipped.Reservation?.Dispose();
                         skipped.Completion.TrySetResult(Receipt.Reject(
                             "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
-                            receipt.Revision)); // this edit never reached SQL
+                            receipt.Revision) with { ScopedIntent = skipped.Command?.Intent }); // never reached SQL
                     }
                     _running = false;
                 }

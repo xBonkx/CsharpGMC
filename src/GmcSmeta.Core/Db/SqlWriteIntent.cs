@@ -50,6 +50,7 @@ public sealed class SqlWriteIntent
     public Guid? AtomicGroupId { get; }
     public string Kind { get; }
     public string RequestFingerprint { get; }
+    internal int EncodedPayloadBytes { get; }
     public ReadOnlyCollection<SqlWriteChange> Changes { get; }
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
 
@@ -90,6 +91,7 @@ public sealed class SqlWriteIntent
             .ThenBy(c => c.Target.Field, StringComparer.Ordinal).ToArray());
         Expectations = Array.AsReadOnly(originals.OrderBy(p => p.Key.Entity).ThenBy(p => p.Key.Id)
             .ThenBy(p => p.Key.Field, StringComparer.Ordinal).Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());
-        RequestFingerprint = SqlWriteFingerprint.Compute(this);
+        RequestFingerprint = SqlWriteFingerprint.Compute(this, out var encodedBytes);
+        EncodedPayloadBytes = encodedBytes;
     }
 }

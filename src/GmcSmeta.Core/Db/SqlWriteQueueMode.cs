@@ -1,0 +1,52 @@
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Scoped mode for the existing ContractCellSaveQueue. No additional worker.
+/// The caller binds the delegate to one admitted database, and retains each
+/// returned immutable input for recovery. No fallback to a legacy writer.
+/// </summary>
+internal sealed class SqlWriteQueueMode
+{
+    internal const int MaxPendingCommands = 128;
+    private readonly Guid _session;
+    private readonly Guid _epoch;
+    private readonly Func<SqlWritePreparedCommand, Task<SqlWriteExecutionResult>> _execute;
+
+    internal SqlWriteQueueMode(Guid session, Guid epoch, Func<SqlWritePreparedCommand, Task<SqlWriteExecutionResult>> execute)
+    {
+        if (session == Guid.Empty || epoch == Guid.Empty) throw new ArgumentException("Session and epoch required.");
+        _session = session;
+        _epoch = epoch;
+        _execute = execute ?? throw new ArgumentNullException(nameof(execute));
+    }
+
+    internal bool Owns(SqlWriteIntent intent) => intent.ClientSessionId == _session && intent.ProtocolEpoch == _epoch;
+    internal SqlWriteBurstPolicy CreateBurst() => new(_session, _epoch);
+
+    internal async Task<ContractCellSaveQueue.Receipt> DispatchAsync(SqlWriteBurstPolicy policy,
+        SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation)
+    {
+        var decision = policy.BeforeNext(command, reservation);
+        if (decision != SqlWriteBurstDecision.Dispatch)
+            return ContractCellSaveQueue.Receipt.Reject("Правка не отправлена: сохранён исходный ввод для сверки.") with
+            { ScopedIntent = command.Intent, IsolatedConflict = decision == SqlWriteBurstDecision.PreserveOverlappingInput };
+
+        // A reservation is claimed only on the physical dispatch path.
+        await reservation.WaitAsync().ConfigureAwait(false);
+        var result = await _execute(command).ConfigureAwait(false);
+        policy.Observe(command, result);
+        if (result.State == SqlWriteExecutionState.ConfirmedApplied && !policy.Stopped)
+            return ContractCellSaveQueue.Receipt.Success("") with
+            { ScopedIntent = command.Intent, ScopedResult = result };
+        var unknown = result.State == SqlWriteExecutionState.Unconfirmed ||
+            result.State == SqlWriteExecutionState.ConfirmedApplied; // malformed success evidence
+        return ContractCellSaveQueue.Receipt.Reject(
+            unknown ? "Исход SQL COMMIT требует сверки." : "SQL Server отклонил операцию.",
+            unknownCommit: unknown) with
+        {
+            ScopedIntent = command.Intent,
+            ScopedResult = result,
+            IsolatedConflict = !unknown && policy.CanDrainAfterConflict
+        };
+    }
+}

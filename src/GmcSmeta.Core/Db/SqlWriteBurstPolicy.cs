@@ -20,6 +20,8 @@ internal sealed class SqlWriteBurstPolicy
     private OrderedWriteGate.Ticket? _previous;
     private SqlWritePreparedCommand? _inFlight;
     internal bool AcceptNewSubmissions => !_isolating && !_stopped;
+    internal bool CanDrainAfterConflict => _isolating && !_stopped;
+    internal bool Stopped => _stopped;
 
     internal SqlWriteBurstPolicy(Guid session, Guid epoch)
     {
