@@ -13,6 +13,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--sql-concurrency-peer-write")
+            return SqlSeparateProcessChecks.RunChild();
         if (args.Length == 1 && args[0] == "--sql-concurrency-legacy-batch-probe")
             return new PilotRunner().Run(retainedS1: true);
         if (args.Length == 1 && args[0] == "--sql-concurrency-baseline")
