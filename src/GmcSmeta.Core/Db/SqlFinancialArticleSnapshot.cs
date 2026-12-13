@@ -63,30 +63,31 @@ public sealed class SqlFinancialArticleSnapshot
     /// retire on any local editor or source change, publish Next atomically and
     /// only then ConfirmPublished(Readback). Null Next is never publishable.</summary>
     public Task<SqlFinancialArticleRefresh> ReadNextAsync(string connectionString, SqlNoteFeedReadTicket ticket,
-        CancellationToken token = default, int pageSize = 64)
+        CancellationToken token = default, int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
     {
         ArgumentNullException.ThrowIfNull(ticket);
         return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => ReadNext(conn, tx, ticket, ct, pageSize), token);
     }
 
     internal SqlFinancialArticleRefresh ReadNext(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
-        CancellationToken token, int pageSize = 64)
+        CancellationToken token, int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
             !CostSummaryOrigin.Matches(Summary, conn, checked((int)View.ContractId)))
             throw new InvalidOperationException("Financial ticket is not from the exact published source.");
-        var readback = SqlNoteFeedReadback.Read(conn, tx, ticket, pageSize, token, requireCompleteGuardCoverage: true);
+        var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, Cursor, pageSize, token);
+        SqlFinancialArticleRefresh Resync(string reason) =>
+            new(new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], reason), null);
+
+        // Prove the whole window BEFORE requesting any current article values.
+        // No narrow readback or partial publication if unseen monetary events
+        // remain, or a dependent target requires a full financial bootstrap.
+        if (!IsCompleteArticleWindow(Cursor, page, token))
+            return Resync(page.Reason ?? "FinancialDependenciesChanged");
+        var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
-        SqlFinancialArticleRefresh Resync(string reason) =>
-            new(new(ticket, readback.Page, SqlNoteFeedRefreshState.RequiresResync, [], reason), null);
-
-        // A narrow article feed may legitimately ignore row edits. A complete
-        // financial projection must NOT do so. Refuse partial windows: reading
-        // current article values could otherwise jump ahead of unseen events.
-        if (!IsCompleteArticleWindow(Cursor, readback.Page, token))
-            return Resync("FinancialDependenciesChanged");
         if (readback.ArticleFields == 0)
             return new(readback, new(Original, View, readback.Page.Cursor, Amounts, Totals));
 
