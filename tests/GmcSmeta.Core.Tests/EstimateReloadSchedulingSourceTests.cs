@@ -112,12 +112,22 @@ public sealed class EstimateReloadSchedulingSourceTests
     [Fact]
     public void AllThreeSearchEditorsShareOneDebounce()
     {
-        Assert.Contains("GridSearchDebounce.Create(ApplyPendingSearch)", ReadEditor());
-        Assert.Contains("GridSearchDebounce.Create(", ReadApp("EstimateView.Materials.cs"));
-        Assert.Contains("GridSearchDebounce.Create(", ReadApp("EstimateView.CostSummary.cs"));
+        var estimate = ReadEditor();
+        var materials = ReadApp("EstimateView.Materials.cs");
+        var summary = ReadApp("EstimateView.CostSummary.cs");
+        Assert.Contains("GridSearchDebounce.Create(ApplyPendingSearch,", estimate);
+        Assert.Contains("() => !_detached, HasActiveEstimateEdit", estimate);
+        Assert.Contains("_estimateSearchTimer.Schedule(EstimateSearch.Text)", estimate);
+        Assert.Contains("GridSearchDebounce.Create(", materials);
+        Assert.Contains("_materialsSearchDebounce.Schedule(MaterialsSearch.Text)", materials);
+        Assert.Contains("GridSearchDebounce.Create(", summary);
+        Assert.Contains("_summarySearchDebounce.Schedule(SummarySearch.Text)", summary);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(EstimateSearch)", estimate);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(SummarySearch)", summary);
         var helper = ReadApp("GridSearchDebounce.cs");
         Assert.Contains("TimeSpan.FromMilliseconds(150)", helper);
-        Assert.Contains("if (blocked?.Invoke() == true) return;", helper);
+        Assert.Contains("if (_blocked?.Invoke() == true) return;", helper);
+        Assert.Contains("if (_active?.Invoke() == false)", helper);
     }
 
     private static string ReadApp(string file)

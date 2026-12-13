@@ -49,7 +49,7 @@ Assert.True(rowHeight is null || (rowHeight.Value?.Contains("Binding") ?? false)
         Assert.Contains("view.MaterialsSearch.TextChanged += MaterialsSearch_TextChanged", Source("EstimateView.MaterialsPanel.cs"));
         Assert.Contains("TextChanged=\"MaterialsSearch_Changed\"", Source("CostSummaryPane.xaml"));
         var source = Source("MainWorkspaceSearchUi.cs");
-        Assert.Contains("MaterialsSearch.Clear();", source);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(MaterialsSearch);", source);
         Assert.Contains("MaterialSearch.Clear();", source);
     }
 

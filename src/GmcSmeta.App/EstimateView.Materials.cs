@@ -111,7 +111,7 @@ public partial class EstimateView
     private bool _materialsLoading;
     private int _materialsLoadVersion;
     private CancellationTokenSource? _materialsLoadCancellation;
-    private DispatcherTimer? _materialsSearchDebounce;
+    private GridSearchDebounce? _materialsSearchDebounce;
     private bool _materialsSearchDirty;
     private bool _materialsBusy;
     private string _materialsRevision = "";
@@ -925,9 +925,7 @@ public partial class EstimateView
             RequestMaterialsSearchProjection,
             () => !_detached && _visibleEstimateMode == "materials",
             () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
-        GridSearchDebounce.Schedule(_materialsSearchDebounce, MaterialsSearch.Text,
-            RequestMaterialsSearchProjection,
-            () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
+        _materialsSearchDebounce.Schedule(MaterialsSearch.Text);
     }
 
     private void MaterialsSystemFilter_Changed(object sender, SelectionChangedEventArgs e) =>
