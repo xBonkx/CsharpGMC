@@ -65,6 +65,28 @@ public static class SqlServerCostTotals
         return BuildTotals(conn, contractId, summary, documentTotals, rules, token);
     }
 
+    // Shared scalar projection for canonical full read and scoped readback.
+    // The domain Totals algorithm owns client sums; this only projects them.
+    internal static decimal DisplayVat(ContractTotals? totals, bool vatTop) =>
+        vatTop ? Math.Round(totals?.Vat ?? 0m, 2) : 0m;
+
+    internal static CostTotalsData ApplyFinancialAmounts(CostTotalsData before,
+        CostSummaryAmounts amounts, ContractTotals document, int noCost)
+    {
+        if (before.Lines.Count != 7 || before.Lines[0].Key != "mat" || before.Lines[1].Key != "smr")
+            throw new InvalidOperationException("Canonical financial lines required.");
+        var lines = before.Lines.ToArray();
+        lines[0] = lines[0] with { Cost = decimal.Round(amounts.MaterialCost, 2), Sell = document.Materials };
+        lines[1] = lines[1] with { Cost = decimal.Round(amounts.WorkCost, 2), Sell = document.Smr };
+        var next = before with
+        {
+            Lines = lines.SequenceEqual(before.Lines) ? before.Lines : Array.AsReadOnly(lines),
+            NoCost = noCost, VatRate = document.VatRate, Vat = DisplayVat(document, before.VatTop),
+            Total = document.Total, DiscountPercent = document.DiscountPercent
+        };
+        return next == before ? before : next;
+    }
+
     // Read the contract metadata and the existence of a real allocated stage
     // in the same statement. The write-side locked check is intentionally independent.
     internal const string TotalsMetadataReadSql =
@@ -127,7 +149,7 @@ public static class SqlServerCostTotals
 
             var vatTop = rules.Has(form, "vat_top");
             var vatRate = totals?.VatRate ?? 0m;
-            var vat = vatTop ? Math.Round(totals?.Vat ?? 0m, 2) : 0m;
+            var vat = DisplayVat(totals, vatTop);
             var total = totals?.Total ?? 0m;
 
             decimal Round2(decimal v) => decimal.Round(v, 2);
