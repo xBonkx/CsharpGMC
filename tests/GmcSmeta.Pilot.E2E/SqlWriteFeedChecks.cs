@@ -80,7 +80,9 @@ internal static class SqlWriteFeedChecks
             throw new Exception("Partial commit page advanced a completed watermark or replay changed identity.");
         var later = Save(row + 150, "after frozen feed window");
         var seen = new List<SqlWriteNotification>(page1.Notifications);
-        var cursor = page1.Cursor;
+        // Simulate persistence of a partial page together with the already-applied view.
+        // The serialized continuation must keep the same-commit operation tie-break.
+        var cursor = SqlWriteFeedCheckpointCodec.Decode(SqlWriteFeedCheckpointCodec.Encode(page1.Cursor));
         for (var index = 0; index < 3 && cursor.IsPartial; index++)
         {
             var page = Poll(cursor, 1);

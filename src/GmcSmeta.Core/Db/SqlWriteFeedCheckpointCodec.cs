@@ -1,0 +1,64 @@
+using System.Security.Cryptography;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Compact versioned cursor checkpoint. Store it atomically with the corresponding
+/// successfully published projection, bound to the same database and view identity.
+/// This is not a COMMIT receipt, authentication token or a standalone resume policy.
+/// A missing/corrupt checkpoint or missing projection requires a fresh bootstrap.
+/// </summary>
+public static class SqlWriteFeedCheckpointCodec
+{
+    private const int Version = 1;
+    private const int BodySize = 73;
+    private const int ChecksumSize = 32;
+
+    public static byte[] Encode(SqlWriteFeedCursor cursor)
+    {
+        ArgumentNullException.ThrowIfNull(cursor);
+        using var buffer = new MemoryStream(BodySize + ChecksumSize);
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(Version);
+        writer.Write(cursor.ProtocolEpoch.ToByteArray());
+        writer.Write(cursor.Version);
+        writer.Write(cursor.TrackingStartVersion);
+        writer.Write(cursor.JournalTableObjectId);
+        writer.Write(cursor.IsPartial);
+        writer.Write(cursor.WindowUpper ?? -1);
+        writer.Write(cursor.AfterVersion);
+        writer.Write((cursor.AfterOperation ?? Guid.Empty).ToByteArray());
+        writer.Flush();
+        writer.Write(SHA256.HashData(buffer.GetBuffer().AsSpan(0, BodySize)));
+        return buffer.ToArray();
+    }
+
+    public static SqlWriteFeedCursor Decode(byte[] checkpoint)
+    {
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        if (checkpoint.Length != BodySize + ChecksumSize)
+            throw new InvalidDataException("Invalid feed checkpoint size.");
+        var checksum = SHA256.HashData(checkpoint.AsSpan(0, BodySize));
+        if (!CryptographicOperations.FixedTimeEquals(checksum, checkpoint.AsSpan(BodySize)))
+            throw new InvalidDataException("Invalid feed checkpoint checksum.");
+        using var buffer = new MemoryStream(checkpoint, writable: false);
+        using var reader = new BinaryReader(buffer);
+        if (reader.ReadInt32() != Version) throw new InvalidDataException("Unknown feed checkpoint version.");
+        var epoch = new Guid(SqlWriteBinaryCodec.Bytes(reader, 16));
+        var version = reader.ReadInt64();
+        var tracking = reader.ReadInt64();
+        var table = reader.ReadInt32();
+        var partial = reader.ReadByte();
+        var upper = reader.ReadInt64();
+        var after = reader.ReadInt64();
+        var operation = new Guid(SqlWriteBinaryCodec.Bytes(reader, 16));
+        if (partial > 1 || partial == 0 && (upper != -1 || operation != Guid.Empty))
+            throw new InvalidDataException("Invalid feed checkpoint continuation.");
+        try
+        {
+            return new SqlWriteFeedCursor(epoch, version, tracking, table,
+                partial == 1 ? upper : null, after, partial == 1 ? operation : null);
+        }
+        catch (ArgumentException ex) { throw new InvalidDataException("Invalid feed checkpoint cursor.", ex); }
+    }
+}

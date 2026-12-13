@@ -20,6 +20,13 @@ public sealed class SqlWriteFeedCursor
     internal SqlWriteFeedCursor(Guid epoch, long version, long trackingStartVersion, int tableObjectId, long? upper, long after, Guid? operation)
     {
         if (epoch == Guid.Empty || version < 0 || trackingStartVersion < 0 || tableObjectId <= 0) throw new ArgumentException("A protocol epoch and nonnegative commit version are required.");
+        if (upper is long end)
+        {
+            if (end <= version || after <= version || after > end || operation is null || operation == Guid.Empty)
+                throw new ArgumentException("Invalid partial feed cursor.");
+        }
+        else if (after != version || operation is not null)
+            throw new ArgumentException("Invalid completed feed cursor.");
         ProtocolEpoch = epoch; Version = version; TrackingStartVersion = trackingStartVersion; JournalTableObjectId = tableObjectId;
         WindowUpper = upper; AfterVersion = after; AfterOperation = operation;
     }
@@ -65,6 +72,9 @@ public static class SqlWriteNotificationFeed
         if (cursor.Version > metadata.Current || cursor.WindowUpper > metadata.Current)
             return new(cursor, [], reason: "CursorFromFuture");
         var upper = cursor.WindowUpper ?? metadata.Current;
+        // A validated completed watermark equal to the snapshot's current version has
+        // no possible changes. Keep metadata/admission checks; skip only CHANGETABLE.
+        if (!cursor.IsPartial && upper == cursor.Version) return new(cursor, []);
         using var command = new SqlCommand("""
             SELECT TOP(@take) c.SYS_CHANGE_VERSION,c.operation_id,c.SYS_CHANGE_OPERATION,
               j.client_session_id,j.request_hash,j.outcome,DATALENGTH(j.notification),j.notification
