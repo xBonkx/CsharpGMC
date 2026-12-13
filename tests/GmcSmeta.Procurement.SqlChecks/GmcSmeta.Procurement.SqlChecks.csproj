@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
     <Compile Include="../GmcSmeta.Pilot.E2E/PilotSchema.cs" Link="PilotSchema.cs" />
+    <Compile Include="../GmcSmeta.App.Checks/F61NetworkSqlTrace.cs" Link="F61NetworkSqlTrace.cs" />
   </ItemGroup>
 </Project>

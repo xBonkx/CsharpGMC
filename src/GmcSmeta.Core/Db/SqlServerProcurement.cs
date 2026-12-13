@@ -541,16 +541,12 @@ public static partial class SqlServerProcurement
         // Keep individual statement/trigger semantics and audit order, but send
         // up to 64 position changes per network round trip. A failed command
         // or unexpected affected-row count rolls back the WHOLE transaction.
-        var pending = new List<(SqlBatchCommand Command, bool RequireOne)>(128);
+        var pending = new List<SqlBatchCommand>(128);
         void FlushWrites()
         {
             if (pending.Count == 0) return;
-            using var batch = new SqlBatch(conn, tx);
-            foreach (var item in pending) batch.BatchCommands.Add(item.Command);
-            batch.ExecuteNonQuery();
-            foreach (var item in pending)
-                if (item.RequireOne && item.Command.RecordsAffected != 1)
-                    throw new DBConcurrencyException("Запись закупки изменилась во время пакетного сохранения.");
+            if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                throw new DBConcurrencyException("Запись закупки изменилась во время пакетного сохранения.");
             pending.Clear();
         }
         foreach (var positionId in positionIds.Distinct())
@@ -617,7 +613,7 @@ public static partial class SqlServerProcurement
                 foreach (var field in fields) update.Parameters.Add(field.Parameter);
                 update.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = procurementId.Value;
-                pending.Add((update, true));
+                pending.Add(update);
             }
             if (procurementId is null)
             {
@@ -649,7 +645,7 @@ public static partial class SqlServerProcurement
                 create.Parameters.Add("@paid", SqlDbType.Date).Value =
                     clearPaidDate || paidDate is null ? DBNull.Value : paidDate.Value.Date;
                 create.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-                pending.Add((create, true));
+                pending.Add(create);
                 changes.Add("создана запись закупки");
                 if (supplier is not null && supplier.Trim().Length > 0)
                     changes.Add($"поставщик → {supplier.Trim()}");
@@ -667,7 +663,7 @@ public static partial class SqlServerProcurement
                 var positionName = targets[positionId].Name;
                 var shortName = positionName[..Math.Min(60, positionName.Length)];
                 log.Parameters.AddWithValue("@details", $"{shortName}: {string.Join("; ", changes)}");
-                pending.Add((log, false));
+                pending.Add(log);
             }
             if (pending.Count >= 128) FlushWrites();
         }

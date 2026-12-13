@@ -65,12 +65,8 @@ public static partial class SqlServerProcurement
         void FlushWrites()
         {
             if (pending.Count == 0) return;
-            using var batch = new SqlBatch(conn, tx);
-            foreach (var command in pending) batch.BatchCommands.Add(command);
-            batch.ExecuteNonQuery();
-            for (var i = 0; i < pending.Count; i += 2)
-                if (pending[i].RecordsAffected != 1)
-                    throw new DBConcurrencyException("Не удалось записать движение позиции.");
+            if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                throw new DBConcurrencyException("Не удалось записать движение позиции и его аудит.");
             pending.Clear();
         }
         foreach (var row in rows)

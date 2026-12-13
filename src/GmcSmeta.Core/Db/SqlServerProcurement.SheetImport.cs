@@ -239,46 +239,46 @@ public static partial class SqlServerProcurement
                 "Импорт отменён целиком: " +
                 string.Join("; ", blocked.Select(x => $"строка {x.RowNumber}: {x.Reason}")), rev);
         var byId = snapshot.Candidates.ToDictionary(x => x.Id);
+        var pending = new List<SqlBatchCommand>(128);
+        void FlushWrites()
+        {
+            if (pending.Count == 0) return;
+            if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                throw new DBConcurrencyException("Не удалось заполнить закупочную строку и аудит; импорт отменён.");
+            pending.Clear();
+        }
         foreach (var decision in decisions.Where(x => x.State == "READY"))
         {
             var row = rows[decision.RowNumber - 2];
             var current = byId[decision.PositionId!.Value];
-            var supplierId = current.SupplierId;
-            if (string.IsNullOrWhiteSpace(current.Supplier) && !string.IsNullOrWhiteSpace(row.Supplier))
-            {
-                using var supplier = new SqlCommand(
-                    "SELECT id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@name", conn, tx);
-                supplier.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = row.Supplier.Trim();
-                var found = supplier.ExecuteScalar();
-                if (found is not null and not DBNull)
-                    supplierId = Convert.ToInt64(found, CultureInfo.InvariantCulture);
-                else
-                {
-                    using var add = new SqlCommand(
-                        "INSERT dbo.suppliers(name) OUTPUT INSERTED.id VALUES(@name)", conn, tx);
-                    add.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = row.Supplier.Trim();
-                    supplierId = SqlInteger.RequireInt64(add.ExecuteScalar());
-                }
-            }
+            // Resolve/create the supplier immediately before this row's mutation, inside
+            // the same ordered batch command. A duplicate exact name fails the scalar
+            // subquery and rolls back the whole import instead of choosing an arbitrary ID.
+            var resolveSupplier = string.IsNullOrWhiteSpace(current.Supplier) && !string.IsNullOrWhiteSpace(row.Supplier);
+            var supplierSql = "DECLARE @sheet_supplier bigint=@supplier; " + (resolveSupplier ?
+                "SET @sheet_supplier=(SELECT id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@supplier_name); " +
+                "IF @sheet_supplier IS NULL BEGIN INSERT dbo.suppliers(name) VALUES(@supplier_name); " +
+                "SET @sheet_supplier=CONVERT(bigint,SCOPE_IDENTITY()); END; " : "");
             var stage = FillSheetText(current.Stage,
                 string.IsNullOrWhiteSpace(row.Stage) ? "" : NormalizeStage(row.Stage));
             var source = stage is "shop_queued" or "shop_work" ||
                 (!string.IsNullOrWhiteSpace(row.Supplier) && row.Supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
                 ? "shop" : "buy";
-            var sql = @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
-                UPDATE dbo.procurement SET supplier_id=@supplier,stage=@stage,order_ref=@order,
+            var sql = supplierSql + @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
+                UPDATE dbo.procurement SET supplier_id=@sheet_supplier,stage=@stage,order_ref=@order,
                     invoice_ref=@invoice,cost_price=@cost,due_date=@due,replacement=@replacement,
                     note=@note,source=CASE WHEN @source=N'shop' THEN N'shop' ELSE source END,
                     updated_at=SYSDATETIME(),updated_by=@user WHERE position_id=@id
                 ELSE
                 INSERT dbo.procurement(position_id,supplier_id,stage,order_ref,invoice_ref,cost_price,
                     due_date,replacement,note,direct_to_site,source,updated_at,updated_by)
-                VALUES(@id,@supplier,@stage,@order,@invoice,@cost,@due,@replacement,@note,0,
+                VALUES(@id,@sheet_supplier,@stage,@order,@invoice,@cost,@due,@replacement,@note,0,
                     @source,SYSDATETIME(),@user)";
-            using (var update = new SqlCommand(sql, conn, tx))
+            var update = new SqlBatchCommand(sql);
             {
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = current.Id;
-                update.Parameters.Add("@supplier", SqlDbType.BigInt).Value = supplierId is null ? DBNull.Value : supplierId.Value;
+                update.Parameters.Add("@supplier", SqlDbType.BigInt).Value = current.SupplierId is null ? DBNull.Value : current.SupplierId.Value;
+                if (resolveSupplier) update.Parameters.Add("@supplier_name", SqlDbType.NVarChar, 255).Value = row.Supplier.Trim();
                 update.Parameters.Add("@stage", SqlDbType.NVarChar, 40).Value = stage;
                 update.Parameters.Add("@order", SqlDbType.NVarChar, 255).Value = FillSheetText(current.OrderRef, row.OrderRef);
                 update.Parameters.Add("@invoice", SqlDbType.NVarChar, 255).Value = FillSheetText(current.InvoiceRef, row.InvoiceRef);
@@ -289,19 +289,20 @@ public static partial class SqlServerProcurement
                 update.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = FillSheetText(current.Note, row.Note);
                 update.Parameters.Add("@source", SqlDbType.NVarChar, 32).Value = source;
                 update.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-                if (update.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Не удалось заполнить закупочную строку; импорт отменён.");
+                pending.Add(update);
             }
-            using var log = new SqlCommand(
+            var log = new SqlBatchCommand(
                 "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id) " +
-                "VALUES(SYSDATETIME(),@user,N'procurement',@id,N'update',@details,@contract)", conn, tx);
+                "VALUES(SYSDATETIME(),@user,N'procurement',@id,N'update',@details,@contract)");
             log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = current.Id;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 "Безопасный импорт контрольной ведомости: " + current.Name;
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            pending.Add(log);
+            if (pending.Count >= 128) FlushWrites();
         }
+        FlushWrites();
         var changed = decisions.Count(x => x.State == "READY");
         var next = changed == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();

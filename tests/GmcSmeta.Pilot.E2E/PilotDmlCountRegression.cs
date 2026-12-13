@@ -2,6 +2,44 @@ using GmcSmeta.Core.Db;
 
 internal static class PilotDmlCountRegression
 {
+    internal static void BatchCounts(PilotRunner p)
+    {
+        using var conn = p.Conn();
+        PilotRunner.Execute(conn, "CREATE TABLE #s1_counts(id int PRIMARY KEY,v int NOT NULL); INSERT #s1_counts VALUES(1,1),(2,2),(3,3); SET NOCOUNT ON;");
+        var commands = new[]
+        {
+            new Microsoft.Data.SqlClient.SqlBatchCommand("UPDATE #s1_counts SET v=11 WHERE id=1"),
+            new Microsoft.Data.SqlClient.SqlBatchCommand("UPDATE #s1_counts SET v=99 WHERE id=99"),
+            new Microsoft.Data.SqlClient.SqlBatchCommand("INSERT #s1_counts VALUES(4,4)")
+        };
+        var text = commands.Select(command => command.CommandText).ToArray();
+        using (var tx = conn.BeginTransaction())
+        {
+            var counts = SqlDmlCount.ExecuteBatch(conn, tx, commands);
+            PilotRunner.Check(counts.SequenceEqual(new[] { 1, 0, 1 }) && commands.Select(command => command.CommandText).SequenceEqual(text),
+                "Exact batch counts depend on NOCOUNT or replaced caller command text");
+            tx.Rollback();
+        }
+        var failure = new[]
+        {
+            new Microsoft.Data.SqlClient.SqlBatchCommand("UPDATE #s1_counts SET v=11 WHERE id=1"),
+            new Microsoft.Data.SqlClient.SqlBatchCommand("UPDATE #s1_counts SET v=22 WHERE id=2; THROW 51073,'S1 synthetic late error',1")
+        };
+        var failureText = failure.Select(command => command.CommandText).ToArray();
+        using (var tx = conn.BeginTransaction())
+        {
+            var rejected = false;
+            try { SqlDmlCount.ExecuteBatch(conn, tx, failure); }
+            catch (Microsoft.Data.SqlClient.SqlException error) when (error.Number == 51073) { rejected = true; }
+            PilotRunner.Check(rejected && failure.Select(command => command.CommandText).SequenceEqual(failureText),
+                "Trailing batch error was discarded or command text was not restored");
+            tx.Rollback();
+        }
+        PilotRunner.Check(PilotRunner.Long(conn, "SELECT SUM(CONVERT(bigint,v)) FROM #s1_counts") == 6 &&
+            PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM #s1_counts") == 3,
+            "Caller rollback left a previous DML batch mutation");
+    }
+
     internal static void QuantityAndCharges(PilotRunner p)
     {
         using var conn = p.Conn();

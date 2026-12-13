@@ -29,8 +29,8 @@ public sealed class ProcurementWriteIntegrityTests
         var source = Source("SqlServerProcurement.cs");
         Assert.Contains("if (targets.ContainsKey(id))", source);
         Assert.Contains("несколько записей закупки. Требуется сверка.", source);
-        Assert.Contains("pending.Add((create, true));", source);
-        Assert.Contains("item.Command.RecordsAffected != 1", source);
+        Assert.Contains("pending.Add(create);", source);
+        Assert.Contains("Any(count => count != 1)", source);
     }
 
     [Fact]
@@ -63,12 +63,12 @@ public sealed class ProcurementWriteIntegrityTests
         var start = source.IndexOf("public static SqlServerDatabase.SaveResult SetProc(", StringComparison.Ordinal);
         var end = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovement(", start, StringComparison.Ordinal);
         var method = source[start..end];
-        Assert.Contains("new SqlBatch(conn, tx)", method);
-        Assert.Contains("pending.Add((update, true));", method);
-        Assert.Contains("pending.Add((create, true));", method);
-        Assert.Contains("pending.Add((log, false));", method);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)", method);
+        Assert.Contains("pending.Add(update);", method);
+        Assert.Contains("pending.Add(create);", method);
+        Assert.Contains("pending.Add(log);", method);
         Assert.Contains("if (pending.Count >= 128) FlushWrites();", method);
-        Assert.Contains("item.Command.RecordsAffected != 1", method);
+        Assert.Contains("Any(count => count != 1)", method);
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
         Assert.DoesNotContain("update.ExecuteNonQuery()", method);
@@ -117,11 +117,11 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.True(add >= 0 && helper > add);
         var method = source[add..helper];
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false)", method);
-        Assert.Contains("new SqlBatch(conn, tx)", method);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)", method);
         Assert.Contains("if (pending.Count >= 128) FlushWrites();", method);
-        Assert.Contains("pending[i].RecordsAffected != 1", method);
+        Assert.Contains("Any(count => count != 1)", method);
         Assert.True(method.IndexOf("ReadMovementTargets(conn, tx", StringComparison.Ordinal) <
-            method.IndexOf("batch.ExecuteNonQuery()", StringComparison.Ordinal));
+            method.IndexOf("pending.Add(insert)", StringComparison.Ordinal));
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
         Assert.Contains("rows.Chunk(256)", source);

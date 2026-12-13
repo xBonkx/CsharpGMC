@@ -20,6 +20,7 @@ internal static partial class PilotCases
 
         RunFresh("s1-257-ks-quantities-and-charges-count-proof", () => PilotDmlCountRegression.QuantityAndCharges(p));
         RunFresh("s1-129-root-child-system-copy-count-proof", () => PilotDmlCountRegression.CopySection(p));
+        p.RunCase("s1-batch-counts-nocount-and-late-error", () => PilotDmlCountRegression.BatchCounts(p));
 
         void RunFresh(string name, Action action) => p.RunCase(name, () =>
         {

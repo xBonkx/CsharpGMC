@@ -402,6 +402,7 @@ SELECT 1,N'QA-delete-'+CONVERT(nvarchar(20),n),1,1,10000+n FROM nums;");
             Count(connection, "SELECT COUNT_BIG(*) FROM dbo.positions WHERE name LIKE N'QA-delete-%'") == 0 &&
             Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'position' AND action=N'delete' AND details=N'Пакетное удаление вне КП без движений и связей'") == auditBefore + 257,
             "Extra deletion or audit incomplete");
+        SheetBatchChecks(connection);
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }
 
