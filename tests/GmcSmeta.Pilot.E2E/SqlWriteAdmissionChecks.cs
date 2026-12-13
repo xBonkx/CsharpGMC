@@ -165,6 +165,7 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlUnknownCommitQueueChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlTransportFailureQueueChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlLateOutcomeQueueChecks.Run(cs, epoch, session, document, row));
+        results.AddRange(SqlWriteProtocolFreezeChecks.Run(cs, session, epoch, document, row + 2010));
         results.AddRange(SqlWriteFeedChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
