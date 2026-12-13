@@ -65,6 +65,7 @@ internal static class SqlOwnedFinancialCells
     internal static Dictionary<long, SqlPositionFeedFields>? ChangedCells(SqlNoteFeedReadTicket ticket,
         SqlWriteFeedPage page, IReadOnlyDictionary<long, SqlPositionFeedFields> selection, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var changed = new Dictionary<long, SqlPositionFeedFields>();
         foreach (var notification in page.Notifications)
         {

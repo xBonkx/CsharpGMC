@@ -206,6 +206,72 @@ internal static class S1ScopedNoteOwnerChecks
             Console.WriteLine(schema == "32"
                 ? "PASS s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach"
                 : "PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
+            if (schema == "32") CheckFinancial();
+
+            void CheckFinancial()
+            {
+                Task<SqlScopedNoteOwner> OpenFinancial() => SqlScopedNoteOwner.OpenOwnedSchema32FinancialAsync(
+                    cs,nonce,checked((int)document),ids,SqlPositionFeedFields.Numeric,new());
+                var financial = Await(OpenFinancial(),"financial owner bootstrap");
+                var other = Await(Open(),"financial peer bootstrap");
+                var editors = financial.DisplayedNumericCells().ToDictionary(o=>(o.PositionId,o.Field),o=>new S1ScopedNoteEditor(financial,o));
+                foreach(var editor in editors.Values) panel.Children.Add(editor);
+                var qty = editors[(ids[0],SqlPositionNumericField.Quantity)];
+                var source = financial.DisplayedFinancialSnapshot;
+                Check(source.Summary.Rows.Any(r=>r.Id==ids[0]) && !financial.FinancialNeedsRefresh &&
+                    editors.Count==12,"Financial bootstrap did not bind exact visible cells.");
+                Task<SqlNoteFeedRefreshState?> Poll() => financial.RefreshFinancialAsync((next,cells)=>
+                {
+                    foreach(var cell in cells) editors[(cell.PositionId,cell.Field)].PublishObserved(cell);
+                    Check(next.Summary.Rows.Any(r=>r.Id==ids[0]),"Financial root lost during publication.");
+                });
+                void Peer(SqlPositionNumericField field,string input)
+                {
+                    var edit=other.BeginNumericEdit(ids[0],field);
+                    Check(Await(other.SaveNumericAsync(edit,input,_=>{}),"financial peer write").Published,
+                        "Financial peer edit failed.");
+                }
+                Click(qty.EditButton);
+                qty.Input.Text="10";
+                Check(financial.FinancialNeedsRefresh,"Active financial input not marked pending.");
+                Click(qty.SaveButton);
+                Check(Receipt(qty,"financial own quantity").Published && financial.FinancialNeedsRefresh &&
+                    ReferenceEquals(financial.DisplayedFinancialSnapshot,source),"Own ACK published unverified amounts.");
+                Peer(SqlPositionNumericField.SalePrice,"5*11");
+                Check(Await(Poll(),"financial coherent delta")==SqlNoteFeedRefreshState.Ready &&
+                    !financial.FinancialNeedsRefresh && qty.Input.Text=="10" &&
+                    editors[(ids[0],SqlPositionNumericField.SalePrice)].Input.Text=="5*11",
+                    "Financial and editable publications did not converge.");
+                var canonical=Await(OpenFinancial(),"canonical financial verification");
+                var full=canonical.DisplayedFinancialSnapshot;
+                var current=financial.DisplayedFinancialSnapshot;
+                Check(current.Summary.Rows.SequenceEqual(full.Summary.Rows) &&
+                    current.Summary.DocumentTotals==full.Summary.DocumentTotals &&
+                    current.Totals.Lines.SequenceEqual(full.Totals.Lines),
+                    "Published amounts differ from fresh canonical capture.");
+                Wait(canonical.StopAsync(),"canonical owner drain");
+                Console.WriteLine("PASS s1_schema32_wpf_financial_owner_coherent_amounts_and_selected_cells");
+
+                // Formula-only peer change must be visible to editable cells
+                // without replacing pending text or recomputing money.
+                Check(Await(other.RefreshCellsAsync(_=>{},_=>{}),"financial peer catch-up")==SqlNoteFeedRefreshState.Ready,
+                    "Peer did not obtain exact quantity original.");
+                Click(qty.EditButton);
+                qty.Input.Text="  3*4  ";
+                Peer(SqlPositionNumericField.Quantity,"2*5");
+                Check(Await(Poll(),"financial formula pending")==SqlNoteFeedRefreshState.DeferredPendingInput &&
+                    qty.Input.Text=="  3*4  " && ReferenceEquals(financial.DisplayedFinancialSnapshot,current),
+                    "Formula-only notification skipped pending financial editor.");
+                Click(qty.CancelButton);
+                Check(Await(Poll(),"financial formula catch-up")==SqlNoteFeedRefreshState.Ready &&
+                    qty.Input.Text=="2*5" && !financial.FinancialNeedsRefresh &&
+                    ReferenceEquals(financial.DisplayedFinancialSnapshot.Amounts,current.Amounts) &&
+                    ReferenceEquals(financial.DisplayedFinancialSnapshot.Totals,current.Totals),
+                    "Formula-only catch-up recalculated amounts or lost formula.");
+                Wait(financial.StopAsync(),"financial owner drain");
+                Wait(other.StopAsync(),"financial peer drain");
+                Console.WriteLine("PASS s1_schema32_wpf_financial_formula_only_pending_and_amount_reuse");
+            }
         }
         finally { host.Close(); }
     }

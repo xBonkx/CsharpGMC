@@ -14,6 +14,39 @@ public sealed class SqlFinancialArticleSnapshotTests
     }
 
     [Fact]
+    public void SelectedFinancialFormulaOnlyChangeUsesSamePendingFence()
+    {
+        var cursor=Cursor();
+        var gate=new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForFinancialRows(7,[7L,9L],includeClientAmounts:true),cursor);
+        var selected=new Dictionary<long,SqlPositionFeedFields>{[7]=SqlPositionFeedFields.Numeric};
+        var page=Page(cursor,new(SqlWriteEntity.Position,7,"formula_qty"),new(SqlWriteEntity.Position,9,"work_cost"));
+        using(var lease=gate.AcquireFinancialRowPending(7))
+        {
+            var pending=gate.TryBegin()!;
+            Assert.Null(SqlOwnedFinancialCells.ChangedCells(pending,page,selected,default));
+            gate.Release(pending);
+        }
+        var ticket=gate.TryBegin()!;
+        var changed=SqlOwnedFinancialCells.ChangedCells(ticket,page,selected,default)!;
+        Assert.Single(changed);
+        Assert.Equal(SqlPositionFeedFields.Quantity,changed[7]);
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,page,new HashSet<long>{7,9},out var amounts,
+            includeClientAmounts:true));
+        Assert.Single(amounts);
+        Assert.Equal(SqlPositionFeedFields.WorkCost,amounts[9]);
+        Assert.Same(cursor,gate.Cursor);
+        gate.Release(ticket);
+    }
+
+    [Fact]
+    public void FinancialSelectionRefusesOrdinaryTargetBeforeNetwork()
+    {
+        const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        const string nonce="abcdef0123456789abcdef0123456789";
+        Assert.Throws<InvalidOperationException>(()=>SqlOwnedFinancialCells.CaptureAsync(cs,nonce,7,[1L],SqlPositionFeedFields.Numeric,default));
+    }
+
+    [Fact]
     public void CompleteWindowAcceptsOnlyInternalArticlesAndNonfinancialNotes()
     {
         var cursor = Cursor();

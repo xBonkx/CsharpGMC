@@ -131,7 +131,7 @@ public sealed class SqlScopedNoteOwner
         get
         {
             RequireOwner();
-            return _financialSnapshot is not null && (_financialDirty || _requiresBootstrap || _queue.Blocked || _stopping);
+            return _financialSnapshot is not null && (_financialDirty || _editors.Count != 0 || _requiresBootstrap || _queue.Blocked || _stopping);
         }
     }
 
