@@ -122,8 +122,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     public SqlProcurementFieldCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
+        => CreateInverse(ownerSession, result, operationId, allowUnchanged: false);
+
+    internal SqlProcurementFieldCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId, bool allowUnchanged)
     {
-        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
         var advanced = new SqlProcurementFieldOriginal[originals.Length];
         var hasStage = SqlProcurementFieldPolicy.HasCompanion(Field);
         var first = SqlProcurementFieldPolicy.CompanionFirst(Field);
