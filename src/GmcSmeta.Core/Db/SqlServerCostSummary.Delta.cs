@@ -29,6 +29,61 @@ public static partial class SqlServerCostSummary
         return normalized == previous;
     }
 
+    // Only the three independent planning columns are allowed in the
+    // complete financial view. Normalize their display effects together,
+    // preserving every other observed field (including component subtotal).
+    internal static bool CanPatchPlanningRow(CostSummaryRow previous, CostSummaryRow observed,
+        SqlPositionFeedFields fields)
+    {
+        if (fields == 0 || (fields & ~SqlNoteFeedView.FinancialRowFields) != 0) return false;
+        var normalized = observed;
+        if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
+            normalized = normalized with { Plan = previous.Plan, UCost = previous.UCost,
+                MCost = previous.MCost, NoCost = previous.NoCost };
+        if ((fields & SqlPositionFeedFields.WorkCost) != 0)
+            normalized = normalized with { UWcost = previous.UWcost, WCost = previous.WCost,
+                NowCost = previous.NowCost };
+        if ((fields & SqlPositionFeedFields.WorkSell) != 0)
+            normalized = normalized with { UWsell = previous.UWsell, WSell = previous.WSell,
+                NowSell = previous.NowSell };
+        return normalized == previous;
+    }
+
+    internal static CostSummaryData? TryPatchPlanningRows(CostSummaryData baseline,
+        IReadOnlyDictionary<long, SqlPositionFeedFields> fields, IReadOnlyList<CostSummaryRow> observed,
+        out int missingCostDelta, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        missingCostDelta = 0;
+        if (fields.Count != observed.Count || fields.Count > SqlNoteWriteBaseline.MaxRefreshPositions)
+            return null;
+        if (fields.Count == 0) return baseline;
+        var byId = new Dictionary<long, CostSummaryRow>(observed.Count);
+        foreach (var row in observed)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!fields.ContainsKey(row.Id) || !byId.TryAdd(row.Id, row)) return null;
+        }
+        var remaining = fields.Keys.ToHashSet();
+        var valid = true;
+        var delta = 0;
+        var next = MapSummaryPreview(baseline, remaining.ToHashSet(), previous =>
+        {
+            token.ThrowIfCancellationRequested();
+            var row = byId[previous.Id];
+            if (!remaining.Remove(previous.Id) || !CanPatchPlanningRow(previous, row, fields[previous.Id]))
+            {
+                valid = false;
+                return previous;
+            }
+            delta += (row.NoCost ? 1 : 0) - (previous.NoCost ? 1 : 0);
+            return row == previous ? previous : row;
+        });
+        if (!valid || remaining.Count != 0) return null;
+        missingCostDelta = delta;
+        return next;
+    }
+
     /// <summary>Caller supplies the pre-write confirmed summary and the exact
     /// successful receipt revision. Any unexpected field, identity, missing row
     /// or revision requires full readback, never a guessed local monetary patch.</summary>
