@@ -107,6 +107,13 @@ internal static class SqlSchema32NoteWriterChecks
                 VALUES(@doc,N'Order child A',20,@root,N'',N''),(@doc,N'Order child B',30,@root,N'',N''),
                       (@doc,N'Order root B',40,NULL,N'',N'');
                 IF @@ROWCOUNT<>3 THROW 51007,'Incomplete reorder seed',1;
+                DECLARE @section bigint=(SELECT id FROM dbo.systems WHERE contract_id=@doc AND name=N'Order root B');
+                INSERT dbo.positions(system_id,name,[order]) VALUES(@section,N'Position root A',10);
+                DECLARE @position bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,[order],parent_id)
+                    VALUES(@section,N'Position child A',20,@position),(@section,N'Position child B',30,@position),
+                          (@section,N'Position root B',40,NULL);
+                IF @@ROWCOUNT<>3 THROW 51007,'Incomplete position reorder seed',1;
                 """,conn,tx))
             {
                 order.Parameters.Add("@doc",SqlDbType.BigInt).Value=reorderContract;
@@ -436,6 +443,8 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(mixed.Outcomes);
         var sectionOrder = SqlSchema32SectionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow,contract,row,signedContract,otherContract);
         results.AddRange(sectionOrder.Outcomes);
+        var positionOrder = SqlSchema32PositionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow);
+        results.AddRange(positionOrder.Outcomes);
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {
@@ -461,8 +470,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 9 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all nine reviewed writers.");
+        Check(stopped.DisabledKinds == 10 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all ten reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -492,6 +501,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,sectionOrder.Delayed.Intent,sectionOrder.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen reorder lost receipt or admitted replay.");
         Pass("s1_schema32_section_order_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,positionOrder.Delayed.Intent,positionOrder.Delayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,positionOrder.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,positionOrder.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,positionOrder.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,positionOrder.Delayed.Intent,positionOrder.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen position reorder lost receipt or admitted replay.");
+        Pass("s1_schema32_position_order_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

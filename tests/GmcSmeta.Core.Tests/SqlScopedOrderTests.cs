@@ -1,0 +1,43 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlScopedOrderTests
+{
+    private static SqlSectionOrderOriginal.Entry[] Tree() =>
+        [new(10,null,7),new(11,10,9),new(12,10,20),new(13,null,30)];
+
+    [Fact]
+    public void FullPermutationPreservesExistingParentAndChildren()
+    {
+        Assert.Equal(new long[]{13,10,12,11},SqlSectionOrderOriginal.RequirePermutation(Tree(),[13L,10L,12L,11L]));
+        Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[13L,11L,10L,12L]));
+        Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L]));
+        Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L,12L]));
+        Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),[10L,11L,12L,99L]));
+    }
+
+    [Fact]
+    public void RefuseNestedOrForeignParentsAndBoundEnumeration()
+    {
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
+            [new(10,null,0),new(11,10,1),new(12,11,2)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
+            [new(10,null,0),new(11,99,1)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.RequireTree(
+            Enumerable.Range(1,33).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray()));
+        var count=0;
+        IEnumerable<long> TooMany() { while(true) yield return ++count; }
+        Assert.Throws<ArgumentException>(()=>SqlSectionOrderOriginal.RequirePermutation(Tree(),TooMany()));
+        Assert.Equal(33,count);
+    }
+
+    [Fact]
+    public void BothReordersRefuseOrdinaryTargetBeforeNetwork()
+    {
+        const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        const string nonce="abcdef0123456789abcdef0123456789";
+        Assert.Throws<InvalidOperationException>(()=>SqlSectionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7));
+        Assert.Throws<InvalidOperationException>(()=>SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1));
+    }
+}
