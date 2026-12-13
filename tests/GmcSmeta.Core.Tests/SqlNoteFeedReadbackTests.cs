@@ -354,7 +354,11 @@ public sealed class SqlNoteFeedReadbackTests
         using var max = new Microsoft.Data.SqlClient.SqlCommand();
         var rows = Enumerable.Range(1, 256).Select(i => (7L, (long)i)).ToArray();
         _ = SqlPlainPositionRead.BindTargets(max, rows, Enumerable.Repeat(1, 256).ToArray());
-        Assert.Equal(513, max.Parameters.Count);
+        Assert.Equal(258, max.Parameters.Count);
+        Assert.Equal(1, max.Parameters["@mask"].Value);
+        using var varied = new Microsoft.Data.SqlClient.SqlCommand();
+        _ = SqlPlainPositionRead.BindTargets(varied, rows, Enumerable.Range(1, 256).ToArray());
+        Assert.Equal(513, varied.Parameters.Count);
     }
 
     [Fact]
@@ -438,6 +442,20 @@ public sealed class SqlNoteFeedReadbackTests
             "must not connect", 7, ids, SqlPositionFeedFields.All, cts.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlProcurementFeedBootstrap.CaptureLargeAsync(
             "must not connect", 7, ids, SqlPositionFeedFields.ProcurementAll, cts.Token));
+    }
+
+    [Fact]
+    public void UniformMaskBatchesReuseOneParameterAndStableText()
+    {
+        using var first = new Microsoft.Data.SqlClient.SqlCommand();
+        using var second = new Microsoft.Data.SqlClient.SqlCommand();
+        var rows = new[] { (7L, 10L), (7L, 11L) };
+        var shape = SqlPlainPositionRead.BindTargets(first, rows, [1, 1]);
+        Assert.Equal(shape, SqlPlainPositionRead.BindTargets(second, rows, [64, 64]));
+        Assert.Equal("(@contract,@position0,0,@mask),(@contract,@position1,1,@mask)", shape);
+        Assert.Equal(4, first.Parameters.Count);
+        Assert.Equal(1, first.Parameters["@mask"].Value);
+        Assert.Equal(64, second.Parameters["@mask"].Value);
     }
 
 }
