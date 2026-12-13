@@ -46,6 +46,26 @@ public sealed class MaterialsTileTotalsTests
         Assert.Empty(empty.BySystem);
     }
 
+    [Fact]
+    public void GroupedCountsObserveCancellationWithoutChangingFinancialRules()
+    {
+        var rows = Enumerable.Range(1, 2500).Select(i => Row(i, 2m, 100m, 15m)).ToArray();
+        using var cancel = new CancellationTokenSource();
+        var normal = MaterialsTileTotals.CountBySystem(rows);
+        var cancellable = MaterialsTileTotals.CountBySystem(rows, cancel.Token);
+        Assert.Equal(normal.Total, cancellable.Total);
+        Assert.Equal(normal.BySystem[1], cancellable.BySystem[1]);
+        IEnumerable<CostMaterialsPosition> Interrupted()
+        {
+            yield return rows[0];
+            cancel.Cancel();
+            yield return rows[1];
+        }
+        Assert.Throws<OperationCanceledException>(() => MaterialsTileTotals.CountBySystem(Interrupted(), cancel.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            MaterialsTileTotals.CountBySystem(Array.Empty<CostMaterialsPosition>(), cancel.Token));
+    }
+
     private static CostMaterialsData Snapshot(IReadOnlyList<CostMaterialsPosition> rows) =>
         new([(1L, "A", false, (long?)null), (2L, "B", false, (long?)null),
             (3L, "C", false, (long?)null)], rows, 0m, null, false);

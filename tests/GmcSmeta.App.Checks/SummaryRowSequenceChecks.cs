@@ -160,6 +160,31 @@ internal static class SummaryRowSequenceChecks
                 Equals(actual.Amounts, expected.Amounts), "Cached projection differs from full summary.");
         }
         var original = Build(Input(data));
+        var indices = EstimateView.RefreshSummaryIndices(data, null, default);
+        Require(ReferenceEquals(indices, EstimateView.RefreshSummaryIndices(data, indices, default)),
+            "Same immutable snapshot must reuse all indices.");
+        var edited = SqlServerCostSummary.PreviewCell(data, new long[] { 1 }, "m_uprice", "6");
+        var refreshed = EstimateView.RefreshSummaryIndices(edited, indices, default);
+        var fullIndices = EstimateView.RefreshSummaryIndices(edited, null, default);
+        foreach (var query in new[] { "", "А", "Б", "Поставщик" })
+        {
+            Require(refreshed.Search.Filter(query, null, false, CostMissingPrice.None)
+                .SequenceEqual(fullIndices.Search.Filter(query, null, false, CostMissingPrice.None)),
+                "Rebased index differs from full search.");
+        }
+        Require(refreshed.Missing.Count(CostMissingPrice.MaterialCost) == fullIndices.Missing.Count(CostMissingPrice.MaterialCost) &&
+            ReferenceEquals(indices.Search.Filter("", null, false, CostMissingPrice.None).First(), data.Rows[0]),
+            "Refreshing must preserve old worker snapshot and missing counts.");
+        using (var cancellation = new System.Threading.CancellationTokenSource())
+        {
+            cancellation.Cancel();
+            try
+            {
+                _ = EstimateView.RefreshSummaryIndices(edited, indices, cancellation.Token);
+                throw new Exception("Cancelled index refresh completed.");
+            }
+            catch (OperationCanceledException) { }
+        }
         // Explicit all-system selection uses the filter path; empty/whitespace
         // search without system/missing filters must publish the same rows.
         var all = Input(data) with { SystemIds = new() { 1, 2 } };

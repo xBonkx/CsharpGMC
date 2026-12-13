@@ -80,14 +80,19 @@ public static class MaterialsTileTotals
 
     /// <summary>Calculate the overall and system-specific totals together, preserving
     /// row order, exact decimal contributions and the existing component/work rules.</summary>
-    public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions)
+    public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions) =>
+        CountBySystem(positions, CancellationToken.None);
+
+    public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var total = new Accumulator();
         var systems = new Dictionary<long, Accumulator>();
         var exact = true;
         var count = 0;
         foreach (var p in positions)
         {
+            token.ThrowIfCancellationRequested();
             var contribution = Contribution(p);
             if (exact) exact = ++count <= 100_000 && contribution.CanSumExactly;
             total.Add(contribution);

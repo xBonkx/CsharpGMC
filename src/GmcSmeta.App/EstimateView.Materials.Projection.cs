@@ -39,7 +39,7 @@ public partial class EstimateView
             : null;
         if (options.Mode == "kp" && options.Sort == "kp")
         {
-            var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+            var grouped = MaterialsTileTotals.CountBySystem(data.Positions, token);
             var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
             return new(data, top, byId, labels, grouped.Total, rows, options, grouped,
                 InitialVisibility: PrepareVisibility(rows));

@@ -49,36 +49,47 @@ public partial class EstimateView
             options.Search, options.Mode, options.Sort, options.MissingOnly, options.MissingMask,
             options.MarkKinds, options.CollapsedSystems, options.CollapsedSuppliers);
 
-    // The queued preview changes data before the Dispatcher rebuild runs.
-    // Always associate both indices with the exact snapshot they describe.
+    // All fields in this bundle refer to one immutable accepted snapshot.
+    internal sealed record SummaryIndices(CostSummaryData Data, CostSummarySearchIndex Search,
+        Dictionary<long, string> Labels, CostMissingPriceIndex Missing);
+
+    private SummaryIndices? CaptureSummaryIndices() =>
+        _summaryIndexedData is { } previous && _summarySearchIndex is { } index
+            ? new(previous, index, _summaryLabels, _summaryMissingIndex) : null;
+
+    internal static SummaryIndices RefreshSummaryIndices(CostSummaryData data,
+        SummaryIndices? previous, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (previous is not null && ReferenceEquals(previous.Data, data)) return previous;
+        var sameLabels = previous is not null &&
+            ReferenceEquals(previous.Data.Systems, data.Systems) &&
+            ReferenceEquals(previous.Data.SystemParents, data.SystemParents);
+        var labels = sameLabels ? previous!.Labels :
+            SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        if (previous is not null && sameLabels && ReferenceEquals(previous.Data.Rows, data.Rows))
+            return previous with { Data = data }; // extra-only preview
+        if (previous is not null)
+        {
+            var index = previous.Search.Refresh(data.Rows, labels, out var sameMissingFlags, token);
+            return new(data, index, labels, sameMissingFlags ? previous.Missing : new CostMissingPriceIndex(data.Rows, token));
+        }
+        return new(data, new CostSummarySearchIndex(data.Rows, labels, token), labels,
+            new CostMissingPriceIndex(data.Rows, token));
+    }
+
+    private void PublishSummaryIndices(SummaryIndices indices)
+    {
+        _summarySearchIndex = indices.Search;
+        _summaryLabels = indices.Labels;
+        _summaryMissingIndex = indices.Missing;
+        _summaryIndexedData = indices.Data;
+    }
+
     private void EnsureSummaryIndices(CostSummaryData data)
     {
-        var previous = _summaryIndexedData;
-        var index = _summarySearchIndex;
-        if (index is not null && ReferenceEquals(previous, data)) return;
-        var sameLabels = previous is not null &&
-            ReferenceEquals(previous.Systems, data.Systems) &&
-            ReferenceEquals(previous.SystemParents, data.SystemParents);
-        if (!sameLabels)
-            _summaryLabels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
-        if (index is not null && previous is not null && sameLabels && ReferenceEquals(previous.Rows, data.Rows))
-        {
-            // Transport and other extra-only previews do not affect either index.
-            _summaryIndexedData = data;
-            return;
-        }
-
-        if (index is not null && previous is not null)
-        {
-            _summarySearchIndex = index.Refresh(data.Rows, _summaryLabels, out var sameMissingFlags);
-            if (!sameMissingFlags) _summaryMissingIndex = new CostMissingPriceIndex(data.Rows);
-        }
-        else
-        {
-            _summarySearchIndex = new CostSummarySearchIndex(data.Rows, _summaryLabels);
-            _summaryMissingIndex = new CostMissingPriceIndex(data.Rows);
-        }
-        _summaryIndexedData = data;
+        if (_summarySearchIndex is not null && ReferenceEquals(_summaryIndexedData, data)) return;
+        PublishSummaryIndices(RefreshSummaryIndices(data, CaptureSummaryIndices(), CancellationToken.None));
     }
 
     private SummaryProjectionInput CaptureSummaryProjection(CostSummaryData data)
@@ -94,15 +105,26 @@ public partial class EstimateView
     }
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
-        SummaryProjectionOptions options, CancellationToken token)
+        SummaryProjectionOptions options, CancellationToken token, SummaryIndices? previous = null,
+        (CostSummaryData Data, CostSummaryAmounts Amounts)? previousAmounts = null,
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? previousGroups = null)
     {
-        token.ThrowIfCancellationRequested();
-        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
-        var missing = new CostMissingPriceIndex(data.Rows, token);
-        var index = new CostSummarySearchIndex(data.Rows, labels, token);
-        var input = MakeSummaryProjectionInput(data, index, labels, options);
-        return new(options, input, BuildSummaryProjection(input, token), missing);
+        var indices = RefreshSummaryIndices(data, previous, token);
+        var input = MakeSummaryProjectionInput(data, indices.Search, indices.Labels, options) with
+        {
+            CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached.Amounts : null,
+            CachedKpGroups = previousGroups,
+            PreviousAmounts = previousAmounts,
+        };
+        return new(options, input, BuildSummaryProjection(input, token), indices.Missing);
     }
+
+    private static bool SameSummaryProjectionOptions(SummaryProjectionOptions options, SummaryProjectionOptions old) =>
+        !(options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
+            options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||
+            !options.MarkKinds.SetEquals(old.MarkKinds) || !options.Systems.SetEquals(old.Systems) ||
+            !options.CollapsedSystems.SetEquals(old.CollapsedSystems) ||
+            !options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers));
 
     private bool TryPublishPreparedSummary(CostSummaryData data, bool forceRebind)
     {
@@ -112,15 +134,8 @@ public partial class EstimateView
         var options = CaptureSummaryProjectionOptions();
         var old = prepared.Options;
         // Indices are financial-snapshot specific even if the user changed view.
-        _summarySearchIndex = prepared.Input.Index;
-        _summaryLabels = prepared.Input.Labels;
-        _summaryMissingIndex = prepared.Missing;
-        _summaryIndexedData = data;
-        if (options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
-            options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||
-            !options.MarkKinds.SetEquals(old.MarkKinds) || !options.Systems.SetEquals(old.Systems) ||
-            !options.CollapsedSystems.SetEquals(old.CollapsedSystems) ||
-            !options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers)) return false;
+        PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
+        if (!SameSummaryProjectionOptions(options, old)) return false;
         PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind);
         return true;
     }
@@ -141,15 +156,21 @@ public partial class EstimateView
         var token = request.Token;
         try
         {
-            var input = CaptureSummaryProjection(data);
+            // Capture immutable data/caches and detached view options on UI.
+            var options = CaptureSummaryProjectionOptions();
+            var previous = CaptureSummaryIndices();
+            var previousAmounts = _summaryPublishedAmounts;
+            var previousGroups = _summaryPublishedKpGroups;
             using var timing = StartupTrace.MeasureElapsed("embedded_summary_search_projection");
-            var result = await Task.Run(() => BuildSummaryProjection(input, token), token);
+            var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token,
+                previous, previousAmounts, previousGroups), token);
             if (!request.IsCurrent ||
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 version != _summaryLoadVersion || revision != _summaryRevision ||
                 !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
-                input.Search != (SummarySearch?.Text ?? "") || HasGridEdit(SummaryGrid)) return;
-            PublishSummaryProjection(input, result, forceRebind: true);
+                !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) || HasGridEdit(SummaryGrid)) return;
+            PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
+            PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind: true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)

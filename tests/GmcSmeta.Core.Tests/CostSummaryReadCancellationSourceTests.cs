@@ -63,7 +63,10 @@ public sealed class CostSummaryReadCancellationSourceTests
     }
 
     [Theory]
-    [InlineData("EstimateView.CostSummary.Projection.cs", "await Task.Run(() => BuildSummaryProjection(input, token), token)")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "await Task.Run(() => PrepareSummaryProjection(data, options, token,")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "previous, previousAmounts, previousGroups), token)")]
+    [InlineData("EstimateView.CostSummary.Projection.cs", "!SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)")]
+    [InlineData("EstimateView.Materials.Projection.cs", "MaterialsTileTotals.CountBySystem(data.Positions, token)")]
     [InlineData("EstimateView.CostSummary.Projection.cs", "version != _summaryLoadVersion || revision != _summaryRevision")]
     [InlineData("EstimateView.CostSummary.Projection.cs", "!ReferenceEquals(data, _costSummaryData)")]
     [InlineData("EstimateView.Materials.Projection.cs", "await Task.Run(() => index.Filter")]
