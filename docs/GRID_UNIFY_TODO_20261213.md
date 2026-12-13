@@ -268,3 +268,7 @@
 
 ## 13.12 — общие слова поиска выдачи (.05)
 - 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: выдача использует GridSearchQuery для общего разбиения по whitespace и case-insensitive all-word matching между именем/системой; сохранён query cache, current row values, fixed shipment/filter permissions. ClearAndFocus общий. Намеренно оставлен немедленный DataView filter: действия выдачи читают актуальный RowVisible, перевод в deferred/worker потребует единого published filter scope и WPF-приёмки. Prepared 25000-row and whitespace regressions, not run; SQL/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.
+
+## 13.12 — общий захват выделения и CurrentCell (.03/.04)
+- 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: общий GridSelectionScope.CaptureState для закупок/выдачи/КС-2, independent cells/current anchor, reference-exact visible membership перед захватом стабильного ID. Shared restore больше не требует собственного precheck выдачи; empty capture no scan сохраняется. КС-2 сохраняет исключения ID=0 и порядок currentFirst. WPF/source cases added, not run; SQL/FIFO/Undo unchanged, 12 PARTIAL/0 DONE.
+- Приёмка: anchor-only, hidden/foreign row, duplicate stable ID, new snapshot, filter/rebind, КС-2 virtual ID=0.

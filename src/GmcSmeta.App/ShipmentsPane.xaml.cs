@@ -82,8 +82,7 @@ public partial class ShipmentsPane : UserControl
     private readonly HashSet<(long Contract, long System)> _collapsedGroups = new();
     private bool _restoringGroup;
     private int _viewportGeneration;
-    private sealed record GridState((long Id, DataGridColumn Column)[] Cells, long? CurrentId,
-        DataGridColumn? Column, double VerticalOffset, double HorizontalOffset);
+    private sealed record GridState(GridSelectionScope.CellState Selection, GridViewportOffsets Viewport);
 
     private static T? FindVisual<T>(DependencyObject root) where T : DependencyObject
     {
@@ -96,30 +95,20 @@ public partial class ShipmentsPane : UserControl
         return null;
     }
 
-    private GridState CaptureGridState()
-    {
-        var viewport = GridViewportOffsets.Capture(LinesGrid);
-        return new GridState(GridSelectionScope.CaptureCells<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
-            (LinesGrid.CurrentCell.Item as ShipmentPreviewRow)?.PositionId,
-            LinesGrid.CurrentCell.Column, viewport?.Vertical ?? 0, viewport?.Horizontal ?? 0);
-    }
+    private GridState CaptureGridState() => new(
+        GridSelectionScope.CaptureState<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
+        GridViewportOffsets.Capture(LinesGrid) ?? new GridViewportOffsets(0, 0));
 
     private void RestoreGridState(GridState state)
     {
         if (LinesGrid.ItemsSource is not ListCollectionView view) return;
-        var restoreCurrent = state.CurrentId.HasValue && state.Column is { Visibility: Visibility.Visible } &&
-            LinesGrid.Columns.Contains(state.Column);
-        // Enumerate the visible view once, not the backing list.
-        if (state.Cells.Length > 0 || restoreCurrent)
-        {
-            GridSelectionScope.RestoreCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
-                state.Cells, row => row.PositionId, state.CurrentId, state.Column);
-        }
-        else LinesGrid.UnselectAllCells();
+        var selection = state.Selection;
+        // Enumerate only the visible view and only when a live identity is requested.
+        GridSelectionScope.RestoreCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
+            selection.Cells, row => row.PositionId, selection.CurrentId, selection.Column);
         var generation = ++_viewportGeneration;
         var shipmentId = _shipmentId;
-        new GridViewportOffsets(state.VerticalOffset, state.HorizontalOffset)
-            .RestoreDeferred(LinesGrid, () => IsLoaded && generation == _viewportGeneration &&
+        state.Viewport.RestoreDeferred(LinesGrid, () => IsLoaded && generation == _viewportGeneration &&
                 shipmentId == _shipmentId);
     }
 

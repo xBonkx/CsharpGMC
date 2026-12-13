@@ -117,7 +117,14 @@ internal static class GridSelectionScopeChecks
             ReferenceEquals(grid.CurrentCell.Item, b) && grid.CurrentCell.Column == second &&
             grid.SelectedCells.Count == 1 && grid.SelectedCells[0].Column == first,
             "Selection and current anchor must share one identity scan and retain independent columns.");
+        var state = GridSelectionScope.CaptureState<Row>(grid, row => ReferenceEquals(row, b) ? 2L : 1L);
+        Require(state.Cells.Length == 1 && state.Cells[0].Id == 2L && state.Cells[0].Column == first &&
+            state.CurrentId == 2L && state.Column == second,
+            "Shared state must capture selection and current cell independently.");
         grid.UnselectAllCells();
+        var anchorOnly = GridSelectionScope.CaptureState<Row>(grid, row => ReferenceEquals(row, b) ? 2L : 1L);
+        Require(anchorOnly.Cells.Length == 0 && anchorOnly.CurrentId == 2L && anchorOnly.Column == second,
+            "Current cell alone must never become selected cells in the captured state.");
         grid.SelectedCells.Add(new DataGridCellInfo(a, first));
         var mustNotEnumerate = Enumerable.Range(0, 1).Select<int, Row>(_ =>
             throw new InvalidOperationException("Empty capture must not scan visible rows."));

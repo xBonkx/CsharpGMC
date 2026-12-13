@@ -113,6 +113,19 @@ internal static class GridSelectionScope
         where T : class =>
         CaptureVisibleCells<T>(grid).Select(cell => (identity((T)cell.Item), cell.Column)).ToArray();
 
+    // Preserve independent keyboard anchor and selected cells. Do not turn
+    // an invalid/hidden/foreign current cell into a stable ID on rebind.
+    internal sealed record CellState((long Id, DataGridColumn Column)[] Cells,
+        long? CurrentId, DataGridColumn? Column);
+
+    internal static CellState CaptureState<T>(DataGrid grid, Func<T, long> identity) where T : class
+    {
+        var cells = CaptureCells(grid, identity);
+        var current = grid.CurrentCell;
+        return current.Item is T row && IsCurrentVisibleCell(grid, current)
+            ? new(cells, identity(row), current.Column) : new(cells, null, null);
+    }
+
     internal static bool RestoreCurrentCell(DataGrid grid, object item, DataGridColumn? column)
     {
         if (column is null || !grid.Columns.Contains(column) || column.Visibility != Visibility.Visible ||

@@ -1374,10 +1374,8 @@ public partial class ActsEditorView : UserControl
         var contractId = _contractId;
         var connectionString = _connectionString;
         static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
-        var selectedCells = GridSelectionScope.CaptureCells<KsRowVm>(ActGrid, Identity)
-            .Where(cell => cell.Id != 0).ToArray();
-        var currentCell = ActGrid.CurrentCell;
-        var currentId = currentCell.Item is KsRowVm old ? Identity(old) : 0L;
+        var state = GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity);
+        var selectedCells = state.Cells.Where(cell => cell.Id != 0).ToArray();
         await ReloadAsync(actId, reuseList: false);
         if (_actId != actId || _contractId != contractId || _connectionString != connectionString ||
             _loadFailed || string.IsNullOrEmpty(_revision)) return;
@@ -1385,7 +1383,7 @@ public partial class ActsEditorView : UserControl
         {
             var restored = GridSelectionScope.RestoreCellsAndCurrent(ActGrid,
                 ActGrid.Items.OfType<KsRowVm>(), selectedCells, Identity,
-                currentId != 0 ? currentId : null, currentCell.Column);
+                state.CurrentId is 0 ? null : state.CurrentId, state.Column);
             if (restored is not null) ActGrid.ScrollIntoView(restored);
         }
     }

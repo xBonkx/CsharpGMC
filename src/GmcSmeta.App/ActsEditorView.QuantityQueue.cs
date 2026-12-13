@@ -389,13 +389,11 @@ public partial class ActsEditorView
     private void PreserveQuantityViewport(Action refresh)
     {
         static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
-        var cells = GridSelectionScope.CaptureCells<KsRowVm>(ActGrid, Identity);
-        var current = ActGrid.CurrentCell;
-        var id = current.Item is KsRowVm active ? Identity(active) : 0L;
+        var state = GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity);
         var viewport = GridViewportOffsets.Capture(ActGrid);
         refresh();
         GridSelectionScope.RestoreCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),
-            cells, Identity, id != 0 ? id : null, current.Column, currentFirst: true);
+            state.Cells, Identity, state.CurrentId is 0 ? null : state.CurrentId, state.Column, currentFirst: true);
         viewport?.Restore(ActGrid);
     }
 

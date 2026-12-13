@@ -152,16 +152,14 @@ public partial class ProcurementPane
     // lifecycle. Do not construct another full display merely to restore state.
     private void PublishBuyDisplayChange(Action publish)
     {
-        var selected = GridSelectionScope.CaptureCells<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
-        var currentId = (BuyGrid.CurrentCell.Item as ProcurementPreviewRow)?.PositionId;
-        var column = BuyGrid.CurrentCell.Column;
+        var state = GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
         var viewport = GridViewportOffsets.Capture(BuyGrid) ?? new GridViewportOffsets(0, 0);
         _restoringBuySelection = true;
         try
         {
             publish();
             GridSelectionScope.RestoreCellsAndCurrent(BuyGrid, BuyGrid.Items.OfType<ProcurementPreviewRow>(),
-                selected, row => row.PositionId, currentId, column);
+                state.Cells, row => row.PositionId, state.CurrentId, state.Column);
         }
         finally { _restoringBuySelection = false; }
         var generation = ++_buyViewportGeneration;
