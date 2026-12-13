@@ -26,7 +26,11 @@ public sealed class SqlSupplierChoice
         {
             if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, ct))
                 throw new InvalidOperationException("Owned supplier selection admission changed.");
-            return Capture(conn, tx, id, ct);
+            var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true);
+            var choice = Capture(conn, tx, id, ct);
+            if (choice.ProtocolEpoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Supplier selection epoch changed.");
+            return choice;
         }, token);
     }
 

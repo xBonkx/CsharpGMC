@@ -66,6 +66,44 @@ public sealed class SqlProcurementFieldPolicyTests
     }
 
     [Fact]
+    public void ProjectionInvalidationIsExactWhilePendingMasksCoverCompanions()
+    {
+        Assert.Equal(SqlPositionFeedFields.OrderRef,SqlProcurementFeedProjection.ProjectionGroup(SqlProcurementField.OrderRef));
+        Assert.Equal(SqlPositionFeedFields.OrderRef|SqlPositionFeedFields.ProcurementStage,
+            SqlProcurementFeedProjection.PendingMask(SqlProcurementField.OrderRef));
+        Assert.Equal(SqlPositionFeedFields.OrderRef|SqlPositionFeedFields.ProcurementStage|SqlPositionFeedFields.Supplier,
+            SqlProcurementFeedProjection.PendingMask(SqlProcurementField.Stage));
+        Assert.Equal(SqlPositionFeedFields.ProcurementStage|SqlPositionFeedFields.Supplier,
+            SqlProcurementFeedProjection.PendingMask(SqlProcurementField.Supplier));
+        Assert.Equal(SqlPositionFeedFields.ProcurementStage|SqlPositionFeedFields.OrderRef,
+            SqlProcurementFeedProjection.GroupFor("stage"));
+        Assert.Equal(SqlPositionFeedFields.ProcurementStage|SqlPositionFeedFields.Supplier,
+            SqlProcurementFeedProjection.GroupFor("source"));
+        Assert.Equal(SqlPositionFeedFields.Supplier,SqlProcurementFeedProjection.GroupFor("supplier_id"));
+        Assert.Equal(SqlPositionFeedFields.ProcurementNote,SqlProcurementFeedProjection.PendingMask(SqlProcurementField.Note));
+    }
+
+    [Fact]
+    public void ProcurementDisplayUsesExactTypedEvidenceNotFreeTextSupplier()
+    {
+        Assert.Equal("12.5",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.FactCost,SqlWriteValue.From(12.5d)));
+        Assert.Equal("",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.FactCost,SqlWriteValue.From(null)));
+        Assert.Equal("13.12.2026",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.DueDate,SqlWriteValue.From(Day)));
+        Assert.Equal("Цех",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.Supplier,SqlWriteValue.From(42L),"Цех"));
+        Assert.Equal("",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.Supplier,SqlWriteValue.From(null)));
+        Assert.Equal("  exact original  ",SqlProcurementFieldOriginal.FormatInput(SqlProcurementField.Note,SqlWriteValue.From("  exact original  ")));
+    }
+
+    [Fact]
+    public void SupplierCaptureRefusesOrdinaryTargetBeforeNetwork()
+    {
+        const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        const string nonce="abcdef0123456789abcdef0123456789";
+        Assert.Throws<InvalidOperationException>(()=>SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,42));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlSupplierChoice.CaptureOwnedSchema32Async(cs,nonce,0));
+    }
+
+    [Fact]
     public void TextLimitsRejectBeforeSqlAndEmptyIsNotNull()
     {
         Assert.Equal("", SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Note, " ", Day).Value);

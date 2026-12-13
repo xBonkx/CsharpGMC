@@ -89,7 +89,11 @@ internal static class SqlSchema32FinancialFieldsChecks
 
         var order=Proc(P(id,SqlProcurementField.OrderRef),"A-10");
         var orderAck=SaveP(order);
-        Check(orderAck.Receipt?.Changes.Count==2 && Equals(P(id,SqlProcurementField.OrderRef).Stage?.Value,"ordered"),"Order lost stage companion.");
+        var advancedOrder=order.AdvanceConfirmed(session,orderAck).Single();
+        Check(orderAck.Receipt?.Changes.Count==2 && advancedOrder.SameEvidence(P(id,SqlProcurementField.OrderRef)) &&
+            Equals(advancedOrder.Stage?.Value,"ordered") && advancedOrder.InputText=="A-10",
+            "Order lost stage companion or exact displayed ACK.");
+        Refuse<InvalidOperationException>(()=>order.AdvanceConfirmed(peer,orderAck));
         SetP(SqlProcurementField.DueDate,"+7");
         SaveP(order.CreateInverse(session,orderAck,Guid.NewGuid()));
         PV(SqlProcurementField.OrderRef,"");
@@ -109,8 +113,10 @@ internal static class SqlSchema32FinancialFieldsChecks
         var supplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
             Guid.NewGuid(),session,choice,Guid.NewGuid());
         var supplierAck=SaveP(supplier);
-        Check(supplierAck.Receipt?.Changes.Count==2 && Equals(P(id,SqlProcurementField.Supplier).Value.Value,choice.Id) &&
-            Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"buy"),"Supplier source not updated atomically.");
+        var supplierDisplay=supplier.AdvanceConfirmed(session,supplierAck).Single();
+        Check(supplierAck.Receipt?.Changes.Count==2 && supplierDisplay.SameEvidence(P(id,SqlProcurementField.Supplier)) &&
+            Equals(supplierDisplay.Value.Value,choice.Id) && supplierDisplay.InputText==choice.Name &&
+            Equals(supplierDisplay.Companion?.Value,"buy"),"Supplier source or displayed ACK not updated atomically.");
         SaveP(supplier.CreateInverse(session,supplierAck,Guid.NewGuid()));
         PV(SqlProcurementField.Supplier,null);
         Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),"Supplier inverse did not restore source.");
@@ -144,7 +150,12 @@ internal static class SqlSchema32FinancialFieldsChecks
         var group=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,originals,Guid.NewGuid(),session,
             originals.ToDictionary(o=>o.PositionId,o=>"batch invoice"),day,Guid.NewGuid());
         var groupAck=SaveP(group);
-        Check(groupAck.Receipt?.Changes.Count==32 && Execute(group.Intent,group).AlreadyRecorded,"Procurement group receipt lost.");
+        var advancedGroup=group.AdvanceConfirmed(session,groupAck);
+        Check(groupAck.Receipt?.Changes.Count==32 && Execute(group.Intent,group).AlreadyRecorded &&
+            advancedGroup.Length==32 && advancedGroup.All(o=>o.InputText=="batch invoice") &&
+            advancedGroup.Select(o=>o.PositionId).OrderBy(x=>x).SequenceEqual(targets.Select(o=>o.Item2).OrderBy(x=>x)),
+            "Procurement group receipt or exact original advancement lost.");
+        Pass("s1_schema32_procurement_exact_display_advancement_single_companion_supplier_group");
         var inverse=group.CreateInverse(session,groupAck,Guid.NewGuid());
         SetP(SqlProcurementField.InvoiceRef,"peer invoice");
         var failure=Execute(inverse.Intent,inverse);

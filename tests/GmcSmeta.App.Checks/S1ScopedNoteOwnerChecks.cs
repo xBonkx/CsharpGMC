@@ -287,6 +287,21 @@ internal static class S1ScopedNoteOwnerChecks
                 var oldInvoices=buyer.DisplayedProcurementCells().Where(o=>o.Field==SqlProcurementField.InvoiceRef)
                     .ToDictionary(o=>o.PositionId,o=>o.InputText);
                 var edits=buyer.BeginProcurementGroupEdit(procurementIds,SqlProcurementField.InvoiceRef);
+                // Neither a single member nor a fabricated partial selection
+                // can escape the protected group before the actual submission.
+                void Refuse(Action action)
+                {
+                    try { action(); } catch(InvalidOperationException) { return; } catch(ArgumentException) { return; }
+                    throw new InvalidOperationException("Partial protected group accepted.");
+                }
+                Refuse(()=>buyer.SaveProcurementAsync(edits[0],"partial",new DateTime(2026,12,14),_=>{}));
+                Refuse(()=>buyer.CancelEdit(edits[0]));
+                Refuse(()=>buyer.SaveProcurementGroupAsync([edits[0]],"partial",new DateTime(2026,12,14),_=>{}));
+                Check(buyer.HasActiveEditor && !buyer.HasUnresolvedInput,"Partial group changed queue state.");
+                buyer.CancelProcurementGroupEdit(edits);
+                Check(!buyer.HasActiveEditor && procurementIds.All(row=>buyer.CanEditProcurement(row,SqlProcurementField.InvoiceRef)),
+                    "Complete group cancel did not release all protection.");
+                edits=buyer.BeginProcurementGroupEdit(procurementIds,SqlProcurementField.InvoiceRef);
                 var published=0;
                 void PublishGroup(IReadOnlyList<SqlProcurementFieldOriginal> originals)
                 {
