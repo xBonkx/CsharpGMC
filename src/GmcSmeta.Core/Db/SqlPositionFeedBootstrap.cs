@@ -82,12 +82,13 @@ public sealed class SqlPositionFeedBootstrap
         => CaptureCore(conn, tx, contractId, ValidateSelection(contractId, positions, fields), fields, default);
 
     private static SqlPositionFeedBootstrap CaptureCore(SqlConnection conn, SqlTransaction tx,
-        long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token)
+        long contractId, long[] ids, SqlPositionFeedFields fields, CancellationToken token,
+        bool requireCompleteGuardCoverage = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         token.ThrowIfCancellationRequested();
         // Capture cursor FIRST, never combine a fresh watermark with a stale display.
-        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token, requireCompleteGuardCoverage);
         token.ThrowIfCancellationRequested();
         if (ids.Length == 0)
             return new(new SqlNoteFeedView(contractId, ids, fields), cursor, [], []);
@@ -110,6 +111,39 @@ public sealed class SqlPositionFeedBootstrap
         }
         token.ThrowIfCancellationRequested();
         return new(new SqlNoteFeedView(contractId, ids, fields), cursor, notes.AsReadOnly(), numbers.AsReadOnly());
+    }
+
+    // The isolated WPF owner binds provenance, adapter admission, originals
+    // and complete guard coverage to the SAME Snapshot before accepting input.
+    internal static Task<SqlPositionFeedBootstrap> CaptureOwnedNotesAsync(string connectionString,
+        string nonce, long contractId, IEnumerable<long> positions, CancellationToken token)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (!builder.DataSource.StartsWith("(localdb)\\GmcSqlConcur_", StringComparison.OrdinalIgnoreCase) ||
+            !builder.InitialCatalog.StartsWith("GmcSmetaPilot_SqlConcur_", StringComparison.Ordinal) ||
+            !builder.IntegratedSecurity || string.IsNullOrWhiteSpace(nonce) || nonce.Length > 40)
+            throw new InvalidOperationException("Owned SQL concurrency fixture required.");
+        var ids = ValidateLargeSelection(contractId, positions, SqlPositionFeedFields.Note);
+        if (ids.Length == 0) throw new ArgumentException("Select displayed notes.", nameof(positions));
+        return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) =>
+        {
+            using var cmd = new SqlCommand("""
+                SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
+                  AND (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
+                       AND database_name=DB_NAME() AND server_name=@@SERVERNAME)=1
+                  AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=N'position_note'
+                      AND protocol_version=2 AND enabled=1)
+                  THEN 1 ELSE 0 END;
+                """, conn, tx) { CommandTimeout = 5 };
+            cmd.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+            using var cancellation = SqlReadCancellation.Register(cmd, ct);
+            if (!Equals(cmd.ExecuteScalar(), 1))
+                throw new InvalidOperationException("Owned fixture or note adapter admission mismatch.");
+            ct.ThrowIfCancellationRequested();
+            return CaptureCore(conn, tx, contractId, ids, SqlPositionFeedFields.Note, ct,
+                requireCompleteGuardCoverage: true);
+        }, token);
     }
 
     /// <summary>Explicit large narrow projection, at most 2500 selected rows.
