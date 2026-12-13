@@ -39,8 +39,7 @@ public partial class StageSystemsMoneyDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (!SystemsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !SystemsGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(SystemsGrid))
         {
             SummaryText.Text = "Исправьте ошибки в таблице. Ничего не сохранено.";
             return;

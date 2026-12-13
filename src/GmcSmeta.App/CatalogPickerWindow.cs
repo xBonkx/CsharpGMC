@@ -185,8 +185,7 @@ public sealed class CatalogPickerWindow : Window
 
     private bool CommitPageEdit()
     {
-        if (_items.CommitEdit(DataGridEditingUnit.Cell, true) &&
-            _items.CommitEdit(DataGridEditingUnit.Row, true)) return true;
+        if (GridEditInteraction.TryCommitEditor(_items)) return true;
         _count.Text = "Завершите редактирование количества и повторите поиск.";
         return false;
     }

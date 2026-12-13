@@ -321,7 +321,7 @@ internal sealed class ExcelImportPreviewWindow : Window
 
     private void ApplyAgreementDefaults()
     {
-        if (!_table.CommitEdit(DataGridEditingUnit.Cell, true) || !_table.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(_table)) return;
         if (CurrentAgreement() is not { } agreement || _companies.FirstOrDefault(c => c.Id == agreement.CompanyId) is not { } company) return;
         var rows = _rows.Where(r => r.Selected && r.Kind == "main").ToArray();
         if (rows.Length == 0) return;
@@ -430,8 +430,7 @@ internal sealed class ExcelImportPreviewWindow : Window
 
     private void Confirm()
     {
-        if (!_table.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !_table.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(_table)) return;
         var selections = Choices;
         if (selections.Count == 0)
         {

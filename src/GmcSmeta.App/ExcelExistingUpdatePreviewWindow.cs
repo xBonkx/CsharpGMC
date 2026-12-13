@@ -490,8 +490,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     }
 
     private bool CommitGrid() =>
-        _grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
-        _grid.CommitEdit(DataGridEditingUnit.Row, true);
+        GridEditInteraction.TryCommitEditor(_grid);
 
     private void Confirm(object sender, RoutedEventArgs e)
     {

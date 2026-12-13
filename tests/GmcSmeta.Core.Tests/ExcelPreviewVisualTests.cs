@@ -63,8 +63,7 @@ public sealed class ExcelPreviewVisualTests
         var source = Source("ExcelImportPreviewWindow.cs");
         Assert.True(source.IndexOf("_rows.Add(new PreviewRow", StringComparison.Ordinal) <
             source.IndexOf("_table.ItemsSource = _rows;", StringComparison.Ordinal));
-        Assert.Contains("if (!_table.CommitEdit(DataGridEditingUnit.Cell, true) ||", source);
-        Assert.Contains("!_table.CommitEdit(DataGridEditingUnit.Row, true)) return;", source);
+        Assert.Contains("if (!GridEditInteraction.TryCommitEditor(_table)) return;", source);
         Assert.DoesNotContain("ObservableCollection<PreviewRow>", source);
     }
 

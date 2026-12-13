@@ -31,9 +31,9 @@ public sealed class StageTransferDialogKeyboardSourceTests
     public void StageSystemsRejectFailedGridCommitBeforeReadingAmounts()
     {
         var code = Source("StageSystemsMoneyDialog.xaml.cs");
-        var guard = code.IndexOf("if (!SystemsGrid.CommitEdit", StringComparison.Ordinal);
+        var guard = code.IndexOf("if (!GridEditInteraction.TryCommitEditor(SystemsGrid)", StringComparison.Ordinal);
         var read = code.IndexOf("var values = new Dictionary", StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard);
-        Assert.Contains("!SystemsGrid.CommitEdit(DataGridEditingUnit.Row, true)", code);
+        Assert.Contains("!GridEditInteraction.TryCommitEditor(SystemsGrid)", code);
     }
 }

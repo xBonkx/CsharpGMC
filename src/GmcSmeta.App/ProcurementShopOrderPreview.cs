@@ -127,7 +127,7 @@ internal sealed class ProcurementShopOrderPreview : Window
 
     private void Accept(object sender, RoutedEventArgs e)
     {
-        if (!_grid.CommitEdit(DataGridEditingUnit.Cell, true) || !_grid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(_grid))
         {
             MessageBox.Show(this, "Исправьте ошибки в таблице.", "Заявка в цех");
             return;

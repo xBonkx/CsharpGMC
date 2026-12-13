@@ -22,8 +22,7 @@ public sealed class ProcurementPreviewLayoutSourceTests
         Assert.Contains("SelectionMode = DataGridSelectionMode.Extended", source);
         Assert.Contains("ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader", source);
         Assert.Contains("PreviewGridPaste.Install<" + row + ">", source);
-        Assert.Contains("CommitEdit(DataGridEditingUnit.Cell, true)", source);
-        Assert.Contains("CommitEdit(DataGridEditingUnit.Row, true)", source);
+        Assert.Contains("GridEditInteraction.TryCommitEditor(_grid)", source);
         Assert.Contains(scope, source);
         Assert.DoesNotContain("_grid.SelectedItems", source);
         Assert.DoesNotContain("_grid.SelectedCells", source);

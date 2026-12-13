@@ -251,8 +251,7 @@ public sealed class ProcurementRequestDialog : Window
 
     private void Make(object sender, RoutedEventArgs args)
     {
-        if (!_grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !_grid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(_grid))
         {
             MessageBox.Show(this, "Исправьте ошибки в таблице.", "Заявка");
             return;

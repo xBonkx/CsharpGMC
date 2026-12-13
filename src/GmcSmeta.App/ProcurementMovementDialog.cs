@@ -240,8 +240,7 @@ public sealed class ProcurementMovementDialog : Window
 
     private void Accept(object sender, RoutedEventArgs e)
     {
-        if (!_grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !_grid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(_grid))
         {
             MessageBox.Show(this, "Исправьте некорректное количество.", "Движение");
             return;

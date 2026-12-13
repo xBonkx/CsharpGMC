@@ -242,3 +242,6 @@
 
 ## 13.12 — расширение общего commit редактора (.01/.07)
 - 13.12.2026 — GRID-UNIFY-01.01/.07 / UNIFY-01.03 PARTIAL: ещё 14 call sites КС-2, распределения сумм и паспортов используют общий GridEditInteraction.TryCommitEditor вместо пары Cell/Row. Внешние проверки контекста, validation short-circuit, сообщения, SQL/FIFO/Undo сохранены. Обновлены source tests; сборка/WPF не выполнялись; 12 PARTIAL/0 DONE.
+
+## 13.12 — общий commit редактора в диалогах (.01/.02/.07)
+- 13.12.2026 — GRID-UNIFY-01.01/.02/.07 / UNIFY-01.03 PARTIAL: ещё 8 call sites диалогов закупок, этапов, импорта Excel и каталога используют общий GridEditInteraction.TryCommitEditor; вместе с предыдущим блоком 22 новых места. Сохранены short-circuit Cell→Row, pre/post guards, локальные сообщения, SQL/FIFO/Undo. Source tests обновлены; сборка/WPF не выполнялись, 12 PARTIAL/0 DONE.
