@@ -459,6 +459,41 @@ SELECT 1,N'Bulk '+CONVERT(NVARCHAR(20),n),N'шт',1,1000+n,0 FROM nums;");
             "AND action=N'in' AND contract_id=1 AND details LIKE N'%, bulk-2500'") == 2500,
             "2500 movement audits mismatch");
         Console.WriteLine($"PROCUREMENT LARGE BATCH {bulk.Count}: {sw.ElapsedMilliseconds} ms");
+
+        // Cross both the 64-write and 256-read boundaries in one atomic issue.
+        var issueRows = bulk.Take(257).ToArray();
+        var issueDate = new DateTime(2026, 12, 12);
+        var issuedBatch = SqlServerProcurement.IssueViaListBatch(connection, 1, issueRows,
+            issueDate, "QA-bulk-257", true, Revision(connection));
+        var sid = issuedBatch.ShipmentId;
+        Check(Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={sid} AND qty=1") == 257 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={sid} AND kind=N'out' AND qty=1") == 257 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.procurement pr JOIN dbo.shipment_lines sl ON sl.position_id=pr.position_id WHERE sl.shipment_id={sid} AND pr.direct_to_site=1") == 257,
+            "257-row issue missing lines, movements or direct-to-site records");
+        var lastPosition = issueRows[^1].PositionId;
+        var lastMovement = Count(connection, $"SELECT id FROM dbo.movements WHERE shipment_id={sid} AND position_id={lastPosition}");
+        Execute(connection, $"UPDATE dbo.movements SET [user]=N'QA-original',qty=1000000000 WHERE id={lastMovement};" +
+            $"UPDATE dbo.shipment_lines SET qty=1000000000 WHERE shipment_id={sid} AND position_id={lastPosition}");
+        var issueRev = Revision(connection);
+        var overrunRejected = false;
+        try
+        {
+            SqlServerProcurement.IssueViaListBatch(connection, 1, issueRows,
+                issueDate, "QA-bulk-257", true, issueRev);
+        }
+        catch (ArgumentException) { overrunRejected = true; }
+        Check(overrunRejected && Revision(connection) == issueRev &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={sid} AND qty=1") == 256,
+            "Overrun in later chunk partially changed earlier lines");
+        Execute(connection, $"UPDATE dbo.movements SET qty=1 WHERE id={lastMovement};" +
+            $"UPDATE dbo.shipment_lines SET qty=1 WHERE shipment_id={sid} AND position_id={lastPosition}");
+        var repeatedBulk = SqlServerProcurement.IssueViaListBatch(connection, 1, issueRows,
+            issueDate, "QA-bulk-257", true, Revision(connection));
+        Check(repeatedBulk.ShipmentId == sid &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={sid} AND qty=2") == 257 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={sid} AND qty=2 AND kind=N'out'") == 257 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE id={lastMovement} AND qty=2 AND [user]=N'QA-original'") == 1,
+            "Bulk repeated issue lost quantities, original movement identity or author");
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }
 

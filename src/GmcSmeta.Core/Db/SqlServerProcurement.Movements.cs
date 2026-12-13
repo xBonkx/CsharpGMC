@@ -301,53 +301,86 @@ public static partial class SqlServerProcurement
             created = true;
         }
 
+        var originals = SqlServerShipments.ReadLinkedLineQuantities(conn, tx, shipmentId,
+            rows.Select(row => row.PositionId).ToArray(), fixedList: true);
+        var plans = new List<(long Id, bool Existing, decimal Total)>(rows.Count);
         foreach (var row in rows)
         {
-            var current = SqlServerShipments.LineQty(conn, tx, shipmentId, row.PositionId);
-            SqlServerShipments.CheckLinkedLine(conn, tx, shipmentId, row.PositionId, true, current);
+            var current = originals.GetValueOrDefault(row.PositionId);
             var total = Math.Round(current + row.Quantity, 6);
             if (total > 1_000_000_000m) throw new ArgumentException("Количество превышает допустимый предел.");
-            if (current <= Eps)
+            plans.Add((row.PositionId, current > Eps, total));
+        }
+
+        if (directToSite)
+        {
+            // Validate every selected procurement identity before modifying the ledger.
+            foreach (var chunk in rows.Chunk(256))
             {
-                using var add = new SqlCommand(
-                    "INSERT dbo.shipment_lines (shipment_id,position_id,qty) VALUES (@shipment,@id,@qty)", conn, tx);
-                add.Parameters.Add("@shipment", SqlDbType.BigInt).Value = shipmentId;
-                add.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
-                add.Parameters.Add("@qty", SqlDbType.Float).Value = (double)total;
-                if (add.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Не удалось добавить строку ведомости.");
-            }
-            else
-            {
-                using var upd = new SqlCommand(
-                    "UPDATE dbo.shipment_lines SET qty=@qty WHERE shipment_id=@shipment AND position_id=@id", conn, tx);
-                upd.Parameters.Add("@shipment", SqlDbType.BigInt).Value = shipmentId;
-                upd.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
-                upd.Parameters.Add("@qty", SqlDbType.Float).Value = (double)total;
-                if (upd.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Строка ведомости изменилась.");
-            }
-            SqlServerShipments.SyncFixedLine(conn, tx, shipmentId, row.PositionId, total);
-            if (directToSite)
-            {
-                using (var count = new SqlCommand(
-                    "SELECT COUNT_BIG(*) FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id", conn, tx))
+                using var count = new SqlCommand { Connection = conn, Transaction = tx };
+                var names = new string[chunk.Length];
+                for (var i = 0; i < chunk.Length; i++)
                 {
-                    count.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
-                    if (SqlInteger.RequireInt64(count.ExecuteScalar()) > 1)
-                        throw new InvalidOperationException("У позиции несколько записей закупки. Требуется сверка.");
+                    names[i] = "@p" + i.ToString(CultureInfo.InvariantCulture);
+                    count.Parameters.Add(names[i], SqlDbType.BigInt).Value = chunk[i].PositionId;
                 }
-                using var mark = new SqlCommand(
-                    "UPDATE dbo.procurement SET direct_to_site=1,updated_at=SYSDATETIME(),updated_by=@user " +
-                    "WHERE position_id=@id; " +
-                    "IF @@ROWCOUNT=0 INSERT dbo.procurement " +
-                    "(position_id,supplier_id,stage,order_ref,invoice_ref,cost_price,due_date," +
-                    "replacement,note,direct_to_site,source,responsible,buy_name,updated_at,updated_by) " +
-                    "VALUES (@id,NULL,N'',N'',N'',NULL,NULL,N'',N'',1,N'buy',N''," +
-                    "(SELECT name FROM dbo.positions WHERE id=@id),SYSDATETIME(),@user)", conn, tx);
-                mark.Parameters.Add("@id", SqlDbType.BigInt).Value = row.PositionId;
-                mark.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-                mark.ExecuteNonQuery();
+                count.CommandText = "SELECT TOP(1) position_id FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) " +
+                    "WHERE position_id IN (" + string.Join(",", names) + ") GROUP BY position_id HAVING COUNT_BIG(*)>1";
+                if (count.ExecuteScalar() is not null)
+                    throw new InvalidOperationException("У позиции несколько записей закупки. Требуется сверка.");
             }
+        }
+
+        // Unique targets and exact transactional line/movement evidence permit
+        // choosing insert vs update without a speculative update on absent rows.
+        // Keep per-position DML order and the original author/id on existing moves.
+        foreach (var chunk in plans.Chunk(64))
+        {
+            using var batch = new SqlBatch(conn, tx);
+            var exact = new List<SqlBatchCommand>(chunk.Length * 2);
+            foreach (var plan in chunk)
+            {
+                var line = new SqlBatchCommand(plan.Existing
+                    ? "UPDATE dbo.shipment_lines SET qty=@qty WHERE shipment_id=@shipment AND position_id=@id"
+                    : "INSERT dbo.shipment_lines (shipment_id,position_id,qty) VALUES (@shipment,@id,@qty)");
+                line.Parameters.Add(new SqlParameter("@shipment", SqlDbType.BigInt) { Value = shipmentId });
+                line.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = plan.Id });
+                line.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)plan.Total });
+                batch.BatchCommands.Add(line);
+                exact.Add(line);
+
+                var movement = new SqlBatchCommand(plan.Existing
+                    ? "UPDATE dbo.movements SET qty=@qty WHERE shipment_id=@shipment AND position_id=@id AND kind=N'out'"
+                    : "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
+                      "SELECT @id,N'out',@qty,sh.[date],N'Ведомость № '+sh.number,ISNULL(sh.recipient,N'')," +
+                      "@user,sh.id FROM dbo.shipments sh WHERE sh.id=@shipment");
+                movement.Parameters.Add(new SqlParameter("@shipment", SqlDbType.BigInt) { Value = shipmentId });
+                movement.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = plan.Id });
+                movement.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)plan.Total });
+                if (!plan.Existing)
+                    movement.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+                batch.BatchCommands.Add(movement);
+                exact.Add(movement);
+
+                if (directToSite)
+                {
+                    var mark = new SqlBatchCommand(
+                        "UPDATE dbo.procurement SET direct_to_site=1,updated_at=SYSDATETIME(),updated_by=@user " +
+                        "WHERE position_id=@id; " +
+                        "IF @@ROWCOUNT=0 INSERT dbo.procurement " +
+                        "(position_id,supplier_id,stage,order_ref,invoice_ref,cost_price,due_date," +
+                        "replacement,note,direct_to_site,source,responsible,buy_name,updated_at,updated_by) " +
+                        "VALUES (@id,NULL,N'',N'',N'',NULL,NULL,N'',N'',1,N'buy',N''," +
+                        "(SELECT name FROM dbo.positions WHERE id=@id),SYSDATETIME(),@user)");
+                    mark.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = plan.Id });
+                    mark.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+                    batch.BatchCommands.Add(mark);
+                    exact.Add(mark);
+                }
+            }
+            batch.ExecuteNonQuery();
+            if (exact.Any(command => command.RecordsAffected != 1))
+                throw new DBConcurrencyException("Не удалось согласованно записать ведомость и движения.");
         }
         {
             using var log = new SqlCommand(

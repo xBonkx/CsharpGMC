@@ -145,9 +145,32 @@ public sealed class ProcurementWriteIntegrityTests
     public void DirectToSiteCreatesCompleteProcurementAndRejectsDuplicateRecords()
     {
         var source = Source("SqlServerProcurement.Movements.cs");
-        Assert.Contains("SELECT COUNT_BIG(*) FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK)", source);
+        Assert.Contains("FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK)", source);
+        Assert.Contains("GROUP BY position_id HAVING COUNT_BIG(*)>1", source);
         Assert.Contains("direct_to_site,source,responsible,buy_name,updated_at,updated_by)", source);
         Assert.Contains("(SELECT name FROM dbo.positions WHERE id=@id)", source);
+    }
+
+    [Fact]
+    public void IssueBatchesShareExactLedgerEvidenceAndKeepMovementIdentity()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var issue = source[source.IndexOf("public static (long ShipmentId, SqlServerDatabase.SaveResult Receipt) IssueViaListBatch(", StringComparison.Ordinal)..];
+        Assert.Contains("SqlServerShipments.ReadLinkedLineQuantities", issue);
+        Assert.Contains("plans.Chunk(64)", issue);
+        Assert.Contains("exact.Any(command => command.RecordsAffected != 1)", issue);
+        Assert.Contains("UPDATE dbo.movements SET qty=@qty", issue);
+        Assert.DoesNotContain("SyncFixedLine(conn, tx", issue);
+        Assert.True(issue.IndexOf("HAVING COUNT_BIG(*)>1", StringComparison.Ordinal) <
+            issue.IndexOf("batch.ExecuteNonQuery()", StringComparison.Ordinal));
+        var shipments = Source("SqlServerShipments.cs");
+        Assert.Contains("positionIds.Chunk(256)", shipments);
+        Assert.Contains("reader.NextResult()", shipments);
+        Assert.Contains("!quantities.TryAdd(id, qty)", shipments);
+        Assert.Contains("!matched.Add(id)", shipments);
+        Assert.Contains("reader.GetString(1) != \"out\"", shipments);
+        Assert.Contains("!matched.Contains(id)", shipments);
+        Assert.Contains("var originalLines = ReadLinkedLineQuantities", shipments);
     }
 
     [Fact]

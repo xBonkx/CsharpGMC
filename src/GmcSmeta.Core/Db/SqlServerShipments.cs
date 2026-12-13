@@ -546,13 +546,14 @@ public static partial class SqlServerShipments
                 return SqlServerDatabase.SaveResult.Fail("Состояние ведомости изменилось. Перечитайте данные.", rev);
         }
 
+        var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId,
+            rows.Select(row => row.PositionId).ToArray(), fixedList);
         foreach (var (positionId, qty) in rows)
         {
             if (!IsIssuablePosition(conn, tx, objectId, positionId))
                 return SqlServerDatabase.SaveResult.Fail("Одна из позиций не относится к выдаваемым материалам объекта.", rev);
 
-            var existingQty = LineQty(conn, tx, shipmentId, positionId);
-            CheckLinkedLine(conn, tx, shipmentId, positionId, fixedList, existingQty);
+            var existingQty = originalLines.GetValueOrDefault(positionId);
             if (existingQty > Eps) return SqlServerDatabase.SaveResult.Fail($"Позиция {positionId} уже есть в ведомости.", rev);
             var remaining = ShipmentQuantityPolicy.Remaining(QtyByKp(conn, tx, positionId),
                 IssuedOf(conn, positionId, tx));
@@ -633,10 +634,11 @@ public static partial class SqlServerShipments
             if (SqlInteger.RequireInt64(check.ExecuteScalar()) != 0)
                 return SqlServerDatabase.SaveResult.Fail("У черновика есть движения. Требуется проверка ведомости.", rev);
         }
+        var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId, positionIds, fixedList);
         foreach (var positionId in positionIds)
         {
-            var oldQty = LineQty(conn, tx, shipmentId, positionId);
-            CheckLinkedLine(conn, tx, shipmentId, positionId, fixedList, oldQty);
+            if (!originalLines.ContainsKey(positionId))
+                return SqlServerDatabase.SaveResult.Fail("Одна из строк отсутствует или не принадлежит объекту.", rev);
             using var delete = new SqlCommand(
                 "DELETE sl FROM dbo.shipment_lines sl " +
                 "JOIN dbo.positions p ON p.id=sl.position_id " +
@@ -1032,6 +1034,50 @@ public static partial class SqlServerShipments
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
+    }
+
+    // Exact selected-line evidence shared by both shipment and procurement writers.
+    // Two result sets, one execution per 256 IDs; no aggregate can hide duplicates
+    // or a wrong-case movement kind. No MARS required.
+    internal static Dictionary<long, decimal> ReadLinkedLineQuantities(
+        SqlConnection conn, SqlTransaction tx, long shipmentId,
+        IReadOnlyList<long> positionIds, bool fixedList)
+    {
+        const string mismatch = "Строка ведомости не соответствует движениям. Изменение отменено; требуется сверка.";
+        var quantities = new Dictionary<long, decimal>(positionIds.Count);
+        foreach (var chunk in positionIds.Chunk(256))
+        {
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            cmd.Parameters.Add("@sid", SqlDbType.BigInt).Value = shipmentId;
+            AddPositionParameters(cmd, chunk);
+            var ids = string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            cmd.CommandText =
+                "SELECT position_id,qty FROM dbo.shipment_lines WHERE shipment_id=@sid AND position_id IN (" + ids + ");" +
+                "SELECT position_id,kind,qty FROM dbo.movements WHERE shipment_id=@sid AND position_id IN (" + ids + ");";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                var qty = reader.IsDBNull(1) ? 0m :
+                    Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
+                if (qty <= Eps || !quantities.TryAdd(id, qty))
+                    throw new InvalidOperationException("Повторные строки или неверное количество ведомости.");
+            }
+            if (!reader.NextResult()) throw new InvalidOperationException(mismatch);
+            var matched = new HashSet<long>();
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                if (!fixedList || !quantities.TryGetValue(id, out var qty) ||
+                    reader.IsDBNull(1) || reader.GetString(1) != "out" || reader.IsDBNull(2) ||
+                    Math.Abs(Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture)) - qty) > Eps ||
+                    !matched.Add(id))
+                    throw new InvalidOperationException(mismatch);
+            }
+            if (fixedList && chunk.Any(id => quantities.ContainsKey(id) && !matched.Contains(id)))
+                throw new InvalidOperationException(mismatch);
+        }
+        return quantities;
     }
 
     internal static decimal LineQty(SqlConnection conn, SqlTransaction tx, long shipmentId, long positionId)
