@@ -22,8 +22,12 @@ public sealed class SqlServerWorkspaceTests
         var code = source[start..end];
         Assert.Contains("(contract_id,parent_id,name,[order],smr_amount,heading,source_num)", code);
         Assert.Contains("VALUES (@contract,@parent,@name,@order,@smrAmount,@heading,@sourceNum)", code);
-        Assert.Contains("made[p.Id] = SqlInteger.RequireInt64(insert.ExecuteScalar());", code);
-        Assert.Equal(2, code.Split("OUTPUT INSERTED.id").Length - 1);
+        Assert.Contains("var newSystem = SqlInteger.RequireInt64(insert.ExecuteScalar());", code);
+        Assert.Contains("SqlPositionCopy.Copy(conn, tx, sourceSystemId, targetSystemId", code);
+        Assert.Equal(1, code.Split("OUTPUT INSERTED.id").Length - 1);
+        var physical = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlPositionCopy.cs"));
+        Assert.Contains("OUTPUT {source},inserted.id INTO @made(src,dst)", physical);
+        Assert.Contains("!made.TryAdd(source, target)", physical);
         Assert.DoesNotContain("SCOPE_IDENTITY()", code);
     }
 

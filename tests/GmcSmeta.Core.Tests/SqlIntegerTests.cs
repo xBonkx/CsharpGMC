@@ -160,6 +160,7 @@ public sealed class SqlIntegerTests
 
     [Theory]
     [InlineData("GmcSmeta.Core/Db/SqlServerSystemCopy.cs")]
+    [InlineData("GmcSmeta.Core/Db/SqlPositionCopy.cs")]
     [InlineData("GmcSmeta.Core/Db/SqlServerSectionActions.cs")]
     [InlineData("GmcSmeta.Core/Db/SqlServerRateTransfer.cs")]
     [InlineData("GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs")]

@@ -53,7 +53,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.DoesNotContain("actual.StartsWith(\"GmcSmetaPilot_\"", sql);
         var copy = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerWorkspace.cs"));
         Assert.Contains("CopyPositions(conn, tx, sy.Id, made[sy.Id], made)", copy);
-        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(p.ExtraJson, systemMap)", copy);
+        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, systemMap)", copy);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+13.12.2026 — S-1.33 начата PARTIAL, .29/.30/.38/.40: общий SqlPositionCopy для сметы и раздела;128-row batches, exact OUTPUT parent mapping внутри/между пакетами, m² remap, raw SQL fields и отказ malformed hierarchy.17/17 legacy SQL,95/95 procurement SQL,184/184 unit PASS; contract258 measured19 commands+1 COMMIT (3 position batches вместо258 calls по source).41 PARTIAL/13 NOT STARTED; scoped lifecycle/own Undo/WPF открыты. [Доказательства](S1_SHARED_POSITION_COPY_20261213.md).
+
 13.12.2026 — S-1.22 начата PARTIAL: concrete additive schema/protocol-v2 plan и rollback без потери подтверждённых data/receipts; schema28/31/32 отделены от S-1 admission,6 конечных частей. Никаких DDL/существующих БД/релиза: installer и actual rollback rehearsal ещё открыты.40 PARTIAL/14 NOT STARTED/0 CODE READY/0 DONE. [План](S1_SCHEMA_ROLLBACK_PLAN_20261213.md).
 
 13.12.2026 — S-1.02/.03 PARTIAL: именованная карта входов/зависимостей/Undo/readback/проверок закупок, выдачи и структуры .27–.30. Исправлены владельцы DeleteMovement и DragSectionCore; snapshot706/179 (288 W/22 WR/396 U),12/12 coverage checks PASS. Остальные9 семейств, полный field-level graph и WPF/scoped migration открыты.39 PARTIAL/15 NOT STARTED; новых SQL запусков нет. [Карта](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md).
@@ -778,7 +780,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 ## S-1 — самостоятельная инициатива P0: независимое сохранение и скорость SQL
 
-**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 14 NOT STARTED, 40 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
+**S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Не дочерняя задача Ф61. Собственный учёт: 13 NOT STARTED, 41 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний и не суммировать с Ф61. Существующие критерии Ф61 не отменены.
 
 ## Приоритет владельца P0 — совместное редактирование
 

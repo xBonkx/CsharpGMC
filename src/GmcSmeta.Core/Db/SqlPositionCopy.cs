@@ -1,0 +1,118 @@
+using System.Data;
+using System.Globalization;
+using System.Text;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>One bounded physical copy for both section and contract lifecycle writers.
+/// Caller owns admission, frozen scope, transaction and revision. IDs come only from explicit OUTPUT,
+/// including a child whose parent was inserted earlier in the same provider command.</summary>
+internal static class SqlPositionCopy
+{
+    private sealed record Source(long Id, long? Parent, bool Outside, string Extra);
+    internal const int BatchSize = 128;
+
+    internal static void Copy(SqlConnection connection, SqlTransaction transaction, long sourceSystem,
+        long targetSystem, bool interleaveChildren = false, Func<string, string>? remapExtra = null)
+    {
+        if (!ReferenceEquals(transaction.Connection, connection) || sourceSystem <= 0 || targetSystem <= 0 || sourceSystem == targetSystem)
+            throw new InvalidOperationException("Distinct source/target systems in the caller's active transaction required.");
+        var rows = new List<Source>();
+        using (var read = new SqlCommand("SELECT id,parent_id,ISNULL(out_of_kp,0)" +
+            (remapExtra is null ? "" : ",extra_json") +
+            " FROM dbo.positions WITH (HOLDLOCK) WHERE system_id=@source ORDER BY [order],id", connection, transaction))
+        {
+            read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceSystem;
+            using var reader = read.ExecuteReader();
+            while (reader.Read()) rows.Add(new(SqlInteger.ReadInt64(reader, 0),
+                reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1), SqlFlag.Read(reader, 2),
+                remapExtra is null || reader.IsDBNull(3) ? "" : reader.GetString(3)));
+        }
+        var roots = rows.Where(row => row.Parent is null).ToDictionary(row => row.Id);
+        if (rows.Any(row => row.Parent is long parent && !roots.ContainsKey(parent)))
+            throw new DBConcurrencyException("Нарушена структура комплектующих исходной системы.");
+        var selectedRoots = rows.Where(row => row.Parent is null && !row.Outside).ToArray();
+        var children = rows.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside).ToArray();
+        // Keep each caller's existing INSERT order; contract copying historically interleaves kits,
+        // whereas section copying inserts all roots first. Both share the same exact mapping/DML.
+        IEnumerable<Source> ordered;
+        if (interleaveChildren)
+        {
+            var byParent = children.ToLookup(row => row.Parent!.Value);
+            ordered = selectedRoots.SelectMany(root => new[] { root }.Concat(byParent[root.Id]));
+        }
+        else ordered = selectedRoots.Concat(children);
+        var made = new Dictionary<long, long>();
+        foreach (var chunk in ordered.Chunk(BatchSize))
+            InsertBatch(connection, transaction, sourceSystem, targetSystem, chunk, made, remapExtra);
+    }
+
+    private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, long sourceSystem,
+        long targetSystem, IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra)
+    {
+        using var command = new SqlCommand { Connection = connection, Transaction = transaction };
+        command.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceSystem;
+        command.Parameters.Add("@target", SqlDbType.BigInt).Value = targetSystem;
+        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
+        var expected = new HashSet<long>();
+        var earlier = new HashSet<long>();
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (!expected.Add(row.Id) || made.ContainsKey(row.Id)) throw new DBConcurrencyException("Повтор исходной позиции при копировании.");
+            var suffix = index.ToString(CultureInfo.InvariantCulture);
+            var source = "@id" + suffix;
+            var oldParent = "@oldParent" + suffix;
+            command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
+            command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = row.Parent is long original ? original : DBNull.Value;
+            var parent = "NULL";
+            if (row.Parent is long parentId)
+            {
+                if (made.TryGetValue(parentId, out var mapped))
+                {
+                    parent = "@parent" + suffix;
+                    command.Parameters.Add(parent, SqlDbType.BigInt).Value = mapped;
+                }
+                else if (earlier.Contains(parentId))
+                {
+                    sql.Append("IF NOT EXISTS(SELECT 1 FROM @made WHERE src=").Append(oldParent)
+                        .Append(") THROW 51007,'Missing exact copied parent',1;");
+                    parent = "(SELECT dst FROM @made WHERE src=" + oldParent + ")";
+                }
+                else throw new DBConcurrencyException("Родитель не скопирован перед комплектующим.");
+            }
+            var extra = "p.extra_json";
+            if (remapExtra is not null)
+            {
+                extra = "@extra" + suffix;
+                command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapExtra(row.Extra);
+            }
+            sql.Append($"""
+                INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
+                  purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,
+                  work_price,cost_note,cost_color,work_sell,work_cost)
+                OUTPUT {source},inserted.id INTO @made(src,dst)
+                SELECT @target,{parent},p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
+                  p.purchase_price,p.note,{extra},p.source_row,p.[order],0,p.formulas,p.area_manual,
+                  p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
+                FROM dbo.positions p WHERE p.id={source} AND p.system_id=@source AND ISNULL(p.out_of_kp,0)=0
+                  AND ((p.parent_id IS NULL AND {oldParent} IS NULL) OR p.parent_id={oldParent});
+                IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy',1;
+                """);
+            earlier.Add(row.Id);
+        }
+        sql.Append("SELECT src,dst FROM @made;");
+        command.CommandText = sql.ToString();
+        using var result = command.ExecuteReader();
+        while (result.Read())
+        {
+            var source = SqlInteger.ReadInt64(result, 0);
+            var target = SqlInteger.ReadInt64(result, 1);
+            if (!expected.Remove(source) || target <= 0 || !made.TryAdd(source, target))
+                throw new DBConcurrencyException("Неоднозначный результат копирования позиции.");
+        }
+        if (result.NextResult() || expected.Count != 0)
+            throw new DBConcurrencyException("Не все исходные позиции скопированы.");
+    }
+}

@@ -80,6 +80,7 @@ RULES = [
     ("src/GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs", None, "structure", "29", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerDatabase.Indent.cs", None, "structure", "29", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerPositions*.cs", None, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlPositionCopy.cs", None, "structure", "29", "30;33", None),
     ("src/GmcSmeta.Core/Db/SqlServerSections.cs", None, "sections", "30", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerSectionActions.cs", None, "sections", "30", "", None),
     ("src/GmcSmeta.Core/Db/SqlSectionRenameCommand.cs", None, "sections", "30", "", None),

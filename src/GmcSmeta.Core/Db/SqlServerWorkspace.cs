@@ -405,12 +405,6 @@ public static partial class SqlServerWorkspace
     private sealed record SystemCopy(long Id, long? ParentId, long Order, string Name,
         string Heading, double? SmrAmount, string SourceNum);
 
-    private sealed record PositionCopy(long Id, long? ParentId, long? CatalogItemId,
-        string Num, string Basis, string Name, string Unit, double Qty, double Price,
-        double? PurchasePrice, string Note, string ExtraJson, long? SourceRow, long Order,
-        bool OutOfKp, string Formulas, double? AreaManual, double? WorkPrice,
-        string CostNote, string CostColor, double? WorkSell, double? WorkCost);
-
     /// <summary>Разделы источника в порядке показа; подразделы остаются за своим разделом.</summary>
     private static List<SystemCopy> LoadSystemCopies(SqlConnection conn, SqlTransaction tx, long contractId)
     {
@@ -429,30 +423,6 @@ public static partial class SqlServerWorkspace
                 r.IsDBNull(4) ? "" : r.GetString(4),
                 r.IsDBNull(5) ? null : Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture),
                 r.IsDBNull(6) ? "" : r.GetString(6)));
-        return list;
-    }
-
-    private static List<PositionCopy> LoadPositionCopies(SqlConnection conn, SqlTransaction tx, long systemId)
-    {
-        var list = new List<PositionCopy>();
-        using var cmd = new SqlCommand(
-            "SELECT id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price," +
-            "note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,work_price," +
-            "cost_note,cost_color,work_sell,work_cost " +
-            "FROM dbo.positions WITH (HOLDLOCK) WHERE system_id=@id ORDER BY [order],id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
-        using var r = cmd.ExecuteReader();
-        string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-        long? Id(int i) => r.IsDBNull(i) ? null : Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture);
-        double Dbl(int i) => Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
-        double? DblN(int i) => r.IsDBNull(i) ? null : Dbl(i);
-        while (r.Read())
-            list.Add(new PositionCopy(
-                Id(0)!.Value, Id(1), Id(2), Text(3), Text(4), Text(5), Text(6),
-                Dbl(7), Dbl(8), DblN(9), Text(10), Text(11), Id(12),
-                Convert.ToInt64(r.GetValue(13), CultureInfo.InvariantCulture),
-                Convert.ToBoolean(r.GetValue(14), CultureInfo.InvariantCulture),
-                Text(15), DblN(16), DblN(17), Text(18), Text(19), DblN(20), DblN(21)));
         return list;
     }
 
@@ -485,80 +455,12 @@ public static partial class SqlServerWorkspace
             CopyPositions(conn, tx, sy.Id, made[sy.Id], made);
     }
 
-    /// <summary>
-    /// Позиции раздела: порядок показа (верхняя строка, сразу её комплектующие), ссылки
-    /// parent → новые id; строки «вне КП» и их комплектующие пропускаются, как в Python.
-    /// </summary>
+    // Contract copy keeps its historical root/kit insertion order and remaps
+    // collapsed-area source-system references only after ALL systems are mapped.
     private static void CopyPositions(SqlConnection conn, SqlTransaction tx, long sourceSystemId, long targetSystemId,
-        IReadOnlyDictionary<long, long> systemMap)
-    {
-        var rows = LoadPositionCopies(conn, tx, sourceSystemId);
-        var byId = rows.ToDictionary(p => p.Id);
-
-        var children = new Dictionary<long, List<PositionCopy>>();
-        foreach (var p in rows.Where(p => p.ParentId is not null))
-        {
-            if (!children.TryGetValue(p.ParentId!.Value, out var list))
-                children[p.ParentId.Value] = list = new List<PositionCopy>();
-            list.Add(p);
-        }
-
-        var ordered = new List<PositionCopy>();
-        foreach (var top in rows.Where(p => p.ParentId is null).OrderBy(p => p.Order))
-        {
-            ordered.Add(top);
-            if (children.TryGetValue(top.Id, out var kids)) ordered.AddRange(kids.OrderBy(p => p.Order));
-        }
-
-        var made = new Dictionary<long, long>();
-        foreach (var p in ordered)
-        {
-            if (p.OutOfKp) continue;
-            if (p.ParentId is long parentId && byId.TryGetValue(parentId, out var parent) && parent.OutOfKp)
-                continue;
-
-            using var insert = new SqlCommand(
-                @"INSERT dbo.positions
-                  (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
-                   note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,work_price,
-                   cost_note,cost_color,work_sell,work_cost)
-                  OUTPUT INSERTED.id
-                  VALUES (@system,@parent,@catalog,@num,@basis,@name,@unit,@qty,@price,@purchase,
-                          @note,@extra,@sourceRow,@order,0,@formulas,@areaManual,@workPrice,
-                          @costNote,@costColor,@workSell,@workCost)", conn, tx);
-            insert.Parameters.Add("@system", SqlDbType.BigInt).Value = targetSystemId;
-            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
-                p.ParentId is long pid && made.TryGetValue(pid, out var mappedParent) ? mappedParent : DBNull.Value;
-            insert.Parameters.Add("@catalog", SqlDbType.BigInt).Value =
-                p.CatalogItemId is long catalog ? catalog : DBNull.Value;
-            insert.Parameters.Add("@num", SqlDbType.NVarChar, 32).Value = p.Num;
-            insert.Parameters.Add("@basis", SqlDbType.NVarChar, 64).Value = p.Basis;
-            insert.Parameters.Add("@name", SqlDbType.NVarChar, -1).Value = p.Name;
-            insert.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = p.Unit;
-            insert.Parameters.Add("@qty", SqlDbType.Float).Value = p.Qty;
-            insert.Parameters.Add("@price", SqlDbType.Float).Value = p.Price;
-            insert.Parameters.Add("@purchase", SqlDbType.Float).Value =
-                p.PurchasePrice is double purchase ? purchase : DBNull.Value;
-            insert.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = p.Note;
-            insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value =
-                AreaCollapsePlan.RemapOriginalLocation(p.ExtraJson, systemMap);
-            insert.Parameters.Add("@sourceRow", SqlDbType.BigInt).Value =
-                p.SourceRow is long sourceRow ? sourceRow : DBNull.Value;
-            insert.Parameters.Add("@order", SqlDbType.BigInt).Value = p.Order;
-            insert.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = p.Formulas;
-            insert.Parameters.Add("@areaManual", SqlDbType.Float).Value =
-                p.AreaManual is double area ? area : DBNull.Value;
-            insert.Parameters.Add("@workPrice", SqlDbType.Float).Value =
-                p.WorkPrice is double workPrice ? workPrice : DBNull.Value;
-            insert.Parameters.Add("@costNote", SqlDbType.NVarChar, -1).Value = p.CostNote;
-            insert.Parameters.Add("@costColor", SqlDbType.NVarChar, 16).Value = p.CostColor;
-            insert.Parameters.Add("@workSell", SqlDbType.Float).Value =
-                p.WorkSell is double workSell ? workSell : DBNull.Value;
-            insert.Parameters.Add("@workCost", SqlDbType.Float).Value =
-                p.WorkCost is double workCost ? workCost : DBNull.Value;
-            made[p.Id] = SqlInteger.RequireInt64(insert.ExecuteScalar());
-        }
-    }
+        IReadOnlyDictionary<long, long> systemMap) =>
+        SqlPositionCopy.Copy(conn, tx, sourceSystemId, targetSystemId, interleaveChildren: true,
+            remapExtra: extra => AreaCollapsePlan.RemapOriginalLocation(extra, systemMap));
 
     /// <summary>Реквизиты документа для диалога свойств (та же запись, что и в SQLite-линии).</summary>
     public static ContractInfo ReadContract(SqlConnection conn, long id)

@@ -172,7 +172,7 @@ public static partial class SqlServerProcurement
             var flag = contract.ExecuteScalar();
             if (flag is null || flag is DBNull)
                 throw new InvalidOperationException("Договор не найден.");
-            locked = Convert.ToBoolean(flag, CultureInfo.InvariantCulture);
+            locked = SqlFlag.Require(flag);
         }
         var result = new List<SheetCandidate>();
         using (var cmd = new SqlCommand(
