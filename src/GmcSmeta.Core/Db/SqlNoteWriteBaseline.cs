@@ -117,10 +117,9 @@ public sealed class SqlNoteWriteBaseline
     public SqlNoteWriteBaseline AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
         RequireIntent(intent);
-        if (result.State != SqlWriteExecutionState.ConfirmedApplied || result.Receipt is not { } receipt ||
-            receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
-            receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1 ||
-            receipt.Changes[0].Target != intent.Changes[0].Target || !receipt.Changes[0].Before.Equals(OriginalNote))
+        var receipt = SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, result);
+        if (receipt.Changes.Count != 1 || receipt.Changes[0].Target != intent.Changes[0].Target ||
+            !receipt.Changes[0].Before.Equals(OriginalNote))
             throw new InvalidOperationException("Only the exact confirmed own note receipt can advance this original.");
         return WithConfirmedValue(receipt.Changes[0].After);
     }
