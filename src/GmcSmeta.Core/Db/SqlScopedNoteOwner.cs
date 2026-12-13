@@ -40,6 +40,8 @@ public sealed class SqlScopedNoteOwner
     // A companion changed by an own ACK is not a fresh displayed original
     // of another editor. Require its exact readback before another submission.
     private readonly HashSet<CellKey> _staleCompanions = [];
+    private static readonly SqlProcurementField[] ProcurementFields = Enum.GetValues<SqlProcurementField>();
+    private bool _publishing;
     private readonly SqlNoteFeedView _view;
     private readonly CellEditRecoveryLedger _recovery = new();
     private Task<SqlNoteFeedRefreshState?>? _read;
@@ -238,10 +240,20 @@ public sealed class SqlScopedNoteOwner
     private SqlPositionFeedFields ProcurementMask(SqlProcurementField field) =>
         SqlProcurementFeedProjection.PendingMask(field) & _view.Fields;
 
-    private bool HasOverlappingProcurementInput(CellKey key) =>
-        key.Procurement is { } field && _editors.Keys.Concat(_writes.Keys).Any(other =>
-            other.Id == key.Id && other.Procurement is { } otherField &&
-            (ProcurementMask(field) & ProcurementMask(otherField)) != 0);
+    private bool HasOverlappingProcurementInput(CellKey key)
+    {
+        if (key.Procurement is not { } field) return false;
+        var mask = ProcurementMask(field);
+        // Only seven sibling keys of this exact row; no global walk of the
+        // pending queue when controls ask whether a cell may begin editing.
+        foreach (var otherField in ProcurementFields)
+        {
+            if ((mask & ProcurementMask(otherField)) == 0) continue;
+            var other = new CellKey(key.Id, null, otherField);
+            if (_editors.ContainsKey(other) || _writes.ContainsKey(other)) return true;
+        }
+        return false;
+    }
 
     public bool HasActiveEditor { get { RequireOwner(); return _editors.Count != 0; } }
     public bool HasUnresolvedInput { get { RequireOwner(); return _writes.Count != 0; } }
@@ -255,6 +267,7 @@ public sealed class SqlScopedNoteOwner
     private EditTicket BeginCell(CellKey key, Guid? groupId = null)
     {
         RequireOwner();
+        RequireNotPublishing();
         if (!CanEditCell(key)) throw new InvalidOperationException("This cell cannot begin editing.");
         var cell = _originals[key];
         var mask = key.Procurement is { } procurement ? ProcurementMask(procurement) :
@@ -708,7 +721,7 @@ public sealed class SqlScopedNoteOwner
                 var changed = result.Receipt!.Changes.Where(change => change.Target.Id == procurement.ProcurementId &&
                         !change.Before.Equals(change.After))
                     .Aggregate((SqlPositionFeedFields)0, (mask, change) => mask | SqlProcurementFeedProjection.GroupFor(change.Target.Field));
-                foreach (var field in Enum.GetValues<SqlProcurementField>())
+                foreach (var field in ProcurementFields)
                 {
                     var sibling = new CellKey(cell.Key.Id, null, field);
                     if (sibling == cell.Key || !_originals.ContainsKey(sibling) ||
@@ -717,7 +730,9 @@ public sealed class SqlScopedNoteOwner
                     _history.Remove(sibling);
                 }
             }
-            publish(next);
+            _publishing = true;
+            try { publish(next); }
+            finally { _publishing = false; }
             if (_stopping || _requiresBootstrap)
                 throw new InvalidOperationException("Owner changed while publishing the receipt.");
             foreach (var cell in next) _originals[cell.Key] = cell;
@@ -760,6 +775,7 @@ public sealed class SqlScopedNoteOwner
     public Task<SqlWriteExecutionResult> ReconcileUnknownAsync(Guid operationId)
     {
         RequireOwner();
+        RequireNotPublishing();
         if (_reconciliation is { IsCompleted: false })
             throw new InvalidOperationException("Reconciliation is already in progress.");
         var pending = _writes.Values.Distinct().SingleOrDefault(w => w.Submission.Intent.OperationId == operationId &&
@@ -843,6 +859,7 @@ public sealed class SqlScopedNoteOwner
         Action<SqlFinancialArticleSnapshot, IReadOnlyList<SqlScopedNumericCell>>? publishFinancial,
         CancellationToken token)
     {
+        RequireNotPublishing();
         if (_stopping || _requiresBootstrap || _read is { IsCompleted: false })
             return Task.FromResult<SqlNoteFeedRefreshState?>(null);
         var ticket = _publication.TryBegin();
@@ -910,18 +927,23 @@ public sealed class SqlScopedNoteOwner
                         _history.Remove(cell.Key);
                 // Clear only the exact companion originals actually returned.
                 foreach (var cell in cells) _staleCompanions.Remove(cell.Key);
-                if (financial is not null)
+                _publishing = true;
+                try
                 {
-                    if (financial.Financial.Next is not { } next || !ReferenceEquals(_financialSnapshot, source))
-                        throw new InvalidOperationException("Financial source changed during publication.");
-                    publishFinancial!(next, numbers);
+                    if (financial is not null)
+                    {
+                        if (financial.Financial.Next is not { } next || !ReferenceEquals(_financialSnapshot, source))
+                            throw new InvalidOperationException("Financial source changed during publication.");
+                        publishFinancial!(next, numbers);
+                    }
+                    else
+                    {
+                        if (result.Originals.Count != 0) publishNotes!(result.Originals);
+                        if (numbers.Length != 0) publishNumbers!(numbers);
+                        if (result.ProcurementOriginals.Count != 0) publishProcurement!(result.ProcurementOriginals);
+                    }
                 }
-                else
-                {
-                    if (result.Originals.Count != 0) publishNotes!(result.Originals);
-                    if (numbers.Length != 0) publishNumbers!(numbers);
-                    if (result.ProcurementOriginals.Count != 0) publishProcurement!(result.ProcurementOriginals);
-                }
+                finally { _publishing = false; }
                 if (!_publication.ConfirmPublished(result))
                     throw new InvalidOperationException("Owner changed during cell publication.");
                 foreach (var cell in cells) _originals[cell.Key] = cell;
@@ -959,6 +981,7 @@ public sealed class SqlScopedNoteOwner
     public async Task StopAsync()
     {
         RequireOwner();
+        RequireNotPublishing();
         if (_editors.Count != 0) throw new InvalidOperationException("Finish the active editor before closing.");
         _stopping = true;
         _publication.Close();
@@ -976,9 +999,15 @@ public sealed class SqlScopedNoteOwner
     private void RequireEdit(EditTicket edit)
     {
         RequireOwner();
+        RequireNotPublishing();
         ArgumentNullException.ThrowIfNull(edit);
         if (!_editors.TryGetValue(new(edit.Original.PositionId, edit.Numeric?.Field, edit.Procurement?.Field), out var current) || !ReferenceEquals(current, edit))
             throw new InvalidOperationException("The editor ticket is no longer owned by this view.");
+    }
+
+    private void RequireNotPublishing()
+    {
+        if (_publishing) throw new InvalidOperationException("Complete the current atomic publication before accepting input.");
     }
 
     private void RequireOwner()

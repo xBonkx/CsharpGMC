@@ -238,6 +238,10 @@ internal static class S1ScopedNoteOwnerChecks
                 void PublishGroup(IReadOnlyList<SqlScopedNumericCell> numbers)
                 {
                     Check(numbers.Count==2,"Plain group partial publication.");
+                    var refused=false;
+                    try { _=groupOwner.BeginEdit(ids[0]); }
+                    catch(InvalidOperationException) { refused=true; }
+                    Check(refused,"Reentrant input admitted during group publication.");
                     calls++;
                     Numbers(numbers);
                 }
