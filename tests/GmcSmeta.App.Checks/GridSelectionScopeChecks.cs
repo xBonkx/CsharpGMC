@@ -132,6 +132,18 @@ internal static class GridSelectionScopeChecks
             ReferenceEquals(grid.CurrentCell.Item, b) && grid.CurrentCell.Column == second &&
             grid.SelectedCells.Count == 1 && grid.SelectedCells[0].Column == first,
             "Selection and current anchor must share one identity scan and retain independent columns.");
+        var keyedAnchor = GridSelectionScope.RestoreKeyedCellsAndCurrent(grid, new[] { a, b, c },
+            new[] { (("system", 2L), first) },
+            row => ReferenceEquals(row, b) ? ("system", 2L) : ("position", 2L),
+            (("system", 2L), second));
+        Require(ReferenceEquals(keyedAnchor, b) && grid.SelectedCells.Count == 1 &&
+            ReferenceEquals(grid.SelectedCells[0].Item, b),
+            "Composite keys must distinguish sections and positions with equal numeric IDs.");
+        Require(GridSelectionScope.RestoreKeyedCellsAndCurrent(grid, mustNotScan(),
+            new[] { (("system", 2L), first) },
+            row => ("system", 2L), (("system", 2L), second), isCurrent: () => false) is null,
+            "Retired owner must not enumerate or change selection.");
+        IEnumerable<Row> mustNotScan() { throw new InvalidOperationException("Retired owner scan"); }
         var state = GridSelectionScope.CaptureState<Row>(grid, row => ReferenceEquals(row, b) ? 2L : 1L);
         Require(state.Cells.Length == 1 && state.Cells[0].Id == 2L && state.Cells[0].Column == first &&
             state.CurrentId == 2L && state.Column == second,

@@ -54,13 +54,15 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("if (_connectionString != connectionString) ClearActViewports();", editor);
         Assert.Contains("RestoreActViewport(generation);", load);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
-        Assert.Contains("GridRestoreIdentity.FindUnique(", view);
-        Assert.Contains("ActGrid.Columns.Contains(cell.Column)", view);
+        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,", view);
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<KsRowVm>(ActGrid)", view);
+        Assert.Contains("currentFirst: true, isCurrent: IsCurrent", view);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(ActGrid)", view);
         Assert.Contains("generation == _actLoadGeneration", view);
         Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", view);
         Assert.Contains("ActGrid.SelectedCells.Count <= SelectionCapacity", view);
         Assert.Contains("ViewportCapacity = 8", view);
-        Assert.Contains("if (!SameFilter()) return;", view);
-        Assert.Contains("!ActGrid.IsVisible || !SameFilter()", view);
+        Assert.Contains("if (!IsCurrent()) return;", view);
+        Assert.Contains("ActGrid.IsVisible && SameFilter()", view);
     }
 }

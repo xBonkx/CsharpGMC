@@ -1,7 +1,5 @@
-using GmcSmeta.Core.Domain;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -36,9 +34,11 @@ public partial class ActsEditorView
         CellKey? Cell(DataGridCellInfo cell) => cell.IsValid &&
             cell.Column is { Visibility: Visibility.Visible } column &&
             ViewRowKey(cell.Item) is { } row ? new CellKey(row, column) : null;
-        var current = Cell(ActGrid.CurrentCell);
+        var current = GridSelectionScope.IsCurrentVisibleCell(ActGrid, ActGrid.CurrentCell)
+            ? Cell(ActGrid.CurrentCell) : null;
         var selected = ActGrid.SelectedCells.Count <= SelectionCapacity
-            ? ActGrid.SelectedCells.Select(Cell).OfType<CellKey>().ToArray() : Array.Empty<CellKey>();
+            ? GridSelectionScope.CaptureVisibleCells<KsRowVm>(ActGrid).Select(Cell).OfType<CellKey>().ToArray()
+            : Array.Empty<CellKey>();
         var scroll = ActScroll();
         _actViewports.Remove(key);
         if (_actViewports.Count >= ViewportCapacity)
@@ -54,27 +54,20 @@ public partial class ActsEditorView
         if (_rows is not { } source || !_actViewports.TryGetValue(key, out var saved)) return;
         bool SameFilter() => SearchBox.Text == saved.Search && (OnlyActToggle.IsChecked == true) == saved.OnlyAct &&
             (OnlyRestToggle.IsChecked == true) == saved.OnlyRest;
-        if (!SameFilter()) return;
-        // Restore only unique, still-visible identities. No selection is
-        // inherited by a different act or a different position after deletion.
-        var requested = saved.Selected.Select(c => c.Row).ToHashSet();
-        if (saved.Current is { } current) requested.Add(current.Row);
-        var candidates = GridRestoreIdentity.FindUnique(
-            ActGrid.Items.Cast<object>().Where(item => ViewRowKey(item).HasValue),
-            requested, item => ViewRowKey(item)!.Value);
-        DataGridCellInfo? Resolve(CellKey cell) => candidates.TryGetValue(cell.Row, out var item) &&
-            ActGrid.Columns.Contains(cell.Column) && cell.Column.Visibility == Visibility.Visible
-            ? new DataGridCellInfo(item, cell.Column) : null;
-        if (saved.Current is { } active && Resolve(active) is { } activeCell)
-            ActGrid.CurrentCell = activeCell;
-        ActGrid.SelectedCells.Clear();
-        foreach (var cell in saved.Selected)
-            if (Resolve(cell) is { } selected && !ActGrid.SelectedCells.Contains(selected))
-                ActGrid.SelectedCells.Add(selected);
+        bool IsCurrent() => generation == _actLoadGeneration && IsLoaded && ActGrid.IsVisible && SameFilter() &&
+            _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
+            ReferenceEquals(ActGrid.ItemsSource, source) && !GridEditInteraction.HasPendingEdit(ActGrid);
+        if (!IsCurrent()) return;
+        // Composite section/position IDs must remain separate even when equal
+        // numerically. Share the guarded restoration used by other tables.
+        GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,
+            ActGrid.Items.OfType<KsRowVm>().Where(item => ViewRowKey(item).HasValue),
+            saved.Selected.Select(cell => (cell.Row, cell.Column)).ToArray(),
+            item => ViewRowKey(item)!.Value,
+            saved.Current is { } active ? (active.Row, active.Column) : null,
+            currentFirst: true, isCurrent: IsCurrent);
 
-        new GridViewportOffsets(saved.Vertical, saved.Horizontal).RestoreDeferred(ActGrid,
-            () => generation == _actLoadGeneration && IsLoaded && ActGrid.IsVisible && SameFilter() &&
-                _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
-                ReferenceEquals(ActGrid.ItemsSource, source));
+        if (IsCurrent())
+            new GridViewportOffsets(saved.Vertical, saved.Horizontal).RestoreDeferred(ActGrid, IsCurrent);
     }
 }

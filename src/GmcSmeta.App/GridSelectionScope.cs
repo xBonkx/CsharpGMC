@@ -150,18 +150,29 @@ internal static class GridSelectionScope
     // The adapter retains its existing current-before/after-selection order.
     internal static T? RestoreCellsAndCurrent<T>(DataGrid grid, IEnumerable<T> visible,
         (long Id, DataGridColumn Column)[] cells, Func<T, long> identity,
-        long? currentId, DataGridColumn? currentColumn, bool currentFirst = false) where T : class
+        long? currentId, DataGridColumn? currentColumn, bool currentFirst = false) where T : class =>
+        RestoreKeyedCellsAndCurrent(grid, visible, cells, identity,
+            currentId.HasValue && currentColumn is not null ? (currentId.Value, currentColumn) : null,
+            currentFirst);
+
+    // Composite and string keys use exactly the same selection transaction as
+    // numeric position IDs. The adapter can additionally fence its document.
+    internal static T? RestoreKeyedCellsAndCurrent<T, TKey>(DataGrid grid, IEnumerable<T> visible,
+        (TKey Id, DataGridColumn Column)[] cells, Func<T, TKey> identity,
+        (TKey Id, DataGridColumn Column)? current, bool currentFirst = false,
+        Func<bool>? isCurrent = null) where T : class where TKey : notnull
     {
-        using var fence = new CellRestoreFence(grid);
+        using var fence = new CellRestoreFence(grid, isCurrent);
+        if (!fence.IsCurrent) return null;
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
-        var restoreCurrent = currentId.HasValue && currentColumn is not null && columns.Contains(currentColumn);
         var wanted = cells.Where(cell => columns.Contains(cell.Column)).Select(cell => cell.Id).ToHashSet();
-        if (restoreCurrent) wanted.Add(currentId!.Value);
+        if (current is { } active && columns.Contains(active.Column)) wanted.Add(active.Id);
         // FindUnique does not enumerate visible when no identities are requested.
         var rows = GridRestoreIdentity.FindUnique(visible, wanted, identity);
         T? RestoreAnchor() =>
-            fence.IsCurrent && restoreCurrent && rows.TryGetValue(currentId!.Value, out var row) &&
-            RestoreCurrentCell(grid, row, currentColumn) && fence.IsCurrent ? row : null;
+            fence.IsCurrent && current is { } target && columns.Contains(target.Column) &&
+            rows.TryGetValue(target.Id, out var row) &&
+            RestoreCurrentCell(grid, row, target.Column) && fence.IsCurrent ? row : null;
         var anchor = currentFirst ? RestoreAnchor() : null;
         if (!ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
             .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)), fence)) return null;
@@ -196,18 +207,21 @@ internal static class GridSelectionScope
         private readonly DataGrid _grid;
         private readonly object? _source;
         private readonly INotifyCollectionChanged _items;
+        private readonly Func<bool>? _isCurrent;
         private bool _changed;
 
-        internal CellRestoreFence(DataGrid grid)
+        internal CellRestoreFence(DataGrid grid, Func<bool>? isCurrent = null)
         {
             _grid = grid;
+            _isCurrent = isCurrent;
             _source = grid.ItemsSource;
             _items = (INotifyCollectionChanged)grid.Items;
             _items.CollectionChanged += Changed;
             grid.Columns.CollectionChanged += Changed;
         }
 
-        internal bool IsCurrent => !_changed && ReferenceEquals(_grid.ItemsSource, _source);
+        internal bool IsCurrent => !_changed && ReferenceEquals(_grid.ItemsSource, _source) &&
+            _isCurrent?.Invoke() != false;
         private void Changed(object? sender, NotifyCollectionChangedEventArgs e) => _changed = true;
         public void Dispose()
         {

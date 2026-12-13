@@ -294,3 +294,6 @@
 
 ## 13.12 — общие меню сортировки и группировки закупок (.06/.07/.09)
 - 13.12.2026 — GRID-UNIFY-01.01/.06/.07/.09 PARTIAL: закупки подключены к GridSortMenu.Show/ShowGrouping с собственными ProcurementViewPlanner keys, attachment guard и live sorting semantics; общий name-wrap optional независимо от nested collapse; reset view/sort uses existing filter worker. F4 uses shared cell/row commit. Исправлены устаревшие source assertions name-wrap и selection fence. SQL/FIFO/Undo unchanged; source checks prepared, not run; 12 PARTIAL/0 DONE.
+
+## 13.12 — общая keyed viewport КС-2 (.03/.04)
+- 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: GridSelectionScope.RestoreKeyedCellsAndCurrent supports composite keys and optional exact owner guard; long wrapper unchanged. Cached ActViewport uses same fenced selection diff, exact live capture, separate section/position identity, current-first, 8/4096 limits and existing document/filter/load checks. Removed independent clear/add loop. Source and WPF composite/stale owner cases prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
