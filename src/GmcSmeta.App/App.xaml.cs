@@ -96,6 +96,7 @@ public partial class App : Application
                     ?? throw new InvalidOperationException("GMC_SMETA_SQL_CONNECTION is required.");
                 GmcSmeta.Core.Db.SqlServerWorkspace.RequirePilotDatabase(cs);
                 using var conn = GmcSmeta.Core.Db.SqlServerDatabase.Open(cs);
+                GmcSmeta.Core.Db.SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
                 var doc = GmcSmeta.Core.Domain.Workspace.Documents(conn).First();
                 _ = new EstimateView(conn, doc, cs);
                 Shutdown(0);
