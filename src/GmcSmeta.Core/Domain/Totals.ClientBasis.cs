@@ -116,6 +116,26 @@ public static partial class Totals
             catch (OverflowException) { return null; }
         }
 
+        // Only direct monetary inputs are replaced. Mode, tags, VAT and
+        // membership remain protected by the complete journal window.
+        internal bool MatchesTerms(string mode, decimal pnr, decimal transport, decimal smrAmount, decimal smrPercent) =>
+            contract.SmrMode == mode && contract.Pnr == pnr && contract.Transport == transport &&
+            contract.SmrAmount == smrAmount && contract.SmrPercent == smrPercent;
+
+        internal ClientBasis? TryReprice(string mode, decimal pnr, decimal transport, decimal smrAmount, decimal smrPercent)
+        {
+            if (contract.SmrMode != mode) return null;
+            var next = contract with { Pnr = pnr, Transport = transport, SmrAmount = smrAmount, SmrPercent = smrPercent };
+            if (next == contract) return this;
+            try
+            {
+                var document = Finish(next, vatTop, materials, work, systemsSmr, Document.Positions);
+                return new(next, roundRows, vatTop, systemsSmr, materials, work, rows,
+                    document == Document ? Document : document);
+            }
+            catch (OverflowException) { return null; }
+        }
+
         internal bool MatchesRoots(IReadOnlySet<long> ids) => ids.Count == rows.Count && ids.All(rows.ContainsKey);
 
         internal bool MatchesDisplayed(IReadOnlyList<CostSummaryRow> displayed) =>
