@@ -283,3 +283,7 @@
 ## 13.12 — защита пакетного восстановления выделения (.03/.04)
 - 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: общий exact-reference CellReferenceComparer и CellRestoreFence в GridSelectionScope для selection replace/restore/group. Fence следит за ItemsSource, same-source collection reset и колонками, снимает handlers в Dispose; stale enumeration/reentrant change прерывает восстановление. Distinct live rows validated once per batch; FullRow command scopes unchanged. WPF/source cases prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
 - Приёмка: equal detached candidate, same-source reset, source rebind during enumeration/selection events, hidden column, group selection, large rectangle and active editor.
+
+## 13.12 — единый быстрый command scope закупок/выдачи (.03/.07/.12)
+- 13.12.2026 — GRID-UNIFY-01.03/.07/.12 PARTIAL: закупки/выдача используют общий GridSelectionScope.MatchesRows и GridRowSequence.ContainsIndexedReference для authoritative selection/command guards. Вместо повторного обхода selection и построения full sets проверяется live slot + exact reference, сохраняются доменные eligibility/RowVisible, modal/revision/SQL gates. Movement dialog не строит лишний full valid set; strengthened retired-selection regression and index replacement cases. No writer changes; source/WPF cases prepared, not run; 12 PARTIAL/0 DONE.
+- Приёмка: large rectangle, mixed/foreign rows, duplicate IDs, same-ID replacement, filter, modal changes and readback. Индексы инвалидируются прежними full snapshot paths.

@@ -782,19 +782,17 @@ public partial class ShipmentsPane : UserControl
 
     private sealed record OperationOutcome(string Message, bool Reload = true, bool Committed = false);
 
-    private bool CurrentShipmentRow(ShipmentPreviewRow row) =>
-        RowVisible(row) && _rows.Contains(row) && LinesGrid.Items.Contains(row);
+    private bool CurrentShipmentSourceRow(ShipmentPreviewRow row) =>
+        RowVisible(row) && GridRowSequence.ContainsIndexedReference(_rows,
+            _shipmentRowIndex ??= GridRowSequence.UniqueIndices(_rows, item => item.PositionId),
+            row, item => item.PositionId);
 
-    private bool CurrentShipmentSelection(IReadOnlyList<ShipmentPreviewRow> selected)
-    {
-        if (selected.Count == 0 || selected.Count != GridSelectionScope.Rows(LinesGrid).Length ||
-            !GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>()
-                .SequenceEqual(selected, ReferenceEqualityComparer.Instance)) return false;
-        if (selected.Count <= 32) return selected.All(CurrentShipmentRow);
-        var rows = _rows.ToHashSet(ReferenceEqualityComparer.Instance);
-        var visible = LinesGrid.Items.OfType<ShipmentPreviewRow>().ToHashSet(ReferenceEqualityComparer.Instance);
-        return selected.All(row => rows.Contains(row) && visible.Contains(row) && RowVisible(row));
-    }
+    private bool CurrentShipmentRow(ShipmentPreviewRow row) =>
+        CurrentShipmentSourceRow(row) && GridSelectionScope.IsCurrentRow(LinesGrid, row);
+
+    private bool CurrentShipmentSelection(IReadOnlyList<ShipmentPreviewRow> selected) =>
+        selected.Count > 0 && GridSelectionScope.MatchesRows(LinesGrid, selected) &&
+        selected.All(CurrentShipmentSourceRow);
 
     private bool CurrentShipmentFilterEntries(bool onlyStock, IReadOnlyList<(long PositionId, decimal Qty)> expected) =>
         LinesGrid.ItemsSource is ListCollectionView view &&

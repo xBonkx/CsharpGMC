@@ -21,6 +21,10 @@ public sealed class ShipmentInlineEditScopeSourceTests
         Assert.Contains("original.Attachment != _attachmentGeneration || original.Generation != _loadGeneration", source);
         Assert.Contains("original.EditingFixedId != _editingFixedId", source);
         Assert.Contains("qty == original.RecordedQty", source);
+        Assert.Contains("RowVisible(row) && GridRowSequence.ContainsIndexedReference(_rows,", source);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(LinesGrid, row)", source);
+        Assert.Contains("selected.Count > 0 && GridSelectionScope.MatchesRows(LinesGrid, selected)", source);
+        Assert.Contains("selected.All(CurrentShipmentSourceRow)", source);
     }
 
     [Fact]

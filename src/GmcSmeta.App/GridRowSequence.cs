@@ -21,4 +21,13 @@ internal static class GridRowSequence
             if (!index.TryAdd(identity(rows[i]), i)) return null;
         return index;
     }
+
+    // A cached ID is not a permission by itself. Verify the actual live slot
+    // and reference, and fail closed for absent/ambiguous/stale indices.
+    internal static bool ContainsIndexedReference<T, TKey>(IReadOnlyList<T> rows,
+        IReadOnlyDictionary<TKey, int>? index, T row, Func<T, TKey> identity)
+        where T : class where TKey : notnull =>
+        index is not null && index.Count == rows.Count &&
+        index.TryGetValue(identity(row), out var slot) &&
+        (uint)slot < (uint)rows.Count && ReferenceEquals(rows[slot], row);
 }

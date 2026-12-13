@@ -133,15 +133,18 @@ internal static class GridSelectionScopeChecks
             throw new InvalidOperationException("Empty capture must not scan visible rows."));
         GridSelectionScope.RestoreCells(grid, mustNotEnumerate, [], _ => 1L);
         Require(grid.SelectedCells.Count == 0, "Empty capture must clear the rebound selection.");
+        var newSnapshotRow = new Row("new snapshot");
         IEnumerable<Row> RetiredCandidates()
         {
             yield return b;
-            grid.ItemsSource = new[] { new Row("new snapshot") };
+            grid.ItemsSource = new[] { newSnapshotRow };
+            grid.SelectedCells.Add(new DataGridCellInfo(newSnapshotRow, first));
             yield return c;
         }
         Require(GridSelectionScope.RestoreCellsAndCurrent(grid, RetiredCandidates(),
-            captured, _ => 2L, 2L, first) is null && grid.SelectedCells.Count == 0,
-            "A source replaced during identity resolution must reject the entire restore.");
+            captured, row => ReferenceEquals(row, b) ? 2L : 1L, 2L, first) is null &&
+            grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, newSnapshotRow),
+            "A retired restore must not clear a selection on the new snapshot.");
         grid.ItemsSource = new[] { a, b, c };
         Require(GridSelectionScope.SelectRows(grid, new[] { a, b }), "Group selection failed.");
         Require(grid.SelectedCells.Count == 4 &&

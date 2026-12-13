@@ -36,8 +36,10 @@ public sealed class ProcurementCommandScopeSourceTests
     public void MovementAndExtraCommandsRejectMixedOrChangedSelection()
     {
         var selection = Source("GmcSmeta.App/ProcurementPane.CommandScope.cs");
-        Assert.Contains("selected.Count != GridSelectionScope.Rows(BuyGrid).Length", selection);
-        Assert.Contains("selected.All(row => all.Contains(row) && visible.Contains(row))", selection);
+        Assert.Contains("selected.Count > 0 && GridSelectionScope.MatchesRows(BuyGrid, selected)", selection);
+        Assert.Contains("selected.All(CurrentBuyingSourceRow)", selection);
+        Assert.Contains("!row.Work && row.PositionId > 0 && GridRowSequence.ContainsIndexedReference(_allRows,", selection);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(BuyGrid, row)", selection);
         var movement = Source("GmcSmeta.App/ProcurementPane.MovementFlows.cs");
         Assert.Contains("items.Any(item => !allowed.Contains(item.PositionId))", movement);
         Assert.Contains("CurrentHistoryTarget(position, movement, operation.Revision)", movement);

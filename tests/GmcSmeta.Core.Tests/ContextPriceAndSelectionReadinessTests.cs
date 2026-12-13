@@ -57,14 +57,14 @@ public sealed class ContextPriceAndSelectionReadinessTests
     {
         var code = Source("GmcSmeta.App", "ProcurementPane.xaml.cs");
         Assert.Contains("ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>", code);
-        Assert.Contains("row.Work || row.PositionId <= 0", code);
+        Assert.Contains("if (row is null || !CurrentBuyingRow(row))", code);
         Assert.Contains("attachment == _attachmentGeneration", code);
-        Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", code);
+        Assert.Contains("CurrentBuyingRow(row) && CurrentBuyingSelection(selection)", code);
         Assert.Contains("ids.Contains(row.PositionId)", code);
         Assert.Contains("_historyRevision != _revision", code);
         var movement = Source("GmcSmeta.App", "ProcurementPane.MovementFlows.cs");
-        Assert.Contains("if (!valid.Contains(clicked) || !CurrentBuyingRow(clicked))", movement);
-        Assert.Contains("!CurrentBuyingSelection(chosen) || !chosen.Contains(clicked)", movement);
+        Assert.Contains("if (!CurrentBuyingRow(clicked))", movement);
+        Assert.Contains("!CurrentBuyingSelection(chosen) || !chosen.Contains(clicked, ReferenceEqualityComparer.Instance)", movement);
         Assert.Contains("operation.BeginWrite()", movement);
     }
 

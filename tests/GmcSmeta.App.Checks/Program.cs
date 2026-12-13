@@ -1173,6 +1173,16 @@ internal static class Program
         if (index is null || index.Count != 2500 || index[1235] != 1234 ||
             index.ContainsKey(3000))
             throw new Exception("Sparse procurement index must resolve exact visible slots.");
+        if (!GridRowSequence.ContainsIndexedReference(current, index, current[1234], row => row.PositionId) ||
+            GridRowSequence.ContainsIndexedReference(current, index, Row(1235), row => row.PositionId))
+            throw new Exception("A stable ID cannot authorize a foreign row instance.");
+        var replacementRow = Row(1235);
+        var priorRow = current[1234];
+        current[1234] = replacementRow;
+        if (!GridRowSequence.ContainsIndexedReference(current, index, replacementRow, row => row.PositionId) ||
+            GridRowSequence.ContainsIndexedReference(current, index, priorRow, row => row.PositionId))
+            throw new Exception("Sparse replacement must retire the previous row instance.");
+        current[1234] = priorRow;
         if (GridRowSequence.UniqueIndices(new[] { Row(1), Row(2), Row(1) }, row => row.PositionId) is not null)
             throw new Exception("Ambiguous procurement identity must reject sparse indexing.");
         if (GridRowSequence.UniqueIndices(Array.Empty<ProcurementPreviewRow>(), row => row.PositionId) is not { Count: 0 })

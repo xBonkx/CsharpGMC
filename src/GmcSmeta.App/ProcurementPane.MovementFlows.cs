@@ -11,12 +11,10 @@ public partial class ProcurementPane
     {
         using var operation = TryBeginOperation();
         if (operation is null) return;
-        var valid = _allRows.Where(row => !row.Work && row.PositionId > 0)
-            .ToHashSet(ReferenceEqualityComparer.Instance);
-        if (!valid.Contains(clicked) || !CurrentBuyingRow(clicked))
+        if (!CurrentBuyingRow(clicked))
         { SetStatus("Выбор изменился. Повторите действие."); return; }
         var chosen = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
-        if (!CurrentBuyingSelection(chosen) || !chosen.Contains(clicked))
+        if (!CurrentBuyingSelection(chosen) || !chosen.Contains(clicked, ReferenceEqualityComparer.Instance))
         { SetStatus("Выделите только актуальные строки закупок."); return; }
         var allowed = chosen.Select(row => row.PositionId).ToHashSet();
         var dialog = new ProcurementMovementDialog(kind, chosen, defaultDocument: defaultDocument)

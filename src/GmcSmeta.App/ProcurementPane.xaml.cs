@@ -995,8 +995,7 @@ public partial class ProcurementPane : UserControl
             return;
         }
         var row = ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>(BuyGrid, e);
-        if (row is null || row.Work || row.PositionId <= 0 ||
-            !_allRows.Any(current => ReferenceEquals(current, row)))
+        if (row is null || !CurrentBuyingRow(row))
         {
             e.Handled = true;
             return;
@@ -1009,8 +1008,7 @@ public partial class ProcurementPane : UserControl
         if (ids.Length == 0 || !CurrentBuyingSelection(selection)) { e.Handled = true; return; }
         bool CanExecute() => CanStartOperation && _revision == revision &&
             attachment == _attachmentGeneration && generation == _reloadGeneration &&
-            _allRows.Any(current => ReferenceEquals(current, row)) &&
-            GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+            CurrentBuyingRow(row) && CurrentBuyingSelection(selection) &&
             ids.Contains(row.PositionId) && SelectedBuyingIds().OrderBy(id => id).SequenceEqual(ids);
         void Add(string header, string kind, string? glyph = null, string defaultDocument = "")
         {
