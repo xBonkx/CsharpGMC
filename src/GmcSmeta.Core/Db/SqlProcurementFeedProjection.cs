@@ -35,26 +35,27 @@ internal static class SqlProcurementFeedProjection
     };
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> Read(SqlConnection conn, SqlTransaction tx,
-        SqlNoteFeedView view, IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets)
+        SqlNoteFeedView view, IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default)
     {
         var map = view.ProcurementPositions ?? throw new InvalidOperationException("No captured procurement map.");
         var reverse = targets.ToDictionary(t => map[t.Id], t => t.Id);
-        return ReadCore(conn, tx, view.ContractId, targets.Select(t => (map[t.Id], t.Fields)).ToArray(), reverse);
+        return ReadCore(conn, tx, view.ContractId, targets.Select(t => (map[t.Id], t.Fields)).ToArray(), reverse, token);
     }
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> Capture(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null);
+        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields, CancellationToken token = default) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null, token);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
-        IReadOnlyDictionary<long, long>? expectedIds)
+        IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         long bytes = 0;
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)
