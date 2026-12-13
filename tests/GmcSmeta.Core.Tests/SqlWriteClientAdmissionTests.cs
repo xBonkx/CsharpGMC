@@ -65,6 +65,9 @@ public sealed class SqlWriteClientAdmissionTests
     public void BusinessGuardRequiresTheSharedProtocolBarrierAndEnabledKind()
     {
         var guard = SqlWriteProtocolSchema.GuardDdl("positions", 123);
+        Assert.Contains(SqlWriteProtocolSchema.BusinessGuardGeneration, guard);
+        Assert.Contains(SqlWriteProtocolSchema.BusinessGuardGeneration, SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.DoesNotContain("{SqlWriteScopeKey", guard);
         Assert.Contains("SESSION_CONTEXT(N'GMC.SqlWrite.Kind')", guard);
         Assert.Contains("APPLOCK_MODE(N'public',N'" + SqlWriteScopeKey.ForProtocol().Resource + "',N'Transaction'),N'NoLock')<>N'Shared'", guard);
         Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1", guard);

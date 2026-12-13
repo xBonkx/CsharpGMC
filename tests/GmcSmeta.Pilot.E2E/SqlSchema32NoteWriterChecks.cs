@@ -86,6 +86,37 @@ internal static class SqlSchema32NoteWriterChecks
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
 
+        // A self-consistent manifest for an older guard must not admit writes
+        // or a new authoritative read. Alter only a fresh owned fixture inside
+        // a rolled-back transaction; do not make a lasting guard downgrade.
+        var positionTableId = (int)(Scalar("SELECT OBJECT_ID(N'dbo.positions',N'U')") ??
+            throw new InvalidOperationException("Missing position table."));
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            var older = SqlWriteProtocolSchema.GuardDdl("positions",positionTableId)
+                .Replace("CREATE TRIGGER","ALTER TRIGGER",StringComparison.Ordinal)
+                .Replace(SqlWriteProtocolSchema.BusinessGuardGeneration,"GMC_SQL_WRITE_GUARD_V2",StringComparison.Ordinal);
+            using (var alter = new SqlCommand(older,conn,tx)) alter.ExecuteNonQuery();
+            using (var refreshHash = new SqlCommand("""
+                UPDATE dbo.gmc_write_guard_manifest
+                SET definition_hash=HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(trigger_object_id)))
+                WHERE table_object_id=@table;
+                """,conn,tx))
+            {
+                refreshHash.Parameters.Add("@table",SqlDbType.Int).Value=positionTableId;
+                Check(refreshHash.ExecuteNonQuery()==1,"Missing fixture guard manifest row.");
+            }
+            using (var check = new SqlCommand("SELECT CASE WHEN " +
+                SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate + " THEN 1 ELSE 0 END;",conn,tx))
+                Check(Equals(check.ExecuteScalar(),0),"Older self-consistent guard generation was admitted.");
+            tx.Rollback();
+        }
+        Check(Equals(Scalar("SELECT CASE WHEN " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
+            " THEN 1 ELSE 0 END;"),1),"Rollback did not restore the exact current guard generation.");
+        Pass("s1_schema32_old_guard_generation_rejected_even_with_matching_hash");
+
         var session = Guid.NewGuid();
         var peer = Guid.NewGuid();
         SqlNoteWriteBaseline Capture(long target) => SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(contract,target)])[0];

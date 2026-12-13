@@ -102,7 +102,9 @@ internal static class SqlWriteProtocolAdmission
         "AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
         "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
         " AND (tr.object_id IS NULL OR tr.is_disabled=1 OR " +
-        "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash))";
+        "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash OR " +
+        "(t.name<>N'gmc_write_operations' AND ISNULL(CHARINDEX(N'" + SqlWriteProtocolSchema.BusinessGuardGeneration +
+        "',OBJECT_DEFINITION(tr.object_id)),0)=0)))";
 
     private const string ExtraTriggerExists =
         "EXISTS(SELECT 1 FROM sys.triggers extra JOIN sys.tables t ON t.object_id=extra.parent_id " +

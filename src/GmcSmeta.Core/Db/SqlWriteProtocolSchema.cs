@@ -7,6 +7,7 @@ namespace GmcSmeta.Core.Db;
 public static class SqlWriteProtocolSchema
 {
     public const int Version = 2;
+    internal const string BusinessGuardGeneration = "GMC_SQL_WRITE_GUARD_V2_BARRIER1";
     public const string BusinessTablePredicate = "t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' " +
         "AND t.name NOT IN (N'gmc_write_protocol',N'gmc_write_guard_manifest',N'gmc_write_adapters',N'gmc_write_operations',N'__pilot_provenance')";
 
@@ -56,7 +57,7 @@ public static class SqlWriteProtocolSchema
             $"""
             BEGIN
               SET NOCOUNT ON;
-              -- GMC_SQL_WRITE_GUARD_V2: no permission claim is inferred from this client protocol context.
+              -- {BusinessGuardGeneration}: no permission claim is inferred from this client protocol context.
               DECLARE @op uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Operation')),
                 @epoch uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Epoch')),
                 @session uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Session')),
@@ -66,7 +67,7 @@ public static class SqlWriteProtocolSchema
                 OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch)
                 THROW 51005,'SQL write protocol upgrade required',1;
               -- The exclusive freeze barrier must cover every business DML, not merely executor entry.
-              IF ISNULL(APPLOCK_MODE(N'public',N'{{SqlWriteScopeKey.ForProtocol().Resource}}',N'Transaction'),N'NoLock')<>N'Shared'
+              IF ISNULL(APPLOCK_MODE(N'public',N'{SqlWriteScopeKey.ForProtocol().Resource}',N'Transaction'),N'NoLock')<>N'Shared'
                 OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
                 THROW 51005,'Missing shared protocol admission or disabled adapter',1;
               DECLARE @resource nvarchar(255)=N'GMC.SqlWrite.v2/00Operation/'+LOWER(REPLACE(CONVERT(nvarchar(36),@op),N'-',N''));
