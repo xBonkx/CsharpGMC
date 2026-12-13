@@ -98,16 +98,16 @@ internal static class SqlProcurementSupplierChecks
         ExpectSupplier(a, null, "shop");
         Pass("procurement_supplier_renamed_after_selection_rejects_stale_assignment");
 
-        SqlWriteFeedCursor cursor;
-        long procurementId;
+        SqlProcurementFeedBootstrap bootstrap;
         using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
         {
-            cursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
-            procurementId = SqlProcurementFieldOriginal.ReadOriginals(conn, snapshot, [(document, a)], SqlProcurementField.Note).Single().ProcurementId;
+            bootstrap = SqlProcurementFeedBootstrap.Capture(conn, snapshot, document, [a], SqlPositionFeedFields.ProcurementAll);
             snapshot.Commit();
         }
-        var gate = new SqlNoteFeedPublicationGate(new(document, [a], SqlPositionFeedFields.ProcurementAll,
-            [(procurementId, a)]), cursor);
+        if (bootstrap.Originals.Count != 7 || bootstrap.Originals.Select(o => o.ProcurementId).Distinct().Count() != 1)
+            throw new Exception("Procurement bootstrap did not capture complete bounded fields and ID.");
+        var procurementId = bootstrap.Originals[0].ProcurementId;
+        var gate = new SqlNoteFeedPublicationGate(bootstrap.View, bootstrap.Cursor);
         gate.SetPending(a, SqlPositionFeedFields.ProcurementNote, true);
         Applied(Execute(Create(a, SqlProcurementField.FactCost, "91,25", peer)));
         Applied(Execute(Create(a, SqlProcurementField.InvoiceRef, "new invoice", peer)));

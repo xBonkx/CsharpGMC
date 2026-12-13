@@ -150,6 +150,26 @@ public sealed class SqlNoteFeedReadbackTests
     }
 
     [Fact]
+    public void ProcurementBootstrapBoundsCombinedFieldGroupsBeforeOpeningSql()
+    {
+        var ids = Enumerable.Range(1, 36).Select(i => (long)i);
+        Assert.Equal(36, SqlProcurementFeedBootstrap.ValidateSelection(7, ids, SqlPositionFeedFields.ProcurementAll).Length);
+        Assert.Throws<ArgumentException>(() => SqlProcurementFeedBootstrap.ValidateSelection(7,
+            Enumerable.Range(1, 37).Select(i => (long)i), SqlPositionFeedFields.ProcurementAll));
+        Assert.Throws<ArgumentException>(() => SqlProcurementFeedBootstrap.ValidateSelection(7, [1, 1], SqlPositionFeedFields.FactCost));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlProcurementFeedBootstrap.ValidateSelection(7, [1], SqlPositionFeedFields.Note));
+    }
+
+    [Fact]
+    public async Task CancelledProcurementBootstrapNeverOpensSql()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlProcurementFeedBootstrap.CaptureAsync(
+            "must not connect", 7, [1], SqlPositionFeedFields.FactCost, cts.Token));
+    }
+
+    [Fact]
     public async Task CancelledBackgroundReadDoesNotOpenAnyConnection()
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());

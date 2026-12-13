@@ -39,16 +39,29 @@ internal static class SqlProcurementFeedProjection
     {
         var map = view.ProcurementPositions ?? throw new InvalidOperationException("No captured procurement map.");
         var reverse = targets.ToDictionary(t => map[t.Id], t => t.Id);
+        return ReadCore(conn, tx, view.ContractId, targets.Select(t => (map[t.Id], t.Fields)).ToArray(), reverse);
+    }
+
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> Capture(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<long> positionIds, SqlPositionFeedFields fields) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(), null);
+
+    private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
+        IReadOnlyDictionary<long, long>? expectedIds)
+    {
+        if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         long bytes = 0;
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (view.ContractId, map[t.Id], t.Fields)).ToArray(), Project);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)
         {
             var id = SqlInteger.ReadInt64(reader, 11);
-            if (id != reverse[position]) throw new SqlWriteDependencyException("Displayed procurement identity changed.");
+            if (expectedIds is not null && id != expectedIds[position])
+                throw new SqlWriteDependencyException("Displayed procurement identity changed.");
             var fields = (SqlPositionFeedFields)reader.GetInt32(12);
             if (!reader.IsDBNull(14))
             {
