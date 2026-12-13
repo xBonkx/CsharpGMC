@@ -979,7 +979,7 @@ public static partial class SqlServerActs
     /// The caller already holds the serializable revision transaction.
     /// </summary>
     internal static bool ActLinesMatchContract(SqlConnection conn, SqlTransaction tx,
-        long actId, long contractId)
+        long actId, long contractId, CancellationToken token = default)
     {
         using var command = new SqlCommand(
             "SELECT CASE WHEN EXISTS (" +
@@ -992,7 +992,8 @@ public static partial class SqlServerActs
             "GROUP BY position_id HAVING COUNT_BIG(*)>1) THEN 0 ELSE 1 END", conn, tx);
         command.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
         command.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
-        return SqlInteger.RequireInt32(command.ExecuteScalar()) == 1;
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        return SqlInteger.RequireInt32(SqlReadCancellation.Scalar(command, token)) == 1;
     }
 
     /// <summary>Prevent cross-contract act lines when callers supply an arbitrary position ID.</summary>
