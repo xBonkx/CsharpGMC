@@ -44,6 +44,8 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(adapter);
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
+        if (intent.Kind == SqlSchema32NoteCommand.CommandKind && adapter is not SqlSchema32NoteCommand)
+            throw new ArgumentException("Schema32 fixture note kind requires its exact adapter.", nameof(adapter));
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -83,12 +85,21 @@ public static class SqlWriteExecutor
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
-        }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds);
+        }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
+            schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce);
     }
 
-    public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent)
+    public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
+        ReconcileCore(connectionString, intent, null);
+
+    internal static SqlWriteExecutionResult ReconcileOwnedSchema32(string connectionString, string nonce, SqlWriteIntent intent) =>
+        ReconcileCore(connectionString, intent, nonce);
+
+    private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(intent);
+        if ((intent.Kind == SqlSchema32NoteCommand.CommandKind) != (schema32FixtureNonce is not null))
+            throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         var plan = new SqlWriteScopePlan([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
@@ -100,22 +111,28 @@ public static class SqlWriteExecutor
             // Preparation already checked epoch and absence under the same exclusive operation lock.
             // An old epoch plus missing history never reaches the fence.
             return (SqlWriteReceiptStore.FenceKnownMissing(conn, tx, intent), false);
-        }, reconciling: true);
+        }, reconciling: true, schema32FixtureNonce: schema32FixtureNonce);
     }
 
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
-        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null)
+        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null)
     {
         SqlWriteClientAdmission.RequireScopedPilot(connectionString);
+        if (schema32FixtureNonce is not null)
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, schema32FixtureNonce);
 
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
         var commitStarted = false;
         try
         {
-            conn = SqlServerDatabase.Open(connectionString);
+            conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
+                SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
             tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling, requiredKinds: requiredKinds);
+            if (schema32FixtureNonce is not null)
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, schema32FixtureNonce);
+            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
+                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce);
             var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
