@@ -15,7 +15,10 @@ internal static class GridSelectionScope
     internal static object[] Rows(DataGrid grid, DataGridColumn? onlyColumn = null)
     {
         if (grid.SelectionUnit == DataGridSelectionUnit.FullRow && onlyColumn is null)
-            return grid.SelectedItems.Cast<object>().ToArray();
+        {
+            var selected = grid.SelectedItems.Cast<object>().ToArray();
+            return AllCurrentRows(grid, selected) ? selected : [];
+        }
 
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
         var rows = new List<object>();
@@ -27,22 +30,38 @@ internal static class GridSelectionScope
             if (onlyColumn is not null && cell.Column != onlyColumn) continue;
             if (seen.Add(cell.Item)) rows.Add(cell.Item);
         }
-        // Validate current membership once per distinct row, not once per cell.
-        if (rows.Count <= 32)
-            return rows.All(grid.Items.Contains) ? rows.ToArray() : [];
+        return AllCurrentRows(grid, rows) ? rows.ToArray() : [];
+    }
+
+    // Equality is not enough: a value-equal row from a previous projection must
+    // never become the target of a command. Keep the bounded small-selection path.
+    internal static bool IsCurrentRow(DataGrid grid, object item)
+    {
+        int index = grid.Items.IndexOf(item);
+        return index >= 0 && ReferenceEquals(grid.Items[index], item);
+    }
+
+    internal static bool IsSelectedRow(DataGrid grid, object item)
+    {
+        int index = grid.SelectedItems.IndexOf(item);
+        return index >= 0 && ReferenceEquals(grid.SelectedItems[index], item);
+    }
+
+    private static bool AllCurrentRows(DataGrid grid, IReadOnlyCollection<object> rows)
+    {
+        if (rows.Count <= 32) return rows.All(row => IsCurrentRow(grid, row));
         var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
-        return rows.All(current.Contains) ? rows.ToArray() : [];
+        return rows.All(current.Contains);
     }
 
     internal static bool ContainsCell(DataGrid grid, DataGridCellInfo cell) =>
         IsCurrentVisibleCell(grid, cell) && grid.SelectedCells.Contains(cell);
 
-    private static bool IsCurrentVisibleCell(DataGrid grid, DataGridCellInfo cell)
+    internal static bool IsCurrentVisibleCell(DataGrid grid, DataGridCellInfo cell)
     {
         if (!cell.IsValid || cell.Column is not { Visibility: Visibility.Visible } ||
             !grid.Columns.Contains(cell.Column)) return false;
-        int index = grid.Items.IndexOf(cell.Item);
-        return index >= 0 && ReferenceEquals(grid.Items[index], cell.Item);
+        return IsCurrentRow(grid, cell.Item);
     }
 
     internal static bool SelectSingleCell(DataGrid grid, DataGridCellInfo cell)

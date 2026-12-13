@@ -14,8 +14,6 @@ public static class ActQuantityInput
     private static readonly Regex Plain = new(@"^[+-]?(\d+\.?\d*|\.\d+)$", RegexOptions.Compiled);
     private static readonly Regex ExprOk = new(@"^[0-9+\-*/().]+$", RegexOptions.Compiled);
 
-    private const decimal MaxNumber = 1_000_000_000_000m;
-
     public static Parsed Parse(string? text, IReadOnlyDictionary<long, int> visibleNumbers) =>
         Parse(text,visibleNumbers.ToDictionary(p=>p.Key,p=>p.Value.ToString(CultureInfo.InvariantCulture)));
 
@@ -39,8 +37,7 @@ public static class ActQuantityInput
         }
 
         // обычное число или простая арифметика: «12*1,15» → 13,8 (формула «=12*1,15» — для показа)
-        var body = value.Replace("\u00a0", "").Replace(" ", "").Replace(",", ".").Replace("₽", "")
-            .Replace('−', '-').Replace('–', '-').TrimStart('=');
+        var body = NumberText.Normalize(value);
         if (body.Length == 0)
         {
             if (value.StartsWith('=')) throw new InvalidOperationException("Введите выражение после знака =.");
@@ -50,97 +47,18 @@ public static class ActQuantityInput
         if (Plain.IsMatch(body))
         {
             if (!decimal.TryParse(body, NumberStyles.Float, CultureInfo.InvariantCulture, out qty) ||
-                Math.Abs(qty) > MaxNumber)
+                Math.Abs(qty) > NumberText.MaxNumber)
                 throw new InvalidOperationException($"Не число: «{value}». Пишите цифрами, например 12 или 1 250,50");
         }
         else
         {
-            if (body.Length > 40 || body.Contains("**") || !ExprOk.IsMatch(body))
-                throw new InvalidOperationException($"Не число: «{value}». Пишите цифрами, например 12 или 1 250,50");
-            if (!TryEvaluate(body, out qty) || Math.Abs(qty) > MaxNumber)
+            // KS-2 keeps its stricter whitespace and nonnegative-quantity policy.
+            if (!ExprOk.IsMatch(body) || !NumberText.TryEvaluate(body, out qty) || Math.Abs(qty) > NumberText.MaxNumber)
                 throw new InvalidOperationException($"Не число: «{value}». Пишите цифрами, например 12 или 1 250,50");
         }
         if (qty < 0m)
             throw new InvalidOperationException($"Отрицательное число здесь нельзя: «{value}»");
         var formula = Plain.IsMatch(body) && !value.StartsWith('=') ? "" : "=" + body;
         return new Parsed(qty == 0m ? 0m : qty, formula);
-    }
-
-    private static bool TryEvaluate(string expression, out decimal result)
-    {
-        result = 0m;
-        var pos = 0;
-        decimal ParseExpr()
-        {
-            var left = ParseTerm();
-            while (pos < expression.Length)
-            {
-                var op = expression[pos];
-                if (op != '+' && op != '-') break;
-                pos++;
-                var right = ParseTerm();
-                left = op == '+' ? left + right : left - right;
-            }
-            return left;
-        }
-        decimal ParseTerm()
-        {
-            var left = ParseFactor();
-            while (pos < expression.Length)
-            {
-                var op = expression[pos];
-                if (op != '*' && op != '/') break;
-                pos++;
-                var right = ParseFactor();
-                if (op == '*') left *= right;
-                else left /= right;      // деление на ноль → DivideByZeroException → «не число»
-            }
-            return left;
-        }
-        decimal ParseFactor()
-        {
-            if (pos < expression.Length && expression[pos] == '-')
-            {
-                pos++;
-                return -ParseFactor();
-            }
-            if (pos < expression.Length && expression[pos] == '+')
-            {
-                pos++;
-                return ParseFactor();
-            }
-            if (pos < expression.Length && expression[pos] == '(')
-            {
-                pos++;
-                var value = ParseExpr();
-                if (pos >= expression.Length || expression[pos] != ')')
-                    throw new FormatException();
-                pos++;
-                return value;
-            }
-            var start = pos;
-            while (pos < expression.Length && (char.IsDigit(expression[pos]) || expression[pos] == '.'))
-                pos++;
-            if (start == pos) throw new FormatException();
-            return decimal.Parse(expression[start..pos], NumberStyles.Float, CultureInfo.InvariantCulture);
-        }
-        try
-        {
-            result = ParseExpr();
-            if (pos != expression.Length) return false;
-        }
-        catch (DivideByZeroException)
-        {
-            return false;
-        }
-        catch (OverflowException)
-        {
-            return false;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-        return true;
     }
 }

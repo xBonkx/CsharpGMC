@@ -32,10 +32,11 @@ public sealed class ContextTargetReadinessTests
     public void ActMenuRetainsSelectionAndRejectsChangedSnapshotOrSignedAct()
     {
         var target = Source("ContextMenuTarget.cs");
-        Assert.Contains("if (!grid.SelectedItems.Contains(item))", target);
+        Assert.Contains("if (!GridSelectionScope.IsSelectedRow(grid, item))", target);
         Assert.Contains("grid.UnselectAll();", target);
         Assert.Contains("grid.InputHitTest(point)", target);
-        Assert.Contains("return grid.SelectedItems.Contains(item) ? item : null;", target);
+        Assert.Contains("return GridSelectionScope.IsCurrentRow(grid, item) &&", target);
+        Assert.Contains("GridSelectionScope.IsSelectedRow(grid, item) ? item : null;", target);
         var editor = Source("ActsEditorView.xaml.cs");
         var start = editor.IndexOf("private void ActGrid_ContextMenuOpening", StringComparison.Ordinal);
         var end = editor.IndexOf("private List<KsBatchPosition> SelectedPositionStates", start, StringComparison.Ordinal);

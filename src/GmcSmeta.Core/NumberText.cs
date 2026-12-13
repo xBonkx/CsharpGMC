@@ -29,12 +29,7 @@ public static class NumberText
                     CultureInfo.InvariantCulture, out value))
                 return null;
         }
-        else if (Expression.IsMatch(t))
-        {
-            var parsed = TryEvaluate(t, out value);
-            if (!parsed) return null;
-        }
-        else
+        else if (!TryEvaluate(t, out value))
         {
             return null;
         }
@@ -64,7 +59,7 @@ public static class NumberText
     }
 
     /// <summary>Нормализация, общая для числа и формулы: пробелы, запятая, рубль, тире.</summary>
-    private static string Normalize(string? text)
+    internal static string Normalize(string? text)
     {
         var t = (text ?? "")
             .Replace("\u00a0", "", StringComparison.Ordinal)
@@ -77,9 +72,12 @@ public static class NumberText
     }
 
     /// <summary>Только цифры и + - * / ( ). Рекурсивный разбор, без eval и без степеней.</summary>
-    private static bool TryEvaluate(string text, out decimal value)
+    internal static bool TryEvaluate(string text, out decimal value)
     {
         value = 0m;
+        // Both NumberText and the KS-2 plain-arithmetic adapter use this bounded grammar.
+        if (text.Length == 0 || text.Length > 40 || text.Contains("**", StringComparison.Ordinal) ||
+            !Expression.IsMatch(text)) return false;
         try
         {
             var at = 0;

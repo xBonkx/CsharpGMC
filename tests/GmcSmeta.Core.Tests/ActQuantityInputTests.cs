@@ -46,6 +46,42 @@ public sealed class ActQuantityInputTests
     }
 
     [Theory]
+    [InlineData("=2+3*4")]
+    [InlineData("=(2+3)*4")]
+    [InlineData("=12*1,15")]
+    [InlineData("=10/4")]
+    [InlineData("=--2")]
+    [InlineData("=2−1")]
+    [InlineData("=1 200,5+0,5")]
+    public void PlainArithmetic_MatchesSharedNumberText(string raw)
+    {
+        var parsed = ActQuantityInput.Parse(raw, new Dictionary<long, int>());
+        Assert.Equal(GmcSmeta.Core.NumberText.Parse(raw), (decimal?)parsed.Quantity);
+    }
+
+    [Theory]
+    [InlineData("=1**2")]
+    [InlineData("=1//2")]
+    [InlineData("=1+2)")]
+    [InlineData("=2*9999999999999999999999999999")]
+    [InlineData("=1000000000001+0")]
+    public void InvalidArithmetic_IsRejectedByBothAdapters(string raw)
+    {
+        Assert.Null(GmcSmeta.Core.NumberText.Parse(raw));
+        Assert.Throws<InvalidOperationException>(() => ActQuantityInput.Parse(raw, new Dictionary<long, int>()));
+    }
+
+    [Fact]
+    public void Ks2KeepsItsOwnQuantityAndFormulaDisplayRules()
+    {
+        Assert.Equal(-1m, GmcSmeta.Core.NumberText.Parse("-1"));
+        Assert.Throws<InvalidOperationException>(() => ActQuantityInput.Parse("-1", new Dictionary<long, int>()));
+        Assert.Equal("=12", ActQuantityInput.Parse("=12", new Dictionary<long, int>()).Formula);
+        Assert.Null(GmcSmeta.Core.NumberText.FormulaText("=12"));
+        Assert.Throws<InvalidOperationException>(() => ActQuantityInput.Parse("=1\t+2", new Dictionary<long, int>()));
+    }
+
+    [Theory]
     [InlineData("К99*2")]
     [InlineData("=")]
     [InlineData("=1/0")]

@@ -27,8 +27,11 @@ internal static class ContextMenuTarget
                 for (DependencyObject? owner = cell; owner is not null;)
                 {
                     if (owner is DataGrid owningGrid)
-                        return ReferenceEquals(owningGrid, grid) && cell.Column is { Visibility: Visibility.Visible }
-                            ? new DataGridCellInfo(cell) : default;
+                    {
+                        if (!ReferenceEquals(owningGrid, grid)) return default;
+                        var target = new DataGridCellInfo(cell);
+                        return GridSelectionScope.IsCurrentVisibleCell(grid, target) ? target : default;
+                    }
                     owner = owner is Visual || owner is Visual3D
                         ? VisualTreeHelper.GetParent(owner) : LogicalTreeHelper.GetParent(owner);
                 }
@@ -78,18 +81,17 @@ internal static class ContextMenuTarget
     internal static DataGridCellInfo KeyboardCell(DataGrid grid)
     {
         var cell = grid.CurrentCell;
-        return grid.IsEnabled && grid.IsKeyboardFocusWithin && OwnsKeyboardFocus(grid) && cell.IsValid &&
-            cell.Column is { Visibility: Visibility.Visible } &&
+        return grid.IsEnabled && grid.IsKeyboardFocusWithin && OwnsKeyboardFocus(grid) && GridSelectionScope.IsCurrentVisibleCell(grid, cell) &&
             ReferenceEquals(cell.Item, grid.CurrentItem) &&
-            grid.Items.Contains(cell.Item) && (grid.SelectionUnit == DataGridSelectionUnit.Cell
-                ? GridSelectionScope.ContainsCell(grid, cell) : grid.SelectedItems.Contains(cell.Item)) &&
-            grid.Columns.Contains(cell.Column) ? cell : default;
+            (grid.SelectionUnit == DataGridSelectionUnit.Cell
+                ? GridSelectionScope.ContainsCell(grid, cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item))
+            ? cell : default;
     }
 
     internal static T? KeyboardRow<T>(DataGrid grid) where T : class =>
         grid.IsEnabled && grid.IsKeyboardFocusWithin && OwnsKeyboardFocus(grid) &&
-        grid.CurrentItem is T current && grid.Items.Contains(current) &&
-        grid.SelectedItems.Contains(current) ? current : null;
+        grid.CurrentItem is T current && GridSelectionScope.IsCurrentRow(grid, current) &&
+        GridSelectionScope.IsSelectedRow(grid, current) ? current : null;
 
     // Cell grids preserve the exact selected rectangle on right-click within
     // it; a different cell becomes the sole target. Keyboard invocation may
@@ -122,13 +124,14 @@ internal static class ContextMenuTarget
             if (node is DataGridRow row)
             {
                 if (ItemsControl.ItemsControlFromItemContainer(row) != grid ||
-                    row.Item is not T item || !grid.Items.Contains(item)) return null;
-                if (!grid.SelectedItems.Contains(item))
+                    row.Item is not T item || !GridSelectionScope.IsCurrentRow(grid, item)) return null;
+                if (!GridSelectionScope.IsSelectedRow(grid, item))
                 {
                     grid.UnselectAll();
                     grid.SelectedItem = item;
                 }
-                return grid.SelectedItems.Contains(item) ? item : null;
+                return GridSelectionScope.IsCurrentRow(grid, item) &&
+                    GridSelectionScope.IsSelectedRow(grid, item) ? item : null;
             }
             node = node is Visual || node is Visual3D
                 ? VisualTreeHelper.GetParent(node)

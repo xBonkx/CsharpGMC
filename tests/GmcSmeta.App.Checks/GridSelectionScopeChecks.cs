@@ -48,6 +48,9 @@ internal static class GridSelectionScopeChecks
             "Repeated restoration must not duplicate a cell.");
         var staleEqualRow = new Row("B");
         var staleCell = new DataGridCellInfo(staleEqualRow, first);
+        Require(GridSelectionScope.IsCurrentRow(grid, b) &&
+            !GridSelectionScope.IsCurrentRow(grid, staleEqualRow),
+            "Command membership must use the current row instance, not value equality.");
         Require(!GridSelectionScope.ContainsCell(grid, staleCell),
             "An equal row from another snapshot is not the selected row.");
         Require(!GridSelectionScope.RestoreCell(grid, staleEqualRow, first),
@@ -83,6 +86,9 @@ internal static class GridSelectionScopeChecks
         grid.SelectionUnit = DataGridSelectionUnit.FullRow;
         grid.SelectedItems.Clear();
         grid.SelectedItems.Add(c);
+        Require(GridSelectionScope.IsSelectedRow(grid, c) &&
+            !GridSelectionScope.IsSelectedRow(grid, new Row("C")),
+            "FullRow command selection must reject equal foreign instances.");
         Require(GridSelectionScope.Rows(grid).SequenceEqual(new object[] { c }, ReferenceEqualityComparer.Instance),
             "Existing FullRow command scopes must remain unchanged.");
         host.Close();
