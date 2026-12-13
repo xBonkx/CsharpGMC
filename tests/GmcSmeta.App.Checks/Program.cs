@@ -17,6 +17,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--s1-note-owner-check")
+        {
+            var ownerApp = CreateApplication();
+            try { S1ScopedNoteOwnerChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message); return 1; }
+            finally { ownerApp.Shutdown(); }
+        }
         if (args.Length == 1 && args[0] == "--f61-network-client")
         {
             var networkApp = CreateApplication();
