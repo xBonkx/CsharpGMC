@@ -623,4 +623,42 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Null(gate.TryBegin());
     }
 
+    [Fact]
+    public void PlainProjectionBoundsEnumerationAndRejectsDuplicateIdentity()
+    {
+        Assert.Equal(2500, new SqlNoteFeedView(7, Enumerable.Range(1, 2500).Select(i => (long)i)).Positions.Count);
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 1]));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [0]));
+        var enumerated = 0;
+        IEnumerable<long> Oversized()
+        {
+            for (long i = 1; i <= 2502; i++)
+            {
+                enumerated++;
+                yield return i;
+            }
+        }
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, Oversized()));
+        Assert.Equal(2501, enumerated);
+    }
+
+    [Fact]
+    public void PartialPublicationFailureRequiresBootstrapEvenAfterReentrantRetirement()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2]), Cursor());
+        var stale = gate.TryBegin()!;
+        gate.Release(stale);
+        var current = gate.TryBegin()!;
+        Assert.False(gate.InvalidatePublication(stale));
+        Assert.True(gate.CanPublish(new(current, Page(current, [Note(1)]), SqlNoteFeedRefreshState.Ready, [])));
+        using var edit = gate.AcquirePending(2, SqlPositionFeedFields.Note);
+        Assert.True(gate.InvalidatePublication(current));
+        Assert.False(gate.ConfirmPublished(new(current, Page(current, [Note(1)]), SqlNoteFeedRefreshState.Ready, [])));
+        Assert.Same(current.Cursor, gate.Cursor);
+        gate.Release(current);
+        Assert.Null(gate.TryBegin());
+        edit.Dispose();
+        Assert.Null(gate.TryBegin());
+    }
+
 }
