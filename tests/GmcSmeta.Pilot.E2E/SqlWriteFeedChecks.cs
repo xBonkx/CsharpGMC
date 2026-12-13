@@ -73,6 +73,23 @@ internal static class SqlWriteFeedChecks
 
         var pageStart = Capture();
         var together = RecordTogether();
+        SqlWriteFeedPage Complete(int limit)
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var result = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, pageStart, limit);
+            tx.Commit();
+            return result;
+        }
+        var tooSmall = Complete(2);
+        if (!tooSmall.RequiresResync || tooSmall.MoreInWindow || tooSmall.Notifications.Count != 0 ||
+            !ReferenceEquals(tooSmall.Cursor, pageStart))
+            throw new Exception("Incomplete aggregate window leaked a partial cursor or notifications.");
+        var complete = Complete(3);
+        if (complete.RequiresResync || complete.MoreInWindow || complete.Cursor.IsPartial ||
+            complete.Notifications.Count != 3 ||
+            !complete.Notifications.Select(e => e.OperationId).ToHashSet().SetEquals(together))
+            throw new Exception("Complete journal window lost same-commit evidence.");
+        Pass("journal_complete_window_refuses_partial_then_collects_all_same_commit_operations");
         var page1 = Poll(pageStart, 1);
         var repeat = Poll(pageStart, 1);
         if (page1.RequiresResync || !page1.MoreInWindow || page1.Cursor.Version != pageStart.Version ||
