@@ -83,4 +83,25 @@ public sealed class SqlWriteScopePlanTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteScopeLocks.BindAcquisition(command, plan, 15001));
     }
 
+    [Fact]
+    public void BinaryScopeLookupMatchesCanonicalPlanAtBothBoundsAndMissingKeys()
+    {
+        var requests = Enumerable.Range(1, 999).Reverse().Select(i => Field(i))
+            .Append(Parent()).Append(Parent(SqlWriteLockMode.Exclusive));
+        var plan = new SqlWriteScopePlan(requests);
+        Assert.Equal(1000, plan.Requests.Count);
+        foreach (var request in plan.Requests)
+        {
+            Assert.True(plan.TryGetMode(request.Key, out var mode));
+            Assert.Equal(request.Mode, mode);
+        }
+        Assert.False(plan.TryGetMode(Field(1000).Key, out _));
+        Assert.False(plan.TryGetMode(Field(1, "price").Key, out _));
+        var shared = new SqlWriteScopePlan([Parent(), Field(1)]);
+        Assert.True(shared.TryGetMode(Parent().Key, out var sharedMode));
+        Assert.Equal(SqlWriteLockMode.Shared, sharedMode);
+        Assert.True(plan.TryGetMode(Parent().Key, out var exclusiveMode));
+        Assert.Equal(SqlWriteLockMode.Exclusive, exclusiveMode);
+    }
+
 }
