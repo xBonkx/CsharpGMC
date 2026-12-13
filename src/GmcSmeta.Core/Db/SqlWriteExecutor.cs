@@ -1,0 +1,119 @@
+using System.Data;
+using System.Diagnostics;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Domain code must not commit, use another connection, or bypass its prepared exact scope.</summary>
+public interface ISqlWriteAdapter
+{
+    string Kind { get; }
+    SqlWriteScopePlan PrepareScope(SqlWriteIntent intent);
+    void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent);
+    SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent);
+}
+
+public enum SqlWriteExecutionState { ConfirmedApplied, ConfirmedFenced, Rejected, Unconfirmed }
+public sealed record SqlWriteExecutionResult
+{
+    public SqlWriteExecutionState State { get; }
+    public SqlWriteReceipt? Receipt { get; }
+    public bool AlreadyRecorded { get; }
+    public string? ErrorType { get; }
+    public int? SqlErrorNumber { get; }
+    internal SqlWriteExecutionResult(SqlWriteExecutionState state, SqlWriteReceipt? receipt = null,
+        bool alreadyRecorded = false, string? errorType = null, int? sqlErrorNumber = null)
+    { State = state; Receipt = receipt; AlreadyRecorded = alreadyRecorded; ErrorType = errorType; SqlErrorNumber = sqlErrorNumber; }
+}
+
+/// <summary>
+/// One shared transaction lifecycle, not another queue. Call from the existing ordered SQL worker.
+/// Existing application writers are not switched to this executor until their domain/migration admission is proven.
+/// </summary>
+public static class SqlWriteExecutor
+{
+    public static SqlWriteExecutionResult Execute(string connectionString, SqlWriteIntent intent, ISqlWriteAdapter adapter)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        ArgumentNullException.ThrowIfNull(adapter);
+        if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
+        if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
+        var domain = adapter.PrepareScope(intent);
+        if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
+            r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
+            throw new ArgumentException("Domain adapters cannot replace reserved operation/protocol scopes.", nameof(adapter));
+        var plan = new SqlWriteScopePlan(domain.Requests.Concat([
+            new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
+            new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
+        return Run(connectionString, intent, plan, (conn, tx) =>
+        {
+            var prior = SqlWriteReceiptStore.Lookup(conn, tx, intent);
+            if (prior.State != SqlWriteJournalState.NotRecorded)
+                return (prior, prior.State == SqlWriteJournalState.Recorded);
+            SqlWriteProtocolAdmission.Enter(conn, tx, intent);
+            adapter.Validate(conn, tx, intent);
+            var receipt = adapter.Apply(conn, tx, intent);
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            return (SqlWriteJournalResult.Recorded(receipt), false);
+        }, reconciling: false);
+    }
+
+    public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
+        var plan = new SqlWriteScopePlan([
+            new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
+            new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]);
+        return Run(connectionString, intent, plan, (conn, tx) =>
+        {
+            var found = SqlWriteReceiptStore.Lookup(conn, tx, intent);
+            if (found.State != SqlWriteJournalState.NotRecorded)
+                return (found, found.State == SqlWriteJournalState.Recorded);
+            // An old epoch plus missing history can mean expired evidence; never invent non-commit.
+            SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
+            return (SqlWriteReceiptStore.FenceIfUnrecorded(conn, tx, intent), false);
+        }, reconciling: true);
+    }
+
+    private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
+        Func<SqlConnection, SqlTransaction, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling)
+    {
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+
+        SqlConnection? conn = null;
+        SqlTransaction? tx = null;
+        var commitStarted = false;
+        try
+        {
+            conn = SqlServerDatabase.Open(connectionString);
+            tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteScopeLocks.Acquire(conn, tx, plan);
+            var outcome = work(conn, tx);
+            if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
+                throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
+            commitStarted = true;
+            tx.Commit();
+            return outcome.Journal.State == SqlWriteJournalState.Recorded
+                ? new(SqlWriteExecutionState.ConfirmedApplied, outcome.Journal.Receipt, outcome.AlreadyRecorded)
+                : new(SqlWriteExecutionState.ConfirmedFenced);
+        }
+        catch (Exception ex)
+        {
+            var rollbackConfirmed = tx is null;
+            if (!commitStarted && tx is not null)
+                try { tx.Rollback(); rollbackConfirmed = true; }
+                catch { rollbackConfirmed = false; }
+            return new(reconciling || commitStarted || !rollbackConfirmed ? SqlWriteExecutionState.Unconfirmed : SqlWriteExecutionState.Rejected,
+                errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null);
+        }
+        finally
+        {
+            // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
+            try { tx?.Dispose(); } catch { Trace.TraceError("SQL write transaction cleanup incomplete."); }
+            if (conn?.State == ConnectionState.Open)
+                try { SqlWriteProtocolAdmission.Clear(conn); } catch { Trace.TraceError("SQL write protocol context cleanup incomplete."); }
+            try { conn?.Dispose(); } catch { Trace.TraceError("SQL write connection cleanup incomplete."); }
+        }
+    }
+}

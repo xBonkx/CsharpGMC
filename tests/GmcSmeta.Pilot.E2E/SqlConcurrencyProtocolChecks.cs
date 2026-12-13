@@ -169,6 +169,7 @@ internal static class SqlConcurrencyProtocolChecks
             throw new InvalidOperationException("Repeat poll did not expose the same operation identities.");
         Pass("repeat_poll_keeps_operation_identity");
         results.AddRange(SqlWriteJournalChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow));
+        results.AddRange(SqlWriteAdmissionChecks.Run(cs, Guid.ParseExact(nonce, "N"), document, otherRow));
         return results.ToArray();
     }
 

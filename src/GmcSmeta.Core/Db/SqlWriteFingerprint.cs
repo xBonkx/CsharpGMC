@@ -10,9 +10,11 @@ internal static class SqlWriteFingerprint
         using var buffer = new MemoryStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write((byte)1);
+            // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
+            writer.Write(intent.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
             writer.Write(intent.OperationId.ToByteArray());
             writer.Write(intent.ClientSessionId.ToByteArray());
+            if (intent.ProtocolEpoch is Guid epoch) writer.Write(epoch.ToByteArray());
             writer.Write(intent.AtomicGroupId.HasValue);
             if (intent.AtomicGroupId is Guid group) writer.Write(group.ToByteArray());
             SqlWriteBinaryCodec.Text(writer, intent.Kind);

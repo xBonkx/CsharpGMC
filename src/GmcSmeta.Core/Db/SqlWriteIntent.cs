@@ -46,6 +46,7 @@ public sealed class SqlWriteIntent
 {
     public Guid OperationId { get; }
     public Guid ClientSessionId { get; }
+    public Guid? ProtocolEpoch { get; }
     public Guid? AtomicGroupId { get; }
     public string Kind { get; }
     public string RequestFingerprint { get; }
@@ -53,14 +54,16 @@ public sealed class SqlWriteIntent
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
-        IEnumerable<SqlWriteExpectation>? dependencies = null, Guid? atomicGroupId = null)
+        IEnumerable<SqlWriteExpectation>? dependencies = null, Guid? atomicGroupId = null, Guid? protocolEpoch = null)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("Operation identity required.", nameof(operationId));
         if (clientSessionId == Guid.Empty) throw new ArgumentException("Client session identity required.", nameof(clientSessionId));
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Empty atomic group identity.", nameof(atomicGroupId));
+        if (protocolEpoch == Guid.Empty) throw new ArgumentException("Empty protocol epoch.", nameof(protocolEpoch));
         ArgumentNullException.ThrowIfNull(changes);
         OperationId = operationId;
         ClientSessionId = clientSessionId;
+        ProtocolEpoch = protocolEpoch;
         AtomicGroupId = atomicGroupId;
         Kind = SqlWriteTarget.Identifier(kind);
         var submitted = changes.ToArray();

@@ -10,6 +10,7 @@ public sealed record SqlWriteScopeKey
 {
     public string Resource { get; }
     private SqlWriteScopeKey(string resource) => Resource = resource;
+    public static SqlWriteScopeKey ForProtocol() => new("GMC.SqlWrite.v2/01Protocol");
 
     public static SqlWriteScopeKey ForOperation(Guid operationId)
     {

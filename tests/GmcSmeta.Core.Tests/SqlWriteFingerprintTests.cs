@@ -72,6 +72,21 @@ public sealed class SqlWriteFingerprintTests
     }
 
     [Fact]
+    public void ExecutionEpochIsImmutableAndBoundIntoVersionTwoFingerprint()
+    {
+        var changes = new[] { new SqlWriteChange(Target(), SqlWriteValue.From("old"), SqlWriteValue.From("new")) };
+        var epoch = Guid.NewGuid();
+        var first = new SqlWriteIntent(Operation, Session, "cell", changes, protocolEpoch: epoch);
+        var repeated = new SqlWriteIntent(Operation, Session, "cell", changes, protocolEpoch: epoch);
+        var changed = new SqlWriteIntent(Operation, Session, "cell", changes, protocolEpoch: Guid.NewGuid());
+        Assert.Equal(epoch, first.ProtocolEpoch);
+        Assert.Equal(first.RequestFingerprint, repeated.RequestFingerprint);
+        Assert.NotEqual(first.RequestFingerprint, changed.RequestFingerprint);
+        Assert.NotEqual(first.RequestFingerprint, Intent("old", "new").RequestFingerprint);
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Operation, Session, "cell", changes, protocolEpoch: Guid.Empty));
+    }
+
+    [Fact]
     public void DependencyAndTargetIdentityArePartOfFingerprint()
     {
         var change = new SqlWriteChange(Target(), SqlWriteValue.From("old"), SqlWriteValue.From("new"));
