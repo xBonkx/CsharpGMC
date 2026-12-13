@@ -123,14 +123,20 @@ internal static class SqlPositionNumericChecks
         Pass("numeric_signed_gate_preserves_purchase_price_exception_only");
 
         // Coalesced mixed projection: one row, one shared raw map, three numeric originals.
-        SqlWriteFeedCursor cursor;
+        SqlPositionFeedBootstrap bootstrap;
         using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
         {
-            cursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
-            _ = SqlNoteWriteBaseline.ReadOriginals(conn, snapshot, [(document, id)]);
+            bootstrap = SqlPositionFeedBootstrap.Capture(conn, snapshot, document, [id], SqlPositionFeedFields.All);
             snapshot.Commit();
         }
-        var publication = new SqlNoteFeedPublicationGate(new(document, [id], SqlPositionFeedFields.All), cursor);
+        if (bootstrap.Notes.Count != 1 || bootstrap.NumericOriginals.Count != 6 ||
+            bootstrap.Notes[0].PositionId != id ||
+            bootstrap.NumericOriginals.Any(o => o.PositionId != id || o.ProtocolEpoch != bootstrap.Cursor.ProtocolEpoch) ||
+            bootstrap.NumericOriginals.Select(o => o.Field).Distinct().Count() != 6 ||
+            !bootstrap.NumericOriginals.Single(o => o.Field == SqlPositionNumericField.Quantity).Price.Equals(SqlWriteValue.From(12d)))
+            throw new Exception("Mixed bootstrap did not capture all exact displayed originals.");
+        Pass("position_bootstrap_captures_note_six_numeric_fields_and_cursor_together");
+        var publication = new SqlNoteFeedPublicationGate(bootstrap.View, bootstrap.Cursor);
         publication.SetPending(id, SqlPositionFeedFields.Quantity, true);
         Applied(Execute(Create(Read(id, SqlPositionNumericField.SalePrice), "65", peer)));
         Applied(Execute(Create(Read(id, SqlPositionNumericField.WorkPrice), "7*9", peer)));
@@ -149,6 +155,33 @@ internal static class SqlPositionNumericChecks
             throw new Exception("Mixed numeric projection duplicated map or overwrote pending quantity.");
         publication.Close();
         Pass("numeric_mixed_feed_reads_one_shared_map_and_preserves_pending_quantity");
+
+        // A signed narrow KP permits purchase-only bootstrap, but a mixed
+        // projection must not quietly expose the prohibited unsigned fields.
+        Sign(false, true);
+        try
+        {
+            var signed = SqlPositionFeedBootstrap.CaptureAsync(cs, document, [id],
+                SqlPositionFeedFields.PurchasePrice).GetAwaiter().GetResult();
+            if (signed.Notes.Count != 0 || signed.NumericOriginals.Count != 1 ||
+                signed.NumericOriginals[0].Field != SqlPositionNumericField.PurchasePrice)
+                throw new Exception("Signed purchase-only projection incomplete.");
+            try
+            {
+                _ = SqlPositionFeedBootstrap.CaptureAsync(cs, document, [id],
+                    SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice).GetAwaiter().GetResult();
+                throw new Exception("Signed mixed projection was exposed.");
+            }
+            catch (SqlWriteDependencyException) { }
+        }
+        finally { Sign(true, false); }
+        Pass("position_bootstrap_signed_purchase_only_and_mixed_rejection");
+
+        var empty = SqlPositionFeedBootstrap.CaptureAsync(cs, document, [],
+            SqlPositionFeedFields.All).GetAwaiter().GetResult();
+        if (empty.Notes.Count != 0 || empty.NumericOriginals.Count != 0 || empty.Cursor.ProtocolEpoch != epoch)
+            throw new Exception("Empty position bootstrap lost validated cursor.");
+        Pass("position_bootstrap_empty_view_keeps_validated_cursor_without_original_query");
 
         var targets = Enumerable.Range(46, 8).Select(i => ((long)document, row + i)).ToArray();
         var originals = SqlPurchasePriceOriginal.ReadOriginals(cs, targets, SqlPositionNumericField.WorkPrice);
