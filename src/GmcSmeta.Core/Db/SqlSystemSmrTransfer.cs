@@ -38,6 +38,10 @@ internal static class SqlSystemSmrTransfer
     private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped)
     {
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
+            throw new ArgumentException("Active transfer transaction and exact contract required.");
+        token.ThrowIfCancellationRequested();
         const string dependencies = """
             SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id
               AND (a.signed=1 OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=a.id)))
@@ -96,6 +100,10 @@ internal static class SqlSystemSmrTransfer
     internal static IReadOnlyList<SqlWriteAppliedChange> Apply(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<Change> changes, bool retainReceipt = true)
     {
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Serializable or IsolationLevel.ReadCommitted))
+            throw new ArgumentException("Active transfer write transaction and exact contract required.");
         if (changes.Any(c => c.Id <= 0 || !IsAmount(c.Before) || !IsAmount(c.After)) ||
             changes.Select(c => c.Id).Distinct().Count() != changes.Count)
             throw new ArgumentException("Distinct exact system amounts required.", nameof(changes));
