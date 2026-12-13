@@ -167,31 +167,20 @@ public partial class EstimateView
     {
         // Only the three visible estimate/cost grids own this shortcut.
         if (_isContract && _activeContractWorkspace is not ("estimate" or "costs")) return false;
-        TextBox? search = _visibleEstimateMode switch
+        (TextBox? Search, DataGrid? Grid) target = _visibleEstimateMode switch
         {
-            "estimate" => EstimateSearch,
-            "materials" => MaterialsSearch,
-            "summary" => SummarySearch,
-            _ => null
+            "estimate" => (EstimateSearch, EstimateGrid),
+            "materials" => (MaterialsSearch, MaterialsGrid),
+            "summary" => (SummarySearch, SummaryGrid),
+            _ => default
         };
-        DataGrid? grid = _visibleEstimateMode switch
-        {
-            "estimate" => EstimateGrid,
-            "materials" => MaterialsGrid,
-            "summary" => SummaryGrid,
-            _ => null
-        };
-        if (search is not { IsVisible: true, IsEnabled: true } ||
-            grid is null || GridEditInteraction.HasActiveCellEditor(grid) ||
-            !search.Focus()) return false;
-        search.SelectAll();
-        return true;
+        return GridSearchShortcut.TryFocus(target.Search, target.Grid,
+            Keyboard.FocusedElement as DependencyObject);
     }
 
     private void EstimateView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F &&
-            !GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject) &&
             TryFocusVisibleGridSearch())
         {
             e.Handled = true;

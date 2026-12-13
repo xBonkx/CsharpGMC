@@ -751,6 +751,7 @@ internal static class Program
         EstimateScrollingChecks.Run();
         GridEditingChecks.Run();
         GridSelectionScopeChecks.Run();
+        GridSearchShortcutChecks.Run();
         VisualAuditChecks.RunLayoutChecks();
         NavigationSearchRestoreChecks.Run();
         DeferredWorkspaceModulesChecks.Run();

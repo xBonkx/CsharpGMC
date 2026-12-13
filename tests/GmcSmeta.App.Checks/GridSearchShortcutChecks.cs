@@ -1,0 +1,66 @@
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.App;
+
+namespace GmcSmeta.App.Checks;
+
+internal static class GridSearchShortcutChecks
+{
+    internal static void Run()
+    {
+        var host = new StackPanel();
+        var trigger = new Button { Content = "Ctrl+F", Height = 25 };
+        var editor = new TextBox { Text = "Не перехватывать ввод" };
+        host.Children.Add(trigger);
+        host.Children.Add(editor);
+        var tabs = new[] { "КП", "Материалы", "Сводная" }.Select(name =>
+        {
+            var pane = new StackPanel { Visibility = Visibility.Collapsed };
+            var search = new TextBox { Text = name + " клапан" };
+            var grid = new DataGrid { Height = 42 };
+            pane.Children.Add(search);
+            pane.Children.Add(grid);
+            host.Children.Add(pane);
+            return (Pane: pane, Search: search, Grid: grid);
+        }).ToArray();
+
+        var window = new Window { Content = host, Width = 440, Height = 240, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            window.Activate();
+            foreach (var target in tabs)
+            {
+                foreach (var other in tabs) other.Pane.Visibility = Visibility.Collapsed;
+                target.Pane.Visibility = Visibility.Visible;
+                window.UpdateLayout();
+
+                Require(trigger.Focus(), "could not focus trigger");
+                foreach (var other in tabs)
+                {
+                    if (ReferenceEquals(target.Pane, other.Pane)) continue;
+                    Require(!GridSearchShortcut.TryFocus(other.Search, other.Grid, trigger),
+                        "hidden tab received search focus");
+                }
+                Require(GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger) &&
+                    target.Search.IsKeyboardFocused && target.Search.SelectionLength == target.Search.Text.Length,
+                    target.Search.Text + ": visible search did not get focus and select all");
+
+                Require(editor.Focus(), "could not focus existing editor");
+                Require(!GridSearchShortcut.TryFocus(target.Search, target.Grid, editor) && editor.IsKeyboardFocused,
+                    "search stole focus from an editor");
+
+                target.Search.IsEnabled = false;
+                Require(trigger.Focus() && !GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger),
+                    "disabled search accepted the shortcut");
+                target.Search.IsEnabled = true;
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    private static void Require(bool passed, string message)
+    {
+        if (!passed) throw new InvalidOperationException("Grid search shortcut: " + message);
+    }
+}

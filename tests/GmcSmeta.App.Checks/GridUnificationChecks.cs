@@ -10,6 +10,7 @@ internal static class GridUnificationChecks
         {
             GridEditingChecks.Run();
             GridSelectionScopeChecks.Run();
+            GridSearchShortcutChecks.Run();
             SummaryFilterChecks.Run(null, writeEvidence: false);
         }
         finally

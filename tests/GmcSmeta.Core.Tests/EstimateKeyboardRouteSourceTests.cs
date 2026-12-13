@@ -89,10 +89,13 @@ public sealed class EstimateKeyboardRouteSourceTests
         var source = Source("ContextMenuTarget.cs");
         Assert.Contains("grid.IsEnabled && grid.IsKeyboardFocusWithin", source);
         Assert.Contains("ReferenceEquals(cell.Item, grid.CurrentItem)", source);
-        Assert.Contains("grid.Items.Contains(cell.Item) && (grid.SelectionUnit == DataGridSelectionUnit.Cell", source);
-        Assert.Contains("GridSelectionScope.ContainsCell(grid, cell) : grid.SelectedItems.Contains(cell.Item)", source);
-        Assert.Contains("grid.Columns.Contains(cell.Column) ? cell : default", source);
-        Assert.Contains("grid.SelectedItems.Contains(current) ? current : null", source);
+        Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, cell)", source);
+        Assert.Contains("GridSelectionScope.ContainsCell(grid, cell) : GridSelectionScope.IsSelectedRow(grid, cell.Item)", source);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, current)", source);
+        Assert.Contains("GridSelectionScope.IsSelectedRow(grid, current) ? current : null", source);
+        var scope = Source("GridSelectionScope.cs");
+        Assert.Contains("ReferenceEquals(grid.Items[index], item)", scope);
+        Assert.Contains("ReferenceEquals(grid.SelectedItems[index], item)", scope);
         Assert.DoesNotContain("grid.SelectedItem as T", source);
     }
 
@@ -146,10 +149,11 @@ public sealed class EstimateKeyboardRouteSourceTests
     public void CellMenuUsesSameKeyboardTargetAndRejectsNestedGrid()
     {
         var source = Source("ContextMenuTarget.cs");
-        Assert.Contains("var current = TargetCell(grid, e);", source);
-        Assert.Contains("return current.IsValid ? current.Item as T : null", source);
-        Assert.Contains("cell.Column is { Visibility: Visibility.Visible }", source);
-        Assert.Contains("ReferenceEquals(owningGrid, grid)", source);
+        Assert.Contains("return KeyboardCell(grid);", source);
+        Assert.Contains("SelectCellRow<T>(grid, e, TargetCell(grid, e))", source);
+        Assert.Contains("return KeyboardCell(grid).Equals(cell) ? cell.Item as T : null", source);
+        Assert.Contains("!GridSelectionScope.IsCurrentVisibleCell(grid, cell)", source);
+        Assert.Contains("!ReferenceEquals(owningGrid, grid)", source);
         Assert.Contains("ItemsControl.ItemsControlFromItemContainer(row) != grid", source);
     }
 
@@ -161,20 +165,27 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.True(guard >= 0 && guard < source.IndexOf("DeletePosition_Click(sender, e)", StringComparison.Ordinal));
         Assert.Contains("EstimateGrid.Items.Count > 0", source);
         var shared = Source("ContextMenuTarget.cs");
-        Assert.Contains("cell.Column is { Visibility: Visibility.Visible }", shared);
-        Assert.Contains("grid.SelectedItems.Contains(cell.Item)", shared);
+        Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, cell)", shared);
+        Assert.Contains("GridSelectionScope.IsSelectedRow(grid, cell.Item)", shared);
+        var scope = Source("GridSelectionScope.cs");
+        Assert.Contains("cell.Column is not { Visibility: Visibility.Visible }", scope);
+        Assert.Contains("!grid.Columns.Contains(cell.Column)", scope);
+        Assert.Contains("return IsCurrentRow(grid, cell.Item);", scope);
     }
 
     [Fact]
     public void ThreeGridSearchShortcutUsesOnlyVisibleTargetBeforeContractRouting()
     {
         var source = Source("EstimateView.Undo.cs");
-        Assert.Contains("\"estimate\" => EstimateSearch", source);
-        Assert.Contains("\"materials\" => MaterialsSearch", source);
-        Assert.Contains("\"summary\" => SummarySearch", source);
-        Assert.Contains("search is not { IsVisible: true, IsEnabled: true }", source);
-        Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", source);
-        Assert.Contains("search.SelectAll();", source);
+        Assert.Contains("\"estimate\" => (EstimateSearch, EstimateGrid)", source);
+        Assert.Contains("\"materials\" => (MaterialsSearch, MaterialsGrid)", source);
+        Assert.Contains("\"summary\" => (SummarySearch, SummaryGrid)", source);
+        Assert.Contains("GridSearchShortcut.TryFocus(target.Search, target.Grid,", source);
+        var shared = Source("GridSearchShortcut.cs");
+        Assert.Contains("GridEditInteraction.IsEditorInput(focusedElement)", shared);
+        Assert.Contains("search is not { IsVisible: true, IsEnabled: true }", shared);
+        Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", shared);
+        Assert.Contains("search.SelectAll();", shared);
         var handler = source.IndexOf("private void EstimateView_PreviewKeyDown", StringComparison.Ordinal);
         var focus = source.IndexOf("TryFocusVisibleGridSearch()", handler, StringComparison.Ordinal);
         var guard = source.IndexOf("if (_isContract && _activeContractWorkspace != \"estimate\") return;", handler, StringComparison.Ordinal);
