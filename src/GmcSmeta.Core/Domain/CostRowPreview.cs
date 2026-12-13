@@ -102,6 +102,26 @@ public static class CostRowPreview
         Func<T, long> identity, Func<T, T> project) where T : class =>
         MapSelectedCore(rows, ids, identity, project, indexStableIds: true);
 
+    // Build the immutable row buffer and shared index once at a confirmed
+    // bootstrap, not on every poll. The caller owns the source until return.
+    internal static IReadOnlyList<T> OwnIndexedSnapshot<T>(IReadOnlyList<T> rows,
+        Func<T, long> identity, CancellationToken token = default) where T : class
+    {
+        token.ThrowIfCancellationRequested();
+        if (rows is OwnedRows<T> owned && owned.Index is { } cached && cached.Matches(identity))
+            return rows;
+        if (rows.Count > MaxIndexedRows) throw new ArgumentOutOfRangeException(nameof(rows));
+        var index = new IdIndex<T>(identity, rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            index.Add(identity(rows[i]), i);
+        }
+        var buffer = GridSnapshotBuffer<T>.CopyFrom(rows);
+        token.ThrowIfCancellationRequested();
+        return new OwnedRows<T>(buffer, null, null, index);
+    }
+
     // A SQL readback must reject ambiguous identities, unlike a preview that
     // deliberately maps every duplicate. Reuse an existing stable index only
     // when the selector is the exact one used to build it.
