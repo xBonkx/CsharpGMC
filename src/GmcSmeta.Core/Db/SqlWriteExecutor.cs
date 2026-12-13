@@ -64,6 +64,8 @@ public static class SqlWriteExecutor
         if (intent.Kind == SqlSectionRenameCommand.FixtureKind &&
             adapter is not SqlSectionRenameCommand { FixtureNonce: not null })
             throw new ArgumentException("Schema32 section rename kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlPositionOrderCommand.FixtureKind && adapter is not SqlPositionOrderCommand)
+            throw new ArgumentException("Schema32 position order kind requires its exact owned adapter.", nameof(adapter));
         if (intent.Kind == SqlSectionOrderCommand.FixtureKind &&
             adapter is not SqlSectionOrderCommand)
             throw new ArgumentException("Schema32 section order kind requires its exact owned adapter.", nameof(adapter));
@@ -118,7 +120,8 @@ public static class SqlWriteExecutor
                 (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce ??
                 (adapter as SqlSectionRenameCommand)?.FixtureNonce ??
                 (adapter as SqlMixedCellWriteCommand)?.FixtureNonce ??
-                 (adapter as SqlSectionOrderCommand)?.FixtureNonce);
+                 (adapter as SqlSectionOrderCommand)?.FixtureNonce ??
+                 (adapter as SqlPositionOrderCommand)?.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>

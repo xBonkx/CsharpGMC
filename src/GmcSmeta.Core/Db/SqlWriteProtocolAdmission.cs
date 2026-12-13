@@ -90,7 +90,7 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         kind is SqlSchema32NoteCommand.CommandKind or SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind or SqlTotalsArticleCommand.FixtureKind or SqlSmrModeCommand.FixtureKind
-            or SqlSystemSmrTransferCommand.FixtureKind or SqlSectionRenameCommand.FixtureKind or SqlMixedCellWriteCommand.FixtureKind or SqlSectionOrderCommand.FixtureKind;
+            or SqlSystemSmrTransferCommand.FixtureKind or SqlSectionRenameCommand.FixtureKind or SqlMixedCellWriteCommand.FixtureKind or SqlSectionOrderCommand.FixtureKind or SqlPositionOrderCommand.FixtureKind;
 
     internal const string Fixture32SchemaPredicate =
         "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +
