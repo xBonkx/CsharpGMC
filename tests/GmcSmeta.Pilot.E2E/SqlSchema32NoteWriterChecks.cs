@@ -253,7 +253,21 @@ internal static class SqlSchema32NoteWriterChecks
         // A 32-row atomic group and exact local history through the same
         // existing FIFO. Separate rows used by the earlier checks remain intact.
         var groupTargets = Enumerable.Range(20,32).Select(i => ((long)contract,row+i)).ToArray();
-        var groupOriginals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,groupTargets);
+        // A second view captures original notes and the notification cursor
+        // in one Snapshot before the group commits.
+        var bootstrap = SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(cs,nonce,contract,
+            groupTargets.Select(t=>t.Item2)).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var groupOriginals = bootstrap.Notes;
+        var publication = new SqlNoteFeedPublicationGate(bootstrap.View,bootstrap.Cursor);
+        publication.SetPending(row+20,true);
+        SqlNoteFeedRefreshResult Poll(SqlNoteFeedReadTicket ticket) =>
+            SqlNoteFeedReadback.ReadOwnedSchema32Async(cs,nonce,ticket)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        IReadOnlyList<SqlNoteWriteBaseline> ReadGroup() =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,groupTargets);
+        bool MatchesForward() => ReadGroup().Zip(groupOriginals).All(pair=>
+            pair.First.PositionId==pair.Second.PositionId &&
+            Equals(pair.First.OriginalNote.Value,"group "+pair.Second.PositionId));
         Check(Equals(groupOriginals[0].OriginalNote.Value,"  original \t\r\n") &&
             Equals(groupOriginals[1].OriginalNote.Value,"") && groupOriginals[2].OriginalNote.Value is null,
             "Missing exact history originals.");
@@ -270,12 +284,28 @@ internal static class SqlSchema32NoteWriterChecks
         }
         var appliedGroup = Dispatch(group);
         Check(appliedGroup.Receipt?.Changes.Count==32 &&
-            group.Intent.Changes.All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
-            "Atomic schema32 note group incomplete.");
+            MatchesForward(),"Atomic schema32 note group incomplete.");
         var duplicate = Execute(group);
         Check(duplicate.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,group.Intent,duplicate),
             "Group duplicate did not return its recorded receipt.");
         Pass("s1_schema32_atomic32_group_and_duplicate_ack");
+
+        var pendingTicket = publication.TryBegin()!;
+        var deferred = Poll(pendingTicket);
+        Check(deferred.State==SqlNoteFeedRefreshState.DeferredPendingInput && deferred.Originals.Count==0 &&
+            publication.Reject(deferred) && ReferenceEquals(publication.Cursor,bootstrap.Cursor),
+            "Feed advanced across a pending editor.");
+        publication.SetPending(row+20,false);
+        var ready = Poll(publication.TryBegin()!);
+        Check(ready.State==SqlNoteFeedRefreshState.Ready && ready.Originals.Count==32 &&
+            ready.Originals.All(o=>Equals(o.OriginalNote.Value,inputs[o.PositionId]) && o.Schema32Fixture) &&
+            publication.CanPublish(ready),"Schema32 feed failed to converge to the confirmed group.");
+        // Simulate publication on the owner thread, then acknowledge its exact cursor.
+        var displayed = groupOriginals.ToDictionary(o=>o.PositionId);
+        foreach (var note in ready.Originals) displayed[note.PositionId]=note;
+        Check(publication.ConfirmPublished(ready) && !publication.ConfirmPublished(ready),
+            "Feed cursor did not advance exactly once.");
+        Pass("s1_schema32_feed_pending_input_defers_group_then_publishes_exact_notes");
 
         // Refuse a foreign owner, unknown outcome and operation ID reuse.
         void InverseMustRefuse(Guid owner, SqlWriteExecutionResult result, Guid operation)
@@ -301,8 +331,7 @@ internal static class SqlSchema32NoteWriterChecks
         var redo = undo.CreateInverse(session,undone,Guid.NewGuid());
         var redone = Dispatch(redo);
         Check(redone.Receipt?.Changes.Count==32 &&
-            group.Intent.Changes.All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
-            "Redo did not restore exact own group.");
+            MatchesForward(),"Redo did not restore exact own group.");
         Pass("s1_schema32_fifo_group_undo_redo_exact_null_empty_whitespace_and_peer_preservation");
 
         var staleUndo = redo.CreateInverse(session,redone,Guid.NewGuid());
@@ -312,11 +341,24 @@ internal static class SqlSchema32NoteWriterChecks
         Check(refusedUndo.State==SqlWriteExecutionState.Rejected &&
             refusedUndo.Conflict is { Isolated:true } && Equals(refusedUndo.Conflict.Current.Value,"peer inside group") &&
             refusedUndo.Conflict.Entered.Equals(groupOriginals[0].OriginalNote) &&
-            group.Intent.Changes.Skip(1).All(ch=>Capture(ch.Target.Id).OriginalNote.Equals(ch.Desired)),
+            ReadGroup().Skip(1).All(o=>Equals(o.OriginalNote.Value,inputs[o.PositionId])),
             "Stale inverse overwrote a peer or partially applied the group.");
         Check(Equals(Capture(row+20).OriginalNote.Value,"peer inside group") &&
             SqlServerDatabase.Revision(conn)==rev,"Stale inverse changed peer or global revision.");
         Pass("s1_schema32_group_inverse_refuses_whole_group_after_peer_overlap");
+
+        // Several own/peer operations since the last poll collapse to the
+        // current exact row values; no stale undo value is replayed to the view.
+        var converged = Poll(publication.TryBegin()!);
+        Check(converged.State==SqlNoteFeedRefreshState.Ready && converged.Originals.Count==32 &&
+            converged.Originals.All(o=>Equals(o.OriginalNote.Value,
+                o.PositionId==row+20 ? "peer inside group" : inputs[o.PositionId])),
+            "Feed did not coalesce undo, redo and peer edits to current SQL.");
+        foreach (var note in converged.Originals) displayed[note.PositionId]=note;
+        Check(publication.ConfirmPublished(converged) &&
+            Equals(displayed[row+20].OriginalNote.Value,"peer inside group"),
+            "Peer note was not published.");
+        Pass("s1_schema32_feed_coalesces_history_and_peer_write_to_current_values");
 
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
@@ -331,6 +373,12 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,afterStop.Intent).State == SqlWriteExecutionState.ConfirmedFenced &&
             Execute(afterStop).State == SqlWriteExecutionState.ConfirmedFenced,
             "Freeze did not preserve terminal evidence or block delayed submission.");
+        var frozenCursor = publication.Cursor;
+        var frozenFeed = Poll(publication.TryBegin()!);
+        Check(frozenFeed.State==SqlNoteFeedRefreshState.RequiresResync && frozenFeed.Originals.Count==0 &&
+            publication.Reject(frozenFeed) && ReferenceEquals(publication.Cursor,frozenCursor) &&
+            publication.TryBegin() is null,"Frozen schema32 feed remained admitted or advanced its cursor.");
+        Pass("s1_schema32_feed_freeze_requires_new_bootstrap_without_cursor_advance");
         RequireRawGuardRefusal(true, SqlSchema32NoteCommand.CommandKind);
         var repeatedStop = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
         Check(repeatedStop.DisabledKinds == 0 && repeatedStop.Epoch == epoch,
