@@ -31,12 +31,13 @@ public sealed class SqlTotalsArticleFeed
         GroupFor(SqlTotalsArticlePolicy.Column(article));
 
     public static SqlTotalsArticleFeed Capture(SqlConnection conn, SqlTransaction tx, long contractId,
-        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default)
+        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default,
+        bool requireCompleteGuardCoverage = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var view = SqlNoteFeedView.ForTotalsArticles(contractId, fields);
         if (!view.IsTotalsArticles) throw new ArgumentException("Expected internal totals articles.", nameof(fields));
-        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token, requireCompleteGuardCoverage);
         var original = SqlTotalsArticleOriginal.Capture(conn, tx, contractId, token);
         if (original.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Totals article epoch changed.");
