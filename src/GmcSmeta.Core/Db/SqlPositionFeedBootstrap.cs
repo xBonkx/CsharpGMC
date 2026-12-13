@@ -94,7 +94,7 @@ internal static class SqlFeedSnapshot
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles,@mode,@transfer,@rename,@mixed,@sectionOrder,@positionOrder) OR protocol_version<>2))" +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (@note,@numeric,@procurement,@articles,@mode,@transfer,@rename,@mixed,@sectionOrder,@positionOrder,@actCharge) OR protocol_version<>2))" +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
@@ -112,6 +112,7 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@mixed", SqlDbType.NVarChar, 64).Value = SqlMixedCellWriteCommand.FixtureKind;
         command.Parameters.Add("@sectionOrder", SqlDbType.NVarChar, 64).Value = SqlSectionOrderCommand.FixtureKind;
         command.Parameters.Add("@positionOrder", SqlDbType.NVarChar, 64).Value = SqlPositionOrderCommand.FixtureKind;
+        command.Parameters.Add("@actCharge", SqlDbType.NVarChar, 64).Value = SqlActChargeCommand.FixtureKind;
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }
