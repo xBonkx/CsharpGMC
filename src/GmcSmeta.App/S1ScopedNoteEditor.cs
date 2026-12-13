@@ -12,7 +12,8 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     private readonly SqlScopedNoteOwner _owner;
     private readonly long _id;
     private SqlScopedNoteOwner.EditTicket? _edit;
-    private SqlNoteWriteBaseline _shown;
+    private readonly SqlPositionNumericField? _field;
+    private string _shownText;
     private bool _saving;
     private bool _retained;
     private SqlScopedNoteOwner.SaveOutcome? _history;
@@ -27,12 +28,19 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     internal bool IsSaving => _saving;
 
     internal S1ScopedNoteEditor(SqlScopedNoteOwner owner, SqlNoteWriteBaseline original)
+        : this(owner, original.PositionId, null, Text(original)) { }
+
+    internal S1ScopedNoteEditor(SqlScopedNoteOwner owner, SqlScopedNumericCell original)
+        : this(owner, original.PositionId, original.Field, original.InputText) { }
+
+    private S1ScopedNoteEditor(SqlScopedNoteOwner owner, long id, SqlPositionNumericField? field, string text)
     {
         _owner = owner;
-        _shown = original;
-        _id = original.PositionId;
-        Input.Text = Text(original);
-        Children.Add(new TextBlock { Text = $"Примечание позиции {_id}" });
+        _field = field;
+        _shownText = text;
+        _id = id;
+        Input.Text = text;
+        Children.Add(new TextBlock { Text = $"{Caption(field)} позиции {_id}" });
         Children.Add(Input);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         buttons.Children.Add(EditButton);
@@ -50,12 +58,26 @@ internal sealed class S1ScopedNoteEditor : StackPanel
 
     private static string Text(SqlNoteWriteBaseline note) => (string?)note.OriginalNote.Value ?? "";
 
+    private static string Caption(SqlPositionNumericField? field) => field switch
+    {
+        null => "Примечание",
+        SqlPositionNumericField.Quantity => "Количество",
+        SqlPositionNumericField.SalePrice => "Цена",
+        SqlPositionNumericField.PurchasePrice => "Закупочная цена",
+        SqlPositionNumericField.WorkPrice => "Цена работ",
+        SqlPositionNumericField.WorkCost => "Себестоимость СМР",
+        SqlPositionNumericField.WorkSell => "Продажа СМР",
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
+    private bool CanEdit() => _field is { } field ? _owner.CanEditNumeric(_id, field) : _owner.CanEdit(_id);
+
     private void Begin()
     {
-        if (_edit is not null || _saving || _retained || !_owner.CanEdit(_id)) return;
+        if (_edit is not null || _saving || _retained || !CanEdit()) return;
         try
         {
-            _edit = _owner.BeginEdit(_id);
+            _edit = _field is { } field ? _owner.BeginNumericEdit(_id, field) : _owner.BeginEdit(_id);
             Input.IsReadOnly = false;
             Input.Focus();
             _status.Text = "Ввод не подтверждён SQL.";
@@ -69,7 +91,7 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         if (_edit is null || _saving) return;
         _owner.CancelEdit(_edit);
         _edit = null;
-        Input.Text = Text(_shown);
+        Input.Text = _shownText;
         _status.Text = "Локальный ввод отменён.";
         UpdateControls();
     }
@@ -83,7 +105,9 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
         try
         {
-            LastSave = _owner.SaveAsync(_edit, Input.Text, PublishConfirmed);
+            LastSave = _field is null
+                ? _owner.SaveAsync(_edit, Input.Text, PublishConfirmed)
+                : _owner.SaveNumericAsync(_edit, Input.Text, PublishConfirmed);
             _edit = null; // owner transferred the protection to its FIFO
             var result = await LastSave;
             _retained = !result.Published;
@@ -117,7 +141,9 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
         try
         {
-            LastSave = _owner.ApplyInverseAsync(_history, PublishConfirmed);
+            LastSave = _field is null
+                ? _owner.ApplyInverseAsync(_history, PublishConfirmed)
+                : _owner.ApplyNumericInverseAsync(_history, PublishConfirmed);
             var result = await LastSave;
             _retained = !result.Published;
             _history = result.Published && result.HasExactInverse ? result : null;
@@ -132,9 +158,20 @@ internal sealed class S1ScopedNoteEditor : StackPanel
 
     private void PublishConfirmed(SqlNoteWriteBaseline original)
     {
-        if (original.PositionId != _id) throw new InvalidOperationException("Wrong note receipt.");
-        _shown = original;
-        Input.Text = Text(original);
+        if (original.PositionId != _id || _field is not null) throw new InvalidOperationException("Wrong note receipt.");
+        PublishText(Text(original));
+    }
+
+    private void PublishConfirmed(SqlScopedNumericCell original)
+    {
+        if (original.PositionId != _id || original.Field != _field) throw new InvalidOperationException("Wrong numeric receipt.");
+        PublishText(original.InputText);
+    }
+
+    private void PublishText(string text)
+    {
+        _shownText = text;
+        Input.Text = text;
     }
 
     internal void PublishObserved(SqlNoteWriteBaseline original)
@@ -145,10 +182,18 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         UpdateControls();
     }
 
+    internal void PublishObserved(SqlScopedNumericCell original)
+    {
+        if (_edit is not null || _saving || _retained)
+            throw new InvalidOperationException("Readback must not replace protected input.");
+        PublishConfirmed(original);
+        UpdateControls();
+    }
+
     internal void UpdateControls()
     {
         Input.IsReadOnly = _edit is null || _saving || _retained;
-        EditButton.IsEnabled = _edit is null && !_saving && !_retained && _owner.CanEdit(_id);
+        EditButton.IsEnabled = _edit is null && !_saving && !_retained && CanEdit();
         SaveButton.IsEnabled = _edit is not null && !_saving;
         CancelButton.IsEnabled = _edit is not null && !_saving;
         HistoryButton.Content = _redo ? "Повторить правку" : "Отменить правку";

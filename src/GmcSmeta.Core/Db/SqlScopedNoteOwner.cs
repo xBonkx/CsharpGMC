@@ -448,7 +448,7 @@ public sealed class SqlScopedNoteOwner
             if (!_publication.CanPublish(result)) return null;
             try
             {
-                var numbers = result.NumericOriginals.Count == 0 ? [] :
+                SqlScopedNumericCell[] numbers = result.NumericOriginals.Count == 0 ? [] :
                     await Task.Run(() => result.NumericOriginals.Select(SqlScopedNumericCell.From).ToArray(), cancellation.Token);
                 RequireOwner();
                 if (_stopping || cancellation.IsCancellationRequested || !_publication.CanPublish(result)) return null;
@@ -459,16 +459,16 @@ public sealed class SqlScopedNoteOwner
                         cell.Identity.ProtocolEpoch != ticket.Cursor.ProtocolEpoch ||
                         cell.Identity.Schema32Fixture != (_schema32Nonce is not null))
                         throw new InvalidOperationException("Readback outside displayed cell projection.");
+                // Retire stale history before controls recompute enabled
+                // actions. A callback failure still requires fresh bootstrap.
+                foreach (var cell in cells)
+                    if (!_originals[cell.Key].SameEvidence(cell))
+                        _history.Remove(cell.Key);
                 if (result.Originals.Count != 0) publishNotes(result.Originals);
                 if (numbers.Length != 0) publishNumbers(numbers);
                 if (!_publication.ConfirmPublished(result))
                     throw new InvalidOperationException("Owner changed during cell publication.");
-                foreach (var cell in cells)
-                {
-                    if (!_originals[cell.Key].SameEvidence(cell))
-                        _history.Remove(cell.Key);
-                    _originals[cell.Key] = cell;
-                }
+                foreach (var cell in cells) _originals[cell.Key] = cell;
                 return result.State;
             }
             catch
