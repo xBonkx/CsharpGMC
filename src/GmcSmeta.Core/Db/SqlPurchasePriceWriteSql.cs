@@ -64,13 +64,23 @@ internal static class SqlPurchasePriceWriteSql
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var changed = !price.Expected.Equals(price.Desired) || !formulas.Expected.Equals(formulas.Desired);
             if (index != 0) sql.Append(',');
-            sql.Append("(@id").Append(suffix).Append(",@bp").Append(suffix).Append(",@ap").Append(suffix)
-                .Append(",@bf").Append(suffix).Append(",@af").Append(suffix).Append(changed ? ",1," : ",0,");
+            sql.Append("(@id").Append(suffix).Append(",@bp").Append(suffix).Append(",@ap").Append(suffix);
             cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = original.PositionId;
             cmd.Parameters.Add("@bp" + suffix, SqlDbType.Float).Value = price.Expected.Value ?? DBNull.Value;
             cmd.Parameters.Add("@ap" + suffix, SqlDbType.Float).Value = price.Desired.Value ?? DBNull.Value;
-            cmd.Parameters.Add("@bf" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Expected.Value ?? DBNull.Value;
-            cmd.Parameters.Add("@af" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Desired.Value ?? DBNull.Value;
+            if (hasFormula)
+            {
+                sql.Append(",@bf").Append(suffix).Append(",@af").Append(suffix);
+                cmd.Parameters.Add("@bf" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Expected.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@af" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Desired.Value ?? DBNull.Value;
+            }
+            else
+            {
+                if (formulas.Expected.Value is not null || formulas.Desired.Value is not null)
+                    throw new InvalidOperationException("Scalar edit cannot own formula evidence.");
+                sql.Append(",NULL,NULL");
+            }
+            sql.Append(changed ? ",1," : ",0,");
             if (changed)
             {
                 changedCount++;
@@ -91,7 +101,7 @@ internal static class SqlPurchasePriceWriteSql
                 .Append(hasFormula ? "],deleted.formulas,inserted.formulas INTO @actual " : "],NULL,NULL INTO @actual ")
                 .Append("FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(exactBefore).AppendLine(";");
-            sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase price changed',1;");
+            sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric target changed',1;");
             cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
         }
         if (changedCount < edits.Count)
@@ -100,7 +110,7 @@ internal static class SqlPurchasePriceWriteSql
                 .Append(hasFormula ? "],p.formulas,p.formulas FROM dbo.positions p " : "],NULL,NULL FROM dbo.positions p ")
                 .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(exactBefore).AppendLine(";");
         }
-        sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded purchase price changed',1;");
+        sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded numeric target changed',1;");
         cmd.Parameters.Add("@expected_count", SqlDbType.Int).Value = edits.Count;
         if (changedCount > 0)
         {
@@ -110,7 +120,7 @@ internal static class SqlPurchasePriceWriteSql
                 INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
                 SELECT @ts,@user,N'position',r.id,N'update',r.details,r.contract_id,r.object_id
                 FROM @requested r WHERE r.changed=1 ORDER BY r.id OFFSET 0 ROWS;
-                IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase audit incomplete',1;
+                IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric audit incomplete',1;
                 """);
         }
         sql.AppendLine("SELECT id,bp,ap,bf,af FROM @actual ORDER BY id;");
@@ -126,7 +136,7 @@ internal static class SqlPurchasePriceWriteSql
             {
                 var id = reader.GetInt64(0);
                 if (index >= edits.Count || edits[index].Original.PositionId != id)
-                    throw new InvalidDataException("Unexpected purchase price row or order.");
+                    throw new InvalidDataException("Unexpected numeric row or order.");
                 var edit = edits[index++];
                 var beforePrice = Value(1);
                 var afterPrice = Value(2);
@@ -136,7 +146,7 @@ internal static class SqlPurchasePriceWriteSql
                 // the other formula keys which must survive this atomic mutation.
                 if (!beforePrice.Equals(edit.Price.Expected) || !afterPrice.Equals(edit.Price.Desired) ||
                     !beforeMap.Equals(edit.Formulas.Expected) || !afterMap.Equals(edit.Formulas.Desired))
-                    throw new InvalidDataException("Physical purchase price evidence mismatch.");
+                    throw new InvalidDataException("Physical numeric evidence mismatch.");
                 if (hasFormula)
                 {
                     if (logicalKey)
@@ -147,7 +157,7 @@ internal static class SqlPurchasePriceWriteSql
                 }
                 yield return new(new(SqlWriteEntity.Position, id, column), beforePrice, afterPrice);
             }
-            if (index != edits.Count || reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");
+            if (index != edits.Count || reader.NextResult()) throw new InvalidDataException("Unexpected numeric evidence.");
         }
     }
 }

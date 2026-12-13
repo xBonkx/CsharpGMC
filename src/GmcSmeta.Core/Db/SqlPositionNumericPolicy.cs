@@ -36,10 +36,12 @@ internal static class SqlPositionNumericPolicy
     {
         ArgumentNullException.ThrowIfNull(input);
         var column = Column(field);
+        if (original.Value is not (null or double)) throw new ArgumentException("SQL-native float original required.");
         if (!HasFormula(field))
         {
-            // SaveSummaryCells accepts signed planning amounts (including negative
-            // values), stores empty as SQL NULL, and does not persist formula text.
+            // SaveSummaryCells accepts positive and negative planning amounts,
+            // stores empty as SQL NULL, and does not persist formula text.
+            if (originalFormula.Value is not null) throw new ArgumentException("Planning scalar has no formula.");
             var trimmed = input.Trim();
             var planning = trimmed.Length == 0 ? (decimal?)null : NumberText.Parse(trimmed)
                 ?? throw new ArgumentException("Недопустимое число: " + trimmed, nameof(input));
@@ -47,7 +49,6 @@ internal static class SqlPositionNumericPolicy
         }
         var error = SqlServerDatabase.ValidateCellInput(column, input, out _, out _, out var value);
         if (error is not null) throw new ArgumentException(error, nameof(input));
-        if (original.Value is not (null or double)) throw new ArgumentException("SQL-native float original required.");
         var formula = SqlFormulaKeyEvidence.FromInput(column, input);
         var old = original.Value is null ? (decimal?)null :
             Convert.ToDecimal(original.Value, System.Globalization.CultureInfo.InvariantCulture);

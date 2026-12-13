@@ -40,6 +40,8 @@ public sealed class SqlPositionNumericPolicyTests
         Assert.Null(input.Formula.Value);
         Assert.Null(SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "").Value.Value);
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "1/0"));
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, SqlWriteValue.From("formula"), "1"));
+        Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, SqlWriteValue.From("1"), input.Formula, "1"));
     }
 
     [Fact]
