@@ -4,6 +4,33 @@ namespace GmcSmeta.Core.Domain;
 /// a key permanently, even if a third occurs later. Never infer a target by index.</summary>
 public static class GridRestoreIdentity
 {
+    // A row may be reused only when its key occurs exactly once in BOTH
+    // projections. The result is aligned with next; null requires a fresh row.
+    public static T?[] MatchUniqueRows<T, TKey>(IReadOnlyList<T> current,
+        IReadOnlyList<T> next, Func<T, TKey> identity, IEqualityComparer<TKey>? comparer = null)
+        where T : class where TKey : notnull
+    {
+        var old = new Dictionary<TKey, T?>(current.Count, comparer);
+        foreach (var row in current)
+        {
+            var key = identity(row);
+            if (!old.TryAdd(key, row)) old[key] = null;
+        }
+        var keys = new TKey[next.Count];
+        var seen = new HashSet<TKey>(comparer);
+        var duplicates = new HashSet<TKey>(comparer);
+        for (var i = 0; i < next.Count; i++)
+        {
+            var key = keys[i] = identity(next[i]);
+            if (!seen.Add(key)) duplicates.Add(key);
+        }
+        var result = new T?[next.Count];
+        for (var i = 0; i < result.Length; i++)
+            if (!duplicates.Contains(keys[i]) && old.TryGetValue(keys[i], out var prior))
+                result[i] = prior;
+        return result;
+    }
+
     public static Dictionary<TKey, T> FindUnique<T, TKey>(IEnumerable<T> rows,
         HashSet<TKey> wanted, Func<T, TKey> identity) where TKey : notnull
     {

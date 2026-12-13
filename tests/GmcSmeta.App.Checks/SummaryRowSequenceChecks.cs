@@ -77,9 +77,28 @@ internal static class SummaryRowSequenceChecks
         Require(SummaryRowSequence.Patch(uniqueLive, duplicateNext) &&
             ReferenceEquals(uniqueLive[0], duplicateNext[0]) && ReferenceEquals(uniqueLive[1], duplicateNext[1]),
             "Ambiguous next identities must not share a live row.");
+        CheckPresentationNotifications();
         CheckStableOrderPatch();
         CheckKpGroupProjection();
         Console.WriteLine("Summary row equivalence, exact restore candidates and KP group reuse OK.");
+    }
+
+    private static void CheckPresentationNotifications()
+    {
+        var row = new Row { PositionId = 1, MemberIds = [1, 2], MatLegacyMargin = 5m };
+        var ids = row.MemberIds;
+        var notifications = new List<string?>();
+        row.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        row.ApplyPresentation(row with { MemberIds = [1, 2] });
+        Require(notifications.Count == 0 && ReferenceEquals(ids, row.MemberIds),
+            "Equal presentation must not notify or replace member IDs.");
+        row.ApplyPresentation(row with { MemberIds = [2, 1], MatLegacyMargin = -2m });
+        Require(notifications.Contains(nameof(Row.MemberIds)) &&
+            notifications.Contains(nameof(Row.MatLegacyMarginNeg)) &&
+            row.MemberIds.SequenceEqual(new long[] { 2, 1 }),
+            "Changed write-target order and derived margin must notify.");
+        Require(notifications.Distinct().Count() == notifications.Count,
+            "Each changed property must notify exactly once.");
     }
 
     private static void CheckStableOrderPatch()

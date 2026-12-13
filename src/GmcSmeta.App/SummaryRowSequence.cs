@@ -55,24 +55,10 @@ internal static class SummaryRowSequence
         if (TryPatchStableOrder(current, next)) return false;
         // Compute identity once per row on the structural fallback (group keys sort and join member IDs).
         // Null means ambiguous, including a third duplicate; never reuse it.
-        var old = new Dictionary<string, Row?>(current.Count, StringComparer.Ordinal);
-        foreach (var row in current)
-        {
-            var key = Identity(row);
-            if (!old.TryAdd(key, row)) old[key] = null;
-        }
-        var keys = new string[next.Count];
-        var unique = new HashSet<string>(StringComparer.Ordinal);
-        var duplicates = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < next.Count; i++)
-        {
-            var key = keys[i] = Identity(next[i]);
-            if (!unique.Add(key)) duplicates.Add(key);
-        }
+        var matches = GridRestoreIdentity.MatchUniqueRows(current, next, Identity, StringComparer.Ordinal);
         var target = new Row[next.Count];
         for (var i = 0; i < target.Length; i++)
-            target[i] = !duplicates.Contains(keys[i]) && old.TryGetValue(keys[i], out var prior) && prior is not null
-                ? prior : next[i];
+            target[i] = matches[i] ?? next[i];
         var structural = current.Count != target.Length;
         for (var i = 0; !structural && i < target.Length; i++)
             structural = !ReferenceEquals(current[i], target[i]);

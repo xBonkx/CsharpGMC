@@ -292,11 +292,6 @@ internal sealed class MaterialsVisibleRows
         return result;
     }
 
-    internal static bool SameReferences(IList<Row> current, IReadOnlyList<Row> next)
-    {
-        if (current.Count != next.Count) return false;
-        for (int i = 0; i < next.Count; i++)
-            if (!ReferenceEquals(current[i], next[i])) return false;
-        return true;
-    }
+    internal static bool SameReferences(IList<Row> current, IReadOnlyList<Row> next) =>
+        GridRowSequence.SameReferences(current, next);
 }

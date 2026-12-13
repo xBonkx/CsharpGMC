@@ -144,7 +144,7 @@ internal static class EstimateGridRowUpdates
             grid.Items is not IEditableCollectionView { IsEditingItem: true } &&
             grid.Items is not IEditableCollectionView { IsAddingNew: true })
         {
-            if (batch.SequenceEqual(next, ReferenceEqualityComparer.Instance)) return;
+            if (GridRowSequence.SameReferences(batch, next)) return;
             batch.ReplaceSnapshot(next);
         }
         else

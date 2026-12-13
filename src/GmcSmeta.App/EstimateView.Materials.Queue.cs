@@ -155,21 +155,21 @@ public partial class EstimateView
         }
     }
 
-    private static List<MaterialsRow> ReuseMaterialRows(IReadOnlyList<MaterialsRow> current, List<MaterialsRow> next)
+    internal static List<MaterialsRow> ReuseMaterialRows(IReadOnlyList<MaterialsRow> current, List<MaterialsRow> next)
     {
         static (long Position, long System, string Group) Key(MaterialsRow row) =>
             (row.PositionId, row.PositionId > 0 ? 0 : row.SystemId,
                 row.IsGroup ? string.Join(",", row.MemberIds.Order()) +
                     (row.IsSystemHeader ? ":supplier" : ":merged") : "");
 
-        var rowsByKey = current.ToDictionary(Key);
-        var replacedParents = new Dictionary<MaterialsRow, MaterialsRow>();
+        var matches = GridRestoreIdentity.MatchUniqueRows(current, next, Key);
+        var replacedParents = new Dictionary<MaterialsRow, MaterialsRow>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < next.Count; i++)
         {
             var candidate = next[i];
             if (candidate.Parent is { } parent && replacedParents.TryGetValue(parent, out var replacement))
                 candidate.Parent = replacement;
-            if (!rowsByKey.TryGetValue(Key(candidate), out var existing)) continue;
+            if (matches[i] is not { } existing) continue;
             existing.ApplyPresentation(candidate);
             replacedParents.Add(candidate, existing);
             next[i] = existing;
@@ -190,19 +190,9 @@ public partial class EstimateView
                 ReferenceEquals(Parent, next.Parent) && Num == next.Num && SystemLabel == next.SystemLabel)
                 return;
             Source = next.Source;
-            var before = PresentationProperties.Select(p => p.GetValue(this)).ToArray();
-            Parent = next.Parent;
-            for (var i = 0; i < PresentationProperties.Length; i++)
-            {
-                var property = PresentationProperties[i];
-                if (property.SetMethod?.IsPublic != true) continue;
-                var value = property.GetValue(next);
-                if (value is long[] ids && before[i] is long[] oldIds && oldIds.SequenceEqual(ids)) continue;
-                if (!Equals(before[i], value)) property.SetValue(this, value);
-            }
-            for (var i = 0; i < PresentationProperties.Length; i++)
-                if (!Equals(before[i], PresentationProperties[i].GetValue(this)))
-                    PropertyChanged?.Invoke(this, new(PresentationProperties[i].Name));
+            GridPresentationPatch.Apply(this, next, PresentationProperties,
+                property => PropertyChanged?.Invoke(this, new(property)),
+                beforeSet: () => Parent = next.Parent);
         }
     }
 }

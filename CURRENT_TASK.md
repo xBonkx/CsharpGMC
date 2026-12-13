@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.04/.12 PARTIAL: общий presentation patch Материалов/Сводной, уникальный reuse обеих проекций, общая exact-reference no-op проверка КП/Материалов. Unit/WPF cases подготовлены, не запускались. 12 PARTIAL/0 NOT STARTED/0 DONE. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.09/.10 PARTIAL: общий DocumentNameDisplay КП/Материалов/Сводной, единый cost name editor, общий пакетный show-all/reset столбцов с синхронизацией галочек. Доменные профили и правила сохранены. Source/WPF checks подготовлены, не запускались. 11 PARTIAL/1 NOT STARTED/0 DONE. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.03/.07/.08 PARTIAL: общий exact-row guard для выделения/ПКМ/клавиатуры; общий decimal parser КП/Материалов/Сводной/простой арифметики КС-2, отдельные доменные правила сохранены. 13 unit cases и WPF/source assertions подготовлены, не запускались. 9 PARTIAL/3 NOT STARTED/0 DONE. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

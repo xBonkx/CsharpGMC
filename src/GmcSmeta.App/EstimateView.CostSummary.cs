@@ -104,16 +104,7 @@ public partial class EstimateView
 
         internal void ApplyPresentation(SummaryRow next)
         {
-            var before = PresentationProperties.Select(p => p.GetValue(this)).ToArray();
-            foreach (var property in PresentationProperties)
-            {
-                if (property.SetMethod is null) continue;
-                var value = property.GetValue(next);
-                if (value is long[] ids && property.GetValue(this) is long[] current && current.SequenceEqual(ids)) continue;
-                if (!Equals(property.GetValue(this), value)) property.SetValue(this, value);
-            }
-            for (var i = 0; i < PresentationProperties.Length; i++)
-                if (!Equals(before[i], PresentationProperties[i].GetValue(this))) Notify(PresentationProperties[i].Name);
+            GridPresentationPatch.Apply(this, next, PresentationProperties, Notify);
         }
         private static readonly System.Reflection.PropertyInfo[] PresentationProperties = typeof(SummaryRow)
             .GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);

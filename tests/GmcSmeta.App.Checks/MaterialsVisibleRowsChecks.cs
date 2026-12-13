@@ -40,6 +40,7 @@ internal static class MaterialsVisibleRowsChecks
         replacement[1] = new Row { Name = original[1].Name };
         if (MaterialsVisibleRows.SameReferences(original, replacement))
             throw new Exception("Authoritative row replacement was skipped.");
+        CheckAmbiguousReuseAndPresentation();
         CheckSharedSearch();
         CheckSectionSearchDisclosure();
         CheckNested();
@@ -51,6 +52,39 @@ internal static class MaterialsVisibleRowsChecks
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckAmbiguousReuseAndPresentation()
+    {
+        var first = new Row { PositionId = 1, Name = "old" };
+        var duplicate = new Row { PositionId = 1, Name = "duplicate" };
+        var parent = new Row { SystemId = 2, IsSystemHeader = true, Name = "system" };
+        var freshParent = new Row { SystemId = 2, IsSystemHeader = true, Name = "system" };
+        var fresh = new Row { PositionId = 1, Parent = freshParent, Name = "fresh" };
+        var next = new List<Row> { freshParent, fresh };
+        var reused = EstimateView.ReuseMaterialRows(new[] { parent, first, duplicate }, next);
+        if (!ReferenceEquals(reused[0], parent) || !ReferenceEquals(reused[1], fresh) ||
+            !ReferenceEquals(fresh.Parent, parent) || first.Name != "old")
+            throw new Exception("Ambiguous material identity must use fresh row with restored parent.");
+
+        var incomingA = new Row { PositionId = 1, Name = "A" };
+        var incomingB = new Row { PositionId = 1, Name = "B" };
+        var ambiguous = EstimateView.ReuseMaterialRows(new[] { first }, [incomingA, incomingB]);
+        if (!ReferenceEquals(ambiguous[0], incomingA) || !ReferenceEquals(ambiguous[1], incomingB))
+            throw new Exception("Duplicate incoming rows must not reuse one instance.");
+
+        var group = new Row { IsGroup = true, MemberIds = [1, 2], Name = "group" };
+        group.IsExpanded = false;
+        var ids = group.MemberIds;
+        var changes = new List<string?>();
+        group.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        group.ApplyPresentation(new Row { IsGroup = true, MemberIds = [1, 2], Name = "group" });
+        if (changes.Count != 0 || !ReferenceEquals(group.MemberIds, ids) || group.IsExpanded)
+            throw new Exception("No-op presentation must keep group disclosure and member IDs.");
+        group.ApplyPresentation(new Row { IsGroup = true, MemberIds = [2, 1], Name = "renamed" });
+        if (!changes.Contains(nameof(Row.MemberIds)) || !changes.Contains(nameof(Row.NameTooltip)) ||
+            changes.Distinct().Count() != changes.Count || group.IsExpanded)
+            throw new Exception("Changed presentation must notify derived properties without changing disclosure.");
     }
 
     private static void CheckSharedSearch()
