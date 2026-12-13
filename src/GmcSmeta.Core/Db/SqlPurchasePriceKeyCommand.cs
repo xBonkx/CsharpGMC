@@ -20,9 +20,12 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly Basis[] originals;
     private readonly SqlWriteScopePlan scope;
     private readonly string[] details;
+    private readonly SqlCostGroupOriginal? displayGroup;
 
-    private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field)
+    private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
+        SqlCostGroupOriginal? displayGroup = null)
     {
+        this.displayGroup = displayGroup;
         Field = field;
         this.originals = originals;
         Intent = intent;
@@ -64,8 +67,22 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operationId, clientSessionId, inputs, atomicGroupId);
     }
 
+    /// <summary>Full unfiltered group captured with originals in the same Snapshot.
+    /// No implicit split and no silent expansion of a stale selection.</summary>
+    public static SqlPurchasePriceKeyCommand CreateDisplayGroup(SqlCostGroupOriginal displayGroup,
+        IEnumerable<SqlPurchasePriceOriginal> originals, Guid operationId, Guid clientSessionId,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(displayGroup);
+        ArgumentNullException.ThrowIfNull(originals);
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        return CreateCore(originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+            operationId, clientSessionId, inputs, atomicGroupId, displayGroup);
+    }
+
     private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
-        Guid operationId, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group)
+        Guid operationId, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group,
+        SqlCostGroupOriginal? displayGroup = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(o => o is null) ||
@@ -74,6 +91,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             rows.Select(o => o.Field).Distinct().Count() != 1 ||
             inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exact bounded group of distinct displayed originals required.");
+        displayGroup?.RequireTargets(rows);
         Array.Sort(rows, (a, b) => a.PositionId.CompareTo(b.PositionId));
         var field = rows[0].Field;
         var column = SqlPositionNumericPolicy.Column(field);
@@ -91,9 +109,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
             changes[i * stride + stride - 1] = new(Target(original, column), row.Price, desired.Value);
         }
+        var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
+        if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
         var intent = new SqlWriteIntent(operationId, session, SqlPositionNumericPolicy.Kind(field), changes,
-            originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field)), group, rows[0].ProtocolEpoch);
-        return new(originals, intent, field);
+            dependencies, group, rows[0].ProtocolEpoch);
+        return new(originals, intent, field, displayGroup);
     }
 
     private (SqlWriteChange? Formula, SqlWriteChange Price) Changes(int index)
@@ -124,7 +144,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 throw new InvalidOperationException("Logical numeric receipt mismatch.");
             advanced[i] = new(originals[i].Identity, p.After, f?.After ?? SqlWriteValue.From(null));
         }
-        return new(advanced, step.CreateInverse(operationId, SqlPositionNumericPolicy.Kind(Field, history: true)), Field);
+        return new(advanced, step.CreateInverse(operationId, SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -151,6 +171,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        // All group-changing writers must acquire exclusive contract Membership;
+        // the shared scope is already present in IdentityScopes for every target.
+        displayGroup?.RequireCurrent(connection, transaction);
         var current = SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(), Field);
         var column = SqlPositionNumericPolicy.Column(Field);
