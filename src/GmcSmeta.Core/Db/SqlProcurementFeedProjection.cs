@@ -21,6 +21,23 @@ internal static class SqlProcurementFeedProjection
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
         Array.AsReadOnly(Fields.Select(f => f.Group).ToArray());
 
+    internal static SqlPositionFeedFields ProjectionGroup(SqlProcurementField field)
+    {
+        foreach (var item in Fields)
+            if (item.Field == field) return item.Group;
+        throw new ArgumentOutOfRangeException(nameof(field));
+    }
+
+    // Protection includes dependent projected fields; invalidation uses only
+    // ProjectionGroup intersected with the actual changed target groups.
+    internal static SqlPositionFeedFields PendingMask(SqlProcurementField field)
+    {
+        var mask = GroupFor(SqlProcurementFieldPolicy.Column(field));
+        if (SqlProcurementFieldPolicy.CompanionColumn(field) is { } companion)
+            mask |= GroupFor(companion);
+        return mask;
+    }
+
     internal static SqlPositionFeedFields GroupFor(string field) => field switch
     {
         "cost_price" => SqlPositionFeedFields.FactCost,

@@ -117,6 +117,13 @@ public sealed class SqlScopedNoteOwner
         if (SynchronizationContext.Current is null)
             throw new InvalidOperationException("A UI synchronization context is required.");
         var thread = Environment.CurrentManagedThreadId;
+        // A partial projection must include every companion group used by
+        // its edits. Do not silently hide order/stage/source dependencies.
+        if (fields == 0 || (fields & ~SqlPositionFeedFields.ProcurementAll) != 0 ||
+            Enum.GetValues<SqlProcurementField>().Any(field =>
+                (SqlProcurementFeedProjection.ProjectionGroup(field) & fields) != 0 &&
+                (SqlProcurementFeedProjection.PendingMask(field) & ~fields) != 0))
+            throw new ArgumentException("Procurement selection must include all projected companion groups.", nameof(fields));
         var bootstrap = await SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(connectionString, nonce, contractId, rows, fields, token);
         var originals = await Task.Run(() => bootstrap.Originals.Select(Cell.From).ToDictionary(o => o.Key), token);
         if (Environment.CurrentManagedThreadId != thread)
@@ -227,13 +234,8 @@ public sealed class SqlScopedNoteOwner
             !_staleCompanions.Contains(key) && !HasOverlappingProcurementInput(key);
     }
 
-    private SqlPositionFeedFields ProcurementMask(SqlProcurementField field)
-    {
-        var mask = SqlProcurementFeedProjection.GroupFor(SqlProcurementFieldPolicy.Column(field));
-        if (SqlProcurementFieldPolicy.CompanionColumn(field) is { } companion)
-            mask |= SqlProcurementFeedProjection.GroupFor(companion);
-        return mask & _view.Fields;
-    }
+    private SqlPositionFeedFields ProcurementMask(SqlProcurementField field) =>
+        SqlProcurementFeedProjection.PendingMask(field) & _view.Fields;
 
     private bool HasOverlappingProcurementInput(CellKey key) =>
         key.Procurement is { } field && _editors.Keys.Concat(_writes.Keys).Any(other =>
@@ -493,7 +495,7 @@ public sealed class SqlScopedNoteOwner
                 {
                     var sibling = new CellKey(key.Id, null, field);
                     if (sibling == key || !_originals.ContainsKey(sibling) ||
-                        (ProcurementMask(field) & changed) == 0) continue;
+                        (SqlProcurementFeedProjection.ProjectionGroup(field) & changed) == 0) continue;
                     _staleCompanions.Add(sibling);
                     _history.Remove(sibling);
                 }

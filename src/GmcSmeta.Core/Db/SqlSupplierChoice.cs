@@ -18,7 +18,20 @@ public sealed class SqlSupplierChoice
         Id = id; Name = name; ProtocolEpoch = epoch;
     }
 
-    public static SqlSupplierChoice Capture(SqlConnection conn, SqlTransaction tx, long id)
+    public static Task<SqlSupplierChoice> CaptureOwnedSchema32Async(string connectionString, string nonce,
+        long id, CancellationToken token = default)
+    {
+        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, ct))
+                throw new InvalidOperationException("Owned supplier selection admission changed.");
+            return Capture(conn, tx, id, ct);
+        }, token);
+    }
+
+    public static SqlSupplierChoice Capture(SqlConnection conn, SqlTransaction tx, long id,
+        CancellationToken token = default)
     {
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot || id <= 0)
             throw new InvalidOperationException("Supplier capture requires active Snapshot and exact ID.");
@@ -28,7 +41,8 @@ public sealed class SqlSupplierChoice
             WHERE s.id=@id AND p.id=1 AND p.protocol_version=2
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        using var reader = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Supplier not found.");
         var choice = new SqlSupplierChoice(id, reader.GetString(0), reader.GetGuid(1));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous supplier identity.");
