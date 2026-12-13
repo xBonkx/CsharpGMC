@@ -1,0 +1,128 @@
+namespace GmcSmeta.Core.Db;
+
+internal enum SqlWriteBurstDecision { Dispatch, PreserveOverlappingInput, StopForReconciliation }
+
+/// <summary>
+/// Decision state for an EXISTING ordered FIFO consumer, not a queue or a writer.
+/// One instance per admitted database/session/epoch burst. Only already-queued
+/// contiguous reservations may continue after an isolated rollback. The caller
+/// retains all rejected/skipped immutable intents for recovery, rejects new
+/// submissions, and performs authoritative readback before creating a new burst.
+/// </summary>
+internal sealed class SqlWriteBurstPolicy
+{
+    private const int MaxBlockedScopes = 4096;
+    private readonly Guid _session;
+    private readonly Guid _epoch;
+    private readonly Dictionary<string, SqlWriteLockMode> _blocked = new(StringComparer.Ordinal);
+    private bool _isolating;
+    private bool _stopped;
+    internal bool AcceptNewSubmissions => !_isolating && !_stopped;
+
+    internal SqlWriteBurstPolicy(Guid session, Guid epoch)
+    {
+        if (session == Guid.Empty || epoch == Guid.Empty) throw new ArgumentException("Session and epoch required.");
+        _session = session;
+        _epoch = epoch;
+    }
+
+    // Only the existing ordered consumer calls this. Contiguity must come from
+    // OrderedWriteGate.Ticket.ImmediatelyFollows, not queue length or timestamps.
+    internal SqlWriteBurstDecision BeforeNext(SqlWritePreparedCommand command, bool contiguous)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (_stopped || !Owns(command.Intent)) return Stop();
+        if (!_isolating) return SqlWriteBurstDecision.Dispatch;
+        if (!contiguous || !HasExactFieldScopes(command)) return Stop();
+        foreach (var request in command.DomainScope.Requests)
+        {
+            if (_blocked.TryGetValue(request.Key.Resource, out var mode) &&
+                (mode == SqlWriteLockMode.Exclusive || request.Mode == SqlWriteLockMode.Exclusive))
+            {
+                // A skipped operation can itself be a dependency of later queued
+                // input. Track its ENTIRE scope, never just the conflicting cell.
+                return Track(command.DomainScope)
+                    ? SqlWriteBurstDecision.PreserveOverlappingInput : Stop();
+            }
+        }
+        return SqlWriteBurstDecision.Dispatch;
+    }
+
+    internal void Observe(SqlWritePreparedCommand command, SqlWriteExecutionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(result);
+        if (_stopped) return;
+        if (!Owns(command.Intent)) { Stop(); return; }
+        if (result.State == SqlWriteExecutionState.ConfirmedApplied)
+        {
+            if (result.Receipt is not { } receipt || receipt.OperationId != command.Intent.OperationId ||
+                receipt.ClientSessionId != _session || receipt.RequestFingerprint != command.Intent.RequestFingerprint)
+                Stop();
+            return;
+        }
+
+        // Unknown COMMIT, fenced, dependency failure or unproven conflict stops
+        // the entire burst. Nothing is replayed here, including an isolated edit.
+        if (result.State != SqlWriteExecutionState.Rejected ||
+            result.Conflict is not { Isolated: true } conflict ||
+            !HasExactFieldScopes(command) ||
+            !command.Intent.Changes.Any(c => c.Target == conflict.Target &&
+                c.Expected.Equals(conflict.Expected) && c.Desired.Equals(conflict.Entered) &&
+                conflict.Current is not null && !c.Expected.Equals(conflict.Current)))
+        { Stop(); return; }
+
+        _isolating = true;
+        if (!Track(command.DomainScope)) Stop();
+    }
+
+    private bool Owns(SqlWriteIntent intent) => intent.ClientSessionId == _session && intent.ProtocolEpoch == _epoch;
+
+    // Domain adapters must also prove ALL structural/aggregate/ownership scopes;
+    // exact field coverage is a necessary sanity check, not that proof.
+    // The first integration is restricted to the already-audited note adapters.
+    private static bool HasExactFieldScopes(SqlWritePreparedCommand command)
+    {
+        if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand))
+            return false;
+        foreach (var expectation in command.Intent.Expectations)
+        {
+            var target = expectation.Target;
+            var key = new SqlWriteScopeKey(target.Entity, target.Id, SqlWriteScopeRole.Field, target.Field);
+            if (!command.DomainScope.Requests.Any(r => r.Key == key)) return false;
+        }
+        foreach (var change in command.Intent.Changes)
+        {
+            var target = change.Target;
+            var key = new SqlWriteScopeKey(target.Entity, target.Id, SqlWriteScopeRole.Field, target.Field);
+            if (!command.DomainScope.Requests.Any(r => r.Key == key && r.Mode == SqlWriteLockMode.Exclusive))
+                return false;
+        }
+        return true;
+    }
+
+    private bool Track(SqlWriteScopePlan scope)
+    {
+        foreach (var request in scope.Requests)
+        {
+            if (_blocked.TryGetValue(request.Key.Resource, out var prior))
+            {
+                if (prior == SqlWriteLockMode.Shared && request.Mode == SqlWriteLockMode.Exclusive)
+                    _blocked[request.Key.Resource] = SqlWriteLockMode.Exclusive;
+            }
+            else
+            {
+                if (_blocked.Count == MaxBlockedScopes) return false;
+                _blocked.Add(request.Key.Resource, request.Mode);
+            }
+        }
+        return true;
+    }
+
+    private SqlWriteBurstDecision Stop()
+    {
+        _stopped = true;
+        _blocked.Clear();
+        return SqlWriteBurstDecision.StopForReconciliation;
+    }
+}
