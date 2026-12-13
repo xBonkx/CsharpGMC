@@ -72,7 +72,7 @@ public sealed class SqlPurchasePriceOriginal
     {
         ArgumentNullException.ThrowIfNull(requested);
         var targets = SqlNoteWriteBaseline.BoundedTargets(requested);
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         var original = ReadBounded(conn, tx, targets, field);
