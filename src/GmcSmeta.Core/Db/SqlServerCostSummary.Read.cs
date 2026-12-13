@@ -16,7 +16,7 @@ public static partial class SqlServerCostSummary
         "SELECT p.id, p.system_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
         "p.work_cost, p.work_sell, p.out_of_kp, p.parent_id, " +
         "pr.cost_price, sup.name, " +
-        "c.smr_mode, p.cost_color, p.cost_note " +
+        "c.smr_mode, p.cost_color, p.cost_note, pr.id " +
         "FROM dbo.positions p " +
         "JOIN dbo.systems sy ON sy.id=p.system_id " +
         "JOIN dbo.contracts c ON c.id=sy.contract_id " +
@@ -84,7 +84,8 @@ public static partial class SqlServerCostSummary
 
     internal static CostSummaryData Summary(SqlConnection conn, int contractId,
         out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default,
-        SqlTransaction? transaction = null, int? rehearsalSchema = null)
+        SqlTransaction? transaction = null, int? rehearsalSchema = null,
+        Dictionary<long, long>? financialProcurements = null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
@@ -122,7 +123,14 @@ public static partial class SqlServerCostSummary
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                rows.Add(MapSummaryPosition(r));
+                var row = MapSummaryPosition(r);
+                if (financialProcurements is not null && !r.IsDBNull(16))
+                {
+                    var id = SqlInteger.ReadInt64(r, 16);
+                    if (id <= 0 || !financialProcurements.TryAdd(id, row.Id))
+                        throw new SqlWriteDependencyException("Ambiguous financial procurement identity.");
+                }
+                rows.Add(row);
             }
         }
 
