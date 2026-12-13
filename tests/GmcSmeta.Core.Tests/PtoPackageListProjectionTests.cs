@@ -70,9 +70,12 @@ public sealed class PtoPackageListProjectionTests
         var filter=source[source.IndexOf("private void Filter_Changed",StringComparison.Ordinal)..
             source.IndexOf("private async void Refresh_Click",StringComparison.Ordinal)];
         Assert.Contains("ApplyFilter(SelectedId());",filter);
-        Assert.Contains("_filterTimer.Start();",filter);
+        Assert.Contains("_filterTimer.Restart();",filter);
         Assert.Contains("FlushPendingFilter();",source);
-        Assert.Contains("_filterTimer.Tick-=FilterTimer_Tick;",source);
+        Assert.Contains("GridSearchDebounce.Create(",source);
+        Assert.Contains("_filterTimer.FlushPending();",filter);
+        Assert.Contains("_filterTimer.Stop();",source);
+        Assert.DoesNotContain("FilterTimer_Tick",source);
         Assert.Contains("published==(q,status)",source);
         Assert.DoesNotContain("Refresh(",filter);
         Assert.Contains("await Task.Run(()=>ReadRows(archive,token),token)",source);

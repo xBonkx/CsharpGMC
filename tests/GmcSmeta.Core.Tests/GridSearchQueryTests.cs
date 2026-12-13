@@ -76,6 +76,16 @@ public sealed class GridSearchQueryTests
     }
 
     [Fact]
+    public void EquivalentLongQueriesUseTheSameSetSemantics()
+    {
+        var terms = Enumerable.Range(1, 25).Select(i => "Система" + i).ToArray();
+        var reversed = terms.Reverse().Select(x => x.ToUpperInvariant()).Concat(new[] { terms[0] }).ToArray();
+        Assert.True(GridSearchQuery.EquivalentWords(terms, reversed));
+        Assert.False(GridSearchQuery.EquivalentWords(terms, reversed.Skip(1).ToArray()));
+        Assert.False(GridSearchQuery.EquivalentWords(terms, terms.Append("Лишнее").ToArray()));
+    }
+
+    [Fact]
     public void EstimateDoesNotRequireExtraFields()
     {
         Assert.True(GridSearchQuery.MatchesAll(GridSearchQuery.Words("ду клапан"), "Клапан ДУ"));

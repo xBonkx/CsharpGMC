@@ -7,8 +7,8 @@ public static class GridSearchQuery
         (query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     // All-word matching is a conjunction: order and repeated words cannot
-    // affect results. Fast path keeps normal typing/cache checks allocation-free
-    // once the query has been tokenized; only reordered terms need a set.
+    // affect results. Short queries avoid a temporary set even when the words
+    // change; the bounded quadratic comparison falls back to a set for long queries.
     public static bool EquivalentWords(IReadOnlyList<string> left, IReadOnlyList<string> right)
     {
         if (ReferenceEquals(left, right)) return true;
@@ -19,7 +19,20 @@ public static class GridSearchQuery
             if (i == left.Count) return true;
         }
         if (left.Count == 0 || right.Count == 0) return false;
+        if (left.Count <= 8 && right.Count <= 8)
+            return AllTermsIn(left, right) && AllTermsIn(right, left);
         return new HashSet<string>(left, StringComparer.OrdinalIgnoreCase).SetEquals(right);
+    }
+
+    private static bool AllTermsIn(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        for (var i = 0; i < left.Count; i++)
+        {
+            var j = 0;
+            while (j < right.Count && !string.Equals(left[i], right[j], StringComparison.OrdinalIgnoreCase)) j++;
+            if (j == right.Count) return false;
+        }
+        return true;
     }
 
     public static bool EquivalentQueries(string? left, string? right) =>

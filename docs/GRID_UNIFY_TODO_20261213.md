@@ -316,3 +316,5 @@
 
 ## 13.12 — общий критерий эквивалентности поиска (.05/.12)
 - GRID-UNIFY-01.05/.12 PARTIAL: GridSearchQuery.EquivalentWords/EquivalentQueries — один критерий равенства all-word запросов (регистр, пробелы, перестановка и повтор слова не меняют совпадения). КП uses shared predicate for HasCachedMatch/Match; Materials UI memo reuses only with exact same options and effective disclosure, remembers current spelling. Snapshot/worker ownership unchanged. PTO phrase matching/SQL search intentionally unchanged; no claim that Summary has the same memo. Unit and 2501-row App.Checks extended, not run; no SQL/FIFO/Undo changes, 12 PARTIAL/0 DONE.
+
+- Дополнительная статическая сверка: старый PtoPackageListProjectionTests теперь проверяет shared Restart/FlushPending/Stop вместо локального timer event. EquivalentWords uses bounded no-set comparison for ≤8 terms per query, set fallback for longer queries; long-query regression prepared, not run. No status change.
