@@ -21,7 +21,10 @@ public sealed class CostTabIndependentReadbackSourceTests
         Assert.Equal(1, Count(source, "ReconcilePublishedDocument("));
         Assert.Contains("if (observed.Independent) undo?.ReconcilePublishedDocument(contract, observed.Baseline);", source);
         Assert.Equal(2, Count(source, "Independent: accepted.Independent"));
-        Assert.Contains("if (!historyConfirmed) undo?.Forget(contract);", source);
+        Assert.Contains("if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))", source);
+        Assert.Contains("undo?.Forget(contract);", source);
+        Assert.Contains("RecordFailedCostEdits(", source);
+        Assert.Contains("knownRejected: ex is CostTabWriteRejected", source);
         var recorded = source.IndexOf("writtenSince ??= before;", StringComparison.Ordinal);
         Assert.True(recorded >= 0 && recorded < worker);
         Assert.Contains("acknowledged = true;", source[..recorded]);
@@ -40,6 +43,21 @@ public sealed class CostTabIndependentReadbackSourceTests
         var publish = policy.IndexOf("return new(data, baseline, head, !unchanged);", StringComparison.Ordinal);
         Assert.True(read >= 0 && baseline > read && fence > baseline &&
             unchanged > fence && evidence > unchanged && publish > evidence);
+        Assert.Contains("baseline.ContractId != contractId", policy);
+    }
+
+    [Fact]
+    public void SharedFailureDrainKeepsUnknownCommitAndUndoEvidence()
+    {
+        var source = ReadApp("EstimateView.CostTabQueue.cs");
+        Assert.Contains("var inFlight = ReferenceEquals(pending, writing);", source);
+        Assert.Contains("var committed = inFlight && acknowledged;", source);
+        Assert.Contains("inFlight && sqlStarted && !knownRejected, error.Message", source);
+        Assert.Contains("completion(pending).TrySetResult(committed);", source);
+        Assert.Contains("current.Equals(historyHead)", source);
+        Assert.Contains("catch { return false; }", source);
+        Assert.Contains("knownRejected: ex is CostTabWriteRejected or System.Data.DBConcurrencyException",
+            ReadApp("EstimateView.CostSummary.Queue.cs"));
     }
 
     private static int Count(string text, string part)

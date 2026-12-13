@@ -281,26 +281,16 @@ public partial class EstimateView
         catch (Exception ex)
         {
             failed = true;
-            while (_summaryCellQueue.TryDequeue(out var pending))
-            {
-                var committed = ReferenceEquals(pending, writing) && acknowledged;
-                if (!committed) _cellRecovery.RecordFailure(pending.Recovery,
-                    ReferenceEquals(pending, writing) && sqlStarted && ex is not CostTabWriteRejected && ex is not System.Data.DBConcurrencyException, ex.Message);
-                pending.Completion.TrySetResult(committed);
-            }
+            RecordFailedCostEdits(_summaryCellQueue, writing, sqlStarted, acknowledged, ex,
+                knownRejected: ex is CostTabWriteRejected or System.Data.DBConcurrencyException,
+                recovery: pending => pending.Recovery, completion: pending => pending.Completion);
             _costSummaryData = _summaryConfirmedData;
             _summaryRevision = "";
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = "Сводная: сохранение не подтверждено — " + ex.Message;
-            var historyConfirmed = false;
-            try
-            {
-                var current = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision));
-                historyConfirmed = historyHead is not null && current is not null && current.Equals(historyHead);
-            }
-            catch { }
-            if (!historyConfirmed) undo?.Forget(contract);
+            if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))
+                undo?.Forget(contract);
             ScheduleSummaryProjection();
             SetStatus(_saveError, true);
         }

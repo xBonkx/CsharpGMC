@@ -84,6 +84,20 @@ public sealed class CostTabRevisionPolicyTests
         Assert.Empty(revisions);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadbackRejectsForeignDocumentEvenAtSameRevision(bool hasReceipt)
+    {
+        var foreign = new CellWriteBaseline(new UndoSnapshot(2, new()), "same");
+        int baselineReads = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r",
+            hasReceipt ? foreign : null, null, () => "r", () => 1,
+            () => { baselineReads++; return foreign; });
+        Assert.Null(accepted);
+        Assert.Equal(1, baselineReads);
+    }
+
     [Fact]
     public void ThreeTornReadsFailClosedAndNoBaselineAlsoFails()
     {

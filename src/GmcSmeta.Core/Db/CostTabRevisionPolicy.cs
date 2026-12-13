@@ -31,7 +31,7 @@ public static class CostTabRevisionPolicy
                 ? committed : readBaseline();
             if (head != readRevision()) continue;
             var unchanged = head == expected || committed?.MatchesDocument(baseline) == true;
-            if (baseline is null || (!unchanged &&
+            if (baseline is null || baseline.ContractId != contractId || (!unchanged &&
                 committed?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;
             return new(data, baseline, head, !unchanged);
         }

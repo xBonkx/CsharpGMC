@@ -313,27 +313,16 @@ public partial class EstimateView
         catch (Exception ex)
         {
             failed = true;
-            while (queue.TryDequeue(out var pending))
-            {
-                var inFlight = ReferenceEquals(pending, writing);
-                var committed = inFlight && acknowledged;
-                if (!committed) _cellRecovery.RecordFailure(pending.Recovery,
-                    inFlight && sqlStarted && ex is not CostTabWriteRejected, ex.Message);
-                pending.Completion.TrySetResult(committed);
-            }
+            RecordFailedCostEdits(queue, writing, sqlStarted, acknowledged, ex,
+                knownRejected: ex is CostTabWriteRejected,
+                recovery: pending => pending.Recovery, completion: pending => pending.Completion);
             publish(confirmed);
             setRevision("");
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = $"{caption}: сохранение не подтверждено — {ex.Message}";
-            var historyConfirmed = false;
-            try
-            {
-                var current = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision));
-                historyConfirmed = historyHead is not null && current is not null && current.Equals(historyHead);
-            }
-            catch { }
-            if (!historyConfirmed) undo?.Forget(contract);
+            if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))
+                undo?.Forget(contract);
         }
         finally
         {
@@ -357,6 +346,38 @@ public partial class EstimateView
                 ResumeCostViewAfterSave(mode);
             }
         }
+    }
+
+    // Keep an acknowledged edit successful and preserve every other input
+    // for recovery. Only the actually dispatched, unacknowledged operation
+    // can have an unknown COMMIT. The caller retains its writer-specific
+    // evidence for a known pre-commit rejection.
+    private void RecordFailedCostEdits<TEdit>(Queue<TEdit> queue, TEdit? writing,
+        bool sqlStarted, bool acknowledged, Exception error, bool knownRejected,
+        Func<TEdit, CellEditRecoveryLedger.Attempt> recovery,
+        Func<TEdit, TaskCompletionSource<bool>> completion) where TEdit : class
+    {
+        while (queue.TryDequeue(out var pending))
+        {
+            var inFlight = ReferenceEquals(pending, writing);
+            var committed = inFlight && acknowledged;
+            if (!committed) _cellRecovery.RecordFailure(recovery(pending),
+                inFlight && sqlStarted && !knownRejected, error.Message);
+            completion(pending).TrySetResult(committed);
+        }
+    }
+
+    // After a failure, retain Undo only when SQL still proves the exact
+    // last acknowledged local head. Never turn a foreign read into history.
+    private static async Task<bool> ConfirmCostUndoHeadAsync(string connection, int contract,
+        string revision, UndoSnapshot? historyHead)
+    {
+        try
+        {
+            var current = await Task.Run(() => SqlServerUndo.ReadConsistent(connection, contract, revision));
+            return historyHead is not null && current is not null && current.Equals(historyHead);
+        }
+        catch { return false; }
     }
 
     private sealed class CostTabWriteRejected(string message) : InvalidOperationException(message);
