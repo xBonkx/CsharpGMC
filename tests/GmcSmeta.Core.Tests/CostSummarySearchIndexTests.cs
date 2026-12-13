@@ -153,6 +153,27 @@ public sealed class CostSummarySearchIndexTests
     }
 
     [Fact]
+    public void RefreshAcrossPageBoundariesKeepsPriorIndexAndMissingFlagProof()
+    {
+        var rows = Enumerable.Range(1, 5000).Select(Row).ToArray();
+        var labels = new Dictionary<long, string> { [1] = "П1" };
+        var first = CostRowPreview.MapSelected(rows, new HashSet<long> { 1 },
+            r => r.Id, r => r with { Supplier = "Первый" });
+        var before = new CostSummarySearchIndex(first, labels);
+        var next = CostRowPreview.MapSelected(first, new HashSet<long> { 128, 2500 },
+            r => r.Id, r => r with { Name = "Новый", NoPrice = !r.NoPrice });
+        var after = before.Refresh(next, labels, out var same);
+        Assert.False(same);
+        Assert.Empty(before.Filter("новый", null, false, CostMissingPrice.None));
+        Assert.Equal(next.Where(r => r.Name == "Новый"),
+            after.Filter("новый", null, false, CostMissingPrice.None));
+        var full = new CostSummarySearchIndex(next, labels);
+        foreach (var mask in Enumerable.Range(0, 16))
+            Assert.Equal(full.Filter("", null, true, (CostMissingPrice)mask).ToArray(),
+                after.Filter("", null, true, (CostMissingPrice)mask).ToArray());
+    }
+
+    [Fact]
     public void CancelledRefreshDoesNotReplacePreviousIndex()
     {
         var rows = new[] { Row(1) };

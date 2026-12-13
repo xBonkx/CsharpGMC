@@ -63,12 +63,12 @@ public static class CostRowPreview
 
     private sealed class OwnedRows<T> : IReadOnlyList<T> where T : class
     {
-        private readonly T[] _rows;
+        private readonly GridSnapshotBuffer<T> _rows;
         private readonly WeakReference<OwnedRows<T>>? _previous;
         private readonly IReadOnlyList<int>? _changed;
         internal IdIndex<T>? Index { get; }
 
-        internal OwnedRows(T[] rows, OwnedRows<T>? previous, List<int>? changed, IdIndex<T>? index)
+        internal OwnedRows(GridSnapshotBuffer<T> rows, OwnedRows<T>? previous, List<int>? changed, IdIndex<T>? index)
         {
             _rows = rows;
             Index = index;
@@ -79,11 +79,11 @@ public static class CostRowPreview
             }
         }
 
-        public int Count => _rows.Length;
+        public int Count => _rows.Count;
         public T this[int index] => _rows[index];
-        public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)_rows).GetEnumerator();
+        public IEnumerator<T> GetEnumerator() => _rows.GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-        internal T[] Copy() => (T[])_rows.Clone();
+        internal GridSnapshotBuffer<T>.Editor Edit() => _rows.Edit();
         internal IReadOnlyList<int>? ChangesFrom(IReadOnlyList<T> previous) =>
             _previous is not null && _previous.TryGetTarget(out var source) &&
             ReferenceEquals(previous, source) ? _changed : null;
@@ -103,7 +103,7 @@ public static class CostRowPreview
         Func<T, long> identity, Func<T, T> project, bool indexStableIds) where T : class
     {
         if (ids.Count == 0 || rows.Count == 0) return rows;
-        T[]? next = null;
+        GridSnapshotBuffer<T>.Editor? next = null;
         var owned = rows as OwnedRows<T>;
         List<int>? changed = owned is null ? null : new();
         var index = indexStableIds && owned?.Index is { } cached && cached.Matches(identity) ? cached : null;
@@ -122,7 +122,7 @@ public static class CostRowPreview
                 var projected = project(old);
                 if (!comparer.Equals(old, projected))
                 {
-                    next ??= owned?.Copy() ?? rows.ToArray();
+                    next ??= owned?.Edit() ?? GridSnapshotBuffer<T>.CopyFrom(rows).Edit();
                     next[i] = updated = projected;
                     if (changed is not null)
                     {
@@ -145,7 +145,7 @@ public static class CostRowPreview
             if (builder is not null)
                 builder.Add(ReferenceEquals(old, updated) ? oldId : identity(updated), i);
         }
-        return next is null ? rows : new OwnedRows<T>(next, owned, changed, builder ?? index);
+        return next is null ? rows : new OwnedRows<T>(next.Freeze(), owned, changed, builder ?? index);
     }
 
     /// <summary>Candidate changed slots in original order. Only a direct

@@ -125,6 +125,27 @@ public sealed class CostRowPreviewTests
     }
 
     [Fact]
+    public void RepeatedIndexedEditsAcrossPageBoundariesKeepPriorViewsAndExactSlots()
+    {
+        var source = Enumerable.Range(0, 5000).Select(i => new Row(i, i)).ToArray();
+        Func<Row, long> identity = r => r.Id;
+        var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 0 }, identity, r => r with { Value = -1 });
+        var next = CostRowPreview.MapSelectedById(first, new HashSet<long> { 255, 256, 4999 },
+            identity, r => r with { Value = -2 });
+        Assert.Equal(new[] { 255, 256, 4999 }, CostRowPreview.ChangedIndicesOrAll(first, next));
+        Assert.Equal(-1, next[0].Value);
+        Assert.Equal(-2, next[255].Value);
+        Assert.Equal(-2, next[256].Value);
+        Assert.Equal(-2, next[4999].Value);
+        Assert.Equal(256, first[256].Value);
+        Assert.Same(first[257], next[257]);
+        Assert.Throws<InvalidOperationException>(() => CostRowPreview.MapSelectedById(next,
+            new HashSet<long> { 0, 4999 }, identity, r => r.Id == 0 ? r with { Value = -3 } : throw new InvalidOperationException()));
+        Assert.Equal(-1, next[0].Value);
+        Assert.Equal(-2, next[4999].Value);
+    }
+
+    [Fact]
     public void FailedTransformNeverMutatesOriginal()
     {
         var rows = new[] { new Row(1, 2), new Row(2, 3) };

@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Domain;
 /// </summary>
 public sealed class CostSummarySearchIndex
 {
-    private readonly Entry[] _entries;
+    private readonly GridSnapshotBuffer<Entry> _entries;
     // Keep provenance only for privately owned immutable preview lists.
     // Labels are copied so a caller mutating a dictionary cannot invalidate
     // the proof used to skip unchanged row slots.
@@ -20,11 +20,11 @@ public sealed class CostSummarySearchIndex
         System.Threading.CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        _entries = rows.Select(row =>
+        _entries = GridSnapshotBuffer<Entry>.TakeArray(rows.Select(row =>
         {
             token.ThrowIfCancellationRequested();
             return CreateEntry(row, labels.GetValueOrDefault(row.SystemId, ""));
-        }).ToArray();
+        }).ToArray());
         if (rows is IReadOnlyList<CostSummaryRow> list && CostRowPreview.IsOwnedSnapshot(list))
         {
             _ownedSource = list;
@@ -32,7 +32,7 @@ public sealed class CostSummarySearchIndex
         }
     }
 
-    private CostSummarySearchIndex(Entry[] entries, IReadOnlyList<CostSummaryRow> rows,
+    private CostSummarySearchIndex(GridSnapshotBuffer<Entry> entries, IReadOnlyList<CostSummaryRow> rows,
         IReadOnlyDictionary<long, string> labels, IReadOnlyDictionary<long, string>? reusableLabels)
     {
         _entries = entries;
@@ -55,14 +55,14 @@ public sealed class CostSummarySearchIndex
         System.Threading.CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        sameMissingFlags = rows.Count == _entries.Length;
+        sameMissingFlags = rows.Count == _entries.Count;
         if (!sameMissingFlags) return new(rows, labels, token);
 
         var sameLabels = _labelSnapshot is not null &&
             CostReadbackEquality.Mapping(_labelSnapshot, labels, token);
         var changed = sameLabels && _ownedSource is not null
             ? CostRowPreview.TryGetChangedIndices(_ownedSource, rows) : null;
-        Entry[]? next = null;
+        GridSnapshotBuffer<Entry>.Editor? next = null;
         foreach (var i in (IEnumerable<int>?)changed ?? Enumerable.Range(0, rows.Count))
         {
             token.ThrowIfCancellationRequested();
@@ -74,14 +74,14 @@ public sealed class CostSummarySearchIndex
             var flags = CostMissingPriceIndex.FlagsOf(row);
             if (row.Id != prior.Row.Id || flags != prior.Missing)
                 sameMissingFlags = false;
-            next ??= (Entry[])_entries.Clone();
+            next ??= _entries.Edit();
             next[i] = new(row, label, flags);
         }
         // A new owned list with identical entries can still be the exact
         // predecessor of the next edit. Retain its identity without cloning entries.
         if (next is null && (!CostRowPreview.IsOwnedSnapshot(rows) || ReferenceEquals(_ownedSource, rows)))
             return this;
-        return new(next ?? _entries, rows, labels, sameLabels ? _labelSnapshot : null);
+        return new(next?.Freeze() ?? _entries, rows, labels, sameLabels ? _labelSnapshot : null);
     }
 
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,
