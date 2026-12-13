@@ -5,8 +5,8 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Candidate coherent full financial bootstrap for the same narrow
-/// schema28 KP as the article writer. Optional planning-root deltas preserve
-/// client-side totals. No WPF admission or writer.</summary>
+/// schema28 KP as the article writer. Explicit root/client projection modes
+/// reuse canonical contract totals. No WPF admission or writer.</summary>
 public sealed class SqlFinancialArticleSnapshot
 {
     public SqlTotalsArticleOriginal Original { get; }
@@ -232,6 +232,13 @@ public sealed class SqlFinancialArticleSnapshot
                 else return false;
                 if (financialRows?.Contains(root) != true) return false;
                 if (field == 0) continue;
+                // Receipt notifications carry only changed targets. A logical
+                // formula-key-only change cannot change these financial values.
+                // Keep scope validation above even for formula-only evidence;
+                // raw formula-map notifications still require rebootstrap.
+                if (target.Entity == SqlWriteEntity.Position &&
+                    target.Field is ("formula_purchase_price" or "formula_qty" or "formula_price" or "formula_work_price"))
+                    continue;
                 rows.TryGetValue(root, out var existing);
                 rows[root] = existing | field;
                 if (rows.Count > SqlNoteWriteBaseline.MaxRefreshPositions) return false;
