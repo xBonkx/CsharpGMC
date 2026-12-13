@@ -361,6 +361,11 @@ public partial class EstimateView
         CancelSummarySearchProjection();
         _summarySearchDebounce?.Stop();
         if (_costSummaryData is not { } data || SummaryGrid is null) return;
+        _summaryProjection.PublishNow(() => SummaryRebuildCurrent(data, forceRebind));
+    }
+
+    private void SummaryRebuildCurrent(CostSummaryData data, bool forceRebind)
+    {
         if (TryPublishPreparedSummary(data, forceRebind)) return;
         var input = CaptureSummaryProjection(data);
         using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");

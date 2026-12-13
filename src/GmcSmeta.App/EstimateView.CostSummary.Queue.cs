@@ -87,14 +87,9 @@ public partial class EstimateView
         {
             if (_detached || _costSummaryData is null) return;
             _summaryDeferredRows = null;
-            if (ReferenceEquals(_summaryPreparedProjection?.Input.Data, _costSummaryData))
-            {
-                SummaryRebuild();
-                return;
-            }
-            _summaryPreparedProjection = null;
-            // CaptureSummaryProjection refreshes both indices for the latest
-            // queued snapshot, without discarding unchanged search text.
+            // SummaryRebuild consumes an exact prepared snapshot or refreshes
+            // the indices for the latest queued state. Do not duplicate its
+            // prepared-snapshot ownership/invalidating logic here.
             SummaryRebuild();
         });
     }

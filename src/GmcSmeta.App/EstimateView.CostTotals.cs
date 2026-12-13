@@ -211,6 +211,11 @@ public partial class EstimateView
         var d = _costTotalsData;
         var view = TotalsView;
         if (d is null || view is null) return;
+        _totalsProjection.PublishNow(() => TotalsShowCurrent(d, view, preserveRows));
+    }
+
+    private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows)
+    {
         var rows = new List<TotalsRow>();
         decimal costSum = 0m, sellSum = 0m;
 

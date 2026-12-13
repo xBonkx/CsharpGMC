@@ -286,6 +286,11 @@ public partial class EstimateView
     {
         var data = _materialsData;
         if (data is null || MaterialsGrid is null) return;
+        _materialsProjection.PublishNow(() => MaterialsRebuildCurrent(data, preserveRows));
+    }
+
+    private void MaterialsRebuildCurrent(CostMaterialsData data, bool preserveRows)
+    {
         using var timing = StartupTrace.Measure("embedded_materials_group_format_bind");
         var prepared = _materialsPreparedProjection;
         _materialsPreparedProjection = null;
