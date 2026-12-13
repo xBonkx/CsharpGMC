@@ -44,7 +44,7 @@
 - Journal никогда не DROP/TRUNCATE/UPDATE/DELETE ради отката. Terminal fences сохраняют силу для поздних попыток.
 - Известная recorded operation остаётся доказуемой по exact operation/session/fingerprint/receipt; текущий Reconcile читает terminal evidence до missing-operation admission и не требует повторного включения adapter.
 - Неизвестный исход не превращается в «не было COMMIT» из-за отсутствия строки после смены epoch/retention. Missing old-epoch evidence остаётся непроверенным; порядок quiesce/reconcile/retire должен быть реализован и проверен отдельно.
-- CT retention и retention журнала — разные вещи. Устаревший cursor требует bootstrap, а не удаления квитанций/обнуления history. Политика размера/архива durable journal, active session/Undo retention и observability ещё не реализована (.52/.53).
+- CT retention и retention журнала — разные вещи. Устаревший cursor требует bootstrap, а не удаления квитанций/обнуления history. Политика размера/архива durable journal, active session/Undo retention и observability ещё не реализована (.05/.17/.18/.22/.48).
 - Backup и restore служат аварийному восстановлению по отдельно утверждённому плану; rollback протокола после пользовательских COMMIT не является restore старых данных. Разрешение на backup/DDL/cutover не следует из этого документа.
 
 ## Почему нельзя включить новый writer частично сегодня

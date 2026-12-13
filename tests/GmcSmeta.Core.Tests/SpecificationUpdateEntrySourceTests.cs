@@ -52,8 +52,8 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)", sql);
         Assert.DoesNotContain("actual.StartsWith(\"GmcSmetaPilot_\"", sql);
         var copy = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerWorkspace.cs"));
-        Assert.Contains("CopyPositions(conn, tx, sy.Id, made[sy.Id], made)", copy);
-        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, systemMap)", copy);
+        Assert.Contains("SqlPositionCopy.CopyContract(conn, tx, sourceId, made", copy);
+        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, made)", copy);
     }
 
     [Fact]

@@ -449,18 +449,11 @@ public static partial class SqlServerWorkspace
             var newSystem = SqlInteger.RequireInt64(insert.ExecuteScalar());
             made[sy.Id] = newSystem;
         }
-        // Every original system must be mapped before copying collapsed details:
-        // whole-contract summaries can contain rows originating in any section.
-        foreach (var sy in systems)
-            CopyPositions(conn, tx, sy.Id, made[sy.Id], made);
+        // Every source system is mapped before one contract-wide position projection.
+        // Bounded inserts may span systems while m² metadata sees the complete map.
+        SqlPositionCopy.CopyContract(conn, tx, sourceId, made,
+            extra => AreaCollapsePlan.RemapOriginalLocation(extra, made));
     }
-
-    // Contract copy keeps its historical root/kit insertion order and remaps
-    // collapsed-area source-system references only after ALL systems are mapped.
-    private static void CopyPositions(SqlConnection conn, SqlTransaction tx, long sourceSystemId, long targetSystemId,
-        IReadOnlyDictionary<long, long> systemMap) =>
-        SqlPositionCopy.Copy(conn, tx, sourceSystemId, targetSystemId, interleaveChildren: true,
-            remapExtra: extra => AreaCollapsePlan.RemapOriginalLocation(extra, systemMap));
 
     /// <summary>Реквизиты документа для диалога свойств (та же запись, что и в SQLite-линии).</summary>
     public static ContractInfo ReadContract(SqlConnection conn, long id)

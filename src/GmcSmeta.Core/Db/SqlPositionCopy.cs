@@ -10,50 +10,62 @@ namespace GmcSmeta.Core.Db;
 /// including a child whose parent was inserted earlier in the same provider command.</summary>
 internal static class SqlPositionCopy
 {
-    private sealed record Source(long Id, long? Parent, bool Outside, string Extra);
+    private sealed record Source(long Id, long? Parent, bool Outside, long System, string Extra);
     internal const int BatchSize = 128;
 
     internal static void Copy(SqlConnection connection, SqlTransaction transaction, long sourceSystem,
-        long targetSystem, bool interleaveChildren = false, Func<string, string>? remapExtra = null)
+        long targetSystem) => CopyCore(connection, transaction, sourceSystem,
+            new Dictionary<long, long> { [sourceSystem] = targetSystem }, wholeContract: false, null);
+
+    internal static void CopyContract(SqlConnection connection, SqlTransaction transaction, long sourceContract,
+        IReadOnlyDictionary<long, long> systems, Func<string, string> remapExtra) =>
+        CopyCore(connection, transaction, sourceContract, systems, wholeContract: true, remapExtra);
+
+    private static void CopyCore(SqlConnection connection, SqlTransaction transaction, long scope,
+        IReadOnlyDictionary<long, long> systems, bool wholeContract, Func<string, string>? remapExtra)
     {
-        if (!ReferenceEquals(transaction.Connection, connection) || sourceSystem <= 0 || targetSystem <= 0 || sourceSystem == targetSystem)
+        if (!ReferenceEquals(transaction.Connection, connection) || scope <= 0 ||
+            systems.Any(pair => pair.Key <= 0 || pair.Value <= 0 || systems.ContainsKey(pair.Value)) ||
+            systems.Values.Distinct().Count() != systems.Count)
             throw new InvalidOperationException("Distinct source/target systems in the caller's active transaction required.");
+        if (systems.Count == 0) return;
         var rows = new List<Source>();
-        using (var read = new SqlCommand("SELECT id,parent_id,ISNULL(out_of_kp,0)" +
-            (remapExtra is null ? "" : ",extra_json") +
-            " FROM dbo.positions WITH (HOLDLOCK) WHERE system_id=@source ORDER BY [order],id", connection, transaction))
+        using (var read = new SqlCommand("SELECT p.id,p.parent_id,ISNULL(p.out_of_kp,0),p.system_id" +
+            (remapExtra is null ? "" : ",p.extra_json") + " FROM dbo.positions p WITH (HOLDLOCK) " +
+            (wholeContract
+                ? "JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id WHERE sy.contract_id=@scope ORDER BY sy.[order],sy.id,p.[order],p.id"
+                : "WHERE p.system_id=@scope ORDER BY p.[order],p.id"), connection, transaction))
         {
-            read.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceSystem;
+            read.Parameters.Add("@scope", SqlDbType.BigInt).Value = scope;
             using var reader = read.ExecuteReader();
             while (reader.Read()) rows.Add(new(SqlInteger.ReadInt64(reader, 0),
                 reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1), SqlFlag.Read(reader, 2),
-                remapExtra is null || reader.IsDBNull(3) ? "" : reader.GetString(3)));
+                SqlInteger.ReadInt64(reader, 3), remapExtra is null || reader.IsDBNull(4) ? "" : reader.GetString(4)));
         }
         var roots = rows.Where(row => row.Parent is null).ToDictionary(row => row.Id);
-        if (rows.Any(row => row.Parent is long parent && !roots.ContainsKey(parent)))
+        if (rows.Any(row => !systems.ContainsKey(row.System) || row.Parent is long parent &&
+            (!roots.TryGetValue(parent, out var root) || root.System != row.System)))
             throw new DBConcurrencyException("Нарушена структура комплектующих исходной системы.");
-        var selectedRoots = rows.Where(row => row.Parent is null && !row.Outside).ToArray();
-        var children = rows.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside).ToArray();
-        // Keep each caller's existing INSERT order; contract copying historically interleaves kits,
-        // whereas section copying inserts all roots first. Both share the same exact mapping/DML.
-        IEnumerable<Source> ordered;
-        if (interleaveChildren)
+        // Contract copy keeps system order and interleaves each root/kit. Section copy
+        // keeps its previous roots-then-children order. Both use the same mapping/DML.
+        IEnumerable<Source> Order(IEnumerable<Source> group)
         {
+            var selected = group.Where(row => row.Parent is null && !row.Outside);
+            var children = group.Where(row => row.Parent is long parent && !row.Outside && !roots[parent].Outside).ToArray();
+            if (!wholeContract) return selected.Concat(children);
             var byParent = children.ToLookup(row => row.Parent!.Value);
-            ordered = selectedRoots.SelectMany(root => new[] { root }.Concat(byParent[root.Id]));
+            return selected.SelectMany(root => new[] { root }.Concat(byParent[root.Id]));
         }
-        else ordered = selectedRoots.Concat(children);
+        var ordered = rows.GroupBy(row => row.System).SelectMany(Order);
         var made = new Dictionary<long, long>();
         foreach (var chunk in ordered.Chunk(BatchSize))
-            InsertBatch(connection, transaction, sourceSystem, targetSystem, chunk, made, remapExtra);
+            InsertBatch(connection, transaction, systems, chunk, made, remapExtra);
     }
 
-    private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, long sourceSystem,
-        long targetSystem, IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra)
+    private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, IReadOnlyDictionary<long, long> systems,
+        IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
-        command.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceSystem;
-        command.Parameters.Add("@target", SqlDbType.BigInt).Value = targetSystem;
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
@@ -64,6 +76,10 @@ internal static class SqlPositionCopy
             var suffix = index.ToString(CultureInfo.InvariantCulture);
             var source = "@id" + suffix;
             var oldParent = "@oldParent" + suffix;
+            var sourceSystem = "@sourceSystem" + suffix;
+            var targetSystem = "@targetSystem" + suffix;
+            command.Parameters.Add(sourceSystem, SqlDbType.BigInt).Value = row.System;
+            command.Parameters.Add(targetSystem, SqlDbType.BigInt).Value = systems[row.System];
             command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
             command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = row.Parent is long original ? original : DBNull.Value;
             var parent = "NULL";
@@ -93,10 +109,10 @@ internal static class SqlPositionCopy
                   purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,
                   work_price,cost_note,cost_color,work_sell,work_cost)
                 OUTPUT {source},inserted.id INTO @made(src,dst)
-                SELECT @target,{parent},p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
+                SELECT {targetSystem},{parent},p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
                   p.purchase_price,p.note,{extra},p.source_row,p.[order],0,p.formulas,p.area_manual,
                   p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
-                FROM dbo.positions p WHERE p.id={source} AND p.system_id=@source AND ISNULL(p.out_of_kp,0)=0
+                FROM dbo.positions p WHERE p.id={source} AND p.system_id={sourceSystem} AND ISNULL(p.out_of_kp,0)=0
                   AND ((p.parent_id IS NULL AND {oldParent} IS NULL) OR p.parent_id={oldParent});
                 IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy',1;
                 """);

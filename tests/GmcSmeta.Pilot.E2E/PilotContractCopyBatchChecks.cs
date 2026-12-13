@@ -21,6 +21,8 @@ internal static class PilotContractCopyBatchChecks
             INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,[order])
               SELECT system_id,id,N'S1 child '+CONVERT(nvarchar(20),[order]),N'шт',4,5,0
               FROM dbo.positions WHERE system_id=@system;
+            INSERT dbo.positions(system_id,name,unit,qty,extra_json,[order])
+              VALUES(@origin,N'S1 origin row',N'шт',1,N'{"m2_sys":'+CONVERT(nvarchar(20),@system)+N',"m2_order":1}',1);
             INSERT dbo.positions(system_id,name,qty,out_of_kp,[order]) VALUES(@system,N'S1 extra root',1,1,1000);
             INSERT dbo.positions(system_id,parent_id,name,qty,[order])
               SELECT system_id,id,N'S1 extra child',1,0 FROM dbo.positions WHERE system_id=@system AND name=N'S1 extra root';
@@ -29,18 +31,20 @@ internal static class PilotContractCopyBatchChecks
         var expectedRevision = p.Revision();
         long copy;
         object[] samples;
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         using (var trace = new F61NetworkSqlTrace(conn.Database, () => "contract_copy258"))
         {
             copy = SqlServerWorkspace.CopyContract(p.PilotConnection, p.LargeContract, data, expectedRevision);
             samples = trace.Samples.ToArray();
         }
+        var allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         var commandCount = samples.Count(sample => JsonSerializer.SerializeToElement(sample).GetProperty("Kind").GetString() == "command");
         PilotRunner.Check(commandCount < 40, "Contract copy reverted to individual INSERT calls: " + commandCount);
         var output = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_OUT");
         if (!string.IsNullOrWhiteSpace(output)) File.WriteAllText(Path.Combine(output, "contract-copy-provider.json"),
-            JsonSerializer.Serialize(new { Rows = 258, Commands = commandCount, ProviderSamples = samples }));
+            JsonSerializer.Serialize(new { Rows = 259, Commands = commandCount, AllocatedBytes = allocatedBytes, ProviderSamples = samples }));
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id", ("@id", copy)) == 2 &&
-            PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id", ("@id", copy)) == 258,
+            PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id", ("@id", copy)) == 259,
             "Contract copy lost a section/row or copied purchase-only extras");
         PilotRunner.Check(PilotRunner.Long(conn, """
             SELECT COUNT_BIG(*) FROM dbo.positions dst JOIN dbo.systems sy ON sy.id=dst.system_id
@@ -65,6 +69,12 @@ internal static class PilotContractCopyBatchChecks
             JOIN dbo.positions source_parent ON source_parent.id=src.parent_id AND source_parent.name=parent.name
             WHERE sy.contract_id=@copy AND parent.parent_id IS NULL
             """, ("@source", p.LargeSystem), ("@copy", copy)) == 129, "In-batch child OUTPUT did not bind the exact new parent");
+        PilotRunner.Check(PilotRunner.Long(conn, """
+            SELECT COUNT_BIG(*) FROM dbo.positions dst JOIN dbo.systems sy ON sy.id=dst.system_id
+            WHERE sy.contract_id=@copy AND sy.name=N'S1 m2 origin' AND dst.name=N'S1 origin row'
+              AND CONVERT(bigint,JSON_VALUE(CASE WHEN ISJSON(dst.extra_json)=1 THEN dst.extra_json ELSE N'{}' END,'$.m2_sys'))=
+                (SELECT id FROM dbo.systems WHERE contract_id=@copy AND name=N'S-10000')
+            """, ("@copy", copy)) == 1, "A second source system was omitted or mapped back to the original document");
         // A malformed source cannot silently detach a child. Contract creation, audit and
         // already inserted destination systems must roll back with the failed copy.
         PilotRunner.Execute(conn, """
@@ -79,6 +89,15 @@ internal static class PilotContractCopyBatchChecks
         catch (DBConcurrencyException) { rejected = true; }
         PilotRunner.Check(rejected && p.Revision() == revision && PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts") == count &&
             PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log") == audits, "Malformed source partially created a copied document/audit/revision");
+        PilotRunner.Execute(conn, """
+            UPDATE p SET parent_id=(SELECT id FROM dbo.positions WHERE system_id=@origin AND name=N'S1 origin row')
+              FROM dbo.positions p WHERE p.system_id=@source AND p.name=N'S1 child 129';
+            """, ("@source", p.LargeSystem), ("@origin", origin.SystemId.Value));
+        rejected = false;
+        try { SqlServerWorkspace.CopyContract(p.PilotConnection, p.LargeContract, data with { Name = "Foreign parent must roll back" }, revision); }
+        catch (DBConcurrencyException) { rejected = true; }
+        PilotRunner.Check(rejected && p.Revision() == revision && PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts") == count &&
+            PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log") == audits, "Cross-system child parent was silently rebound in a whole-contract projection");
         var headerOnly = SqlServerWorkspace.CopyContract(p.PilotConnection, p.LargeContract, data with { Name = "Header only" }, p.Revision(), withPositions: false);
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id", ("@id", headerOnly)) == 0,
             "Header-only copy unexpectedly read/copied malformed source rows");

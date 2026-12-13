@@ -1,6 +1,6 @@
 # S-1 — матрица охвата .03: первая конечная привязка реестра
 
-13.12.2026 · S-1.01/.03 · PARTIAL. Текущая snapshot на `322b45ed` + shared position copy patch/rules; первоначальная ревизия GLM была на `40faeea6`. [План](SQL_CONCURRENCY_TODO_20261213.md), [инвентарь](SQL_CONCURRENCY_INVENTORY_20261213.md), [реестр](SQL_CONCURRENCY_CANDIDATES_20261213.csv), [назначения](S1_COVERAGE_20261213.csv). Изменены только утилита анализа и документация: продуктовый writer, схема, данные и релиз не трогались.
+13.12.2026 · S-1.01/.03 · PARTIAL. Текущая snapshot на `7d247826` + contract projection patch/rules; первоначальная ревизия GLM была на `40faeea6`. [План](SQL_CONCURRENCY_TODO_20261213.md), [инвентарь](SQL_CONCURRENCY_INVENTORY_20261213.md), [реестр](SQL_CONCURRENCY_CANDIDATES_20261213.csv), [назначения](S1_COVERAGE_20261213.csv). Изменены только утилита анализа и документация: продуктовый writer, схема, данные и релиз не трогались.
 
 ## Что сделано
 

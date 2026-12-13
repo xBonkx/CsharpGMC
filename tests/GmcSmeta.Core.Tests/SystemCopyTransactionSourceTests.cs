@@ -22,7 +22,7 @@ public sealed class SystemCopyTransactionSourceTests
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
         Assert.Contains("!roots[parent].Outside", physical);
         Assert.Contains("OUTPUT {source},inserted.id INTO @made(src,dst)", physical);
-        Assert.Contains("p.id={source} AND p.system_id=@source", physical);
+        Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
         Assert.Contains("expected.Remove(source)", physical);
         Assert.Contains("!made.TryAdd(source, target)", physical);
         Assert.Contains("ordered.Chunk(BatchSize)", physical);
