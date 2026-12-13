@@ -203,6 +203,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal long SinglePositionId => originals.Length == 1 ? originals[0].PositionId :
         throw new InvalidOperationException("Single procurement original required.");
 
+    internal string DesiredSupplierName => Field == SqlProcurementField.Supplier &&
+        Intent.Changes.Single(c => c.Target.Field == "supplier_id").Desired.Value is long id
+            ? supplierChoices.Single(c => c.Id == id).Name : "";
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
