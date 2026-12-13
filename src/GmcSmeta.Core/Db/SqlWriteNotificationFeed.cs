@@ -61,10 +61,33 @@ public static class SqlWriteNotificationFeed
     public static SqlWriteFeedPage Read(SqlConnection connection, SqlTransaction transaction,
         SqlWriteFeedCursor cursor, int pageSize = 64, CancellationToken token = default, bool requireCompleteGuardCoverage = false)
     {
-        ArgumentNullException.ThrowIfNull(cursor);
         if (pageSize is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        return ReadCore(connection, transaction, cursor, pageSize, token, requireCompleteGuardCoverage, completeOnly: false);
+    }
+
+    internal const int MaxCompleteOperations = 1024;
+
+    // Aggregate views cannot publish a partial window. Read a bounded larger
+    // window in one journal command, not N polls/metadata checks. Never expose
+    // a partial cursor, even when the byte limit rather than row limit is hit.
+    internal static SqlWriteFeedPage ReadCompleteWindow(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteFeedCursor cursor, int maxOperations = MaxCompleteOperations, CancellationToken token = default)
+    {
+        if (maxOperations is < 1 or > MaxCompleteOperations)
+            throw new ArgumentOutOfRangeException(nameof(maxOperations));
+        return ReadCore(connection, transaction, cursor, maxOperations, token,
+            requireCompleteGuardCoverage: true, completeOnly: true);
+    }
+
+    private static SqlWriteFeedPage ReadCore(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteFeedCursor cursor, int pageSize, CancellationToken token,
+        bool requireCompleteGuardCoverage, bool completeOnly)
+    {
+        ArgumentNullException.ThrowIfNull(cursor);
+        token.ThrowIfCancellationRequested();
         var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
         if (!metadata.Ready) return new(cursor, [], reason: "TrackingOrJournalAdmissionUnavailable");
+        if (completeOnly && cursor.IsPartial) return new(cursor, [], reason: "CompleteWindowRequiresCompletedCursor");
         if (cursor.ProtocolEpoch != metadata.Epoch) return new(cursor, [], reason: "ProtocolEpochChanged");
         if (cursor.TrackingStartVersion != metadata.Begin || cursor.JournalTableObjectId != metadata.Table)
             return new(cursor, [], reason: "TrackingGenerationChanged");
@@ -90,7 +113,10 @@ public static class SqlWriteNotificationFeed
         command.Parameters.Add("@after", SqlDbType.BigInt).Value = cursor.AfterVersion;
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = (object?)cursor.AfterOperation ?? DBNull.Value;
         token.ThrowIfCancellationRequested();
-        using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
+        using var registration = SqlReadCancellation.Register(command, token);
+        using var reader = token.CanBeCanceled
+            ? command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
+            : command.ExecuteReader(CommandBehavior.SequentialAccess);
         var events = new List<SqlWriteNotification>();
         var processed = 0;
         long bytes = 0, afterVersion = cursor.AfterVersion;
@@ -125,6 +151,7 @@ public static class SqlWriteNotificationFeed
             afterOperation = operation;
         }
         token.ThrowIfCancellationRequested();
+        if (completeOnly && more) return new(cursor, [], reason: "CompleteWindowBudgetExceeded");
         // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
         var next = more ? new SqlWriteFeedCursor(metadata.Epoch, cursor.Version, metadata.Begin, metadata.Table, upper, afterVersion, afterOperation)
             : new SqlWriteFeedCursor(metadata.Epoch, upper, metadata.Begin, metadata.Table);
@@ -142,7 +169,7 @@ public static class SqlWriteNotificationFeed
         SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
         var guardPredicate = requireCompleteGuardCoverage
             ? " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate : "";
-        using var command = new SqlCommand($"""
+        using var command = new SqlCommand($$"""
             SELECT p.epoch,CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(N'dbo.gmc_write_operations')),
               CHANGE_TRACKING_CURRENT_VERSION(),CASE WHEN EXISTS(
                 SELECT 1 FROM dbo.gmc_write_guard_manifest m JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id
@@ -155,7 +182,8 @@ public static class SqlWriteNotificationFeed
               ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations') WHERE p.id=1 AND p.protocol_version=2;
             """, connection, transaction);
         token.ThrowIfCancellationRequested();
-        using var reader = command.ExecuteReader();
+        using var registration = SqlReadCancellation.Register(command, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
         token.ThrowIfCancellationRequested();
         if (!reader.Read()) return new(Guid.Empty, 0, 0, false);
         token.ThrowIfCancellationRequested();
