@@ -28,7 +28,9 @@ public sealed class SqlWriteSchemaReviewTests
                 ("procurement","stage") => (32,false),
                 ("procurement","source") or ("contracts","smr_mode") => (16,false),
                 ("procurement","updated_by") => (128,false),
-                ("suppliers","name") => (510,false),
+                ("suppliers","name") or ("systems","name") => (510,false),
+                ("systems","order") or ("positions","order") => (4,false),
+                ("systems","stage_sys_src") or ("systems","parent_id") => (8,true),
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
@@ -132,6 +134,22 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(issues,b=>b.Contains("length/nullability: procurement.order_ref"));
         Assert.Contains(issues,b=>b.Contains("numeric storage: contracts.transport_cost"));
         Assert.Contains(issues,b=>b.Contains("unique procurement position identity"));
+    }
+
+    [Fact]
+    public void StructuralAndAggregateMetadataRejectsLossyAmountsAndWrongSectionNameWidth()
+    {
+        var columns = Columns().Where(c=>!(c.Table=="tags" && c.Name=="rules")).Select(c=>
+            (c.Table,c.Name) switch
+            {
+                ("systems","name") => c with { Length=128 },
+                ("systems","smr_amount") => c with { Length=4, Precision=24 },
+                _ => c
+            }).ToArray();
+        var issues = Assess(Healthy(),columns,Composite(),Keys(),[]);
+        Assert.Contains(issues,b=>b.Contains("incompatible column: tags.rules"));
+        Assert.Contains(issues,b=>b.Contains("length/nullability: systems.name"));
+        Assert.Contains(issues,b=>b.Contains("numeric storage: systems.smr_amount"));
     }
 
     [Fact]

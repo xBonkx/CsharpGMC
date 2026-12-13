@@ -36,16 +36,21 @@ internal static class SqlWriteSchemaReview
         ("contracts","discount_percent","float"), ("contracts","company_id","bigint"),
         ("contracts","base_contract_id","bigint"), ("contracts","stage_of","bigint"),
         ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
-        ("contracts","smr_mode","nvarchar"), ("contracts","pnr_cost","float"),
+        ("contracts","smr_mode","nvarchar"), ("contracts","vat_rate","float"),
+        ("contracts","stage_sum","float"), ("contracts","pnr_cost","float"),
         ("contracts","transport_cost","float"), ("contracts","consumables_cost","float"),
         ("contracts","other_cost","float"), ("contracts","reserve_cost","float"),
         ("contracts","pnr_amount","float"), ("contracts","transport_amount","float"),
         ("contracts","smr_amount","float"), ("contracts","smr_percent","float"),
         ("systems","id","bigint"), ("systems","contract_id","bigint"),
+        ("systems","parent_id","bigint"), ("systems","order","int"), ("systems","name","nvarchar"),
+        ("systems","stage_sys_src","bigint"), ("systems","smr_amount","float"),
         ("positions","id","bigint"), ("positions","system_id","bigint"),
         ("positions","parent_id","bigint"), ("positions","stage_src","bigint"),
         ("positions","out_of_kp","bit"),
         ("positions","note","nvarchar"), ("positions","formulas","nvarchar"),
+        ("positions","cost_color","nvarchar"), ("positions","cost_note","nvarchar"),
+        ("positions","name","nvarchar"), ("positions","unit","nvarchar"), ("positions","order","int"),
         ("positions","qty","float"), ("positions","price","float"),
         ("positions","purchase_price","float"), ("positions","work_price","float"),
         ("positions","work_cost","float"), ("positions","work_sell","float"),
@@ -63,7 +68,10 @@ internal static class SqlWriteSchemaReview
         ("procurement","order_ref","nvarchar"), ("procurement","invoice_ref","nvarchar"),
         ("procurement","due_date","date"), ("procurement","stage","nvarchar"),
         ("procurement","source","nvarchar"), ("procurement","updated_at","datetime2"),
-        ("procurement","updated_by","nvarchar"), ("suppliers","id","bigint"), ("suppliers","name","nvarchar")
+        ("procurement","updated_by","nvarchar"), ("suppliers","id","bigint"), ("suppliers","name","nvarchar"),
+        ("smr_costs","contract_id","bigint"), ("smr_costs","amount","float"),
+        ("tags","key","nvarchar"), ("tags","rules","nvarchar"),
+        ("acts","id","bigint"), ("acts","contract_id","bigint"), ("acts","signed","bit"), ("act_lines","act_id","bigint")
     ];
 
     internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
@@ -254,7 +262,9 @@ internal static class SqlWriteSchemaReview
             ("procurement","id",8,false), ("procurement","position_id",8,false), ("procurement","supplier_id",8,true),
             ("procurement","note",-1,false), ("procurement","order_ref",256,false), ("procurement","invoice_ref",256,false),
             ("procurement","due_date",3,true), ("procurement","stage",32,false), ("procurement","source",16,false),
-            ("procurement","updated_by",128,false), ("suppliers","name",510,false), ("contracts","smr_mode",16,false)
+            ("procurement","updated_by",128,false), ("suppliers","name",510,false), ("contracts","smr_mode",16,false),
+            ("systems","name",510,false), ("systems","order",4,false), ("systems","stage_sys_src",8,true),
+            ("systems","parent_id",8,true), ("positions","order",4,false)
         })
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
@@ -267,7 +277,12 @@ internal static class SqlWriteSchemaReview
         var numericFields = new[] { "qty", "price", "purchase_price", "work_price", "work_cost", "work_sell" }
             .Select(field => (Table: "positions", Field: field))
             .Concat(SqlTotalsArticlePolicy.Articles.Select(a => (Table: "contracts", Field: SqlTotalsArticlePolicy.Column(a))))
-            .Append((Table: "procurement", Field: "cost_price"));
+            .Append((Table: "procurement", Field: "cost_price"))
+            .Append((Table: "systems", Field: "smr_amount"))
+            .Append((Table: "contracts", Field: "vat_rate"))
+            .Append((Table: "contracts", Field: "stage_sum"))
+            .Append((Table: "contracts", Field: "discount_percent"))
+            .Append((Table: "smr_costs", Field: "amount"));
         foreach (var key in numericFields)
             if (byName.TryGetValue((key.Table,key.Field), out var numeric) &&
                 (numeric.Length != 8 || numeric.Precision != 53))

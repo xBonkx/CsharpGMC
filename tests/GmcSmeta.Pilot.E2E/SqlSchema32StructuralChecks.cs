@@ -115,6 +115,9 @@ internal static class SqlSchema32StructuralChecks
         Article(0m);
         Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.ConfirmedFenced,"Fenced mode replayed.");
         Pass("s1_schema32_safe_mode_exact_history_scope_and_financial_resync");
+        // Prepare the delayed SAFE operation while the zero-money proof is
+        // still valid. Later work_sell changes intentionally invalidate it.
+        var delayedMode=SetMode(Mode(),"pos");
 
         Numeric("12.5");
         var transferBasis=Transfer();
@@ -163,7 +166,6 @@ internal static class SqlSchema32StructuralChecks
         try { _=Section(signedContract,signedRow); throw new Exception("Signed section rename admitted."); }
         catch(SqlWriteDependencyException) { }
         Pass("s1_schema32_section_rename_exact_history_peer_conflict_signed_guard");
-        var delayedMode=SetMode(Mode(),"pos");
         var delayedTransfer=Move(Transfer());
         var delayedRename=Rename(RenameOriginal(),"delayed name");
         return new(outcomes.ToArray(),[
