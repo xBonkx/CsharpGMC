@@ -224,43 +224,116 @@ public sealed class SqlNoteFeedPublicationGate
             (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0));
     }
 
-    // Narrow bridge for the plain-position queue. Derive masks from the actual
-    // immutable command rather than trusting a second list supplied by the UI.
-    // Financial aggregate/procurement/structural commands need their own proof.
+    // Derive protected masks from immutable command evidence, never from a
+    // second caller-provided list. This is projection protection, not SQL admission.
     internal IDisposable AcquirePositionIntentPending(SqlWriteIntent intent)
     {
         RequireOwner();
+        if (_view.IsTotalsArticles || _view.ProcurementPositions is not null)
+            throw new InvalidOperationException("Plain position projection required.");
+        return AcquireIntentPending(intent);
+    }
+
+    internal IDisposable AcquireIntentPending(SqlWriteIntent intent)
+    {
+        RequireOwner();
         ArgumentNullException.ThrowIfNull(intent);
-        if (_closed || _requiresResync || _view.IsTotalsArticles ||
-            _view.ProcurementPositions is not null || intent.ProtocolEpoch != _cursor.ProtocolEpoch)
-            throw new InvalidOperationException("The position command does not belong to an active feed context.");
+        if (_closed || _requiresResync || intent.ProtocolEpoch != _cursor.ProtocolEpoch)
+            throw new InvalidOperationException("The command does not belong to an active feed context.");
         var owners = new Dictionary<long, long>();
         var systems = new HashSet<long>();
+        var procurementRows = new Dictionary<long, long>();
+        var rowProcurements = new Dictionary<long, long>();
         foreach (var original in intent.Expectations)
         {
             var target = original.Target;
-            if (target.Entity == SqlWriteEntity.Position && target.Field == "system_id" &&
-                original.Expected.Value is long system && system > 0)
-                owners.Add(target.Id, system);
-            if (target.Entity == SqlWriteEntity.System && target.Field == "contract_id" &&
-                original.Expected.Value is long contract && contract == _view.ContractId)
+            if (original.Expected.Value is not long id || id <= 0) continue;
+            if (target.Entity == SqlWriteEntity.Position && target.Field == "system_id")
+                owners.Add(target.Id, id);
+            else if (target.Entity == SqlWriteEntity.System && target.Field == "contract_id" && id == _view.ContractId)
                 systems.Add(target.Id);
+            else if (target.Entity == SqlWriteEntity.Procurement && target.Field == "position_id")
+                procurementRows.Add(target.Id, id);
+            else if (target.Entity == SqlWriteEntity.Position && target.Field == "procurement_id")
+                rowProcurements.Add(target.Id, id);
         }
+
+        bool OwnsRow(long id) => owners.TryGetValue(id, out var system) && systems.Contains(system);
         var masks = new Dictionary<long, SqlPositionFeedFields>();
-        foreach (var change in intent.Changes)
+        var financial = _view.FinancialRows is not null;
+        var financialMask = SqlNoteFeedView.FinancialProjectionFields |
+            (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0);
+
+        void Add(long id, SqlPositionFeedFields fields)
         {
-            var target = change.Target;
-            var fields = SqlPositionFeedProjection.GroupFor(target.Field);
-            if (target.Entity != SqlWriteEntity.Position || fields == 0 || (fields & ~_view.Fields) != 0 ||
-                !_view.Positions.Contains(target.Id) || !owners.TryGetValue(target.Id, out var system) ||
-                !systems.Contains(system))
-                throw new InvalidOperationException("Exact displayed position membership and field coverage required.");
-            masks[target.Id] = masks.GetValueOrDefault(target.Id) | fields;
-            if (masks.Count > SqlNoteWriteBatchAdapter.MaxPositions)
-                throw new InvalidOperationException("Pending position group exceeds the admitted batch size.");
+            masks[id] = masks.GetValueOrDefault(id) | fields;
+            if (masks.Count > SqlNoteWriteBatchAdapter.MaxPositions + (financial ? 1 : 0))
+                throw new InvalidOperationException("Pending group exceeds the admitted batch size.");
         }
-        // Validate every member first. Never leave a partial protection group
-        // after rejecting a later member. All changes remain in the same intent.
+
+        bool TryProtect(SqlWriteTarget target, bool written)
+        {
+            if (target.Entity == SqlWriteEntity.Contract)
+            {
+                var fields = SqlTotalsArticleFeed.GroupFor(target.Field);
+                if (fields == 0) return !written; // structural originals are not editable fields
+                if (!_view.IsTotalsArticles || target.Id != _view.ContractId || (fields & ~_view.Fields) != 0)
+                    return false;
+                Add(target.Id, fields);
+                return true;
+            }
+            if (target.Entity == SqlWriteEntity.Position)
+            {
+                var fields = SqlPositionFeedProjection.GroupFor(target.Field);
+                if (fields == 0) return !written;
+                if (!OwnsRow(target.Id)) return false;
+                if (financial)
+                {
+                    if (!_view.FinancialRows!.Contains(target.Id) || (fields & ~financialMask) != 0) return false;
+                    Add(target.Id, financialMask);
+                    return true;
+                }
+                if (_view.IsTotalsArticles || _view.ProcurementPositions is not null ||
+                    !_view.Positions.Contains(target.Id) || (fields & ~_view.Fields) != 0) return false;
+                Add(target.Id, fields);
+                return true;
+            }
+            if (target.Entity == SqlWriteEntity.Procurement)
+            {
+                var fields = SqlProcurementFeedProjection.GroupFor(target.Field);
+                if (fields == 0) return !written;
+                var map = financial ? _view.FinancialProcurements : _view.ProcurementPositions;
+                if (map is null || !map.TryGetValue(target.Id, out var row) || !OwnsRow(row) ||
+                    !procurementRows.TryGetValue(target.Id, out var expectedRow) || expectedRow != row ||
+                    !rowProcurements.TryGetValue(row, out var expectedProcurement) || expectedProcurement != target.Id)
+                    return false;
+                if (financial)
+                {
+                    // The financial feed only integrates cost and supplier/source.
+                    // A source companion is grouped with Supplier, not a separate stage edit.
+                    if (target.Field is not ("cost_price" or "supplier_id" or "source")) return false;
+                    Add(row, financialMask);
+                }
+                else
+                {
+                    if ((fields & ~_view.Fields) != 0) return false;
+                    Add(row, fields);
+                }
+                return true;
+            }
+            return !written; // directory and identity dependencies stay SQL guards
+        }
+
+        foreach (var change in intent.Changes)
+            if (!TryProtect(change.Target, written: true))
+                throw new InvalidOperationException("Exact displayed membership and field coverage required.");
+        // Include projected read dependencies such as markup work_cost, not
+        // just written cells. Unknown structural originals remain SQL guards.
+        foreach (var expectation in intent.Expectations)
+            if (!TryProtect(expectation.Target, written: false))
+                throw new InvalidOperationException("Exact displayed dependency coverage required.");
+
+        // Validate every member first. Never leave a partial protection group.
         var leases = new List<IDisposable>(masks.Count);
         try
         {
