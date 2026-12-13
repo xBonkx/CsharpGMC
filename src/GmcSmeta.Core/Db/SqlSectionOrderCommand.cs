@@ -172,44 +172,7 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
-        var changed=intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
-        if(changed.Length==0) return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Expected)));
-        using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
-        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.ContractId;
-        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
-        cmd.Parameters.Add("@time",SqlDbType.DateTime2).Value=DateTime.Now;
-        cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=Environment.UserName;
-        cmd.Parameters.Add("@op",SqlDbType.NVarChar,32).Value=intent.OperationId.ToString("N");
-        var values=new string[changed.Length];
-        for(var i=0;i<changed.Length;i++)
-        {
-            var c=changed[i];
-            values[i]=$"(@id{i},@old{i},@next{i})";
-            cmd.Parameters.Add($"@id{i}",SqlDbType.BigInt).Value=c.Target.Id;
-            cmd.Parameters.Add($"@old{i}",SqlDbType.Int).Value=Convert.ToInt32(c.Expected.Value);
-            cmd.Parameters.Add($"@next{i}",SqlDbType.Int).Value=Convert.ToInt32(c.Desired.Value);
-        }
-        cmd.CommandText="SET NOCOUNT ON; DECLARE @v TABLE(id bigint PRIMARY KEY,old_order int,next_order int); INSERT @v VALUES " +
-            string.Join(",",values) + ";" + """
-            DECLARE @actual TABLE(id bigint PRIMARY KEY,before_order int,after_order int);
-            UPDATE sy SET [order]=v.next_order OUTPUT inserted.id,deleted.[order],inserted.[order] INTO @actual
-            FROM dbo.systems sy JOIN @v v ON sy.id=v.id
-            WHERE sy.contract_id=@contract AND sy.[order]=v.old_order;
-            IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v) THROW 51007,'Section order CAS incomplete',1;
-            INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-            SELECT @time,@user,N'system',id,N'reorder',CONCAT(before_order,N' -> ',after_order,N'; op=',@op),@contract,@object FROM @actual;
-            IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @v) THROW 51007,'Section order audit incomplete',1;
-            SELECT id,before_order,after_order FROM @actual ORDER BY id;
-            """;
-        var actual=new List<SqlWriteAppliedChange>(intent.Changes.Count);
-        using(var reader=cmd.ExecuteReader())
-        {
-            while(reader.Read())
-                actual.Add(new(new(SqlWriteEntity.System,SqlInteger.ReadInt64(reader,0),"order"),
-                    SqlWriteValue.From(SqlInteger.ReadInt32(reader,1)),SqlWriteValue.From(SqlInteger.ReadInt32(reader,2))));
-            if(reader.NextResult() || actual.Count!=changed.Length) throw new InvalidDataException("Incomplete section reorder receipt.");
-        }
-        actual.AddRange(intent.Changes.Where(c=>c.Expected.Equals(c.Desired)).Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Expected)));
-        return new(intent,actual);
+        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
+            original.ContractId,original.Identity.ObjectId);
     }
 }
