@@ -20,6 +20,8 @@ internal static class SqlConcurrencyProtocolChecks
             if (!Equals(provenance.ExecuteScalar(), nonce)) throw new InvalidOperationException("Fixture nonce mismatch.");
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
+        Pass("s1_legacy_workspace_accepts_clean_fixture_before_protocol_install");
 
         using var second = new SqlConnection(cs);
         second.Open();
