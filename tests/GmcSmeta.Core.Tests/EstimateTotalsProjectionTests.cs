@@ -82,4 +82,58 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(15m, total.Total);
         Assert.Equal(0, total.Positions);
     }
+    [Theory]
+    [InlineData(false, "sum")]
+    [InlineData(false, "percent")]
+    [InlineData(false, "systems")]
+    [InlineData(false, "pos")]
+    [InlineData(true, "sum")]
+    [InlineData(true, "percent")]
+    [InlineData(true, "systems")]
+    [InlineData(true, "pos")]
+    public void ScopedFinancialProjectionUsesCanonicalClientTotalsForEveryMode(bool vatTop, string mode)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("key", typeof(string)); table.Columns.Add("rules", typeof(string));
+        table.Rows.Add("qa", vatTop ? "{\"round_rows\":true,\"vat_top\":true}" : "{}");
+        using var reader = table.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var contract = new TotalsContract(17, "kp", "qa", 22m, mode, 12m, 10m, 5m, 7m, 2.5m);
+        var systems = new[] { new TotalsSystem(20, 3m) };
+        var original = Totals.CalculateOne(rules, contract, systems,
+            [new(20, 2m, 1.005m, 0.125m, false, false)], 1);
+        var observed = Totals.CalculateOne(rules, contract, systems,
+            [new(20, 7m, 2.015m, 0.55m, false, false)], 1);
+        var lines = new[] {
+            new CostTotalsLine("mat", "Материалы", 80m, original.Materials, false, false),
+            new CostTotalsLine("smr", "СМР", 90m, original.Smr, false, mode == "sum"),
+            new CostTotalsLine("pnr", "ПНР", 2m, 7m, true, true),
+            new CostTotalsLine("trans", "Транспорт", 3m, 5m, true, true),
+            new CostTotalsLine("consumables", "Расходные", 4m, null, true, false),
+            new CostTotalsLine("other", "Прочие", null, null, true, false),
+            new CostTotalsLine("reserve", "Резерв", 6m, null, true, false)
+        };
+        var before = new CostTotalsData(lines, 1, vatTop, original.VatRate,
+            SqlServerCostTotals.DisplayVat(original, vatTop), original.Total, false, mode == "sum")
+            { DiscountPercent = original.DiscountPercent };
+        var amounts = new CostSummaryAmounts(123.456m, 17m, 234.567m, 40m, 15m, 12m,
+            observed.Materials, observed.Smr);
+        Assert.True(SqlFinancialArticleSnapshot.SameClientContext(original, observed));
+        Assert.False(SqlFinancialArticleSnapshot.SameClientContext(original, observed with { Positions = 2 }));
+        Assert.False(SqlFinancialArticleSnapshot.SameClientContext(original, observed with { DiscountPercent = 3m }));
+        Assert.False(SqlFinancialArticleSnapshot.SameClientContext(original, observed with { Transport = 6m }));
+        var next = SqlServerCostTotals.ApplyFinancialAmounts(before, amounts, observed, 0);
+        Assert.Equal(observed.Materials, next.Lines[0].Sell);
+        Assert.Equal(observed.Smr, next.Lines[1].Sell);
+        Assert.Equal(123.46m, next.Lines[0].Cost);
+        Assert.Equal(234.57m, next.Lines[1].Cost);
+        Assert.Equal(observed.Total, next.Total);
+        Assert.Equal(vatTop ? decimal.Round(observed.Vat, 2) : 0m, next.Vat);
+        Assert.Equal(observed.DiscountPercent, next.DiscountPercent);
+        Assert.Equal(before.Lines.Skip(2), next.Lines.Skip(2));
+        Assert.Equal(before.SmrEditable, next.SmrEditable);
+        Assert.Equal(0, next.NoCost);
+        Assert.Same(next, SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 0));
+    }
+
 }
