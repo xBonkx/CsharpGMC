@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlWritePreparation
 {
     internal static SqlWriteJournalResult Read(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing)
+        SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         SqlWriteScopeLocks.AppendAcquisition(command, plan);
@@ -15,7 +15,7 @@ internal static class SqlWritePreparation
         // No intervening statement may reset it. Existing terminal evidence remains readable
         // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
         command.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
-        if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent);
+        if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent, requiredKinds);
         else SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);
         command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";
