@@ -113,30 +113,57 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.RequireTargets(rows);
         Array.Sort(rows, (a, b) => a.PositionId.CompareTo(b.PositionId));
         var field = rows[0].Field;
+        var originals = rows.Select(row => new Basis(row.Identity, row.Price, row.FormulaEvidence,
+            markupPercent is null ? null : row.MarkupCost)).ToArray();
+        return Build(originals, field, operationId, session, inputs, group, displayGroup, markupPercent);
+    }
+
+    private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
+        Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
+        SqlCostGroupOriginal? displayGroup, decimal? markupPercent)
+    {
         var column = SqlPositionNumericPolicy.Column(field);
-        var originals = new Basis[rows.Length];
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         var stride = hasFormula ? 2 : 1;
-        var changes = new SqlWriteChange[rows.Length * stride];
-        for (var i = 0; i < rows.Length; i++)
+        var changes = new SqlWriteChange[originals.Length * stride];
+        for (var i = 0; i < originals.Length; i++)
         {
-            var row = rows[i];
-            var formula = row.FormulaEvidence;
-            var original = originals[i] = new(row.Identity, row.Price, formula, markupPercent is null ? null : row.MarkupCost);
+            var original = originals[i];
+            var formula = original.Formula;
             var desired = markupPercent is decimal percent
-                ? (Value: SqlPositionNumericPolicy.PrepareMarkup(row.Price, row.MarkupCost!, percent), Formula: formula)
-                : SqlPositionNumericPolicy.Prepare(field, row.Price, formula, inputs![row.PositionId]);
+                ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
+                : SqlPositionNumericPolicy.Prepare(field, original.Price, formula, inputs![original.Identity.PositionId]);
             if (hasFormula)
                 changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
-            changes[i * stride + stride - 1] = new(Target(original, column), row.Price, desired.Value);
+            changes[i * stride + stride - 1] = new(Target(original, column), original.Price, desired.Value);
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
         var intent = new SqlWriteIntent(operationId, session, markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
-            dependencies, group, rows[0].ProtocolEpoch);
+            dependencies, group, originals[0].Identity.ProtocolEpoch);
         return new(originals, intent, field, displayGroup);
+    }
+
+    /// <summary>
+    /// Prepare a NEW single direct edit after the owner has published this exact
+    /// confirmed receipt and the displayed original is still current locally.
+    /// No SQL read or synthetic whole formula map. SQL still checks all original
+    /// dependencies and the expected logical key under its normal locks.
+    /// Not a retry, not a way to rebase already-submitted input.
+    /// </summary>
+    public SqlPurchasePriceKeyCommand CreateNextConfirmed(Guid ownerSession,
+        SqlWriteExecutionResult result, Guid operationId, string input)
+    {
+        if (originals.Length != 1 || displayGroup is not null || markup || Intent.AtomicGroupId is not null)
+            throw new InvalidOperationException("A fresh displayed group is required for grouped or markup input.");
+        if (operationId == Intent.OperationId)
+            throw new ArgumentException("New input requires a new operation identity.", nameof(operationId));
+        var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
+        var advanced = AdvanceBasis(receipt);
+        return Build(advanced, Field, operationId, ownerSession,
+            new Dictionary<long, string> { [advanced[0].Identity.PositionId] = input }, null, null, null);
     }
 
     private (SqlWriteChange? Formula, SqlWriteChange Price) Changes(int index)
@@ -156,21 +183,27 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlPurchasePriceKeyCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId, bool allowUnchanged)
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
+        var advanced = AdvanceBasis(result.Receipt!);
+        return new(advanced, step.CreateInverse(operationId, markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
+    }
+
+    private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
+    {
         var advanced = new Basis[originals.Length];
         // The inverse needs only our exact confirmed logical values, not the
         // latest whole map. Never synthesize a raw-map UI baseline from the ACK.
         for (var i = 0; i < advanced.Length; i++)
         {
             var (formula, price) = Changes(i);
-            var f = formula is null ? null : result.Receipt!.Changes[i * 2];
-            var p = result.Receipt!.Changes[formula is null ? i : i * 2 + 1];
+            var f = formula is null ? null : receipt.Changes[i * 2];
+            var p = receipt.Changes[formula is null ? i : i * 2 + 1];
             if (formula is not null && (f!.Target != formula.Target ||
                 !f.Before.Equals(formula.Expected) || !f.After.Equals(formula.Desired)) ||
                 p.Target != price.Target || !p.Before.Equals(price.Expected) || !p.After.Equals(price.Desired))
                 throw new InvalidOperationException("Logical numeric receipt mismatch.");
             advanced[i] = new(originals[i].Identity, p.After, f?.After ?? SqlWriteValue.From(null), originals[i].MarkupCost);
         }
-        return new(advanced, step.CreateInverse(operationId, markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
+        return advanced;
     }
 
     private void RequireIntent(SqlWriteIntent intent)
