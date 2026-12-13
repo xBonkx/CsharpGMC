@@ -48,38 +48,39 @@ internal static class PreviewGridPaste
         if (grid.CurrentCell != anchor) { error = "Начальная ячейка изменилась."; return false; }
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
         int col = Array.IndexOf(columns, anchor.Column), row = grid.Items.IndexOf(anchor.Item);
-        if (row < 0 || col < 0 || row + values.Count > grid.Items.Count || col + values[0].Count > columns.Length)
-        { error = "Диапазон выходит за пределы таблицы."; return false; }
+        bool Resolve(ClipboardRangePlan.Cell cell, out (T Row, PropertyInfo Property, object? Value) target, out string error)
+        {
+            target = default;
+            error = "Строка не поддерживает вставку.";
+            if (grid.Items[cell.Row] is not T item) return false;
+            if (columns[cell.Column] is not DataGridTextColumn column || column.IsReadOnly ||
+                column.Binding is not Binding binding || binding.Mode == BindingMode.OneWay ||
+                binding.Path?.Path is not string propertyName || !editableProperties.Contains(propertyName))
+            { error = "В диапазоне есть недоступная для редактирования колонка."; return false; }
+            var property = typeof(T).GetProperty(propertyName);
+            if (property?.SetMethod is not { IsPublic: true } || property.GetIndexParameters().Length != 0)
+            { error = "Колонка не поддерживает вставку."; return false; }
+            var input = cell.Text;
+            object? value;
+            if (property.PropertyType == typeof(string)) value = input;
+            else if (property.PropertyType == typeof(decimal) || property.PropertyType == typeof(decimal?))
+            {
+                if (input.Trim().Length == 0 && property.PropertyType == typeof(decimal?)) value = null;
+                else if (decimal.TryParse(input.Replace(" ", "").Replace("\u00a0", "").Replace("\u202f", "").Replace(',', '.'),
+                    NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) &&
+                    number >= 0m && number <= GmcSmeta.Core.NumberText.MaxNumber) value = number;
+                else { error = $"Некорректное число: строка {cell.Row - row + 1}, колонка {cell.Column - col + 1}."; return false; }
+            }
+            else { error = "Колонка не поддерживает вставку."; return false; }
+            target = (item, property, value);
+            error = "";
+            return true;
+        }
 
         // Every target and value is checked before modifying any detached model row.
-        var targets = new List<(T Row, PropertyInfo Property, object? Value)>();
-        for (int y = 0; y < values.Count; y++)
-        {
-            if (grid.Items[row + y] is not T item) return false;
-            for (int x = 0; x < values[y].Count; x++)
-            {
-                if (columns[col + x] is not DataGridTextColumn column || column.IsReadOnly ||
-                    column.Binding is not Binding binding || binding.Mode == BindingMode.OneWay ||
-                    binding.Path?.Path is not string propertyName || !editableProperties.Contains(propertyName))
-                { error = "В диапазоне есть недоступная для редактирования колонка."; return false; }
-                var property = typeof(T).GetProperty(propertyName);
-                if (property?.SetMethod is not { IsPublic: true } || property.GetIndexParameters().Length != 0)
-                { error = "Колонка не поддерживает вставку."; return false; }
-                var input = values[y][x];
-                object? value;
-                if (property.PropertyType == typeof(string)) value = input;
-                else if (property.PropertyType == typeof(decimal) || property.PropertyType == typeof(decimal?))
-                {
-                    if (input.Trim().Length == 0 && property.PropertyType == typeof(decimal?)) value = null;
-                    else if (decimal.TryParse(input.Replace(" ", "").Replace("\u00a0", "").Replace("\u202f", "").Replace(',', '.'),
-                        NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) &&
-                        number >= 0m && number <= GmcSmeta.Core.NumberText.MaxNumber) value = number;
-                    else { error = $"Некорректное число: строка {y + 1}, колонка {x + 1}."; return false; }
-                }
-                else { error = "Колонка не поддерживает вставку."; return false; }
-                targets.Add((item, property, value));
-            }
-        }
+        if (!ClipboardRangePlan.TryCreate<(T Row, PropertyInfo Property, object? Value)>(
+            values, row, col, grid.Items.Count, columns.Length, Resolve, out var targets, out error))
+            return false;
 
         // Only public auto-properties of the three detached preview DTOs are allowed.
         // Setters do not write to storage or invoke application commands.
