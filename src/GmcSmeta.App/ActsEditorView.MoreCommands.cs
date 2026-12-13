@@ -20,8 +20,7 @@ public partial class ActsEditorView
         bool SameSnapshot() => IsVisible && IsCurrentActCommand(snapshot.Target) &&
             ReferenceEquals(snapshot.Sheet, _sheet) &&
             (!selectionRequired || GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(snapshot.Selection));
-        if (!SameSnapshot() || !ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) || !SameSnapshot())
+        if (!SameSnapshot() || !GridEditInteraction.TryCommitEditor(ActGrid) || !SameSnapshot())
         {
             SetStatus("Данные или выделение изменились. Откройте меню заново.", true);
             return null;

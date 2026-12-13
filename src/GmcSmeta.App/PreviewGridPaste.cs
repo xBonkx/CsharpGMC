@@ -43,7 +43,7 @@ internal static class PreviewGridPaste
             grid.SelectionUnit != DataGridSelectionUnit.Cell) return false;
         if (!TryParse(text, out var values)) { error = "Нужен прямоугольный диапазон до 10 000 ячеек."; return false; }
         var anchor = grid.CurrentCell;
-        if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(grid))
         { error = "Сначала исправьте текущую ячейку."; return false; }
         if (!ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
             !ReferenceEquals(grid.CurrentCell.Column, anchor.Column) ||

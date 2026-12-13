@@ -78,8 +78,7 @@ internal static class GridSelectionScope
     {
         if (!IsCurrentVisibleCell(grid, cell)) return false;
         // Never discard an active, uncommittable editor to retarget a command.
-        if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !grid.CommitEdit(DataGridEditingUnit.Row, true)) return false;
+        if (!GridEditInteraction.TryCommitEditor(grid)) return false;
         if (!IsCurrentVisibleCell(grid, cell)) return false;
         grid.UnselectAllCells();
         grid.CurrentCell = cell;
@@ -154,8 +153,7 @@ internal static class GridSelectionScope
     internal static bool SelectRows<T>(DataGrid grid, IEnumerable<T> selection) where T : class
     {
         var rows = selection.Distinct(ReferenceEqualityComparer.Instance).ToArray();
-        if (rows.Length == 0 || !grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !grid.CommitEdit(DataGridEditingUnit.Row, true)) return false;
+        if (rows.Length == 0 || !GridEditInteraction.TryCommitEditor(grid)) return false;
         var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
         if (columns.Length == 0 || rows.Any(row => !current.Contains(row))) return false;

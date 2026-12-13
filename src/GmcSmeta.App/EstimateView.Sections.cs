@@ -35,8 +35,7 @@ public partial class EstimateView
             return;
         }
 
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites) return;
         var baseline = MoveWriteBaseline(revision);
@@ -136,8 +135,7 @@ public partial class EstimateView
             SetStatus("Сначала обнови смету: данные на сервере изменились.", true);
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         if (_estimate is not { } snapshot || !CanAppendImport(revision) || HasUnsettledCacheWrites) return;
         var baseline = MoveWriteBaseline(revision);
@@ -318,8 +316,7 @@ public partial class EstimateView
             SetStatus("Сначала обнови смету: есть неподтверждённые правки.", true);
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
         if (EstimateGrid.SelectedItems.Count > 1)
         {
@@ -477,8 +474,7 @@ public partial class EstimateView
             return;
         }
 
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))
@@ -607,8 +603,7 @@ public partial class EstimateView
     private async Task IndentSelectedAsync(bool makeSub)
     {
         if (!ActiveEstimateWriter() || !CanPlaceEstimateRows ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
+            !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
             !CanPlaceEstimateRows)
         {
             SetStatus("Вложенность доступна только в обычном порядке КП без фильтра и незавершённых записей.", true);
@@ -679,8 +674,7 @@ public partial class EstimateView
     {
         if (_estimate?.Locked != false) return;
         if (_moveReadbackPending && TryQueueMoveStep(direction)) return;
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CanReorderEstimateRows)
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !CanReorderEstimateRows)
         {
             SetStatus("Перестановка доступна в исходном порядке, без фильтров и незавершённых записей.", true);
             return;
@@ -719,8 +713,7 @@ public partial class EstimateView
             SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).", true);
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid))
         {
             ShowPositionDeleteError("Заверши редактирование ячейки перед удалением.");
             return;
@@ -910,8 +903,7 @@ public partial class EstimateView
             SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).", true);
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid))
         {
             SetStatus("Заверши редактирование ячейки перед удалением.", true);
             return;
@@ -959,8 +951,7 @@ public partial class EstimateView
             QueuePositionMoveFromPicker();
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         if (!CanPlaceEstimateRows)
         {
             SetStatus("Перенос доступен только в обычном порядке КП, без фильтра и незавершённых записей.", true);
@@ -1068,8 +1059,7 @@ public partial class EstimateView
     private async Task PasteExcelAsync(string? validatedText = null)
     {
         if (_estimate?.Locked != false) return;
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true))
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid))
         {
             SetStatus("Заверши редактирование перед вставкой.", true);
             return;

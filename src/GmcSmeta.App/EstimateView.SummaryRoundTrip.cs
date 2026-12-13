@@ -31,8 +31,7 @@ public partial class EstimateView
     {
         if (_summaryExcelCancellation is not null || !SummaryRoundTripCurrent(target) ||
             import && !SummaryRoundTripCanImport(target)) return;
-        if (!SummaryGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !SummaryGrid.CommitEdit(DataGridEditingUnit.Row, true) || !SummaryRoundTripCurrent(target)) return;
+        if (!GridEditInteraction.TryCommitEditor(SummaryGrid) || !SummaryRoundTripCurrent(target)) return;
         using var cancellation = new CancellationTokenSource();
         _summaryExcelCancellation = cancellation;
         var token = cancellation.Token;

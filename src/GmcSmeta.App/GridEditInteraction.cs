@@ -166,6 +166,13 @@ internal static class GridEditInteraction
         return true;
     }
 
+    // Commit the cell first, then its row, exactly as WPF command handlers
+    // previously did. A failed cell validation must never commit the row.
+    // The caller still owns document/revision/selection guards and SQL writes.
+    internal static bool TryCommitEditor(DataGrid grid) =>
+        grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
+        grid.CommitEdit(DataGridEditingUnit.Row, true);
+
     internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
 
     private static FrameworkElement? ActiveEditorContent(DataGrid grid) =>

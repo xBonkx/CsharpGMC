@@ -33,8 +33,7 @@ public partial class CostSummaryPane
     {
         if (_roundTripCancellation is not null || !RoundTripCurrent(target, attachment, generation) ||
             import && !RoundTripCanImport(target, attachment, generation)) return;
-        if (!SummaryGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !SummaryGrid.CommitEdit(DataGridEditingUnit.Row, true) || !RoundTripCurrent(target, attachment, generation)) return;
+        if (!GridEditInteraction.TryCommitEditor(SummaryGrid) || !RoundTripCurrent(target, attachment, generation)) return;
         using var cancellation = new CancellationTokenSource();
         _roundTripCancellation = cancellation;
         var token = cancellation.Token;

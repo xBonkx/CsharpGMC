@@ -196,8 +196,7 @@ public partial class EstimateView
             SetStatus("Сначала обнови смету: данные изменились.", true);
             return;
         }
-        if (!EstimateGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !EstimateGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         if (!CanAppendImport(revision) || HasUnsettledCacheWrites) return;
         var rows = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();

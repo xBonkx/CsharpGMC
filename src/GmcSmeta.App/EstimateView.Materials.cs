@@ -1161,8 +1161,7 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||
             !MaterialsClearIds(field, column).SequenceEqual(ids) || (field is "price" or "cost_price") && MaterialsLocked ||
-            !MaterialsGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !MaterialsGrid.CommitEdit(DataGridEditingUnit.Row, true) || !MaterialsSnapshotReady ||
+            !GridEditInteraction.TryCommitEditor(MaterialsGrid) || !MaterialsSnapshotReady ||
             revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids))
         {
             SetStatus("Очистка недоступна: проверьте выделение, блокировку и обновите материалы.", true);

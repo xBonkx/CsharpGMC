@@ -67,7 +67,7 @@ public partial class ActsEditorView
         var revision = _revision;
         var generation = _actLoadGeneration;
         var baseline = ActBaselineAt(revision);
-        if (!ActGrid.CommitEdit(DataGridEditingUnit.Cell, true) || !ActGrid.CommitEdit(DataGridEditingUnit.Row, true) ||
+        if (!GridEditInteraction.TryCommitEditor(ActGrid) ||
             !CanCreateAct || !IsVisible || !stillCurrent() || _connectionString != connectionString || _contractId != contractId ||
             _revision != revision || _actLoadGeneration != generation) return;
         DateTime? contractStart;
