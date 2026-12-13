@@ -38,6 +38,9 @@ public static class CostRowPreview
             extra.Add(index);
         }
 
+        internal bool TryFindUnique(long id, out int index) =>
+            _first.TryGetValue(id, out index) && !(_duplicates?.ContainsKey(id) ?? false);
+
         internal IReadOnlyList<int>? Select(IReadOnlySet<long> ids)
         {
             // Only default equality is proved by this index. Custom sets
@@ -98,6 +101,30 @@ public static class CostRowPreview
     internal static IReadOnlyList<T> MapSelectedById<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
         Func<T, long> identity, Func<T, T> project) where T : class =>
         MapSelectedCore(rows, ids, identity, project, indexStableIds: true);
+
+    // A SQL readback must reject ambiguous identities, unlike a preview that
+    // deliberately maps every duplicate. Reuse an existing stable index only
+    // when the selector is the exact one used to build it.
+    internal static bool TryGetUniqueById<T>(IReadOnlyList<T> rows, long id, Func<T, long> identity,
+        out T? row, CancellationToken token = default) where T : class
+    {
+        token.ThrowIfCancellationRequested();
+        row = null;
+        if (rows is OwnedRows<T> owned && owned.Index is { } cached && cached.Matches(identity))
+        {
+            if (!cached.TryFindUnique(id, out var index)) return false;
+            row = rows[index];
+            return true;
+        }
+        foreach (var candidate in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (identity(candidate) != id) continue;
+            if (row is not null) { row = null; return false; }
+            row = candidate;
+        }
+        return row is not null;
+    }
 
     private static IReadOnlyList<T> MapSelectedCore<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
         Func<T, long> identity, Func<T, T> project, bool indexStableIds) where T : class
