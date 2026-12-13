@@ -31,6 +31,7 @@
 | Меню | [CTX TODO](CONTEXT_MENU_TODO_20261124.md) |
 | Дизайн | [UI TODO](UI_VISUAL_TODO_20261124.md), [сводная](COST_SUMMARY_VISUAL_TODO_20261125.md), [WPF audit](WPF_VISUAL_AUDIT.md) |
 | Договоры | [AGR TODO](AGREEMENT_ANNEX_TODO_20261127.md), [модель](AGREEMENT_STORAGE_PROPOSAL_20261127.md), [карта](MAP.md) |
+| Совместная запись и скорость SQL | [SQL-CONCUR-01: отдельный TODO, 54 подзадачи](SQL_CONCURRENCY_TODO_20261213.md) |
 | Архитектура | [ARCH TODO](ARCHITECTURE_SIZE_TODO_20261126.md) |
 | Тестовый режим | [DEMO TODO](DEMO_MODE_TODO_20261128.md) |
 | Перенос, выпуск, SQL | [Python parity](PYTHON_0664_TO_0679_PARITY.md), [SQL release](SQL_MIGRATION_RELEASE_TODO.md), [миграция](MIGRATION.md), [Pilot E2E](SQL_PILOT_E2E.md), [Remote setup](REMOTE_SQL_SETUP.md) |
