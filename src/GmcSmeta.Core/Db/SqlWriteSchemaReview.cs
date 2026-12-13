@@ -64,15 +64,7 @@ internal static class SqlWriteSchemaReview
         conn.Open();
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-        using (var identity = new SqlCommand("SELECT CASE WHEN " + SqlWriteClientAdmission.OwnedFixturePredicate +
-            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 })
-        {
-            identity.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
-            using var cancel = SqlReadCancellation.Register(identity, token);
-            if (!Equals(identity.ExecuteScalar(), 1))
-                throw new InvalidOperationException("Owned schema review fixture mismatch.");
-        }
-        var result = Capture(conn, tx, token);
+        var result = Capture(conn, tx, nonce, token);
         tx.Commit();
         return result;
     }
@@ -80,10 +72,9 @@ internal static class SqlWriteSchemaReview
     // Only the owned entry or the already-owned fixture runner may call this.
     // ReadCommitted metadata report is diagnostic, not a coherent cutover
     // certificate. Quiesce DDL independently before comparing two reports.
-    internal static Report Capture(SqlConnection conn, SqlTransaction tx, CancellationToken token = default)
+    internal static Report Capture(SqlConnection conn, SqlTransaction tx, string nonce, CancellationToken token = default)
     {
-        SqlWriteClientAdmission.RequireScopedPilot(conn);
-        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Active review transaction required.");
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand("""
             SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(int,d.compatibility_level),
