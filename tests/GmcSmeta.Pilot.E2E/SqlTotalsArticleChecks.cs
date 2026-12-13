@@ -282,6 +282,58 @@ internal static class SqlTotalsArticleChecks
         }
         financialGate.Close();
         Pass("financial_articles_idle_cursor_still_requires_complete_guard_manifest");
+
+        financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document, includePlanningRows: true).GetAwaiter().GetResult();
+        financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        var target = row + 900;
+        var secondTarget = row + 901;
+        void Numeric(long id, SqlPositionNumericField field, string input)
+        {
+            var command = SqlPurchasePriceKeyCommand.Create(
+                SqlPurchasePriceOriginal.ReadOriginal(cs, document, id, field), Guid.NewGuid(), peer, input);
+            Applied(SqlWriteExecutor.Execute(cs, command.Intent, command));
+        }
+        var previousFinancial = financial;
+        financialGate.SetFinancialRowPending(secondTarget, true);
+        Numeric(target, SqlPositionNumericField.PurchasePrice, "31*7");
+        Numeric(target, SqlPositionNumericField.WorkCost, "43");
+        Numeric(target, SqlPositionNumericField.WorkSell, "47");
+        Set(SqlTotalsArticle.OtherCost, 919m);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Planning row delta rejected: " + delta.Readback.Reason);
+        if (!ReferenceEquals(previousFinancial.Summary.DocumentTotals, financial.Summary.DocumentTotals) ||
+            !ReferenceEquals(previousFinancial.Summary.Systems, financial.Summary.Systems) ||
+            !ReferenceEquals(previousFinancial.Summary.Rows.First(r => r.Id == secondTarget),
+                financial.Summary.Rows.First(r => r.Id == secondTarget)) ||
+            previousFinancial.Totals.Total != financial.Totals.Total ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Planning row delta replaced unrelated or customer-side values.");
+        CompareFull(financial);
+        Pass("financial_planning_rows_and_articles_match_full_projection_preserve_other_pending_row");
+
+        Numeric(secondTarget, SqlPositionNumericField.WorkCost, "51");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Planning refresh overwrote pending row.");
+        financialGate.SetFinancialRowPending(secondTarget, false);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Planning catch-up refused after pending input.");
+        if (!financialGate.ConfirmPublished(delta.Readback)) throw new Exception("Planning catch-up could not publish.");
+        CompareFull(financial);
+        Pass("financial_planning_row_pending_defers_then_catches_up_without_losing_cursor");
+
+        Numeric(target, SqlPositionNumericField.Quantity, "53");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+            !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Quantity requires authoritative client-side totals rebootstrap.");
+        financialGate.Close();
+        Pass("financial_planning_delta_refuses_quantity_and_client_total_dependencies");
         return outcomes.ToArray();
     }
 }
