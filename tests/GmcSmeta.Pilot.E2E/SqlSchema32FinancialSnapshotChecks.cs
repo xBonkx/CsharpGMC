@@ -1,0 +1,166 @@
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Financial deltas against independent canonical full reads of the
+/// same owned synthetic schema32, including the later-schema discount column.</summary>
+internal static class SqlSchema32FinancialSnapshotChecks
+{
+    internal sealed record Result(string[] Outcomes, SqlFinancialArticleSnapshot Snapshot, SqlNoteFeedPublicationGate Gate);
+
+    internal static Result Run(string cs, string nonce, Guid session, Guid peer,
+        int contract, long row, int linkedContract, int percentContract)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes = new List<string>();
+        var target = row+520;
+        var second = row+521;
+        var procurement = row+400;
+        void Check(bool ok,string message) { if (!ok) throw new InvalidOperationException(message); }
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
+        T Await<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlFinancialArticleSnapshot Capture(int doc) => Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,doc));
+        void Applied(SqlWriteIntent intent, ISqlWriteAdapter adapter)
+        {
+            var result=SqlWriteExecutor.Execute(cs,intent,adapter);
+            Check(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,result),
+                "Financial snapshot setup failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+        }
+        void Numeric(long id,SqlPositionNumericField field,string input,Guid owner)
+        {
+            var original=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,id)],field)[0];
+            var cmd=SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,input);
+            Applied(cmd.Intent,cmd);
+        }
+        void Article(int doc,SqlTotalsArticle field,decimal? value,Guid owner)
+        {
+            var original=Await(SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,nonce,doc));
+            var cmd=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,
+                new Dictionary<SqlTotalsArticle,decimal?>{[field]=value});
+            Applied(cmd.Intent,cmd);
+        }
+        void Fact(string input)
+        {
+            var original=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,procurement)],SqlProcurementField.FactCost)[0];
+            var cmd=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),peer,input,new DateTime(2026,12,14));
+            Applied(cmd.Intent,cmd);
+        }
+        void CompareFull(SqlFinancialArticleSnapshot candidate)
+        {
+            var doc=checked((int)candidate.View.ContractId);
+            var full=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var summary=SqlServerCostSummary.Summary(conn,doc,out var document,out var rules,ct,
+                    transaction:tx,rehearsalSchema:32);
+                var totals=SqlServerCostTotals.BuildTotals(conn,doc,summary,document,rules,ct,tx);
+                return (Summary:summary,Totals:totals);
+            },default));
+            Check(candidate.Summary.Rows.SequenceEqual(full.Summary.Rows) &&
+                candidate.Summary.Systems.SequenceEqual(full.Summary.Systems) &&
+                candidate.Summary.Extra.SequenceEqual(full.Summary.Extra) &&
+                candidate.Summary.Notes.SequenceEqual(full.Summary.Notes) &&
+                candidate.Summary.DocumentTotals==full.Summary.DocumentTotals &&
+                candidate.Amounts.Amounts==full.Summary.Amounts &&
+                candidate.Totals.Lines.SequenceEqual(full.Totals.Lines) &&
+                (candidate.Totals with { Lines=full.Totals.Lines })==full.Totals,
+                "Incremental financial snapshot differs from canonical full schema32 read.");
+        }
+
+        try { _=Capture(linkedContract); throw new Exception("Linked agreement financial view accepted."); }
+        catch(SqlWriteDependencyException) { }
+        var snapshot=Capture(contract);
+        var gate=new SqlNoteFeedPublicationGate(snapshot.View,snapshot.Cursor);
+        Check(snapshot.Original.Schema32Fixture && snapshot.HasExactClientBasis &&
+            snapshot.Summary.Rows.Count==2499 && snapshot.View.FinancialProcurements?.Count==32 &&
+            snapshot.Totals.DiscountPercent==7.5m,
+            "Full schema32 bootstrap lost roots, procurement map or discount.");
+        CompareFull(snapshot);
+        Pass("s1_schema32_financial_bootstrap_matches_canonical_full_discounted_totals");
+
+        SqlFinancialArticleRefresh Poll(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations) =>
+            Await(snapshot.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!,pageSize:pageSize));
+        SqlFinancialArticleRefresh Publish(int pageSize=SqlWriteNotificationFeed.MaxCompleteOperations)
+        {
+            var read=Poll(pageSize);
+            snapshot=read.Next??throw new InvalidOperationException("Financial refresh refused: "+read.Readback.Reason);
+            Check(gate.ConfirmPublished(read.Readback),"Financial cursor not confirmed.");
+            CompareFull(snapshot);
+            return read;
+        }
+        var before=snapshot;
+        gate.SetFinancialRowPending(second,true);
+        Numeric(target,SqlPositionNumericField.Quantity,"6",session);
+        Numeric(target,SqlPositionNumericField.SalePrice,"61.25",peer);
+        Numeric(target,SqlPositionNumericField.WorkPrice,"17.5",session);
+        Numeric(target,SqlPositionNumericField.PurchasePrice,"13",peer);
+        Numeric(target,SqlPositionNumericField.WorkCost,"20",session);
+        Numeric(target,SqlPositionNumericField.WorkSell,"49",peer);
+        Fact("150");
+        Article(contract,SqlTotalsArticle.ReserveCost,31m,peer);
+        Article(contract,SqlTotalsArticle.PnrAmount,125m,session);
+        var delta=Publish();
+        Check(delta.ClientCalculation==SqlClientCalculation.ExactDelta && snapshot.HasExactClientBasis &&
+            ReferenceEquals(before.Summary.Systems,snapshot.Summary.Systems) &&
+            ReferenceEquals(before.Summary.Rows.Single(r=>r.Id==second),snapshot.Summary.Rows.Single(r=>r.Id==second)) &&
+            snapshot.Summary.Rows.Single(r=>r.Id==target).Qty==6m &&
+            snapshot.Summary.Rows.Single(r=>r.Id==procurement).FactPrice==150m,
+            "Financial delta lost independent row, factual procurement or exact calculation.");
+        Pass("s1_schema32_mixed_numeric_procurement_article_delta_matches_full_without_replacing_peer_row");
+
+        Numeric(second,SqlPositionNumericField.SalePrice,"73",peer);
+        var deferred=Poll();
+        Check(deferred.Next is null && deferred.Readback.State==SqlNoteFeedRefreshState.DeferredPendingInput &&
+            gate.Reject(deferred.Readback) && ReferenceEquals(gate.Cursor,snapshot.Cursor),
+            "Pending financial row was overwritten.");
+        gate.SetFinancialRowPending(second,false);
+        Check(Publish().ClientCalculation==SqlClientCalculation.ExactDelta,"Catch-up did not use exact basis.");
+        Pass("s1_schema32_financial_pending_row_defers_complete_window_then_converges");
+
+        before=snapshot;
+        Numeric(second,SqlPositionNumericField.SalePrice,"70+3",session);
+        delta=Publish();
+        Check(delta.ClientCalculation==SqlClientCalculation.None &&
+            ReferenceEquals(before.Amounts,snapshot.Amounts) && ReferenceEquals(before.Totals,snapshot.Totals),
+            "Formula-only event recalculated monetary snapshot.");
+        Pass("s1_schema32_financial_formula_only_reuses_amounts_and_totals");
+
+        Numeric(target,SqlPositionNumericField.SalePrice,"100000000000",peer);
+        Check(Publish().ClientCalculation==SqlClientCalculation.FullNumericRead && !snapshot.HasExactClientBasis,
+            "Out-of-proof contribution used incremental sum.");
+        Numeric(target,SqlPositionNumericField.SalePrice,"61.25",session);
+        Check(Publish().ClientCalculation==SqlClientCalculation.FullNumericRead && snapshot.HasExactClientBasis,
+            "Canonical fallback did not rebuild exact basis.");
+        Numeric(target,SqlPositionNumericField.WorkPrice,"19.25",peer);
+        Check(Publish().ClientCalculation==SqlClientCalculation.ExactDelta,"Recovered exact basis not reused.");
+        Pass("s1_schema32_financial_precision_fallback_rebuilds_exact_client_basis");
+
+        // A separate percent-mode contract uses exactly the canonical SMR rules.
+        var percent=Capture(percentContract);
+        var percentGate=new SqlNoteFeedPublicationGate(percent.View,percent.Cursor);
+        Article(percentContract,SqlTotalsArticle.SmrPercent,18m,peer);
+        var changed=Await(percent.ReadNextOwnedSchema32Async(cs,nonce,percentGate.TryBegin()!));
+        var percentNext=changed.Next??throw new Exception("Percent-mode refresh refused.");
+        Check(changed.ClientCalculation==SqlClientCalculation.ExactDelta && percentGate.ConfirmPublished(changed.Readback),
+            "Percent-mode exact repricing failed.");
+        CompareFull(percentNext);
+        percentGate.Close();
+        // Other-contract article event is ignored by the main document.
+        before=snapshot;
+        Publish();
+        Check(ReferenceEquals(before.Amounts,snapshot.Amounts) && ReferenceEquals(before.Totals,snapshot.Totals),
+            "Other contract changed financial projection.");
+        Pass("s1_schema32_financial_percent_mode_and_other_contract_independence");
+
+        Article(contract,SqlTotalsArticle.OtherCost,32m,session);
+        Article(contract,SqlTotalsArticle.ReserveCost,33m,peer);
+        var partial=Poll(1);
+        Check(partial.Next is null && partial.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
+            gate.Reject(partial.Readback) && ReferenceEquals(gate.Cursor,snapshot.Cursor),
+            "Incomplete monetary window was published.");
+        gate.Close();
+        snapshot=Capture(contract);
+        gate=new SqlNoteFeedPublicationGate(snapshot.View,snapshot.Cursor);
+        CompareFull(snapshot);
+        Pass("s1_schema32_financial_partial_window_requires_coherent_rebootstrap");
+        return new(outcomes.ToArray(),snapshot,gate);
+    }
+}

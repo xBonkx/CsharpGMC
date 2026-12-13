@@ -71,7 +71,7 @@ internal static class SqlSchema32NoteWriterChecks
             // Existing procurement identity and directory entries only. Seed
             // before guards on the owned synthetic catalog, never via new writers.
             using (var finance = new SqlCommand("""
-                UPDATE dbo.contracts SET smr_mode=N'sum' WHERE id=@main;
+                UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5 WHERE id=@main;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
                 UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing percent fixture',1;
@@ -409,6 +409,8 @@ internal static class SqlSchema32NoteWriterChecks
         var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow,percentContract);
         results.AddRange(finance.Outcomes);
+        var aggregates = SqlSchema32FinancialSnapshotChecks.Run(cs,nonce,session,peer,contract,row,otherContract,percentContract);
+        results.AddRange(aggregates.Outcomes);
 
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
@@ -429,6 +431,14 @@ internal static class SqlSchema32NoteWriterChecks
                 "Frozen financial route lost receipt or admitted replay.");
         }
         Pass("s1_schema32_financial_fields_freeze_preserves_receipts_and_fences_delayed_writes");
+        var frozenAggregate = aggregates.Snapshot.ReadNextOwnedSchema32Async(cs,nonce,aggregates.Gate.TryBegin()!)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(frozenAggregate.Next is null && frozenAggregate.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
+            frozenAggregate.Readback.Reason=="Schema32FinancialAdmissionChanged" &&
+            aggregates.Gate.Reject(frozenAggregate.Readback) && ReferenceEquals(aggregates.Gate.Cursor,aggregates.Snapshot.Cursor),
+            "Frozen aggregate continued publishing or advanced its cursor.");
+        aggregates.Gate.Close();
+        Pass("s1_schema32_financial_snapshot_freeze_refuses_idle_refresh");
         var numericBlocked = SqlWriteExecutor.Execute(cs,numeric.Delayed.Intent,numeric.Delayed);
         Check(numericBlocked.State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,numeric.Confirmed.Intent,
