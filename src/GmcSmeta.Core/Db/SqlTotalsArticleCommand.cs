@@ -37,14 +37,32 @@ internal static class SqlTotalsArticlePolicy
         SqlTotalsArticle.SmrAmount => "sum", SqlTotalsArticle.SmrPercent => "percent", _ => null
     };
 
-    internal static SqlWriteValue Prepare(SqlTotalsArticle article, decimal? amount)
+    internal static bool TryFind(string field, out SqlTotalsArticle article)
+    {
+        foreach (var candidate in Articles)
+            if (Column(candidate) == field) { article = candidate; return true; }
+        article = default;
+        return false;
+    }
+
+    // Shared legacy and scoped input semantics; preserve the distinction
+    // between NULL and zero except for the historically normalized percent.
+    internal static string? Validate(SqlTotalsArticle article, ref decimal? amount)
     {
         _ = Column(article);
+        if (amount < 0m) return "Отрицательные расходы или суммы недопустимы.";
         if (article == SqlTotalsArticle.SmrPercent)
         {
             amount ??= 0m;
-            if (amount > NumberText.MaxNumber) throw new ArgumentOutOfRangeException(nameof(amount));
+            if (amount > NumberText.MaxNumber) return "Слишком большой процент СМР.";
         }
+        return null;
+    }
+
+    internal static SqlWriteValue Prepare(SqlTotalsArticle article, decimal? amount)
+    {
+        var problem = Validate(article, ref amount);
+        if (problem is not null) throw new ArgumentOutOfRangeException(nameof(amount), problem);
         return Prepare(amount);
     }
 
@@ -57,7 +75,7 @@ internal static class SqlTotalsArticlePolicy
     }
 }
 
-/// <summary>Exact five small SQL-native values, captured with document identity.
+/// <summary>Exact nine small SQL-native values and editability, captured with document identity.
 /// Not a document total or the transport calculator (which also owns its note).</summary>
 public sealed class SqlTotalsArticleOriginal
 {
@@ -184,8 +202,10 @@ public sealed class SqlTotalsArticleOriginal
             return this;
         }
         var observed = refresh.ArticleOriginal;
-        if (observed is null || !SameIdentity(observed))
-            throw new SqlWriteDependencyException("Displayed article identity changed.");
+        if (observed is null || !SameIdentity(observed) ||
+            (refresh.Ticket.View.Fields & SqlPositionFeedFields.ClientTotalsArticles) != 0 &&
+            (!Locked.Equals(observed.Locked) || !SmrMode.Equals(observed.SmrMode)))
+            throw new SqlWriteDependencyException("Displayed article identity or client editability changed.");
         var next = (SqlWriteValue[])values.Clone();
         foreach (var article in SqlTotalsArticlePolicy.Articles)
             if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
