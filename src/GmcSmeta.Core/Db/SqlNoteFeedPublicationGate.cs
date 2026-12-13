@@ -224,6 +224,67 @@ public sealed class SqlNoteFeedPublicationGate
             (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0));
     }
 
+    // Narrow bridge for the plain-position queue. Derive masks from the actual
+    // immutable command rather than trusting a second list supplied by the UI.
+    // Financial aggregate/procurement/structural commands need their own proof.
+    internal IDisposable AcquirePositionIntentPending(SqlWriteIntent intent)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(intent);
+        if (_closed || _requiresResync || _view.IsTotalsArticles ||
+            _view.ProcurementPositions is not null || intent.ProtocolEpoch != _cursor.ProtocolEpoch)
+            throw new InvalidOperationException("The position command does not belong to an active feed context.");
+        var owners = new Dictionary<long, long>();
+        var systems = new HashSet<long>();
+        foreach (var original in intent.Expectations)
+        {
+            var target = original.Target;
+            if (target.Entity == SqlWriteEntity.Position && target.Field == "system_id" &&
+                original.Expected.Value is long system && system > 0)
+                owners.Add(target.Id, system);
+            if (target.Entity == SqlWriteEntity.System && target.Field == "contract_id" &&
+                original.Expected.Value is long contract && contract == _view.ContractId)
+                systems.Add(target.Id);
+        }
+        var masks = new Dictionary<long, SqlPositionFeedFields>();
+        foreach (var change in intent.Changes)
+        {
+            var target = change.Target;
+            var fields = SqlPositionFeedProjection.GroupFor(target.Field);
+            if (target.Entity != SqlWriteEntity.Position || fields == 0 || (fields & ~_view.Fields) != 0 ||
+                !_view.Positions.Contains(target.Id) || !owners.TryGetValue(target.Id, out var system) ||
+                !systems.Contains(system))
+                throw new InvalidOperationException("Exact displayed position membership and field coverage required.");
+            masks[target.Id] = masks.GetValueOrDefault(target.Id) | fields;
+            if (masks.Count > SqlNoteWriteBatchAdapter.MaxPositions)
+                throw new InvalidOperationException("Pending position group exceeds the admitted batch size.");
+        }
+        // Validate every member first. Never leave a partial protection group
+        // after rejecting a later member. All changes remain in the same intent.
+        var leases = new List<IDisposable>(masks.Count);
+        try
+        {
+            foreach (var pair in masks)
+                leases.Add(AcquirePendingCore(pair.Key, pair.Value));
+            return new PendingGroup(this, leases);
+        }
+        catch
+        {
+            foreach (var lease in leases) lease.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class PendingGroup(SqlNoteFeedPublicationGate owner, List<IDisposable> leases) : IDisposable
+    {
+        public void Dispose()
+        {
+            owner.RequireOwner();
+            foreach (var lease in leases) lease.Dispose();
+            leases.Clear();
+        }
+    }
+
     private IDisposable AcquirePendingCore(long id, SqlPositionFeedFields fields)
     {
         if (_closed) throw new InvalidOperationException("Closed feed owner cannot accept new pending input.");
