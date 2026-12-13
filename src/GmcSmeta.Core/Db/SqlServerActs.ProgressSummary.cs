@@ -171,12 +171,16 @@ public static partial class SqlServerActs
         var meta = new Dictionary<long, (string System, string Name, string Unit)>();
         if (groups.Count > 0)
         {
-            var ids = string.Join(",", groups.Keys);
+            // Derive the same position set from the owning act, not an
+            // unbounded generated IN-list. Keep metadata separate from each
+            // line so long text isn't repeated once per act.
             using var read = new SqlCommand(
                 "SELECT p.id, sy.name, parent.name, p.name, p.unit FROM dbo.positions p " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id " +
-                "WHERE p.id IN (" + ids + ")", conn);
+                "WHERE ISNULL(p.out_of_kp,0)=1 AND EXISTS (SELECT 1 FROM dbo.act_lines al " +
+                "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND al.position_id=p.id)", conn);
+            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);
             while (r.Read())
@@ -185,8 +189,9 @@ public static partial class SqlServerActs
                 var systemName = r.IsDBNull(1) ? "" : r.GetString(1);
                 if (!r.IsDBNull(2) && !string.IsNullOrWhiteSpace(r.GetString(2)))
                     systemName = r.GetString(2) + " › " + systemName;
-                meta[Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture)] =
-                    (systemName, r.IsDBNull(3) ? "" : r.GetString(3), r.IsDBNull(4) ? "" : r.GetString(4));
+                var id = SqlInteger.ReadInt64(r, 0);
+                if (groups.ContainsKey(id))
+                    meta[id] = (systemName, r.IsDBNull(3) ? "" : r.GetString(3), r.IsDBNull(4) ? "" : r.GetString(4));
             }
         }
 

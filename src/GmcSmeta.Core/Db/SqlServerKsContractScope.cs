@@ -106,23 +106,13 @@ public static class SqlServerKsContractScope
     internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
-        long objectId;
-        using (var read = new SqlCommand(
-            "SELECT object_id FROM dbo.contracts WHERE id=@id", conn, transaction))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = selectedDocumentId;
-            var value = SqlReadCancellation.Scalar(read, token);
-            if (value is null || value is DBNull)
-                throw new InvalidOperationException("Исходный договор не найден.");
-            objectId = Convert.ToInt64(value, CultureInfo.InvariantCulture);
-        }
-
         var documents = new List<Document>();
         using (var command = new SqlCommand(
             "SELECT id,object_id,kind,number,name,base_contract_id,form,vat_rate,ks_site_part,smr_mode " +
-            "FROM dbo.contracts WHERE object_id=@id AND kind IN (N'main',N'dop')", conn, transaction))
+            "FROM dbo.contracts WHERE object_id=(SELECT object_id FROM dbo.contracts WHERE id=@id) " +
+            "AND kind IN (N'main',N'dop')", conn, transaction))
         {
-            command.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
+            command.Parameters.Add("@id", SqlDbType.BigInt).Value = selectedDocumentId;
             using var cancellation = SqlReadCancellation.Register(command, token);
             using var r = SqlReadCancellation.ExecuteReader(command, token);
             string S(int i) => r.IsDBNull(i) ? "" :
@@ -143,6 +133,7 @@ public static class SqlServerKsContractScope
 
         var scopeDocs = ResolveDocuments(selectedDocumentId, documents);
         var sourceDoc = documents.Single(d => d.Id == selectedDocumentId);
+        var objectId = sourceDoc.ObjectId;
         var labels = scopeDocs.ToDictionary(d => d.Id, d => d.Label);
         var acts = SqlServerActs.ActsOfDocuments(conn, scopeDocs.Select(d => d.Id).ToArray(),
             rehearsalSchema, token, transaction);

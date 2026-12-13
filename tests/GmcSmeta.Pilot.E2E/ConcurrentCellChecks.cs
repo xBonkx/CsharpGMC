@@ -1031,6 +1031,51 @@ internal static class ConcurrentCellChecks
             Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={actId} AND position_id={ksPos}") == 4,
                 "Local KS conflict must not alter act line");
             Console.WriteLine("PASS KS quantities and batch across independent estimates / local dependency guard");
+
+            // New owned act with >250 rows tests two DML batches, identity
+            // preservation, inserts/deletes and a late rejected overrun.
+            var batchDoc = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                new("main", "S1 KS batch", "10.12.2026", "S1 KS batch", null, null), Rev()));
+            var batchSystem = SqlServerDatabase.AddSection(cs, batchDoc, "S1 KS", false, null, Rev()).SystemId!.Value;
+            Execute($"""
+                ;WITH n AS(SELECT TOP(257) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                SELECT {batchSystem},N'S1 KS row',10,100,2,i FROM n;
+                UPDATE dbo.contracts SET smr_mode=N'pos' WHERE id={batchDoc};
+                """);
+            List<long> BatchIds()
+            {
+                using var conn = SqlServerDatabase.Open(cs);
+                using var cmd = new SqlCommand($"SELECT id FROM dbo.positions WHERE system_id={batchSystem} ORDER BY [order],id", conn);
+                using var reader = cmd.ExecuteReader();
+                var result = new List<long>();
+                while (reader.Read()) result.Add(SqlInteger.ReadInt64(reader, 0));
+                return result;
+            }
+            var batchIds = BatchIds();
+            Require(batchIds.Count == 257, "S1 KS batch fixture");
+            var batchAct = SqlServerActs.Create(cs, batchDoc, Rev());
+            Saved(SqlServerActs.SetQuantitiesBatch(cs, batchAct, batchIds.Take(256).Select(id => (id, 3m)).ToArray(), Rev(), batchDoc));
+            var retainedLine = Scalar($"SELECT id FROM dbo.act_lines WHERE act_id={batchAct} AND position_id={batchIds[1]}");
+            var batchRevision = Rev();
+            var invalid = batchIds.Select((id, i) => (id, i == 256 ? 11m : 4m)).ToArray();
+            Refused(SqlServerActs.SetQuantitiesBatch(cs, batchAct, invalid, batchRevision, batchDoc), "S1 KS late overrun");
+            Require(Rev() == batchRevision && Scalar($"SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE act_id={batchAct} AND qty=3") == 256,
+                "S1 KS rejected batch changed rows/revision");
+            Saved(SqlServerActs.SetQuantitiesBatch(cs, batchAct,
+                batchIds.Select((id, i) => (id, i == 0 ? 0m : 4m)).ToArray(), Rev(), batchDoc));
+            Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE act_id={batchAct} AND qty=4 AND price=100 AND work_price=2") == 256 &&
+                Scalar($"SELECT id FROM dbo.act_lines WHERE act_id={batchAct} AND position_id={batchIds[1]}") == retainedLine &&
+                Scalar($"SELECT CONVERT(bigint,smr_amount) FROM dbo.acts WHERE id={batchAct}") == 2048,
+                "S1 KS batch mixed insert/delete/update, IDs and positional SMR");
+            // A stored dependency forces the original formula path. Its
+            // dependent quantity must follow the direct edit, not stay stale.
+            Saved(SqlServerActs.SetQtyWithFormula(cs, batchAct, batchIds[2], 4m, $"=@{batchIds[1]}", Rev(), expectedContractId: batchDoc));
+            Saved(SqlServerActs.SetQuantitiesBatch(cs, batchAct, [(batchIds[1], 5m), (batchIds[3], 6m)], Rev(), batchDoc));
+            Require(Scalar($"SELECT CONVERT(bigint,qty) FROM dbo.act_lines WHERE act_id={batchAct} AND position_id={batchIds[2]}") == 5,
+                "S1 KS formula fallback did not recalculate dependent row");
+
             // Mixed edits in a single materials session must use their own
             // confirmed state, even as the independent KS document is saved.
             var materialsBase = Baseline(foreignDoc); head = Rev();

@@ -186,7 +186,6 @@ public static partial class SqlServerActs
         SqlTransaction? transaction = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var map = new Dictionary<long, decimal>();
         using var cmd = new SqlCommand(
             "SELECT al.position_id, al.qty FROM dbo.act_lines al " +
             "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND a.id != @exclude", conn, transaction);
@@ -194,6 +193,12 @@ public static partial class SqlServerActs
         cmd.Parameters.Add("@exclude", SqlDbType.BigInt).Value = excludeActId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadClosedQuantities(r, token);
+    }
+
+    private static Dictionary<long, decimal> ReadClosedQuantities(IDataReader r, CancellationToken token)
+    {
+        var map = new Dictionary<long, decimal>();
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -743,12 +748,18 @@ public static partial class SqlServerActs
         }
         try
         {
-            foreach (var (positionId, qty) in changes)
+            // Ordinary unique quantities without any stored formula or extra
+            // are independent. The optimized path proves that before writing.
+            // Formula/extra/unknown shapes retain the existing FIFO behavior.
+            if (!TryApplyPlainQuantityBatch(conn, tx, actId, contractId, changes))
             {
-                if (!PositionBelongsToContract(conn, tx, positionId, contractId))
-                    throw new InvalidOperationException($"Позиция {positionId} не относится к договору акта.");
-                ApplyWithFormula(conn, tx, actId, contractId, positionId, qty,
-                    "", rev, expectedRevision);
+                foreach (var (positionId, qty) in changes)
+                {
+                    if (!PositionBelongsToContract(conn, tx, positionId, contractId))
+                        throw new InvalidOperationException($"Позиция {positionId} не относится к договору акта.");
+                    ApplyWithFormula(conn, tx, actId, contractId, positionId, qty,
+                        "", rev, expectedRevision);
+                }
             }
         }
         catch (QuantityOverrunException ex)
@@ -843,30 +854,32 @@ public static partial class SqlServerActs
         string expectedRevision, bool allowOver = false, bool syncWork = true)
     {
         var lines = new Dictionary<long, (string QtyFormula, decimal Qty)>();
-        using (var read = new SqlCommand(
-            "SELECT position_id, ISNULL(qty_formula,N''), qty FROM dbo.act_lines WHERE act_id=@id", conn, tx))
-        {
-            read.Parameters.AddWithValue("@id", actId);
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                lines[Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture)] = (
-                    r.GetString(1),
-                    r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture)));
-        }
         var sources = new HashSet<long>();
-        using (var read = new SqlCommand(
-            "SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0", conn, tx))
+        Dictionary<long, decimal> closedByOthers;
+        using (var read = new SqlCommand("""
+            SELECT position_id, ISNULL(qty_formula,N''), qty FROM dbo.act_lines WHERE act_id=@id;
+            SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0;
+            SELECT al.position_id,al.qty FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+            WHERE a.contract_id=@cid AND a.id!=@id;
+            """, conn, tx))
         {
-            read.Parameters.AddWithValue("@cid", contractId);
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                sources.Add(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture));
+            read.Parameters.Add("@id", SqlDbType.BigInt).Value = actId;
+            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+                lines[SqlInteger.ReadInt64(reader, 0)] = (
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture)));
+            if (!reader.NextResult()) throw new InvalidDataException("Нет состава сметы для формулы.");
+            while (reader.Read()) sources.Add(SqlInteger.ReadInt64(reader, 0));
+            if (!reader.NextResult()) throw new InvalidDataException("Нет объёмов других актов.");
+            // Preserve the per-line decimal sum in ClosedByActs. Read it
+            // below in the shared helper, on this result set, not in SQL FLOAT.
+            closedByOthers = ReadClosedQuantities(reader, CancellationToken.None);
         }
 
         var pending = ActCommandPolicy.PlanFormulaUpdates(lines, sources, positionId, qty, formula);
-        var closedByOthers = ClosedByActs(conn, contractId, actId, tx);
-
         foreach (var (pid, newQty, rowFormula, fromEdit) in pending)
         {
             if (!PositionBelongsToContract(conn, tx, pid, contractId))
@@ -874,8 +887,9 @@ public static partial class SqlServerActs
             decimal qtyByKp = 0m;
             bool outOfKp;
             string positionName;
+            decimal? newPrice = null, newWorkPrice = null;
             using (var read = new SqlCommand(
-                "SELECT qty, out_of_kp, ISNULL(name,N'') FROM dbo.positions WHERE id=@id", conn, tx))
+                "SELECT qty, out_of_kp, ISNULL(name,N''),price,work_price FROM dbo.positions WHERE id=@id", conn, tx))
             {
                 read.Parameters.AddWithValue("@id", pid);
                 using var r = read.ExecuteReader();
@@ -883,6 +897,11 @@ public static partial class SqlServerActs
                 qtyByKp = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
                 outOfKp = !r.IsDBNull(1) && Convert.ToBoolean(r.GetValue(1), CultureInfo.InvariantCulture);
                 positionName = r.GetString(2);
+                if (fromEdit || lines.ContainsKey(pid))
+                {
+                    newPrice = r.IsDBNull(3) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
+                    newWorkPrice = r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture));
+                }
             }
             var closedOthers = closedByOthers.GetValueOrDefault(pid);
             var oldQty = lines.TryGetValue(pid, out var line) ? line.Qty : 0m;
@@ -893,22 +912,6 @@ public static partial class SqlServerActs
                     $"Сверх КП: доступно {ActQuantityPolicy.Remaining(qtyByKp, closedOthers):0.######}, " +
                     $"требуется {newQty:0.######}.\nПозиция: {positionName}" +
                     (fromEdit ? "" : "\nПревышение возникло при пересчёте связанной формулы."));
-
-            decimal? newPrice = null, newWorkPrice = null;
-            if (fromEdit || lines.ContainsKey(pid))
-            {
-                using (var read = new SqlCommand(
-                    "SELECT price, work_price FROM dbo.positions WHERE id=@id", conn, tx))
-                {
-                    read.Parameters.AddWithValue("@id", pid);
-                    using var r = read.ExecuteReader();
-                    if (r.Read())
-                    {
-                        newPrice = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
-                        newWorkPrice = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-                    }
-                }
-            }
 
             var hasLine = lines.ContainsKey(pid);
             if (newQty <= Eps)
