@@ -54,6 +54,9 @@ public static class SqlWriteExecutor
         if ((intent.Kind is SqlSmrModeCommand.CommandKind or SqlSmrModeCommand.HistoryKind) &&
             adapter is not SqlSmrModeCommand)
             throw new ArgumentException("Safe SMR mode kinds require the exact mode adapter.", nameof(adapter));
+        if ((intent.Kind is SqlSystemSmrTransferCommand.CommandKind or SqlSystemSmrTransferCommand.HistoryKind) &&
+            adapter is not SqlSystemSmrTransferCommand)
+            throw new ArgumentException("System SMR transfer kinds require the exact transfer adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
         if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
             r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
