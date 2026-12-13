@@ -57,6 +57,9 @@ public static class SqlWriteExecutor
         if ((intent.Kind is SqlSystemSmrTransferCommand.CommandKind or SqlSystemSmrTransferCommand.HistoryKind) &&
             adapter is not SqlSystemSmrTransferCommand)
             throw new ArgumentException("System SMR transfer kinds require the exact transfer adapter.", nameof(adapter));
+        if ((intent.Kind is SqlSectionRenameCommand.CommandKind or SqlSectionRenameCommand.HistoryKind) &&
+            adapter is not SqlSectionRenameCommand)
+            throw new ArgumentException("Section rename kinds require the exact section adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
         if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
             r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))

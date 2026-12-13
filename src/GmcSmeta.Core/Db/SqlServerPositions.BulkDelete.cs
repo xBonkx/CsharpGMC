@@ -104,14 +104,19 @@ public static partial class SqlServerDatabase
         if (requested.Count != selectedIds.Length)
             throw new DBConcurrencyException("Состав выделенных позиций изменился.");
 
-        var affectedSections = new List<long>();
-        using (var cmd = new SqlCommand(
-            "SELECT DISTINCT system_id FROM #delete_positions ORDER BY system_id", conn, tx))
-        using (var reader = cmd.ExecuteReader())
-            while (reader.Read())
-                affectedSections.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-        foreach (var section in affectedSections)
-            TreeOrder(LoadOrderedPositions(conn, tx, contractId, section));
+        // TreeOrder was used only as a validity check here. Its root/child
+        // sorting, names and materialized lists were never used. Check the
+        // same two-level invariant directly for all affected sections under
+        // the existing transaction, including children not being deleted.
+        using (var hierarchy = new SqlCommand("""
+            SELECT TOP(1) p.id FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+            JOIN (SELECT DISTINCT system_id FROM #delete_positions) d ON d.system_id=p.system_id
+            WHERE p.parent_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.positions root WITH (UPDLOCK,HOLDLOCK)
+                WHERE root.id=p.parent_id AND root.system_id=p.system_id AND root.parent_id IS NULL);
+            """, conn, tx))
+            if (hierarchy.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Некорректная вложенность позиций; изменение отменено.");
 
         // The entire deletion is rejected even for a draft/unsigned KS-2 reference.
         using (var check = new SqlCommand(

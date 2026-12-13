@@ -715,6 +715,26 @@ internal static class PilotCases
             while (reader.Read()) many.Add(SqlInteger.ReadInt64(reader, 0));
         }
         PilotRunner.Check(many.Count == 257, "Multi-chunk delete selection");
+        // Invalid hierarchy in an affected section, even outside the deletion
+        // selection, must reject rather than silently compacting corrupt rows.
+        // Restore the synthetic fixture immediately after the refused attempt.
+        var malformed = many[1];
+        var oldParent = PilotRunner.Scalar(conn, "SELECT parent_id FROM dbo.positions WHERE id=@id", ("@id", malformed));
+        PilotRunner.Check(oldParent is null or DBNull, "Expected root for hierarchy probe");
+        PilotRunner.Execute(conn, "UPDATE dbo.positions SET parent_id=id WHERE id=@id", ("@id", malformed));
+        try
+        {
+            var invalidRevision = p.Revision();
+            var invalidRejected = false;
+            try { _ = SqlServerDatabase.DeletePositions(cs, full, [many[0]], invalidRevision); }
+            catch (InvalidOperationException) { invalidRejected = true; }
+            PilotRunner.Check(invalidRejected && Count() == 2498 && p.Revision() == invalidRevision,
+                "Invalid unselected hierarchy rejects entire deletion");
+        }
+        finally
+        {
+            PilotRunner.Execute(conn, "UPDATE dbo.positions SET parent_id=NULL WHERE id=@id", ("@id", malformed));
+        }
         var auditBefore = PilotRunner.Long(conn,
             "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@id AND entity=N'position' AND action=N'delete'", ("@id", full));
         var beforeReject = p.Revision();
