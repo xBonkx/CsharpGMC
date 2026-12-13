@@ -111,7 +111,7 @@ public static class SqlNoteFeedReadback
                 var field = target.Field switch
                 {
                     "note" => SqlPositionFeedFields.Note,
-                    "purchase_price" or "formulas" => SqlPositionFeedFields.PurchasePrice,
+                    "purchase_price" or "formulas" or SqlFormulaKeyEvidence.PurchaseTarget => SqlPositionFeedFields.PurchasePrice,
                     _ => (SqlPositionFeedFields)0
                 };
                 if (field == 0) return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
