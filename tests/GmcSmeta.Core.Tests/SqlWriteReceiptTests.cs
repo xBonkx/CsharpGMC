@@ -68,4 +68,56 @@ public sealed class SqlWriteReceiptTests
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive)]);
         Assert.Equal(SqlWriteScopeKey.ForOperation(intent.OperationId), plan.Requests[0].Key);
     }
+    [Fact]
+    public void ExactSizedReceiptAndNotificationMatchPreviousWireFormat()
+    {
+        object?[] values = [null, "", "  text \uD800\r\n", true, (byte)3, (short)4, 5, 6L, 7.2500m,
+            -0d, -0f, new DateTime(2026, 12, 13, 1, 2, 3, DateTimeKind.Utc),
+            new DateTimeOffset(2026, 12, 13, 1, 2, 3, TimeSpan.FromHours(10)), Guid.NewGuid()];
+        var epoch = Guid.NewGuid();
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "cell",
+            values.Select((value, i) => new SqlWriteChange(new(SqlWriteEntity.Position, i + 1, "note"),
+                SqlWriteValue.From(value), SqlWriteValue.From(i % 2 == 0 ? value : "changed"))), protocolEpoch: epoch);
+        var receipt = Actual(intent);
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(1);
+        writer.Write(receipt.OperationId.ToByteArray());
+        writer.Write(receipt.ClientSessionId.ToByteArray());
+        writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
+        writer.Write(receipt.Changes.Count);
+        foreach (var change in receipt.Changes)
+        {
+            SqlWriteBinaryCodec.Target(writer, change.Target);
+            SqlWriteBinaryCodec.Scalar(writer, change.Before);
+            SqlWriteBinaryCodec.Scalar(writer, change.After);
+        }
+        Assert.Equal(buffer.ToArray(), SqlWriteReceiptCodec.Encode(receipt));
+        buffer.SetLength(0);
+        buffer.Position = 0;
+        var targets = receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).ToArray();
+        writer.Write(1);
+        writer.Write(receipt.OperationId.ToByteArray());
+        writer.Write(receipt.ClientSessionId.ToByteArray());
+        writer.Write(epoch.ToByteArray());
+        writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
+        writer.Write(targets.Length);
+        foreach (var target in targets) SqlWriteBinaryCodec.Target(writer, target);
+        var payload = SqlWriteNotificationCodec.Encode(receipt, epoch);
+        Assert.Equal(buffer.ToArray(), payload);
+        Assert.Equal(targets, SqlWriteNotificationCodec.Decode(payload, receipt.OperationId,
+            receipt.ClientSessionId, epoch, receipt.RequestFingerprint, 1).Targets.ToArray());
+    }
+
+    [Fact]
+    public void PayloadSizeChecksRejectOverflowBeforeAllocation()
+    {
+        Assert.Equal(SqlWriteBinaryCodec.MaxPayloadBytes,
+            SqlWriteBinaryCodec.AddPayloadSize(SqlWriteBinaryCodec.MaxPayloadBytes - 1, 1));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteBinaryCodec.AddPayloadSize(SqlWriteBinaryCodec.MaxPayloadBytes, 1));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteBinaryCodec.AddPayloadSize(72, int.MaxValue));
+        Assert.Throws<ArgumentException>(() => SqlWriteBinaryCodec.TextSize(new string('x', 1_000_001)));
+    }
+
 }
