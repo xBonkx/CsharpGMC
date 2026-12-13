@@ -6,8 +6,7 @@ public partial class EstimateMaterialsPanel
 {
     private void ClearMaterialsSearch_Click(object sender, RoutedEventArgs e)
     {
-        MaterialsSearch.Clear();
-        MaterialsSearch.Focus();
+        GridSearchDebounce.ClearAndFocus(MaterialsSearch);
     }
 }
 

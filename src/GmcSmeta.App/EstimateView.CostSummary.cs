@@ -156,7 +156,7 @@ public partial class EstimateView
     private readonly HashSet<string> _collapsedSummarySuppliers = new(StringComparer.Ordinal);
     private readonly HashSet<long> _summarySelectedSystems = new();
     private List<(long Id, string Label)> _summarySystemOptions = new();
-    private DispatcherTimer? _summarySearchDebounce;
+    private GridSearchDebounce? _summarySearchDebounce;
     private bool _summarySearchDirty;
     private bool _summaryBusy;
     private bool _summaryLoading;
@@ -708,15 +708,12 @@ public partial class EstimateView
             RequestSummarySearchProjection,
             () => !_detached && _visibleEstimateMode == "summary",
             () => _summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid));
-        GridSearchDebounce.Schedule(_summarySearchDebounce, SummarySearch.Text,
-            RequestSummarySearchProjection,
-            () => _summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid));
+        _summarySearchDebounce.Schedule(SummarySearch.Text);
     }
 
     internal void ClearSummarySearch_Click(object sender, RoutedEventArgs e)
     {
-        SummarySearch.Clear();
-        SummarySearch.Focus();
+        GridSearchDebounce.ClearAndFocus(SummarySearch);
     }
 
     internal void SummaryMissing_Changed(object sender, RoutedEventArgs e)

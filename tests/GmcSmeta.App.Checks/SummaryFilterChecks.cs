@@ -29,6 +29,7 @@ internal static class SummaryFilterChecks
 
     internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
     {
+        CheckSharedSearchScheduling();
         var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "sum_vis_01_a06"));
         if (writeEvidence) Directory.CreateDirectory(output);
 
@@ -122,6 +123,35 @@ internal static class SummaryFilterChecks
             "hides on input, and the 26×26 clear action that appears only for a query, clears the text " +
             "and returns keyboard focus; the system filter is untouched; 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("SUM-VIS-01 A06 evidence: " + output);
+    }
+
+    private static void CheckSharedSearchScheduling()
+    {
+        var active = true;
+        var blocked = false;
+        var applied = 0;
+        var search = GridSearchDebounce.Create(() => applied++, () => active, () => blocked);
+        try
+        {
+            search.Schedule("клапан");
+            Require(search.IsEnabled && applied == 0, "Typing must schedule only one pending search.");
+            search.Schedule("клапан ду");
+            Require(search.IsEnabled && applied == 0, "New input must replace the pending search.");
+            search.Schedule(" ");
+            Require(!search.IsEnabled && applied == 1, "Clear must cancel pending typing and apply immediately.");
+            blocked = true;
+            search.Schedule("");
+            Require(search.IsEnabled && applied == 1, "Clear must wait for an active edit.");
+            blocked = false;
+            search.Schedule("");
+            Require(!search.IsEnabled && applied == 2, "Unblocked clear must apply exactly once.");
+            active = false;
+            search.Schedule("клапан");
+            Require(!search.IsEnabled && applied == 2, "Inactive search must not schedule work.");
+            search.Schedule("");
+            Require(!search.IsEnabled && applied == 2, "Inactive clear must not apply work.");
+        }
+        finally { search.Stop(); }
     }
 
     private static void AssertEmptyState(

@@ -92,7 +92,7 @@ public partial class EstimateView : UserControl
     private CancellationTokenSource? _reloadCancellation;
     private readonly EstimateReloadGate _reloadGate = new();
     private readonly DispatcherTimer _reloadTimer;
-    private DispatcherTimer? _estimateSearchTimer;
+    private GridSearchDebounce? _estimateSearchTimer;
     private bool _searchPending;
     private bool _detached;
     private bool _reloadAfterAttach;
@@ -160,7 +160,8 @@ public partial class EstimateView : UserControl
             Interval = TimeSpan.FromMilliseconds(650)
         };
         _reloadTimer.Tick += RefreshAfterSave;
-        _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch);
+        _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch,
+            () => !_detached, HasActiveEstimateEdit);
         Unloaded += (_, _) =>
         {
             _detached = true;
@@ -711,30 +712,15 @@ public partial class EstimateView : UserControl
     {
         if (_estimateSearchTimer is null || _estimate is null) return;
         _searchPending = true;
-        _estimateSearchTimer.Stop();
-        if (string.IsNullOrWhiteSpace(EstimateSearch.Text))
-            ApplyPendingSearch(); // Clear is immediate unless a grid edit is active
-        else
-            _estimateSearchTimer.Start();
+        _estimateSearchTimer.Schedule(EstimateSearch.Text);
     }
 
-    private void ApplyPendingSearch()
-    {
-        _estimateSearchTimer?.Stop();
-        // Replacing ItemsSource during an edit could lose an uncommitted cell.
-        if (System.Windows.Data.CollectionViewSource.GetDefaultView(EstimateGrid.ItemsSource)
-            is System.ComponentModel.IEditableCollectionView { IsEditingItem: true })
-        {
-            if (IsLoaded) _estimateSearchTimer?.Start();
-            return;
-        }
-        ApplyFilter();
-    }
+    // The shared scheduler guards active editing before replacing ItemsSource.
+    private void ApplyPendingSearch() => ApplyFilter();
 
     private void ClearEstimateSearch_Click(object sender, RoutedEventArgs e)
     {
-        EstimateSearch.Clear();
-        EstimateSearch.Focus();
+        GridSearchDebounce.ClearAndFocus(EstimateSearch);
     }
 
     internal void FocusPositionFromSearch(int positionId)

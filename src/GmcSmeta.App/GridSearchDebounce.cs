@@ -1,38 +1,56 @@
+using System.Windows.Controls;
 using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
-/// <summary>UI typing debounce only. Never use for SQL writes or mandatory readback.</summary>
-internal static class GridSearchDebounce
+/// <summary>One UI typing policy per search field. Never use for SQL writes or mandatory readback.</summary>
+internal sealed class GridSearchDebounce
 {
-    internal static DispatcherTimer Create(Action apply, Func<bool>? active = null, Func<bool>? blocked = null)
+    private readonly DispatcherTimer _timer;
+    private readonly Action _apply;
+    private readonly Func<bool>? _active;
+    private readonly Func<bool>? _blocked;
+
+    private GridSearchDebounce(Action apply, Func<bool>? active, Func<bool>? blocked)
     {
-        var timer = new DispatcherTimer(DispatcherPriority.Background)
+        _apply = apply;
+        _active = active;
+        _blocked = blocked;
+        _timer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(150)
         };
-        timer.Tick += (_, _) =>
-        {
-            if (active?.Invoke() == false) { timer.Stop(); return; }
-            if (blocked?.Invoke() == true) return;
-            timer.Stop();
-            apply();
-        };
-        return timer;
+        _timer.Tick += (_, _) => TryApply();
     }
 
-    internal static void Schedule(DispatcherTimer timer, string? query, Action apply, Func<bool> blocked)
+    internal static GridSearchDebounce Create(Action apply, Func<bool>? active = null, Func<bool>? blocked = null) =>
+        new(apply, active, blocked);
+
+    internal bool IsEnabled => _timer.IsEnabled;
+    internal void Start() => _timer.Start();
+    internal void Stop() => _timer.Stop();
+
+    private void TryApply()
     {
-        timer.Stop();
-        if (string.IsNullOrWhiteSpace(query) && !blocked())
-            apply();
+        if (_active?.Invoke() == false) { Stop(); return; }
+        if (_blocked?.Invoke() == true) return;
+        Stop();
+        _apply();
+    }
+
+    internal void Schedule(string? query)
+    {
+        Stop();
+        if (_active?.Invoke() == false) return;
+        if (string.IsNullOrWhiteSpace(query) && _blocked?.Invoke() != true)
+            TryApply();
         else
-            timer.Start();
+            Start();
     }
 
-    internal static void Restart(DispatcherTimer timer)
+    internal static void ClearAndFocus(TextBox search)
     {
-        timer.Stop();
-        timer.Start();
+        search.Clear();
+        search.Focus();
     }
 }
