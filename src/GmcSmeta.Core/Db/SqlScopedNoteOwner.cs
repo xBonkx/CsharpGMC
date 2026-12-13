@@ -190,11 +190,11 @@ public sealed class SqlScopedNoteOwner
 
     public sealed record RecoveryItem(CellEditRecoveryLedger.Attempt Input, SqlWriteIntent Intent, SaveOutcome Outcome);
 
-    private sealed class PendingWrite(EditTicket edit, CellEditRecoveryLedger.Attempt input,
+    private sealed class PendingWrite(EditTicket[] edits, CellEditRecoveryLedger.Attempt input,
         ContractCellSaveQueue.ProtectedPositionSubmission submission, ISqlWriteAdapter adapter)
     {
         internal ISqlWriteAdapter Adapter { get; } = adapter;
-        internal EditTicket Edit { get; } = edit;
+        internal EditTicket[] Edits { get; } = edits;
         internal CellEditRecoveryLedger.Attempt Input { get; } = input;
         internal ContractCellSaveQueue.ProtectedPositionSubmission Submission { get; } = submission;
         internal Task<SaveOutcome>? Task { get; set; }
@@ -328,9 +328,76 @@ public sealed class SqlScopedNoteOwner
         return Submit(edit, choice?.Name ?? "", SqlWriteExecutor.Prepare(adapter.Intent, adapter), cell => publish(cell.Procurement!));
     }
 
-    private static CellKey HistoryKey(SaveOutcome previous) => previous.ProcurementInverse is { } procurement
-        ? new(procurement.SinglePositionId, null, procurement.Field)
-        : new(previous.Intent.Changes[0].Target.Id, previous.NumericInverse?.Field);
+    // A group retains every original from edit start. One queue admission,
+    // one receipt, one recovery record and one indivisible local inverse.
+    public IReadOnlyList<EditTicket> BeginProcurementGroupEdit(IEnumerable<long> positions, SqlProcurementField field)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(positions);
+        var ids = positions.Take(SqlProcurementFieldCommand.MaxPositions + 1).ToArray();
+        if (ids.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
+            ids.Distinct().Count() != ids.Length)
+            throw new ArgumentException("Two to 32 distinct existing procurement positions required.", nameof(positions));
+        return BeginGroup(ids.Select(id => new CellKey(id, null, field)).ToArray());
+    }
+
+    private EditTicket[] BeginGroup(CellKey[] keys)
+    {
+        if (keys.Any(key => !CanEditCell(key)))
+            throw new InvalidOperationException("A selected cell cannot begin editing.");
+        var edits = new List<EditTicket>(keys.Length);
+        try
+        {
+            foreach (var key in keys) edits.Add(BeginCell(key));
+            return edits.ToArray();
+        }
+        catch
+        {
+            foreach (var edit in edits) CancelEdit(edit);
+            throw;
+        }
+    }
+
+    public Task<SaveOutcome> SaveProcurementGroupAsync(IReadOnlyList<EditTicket> edits, string rawInput,
+        DateTime inputDay, Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
+    {
+        ArgumentNullException.ThrowIfNull(rawInput);
+        ArgumentNullException.ThrowIfNull(publish);
+        var originals = RequireProcurementGroup(edits);
+        var adapter = SqlProcurementFieldCommand.CreateOwnedSchema32Group(_schema32Nonce!, originals,
+            Guid.NewGuid(), _session, originals.ToDictionary(o => o.PositionId, _ => rawInput), inputDay, Guid.NewGuid());
+        return SubmitGroup(edits.ToArray(), rawInput, SqlWriteExecutor.Prepare(adapter.Intent, adapter),
+            cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
+    }
+
+    public Task<SaveOutcome> AssignProcurementGroupSupplierAsync(IReadOnlyList<EditTicket> edits, SqlSupplierChoice? choice,
+        Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        var originals = RequireProcurementGroup(edits);
+        var adapter = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_schema32Nonce!, originals,
+            Guid.NewGuid(), _session, choice, Guid.NewGuid());
+        return SubmitGroup(edits.ToArray(), choice?.Name ?? "", SqlWriteExecutor.Prepare(adapter.Intent, adapter),
+            cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
+    }
+
+    private SqlProcurementFieldOriginal[] RequireProcurementGroup(IReadOnlyList<EditTicket> edits)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(edits);
+        if (_stopping || _requiresBootstrap || _schema32Nonce is null || edits.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new InvalidOperationException("Exact active owned procurement group required.");
+        foreach (var edit in edits) RequireEdit(edit);
+        var originals = edits.Select(e => e.Procurement ?? throw new ArgumentException("Procurement originals required.")).ToArray();
+        if (originals.Select(o => o.PositionId).Distinct().Count() != originals.Length ||
+            originals.Select(o => o.Field).Distinct().Count() != 1)
+            throw new ArgumentException("Exact homogeneous distinct procurement group required.");
+        return originals;
+    }
+
+    private static CellKey[] HistoryKeys(SaveOutcome previous) => previous.ProcurementInverse is { } procurement
+        ? procurement.PositionIds.Select(id => new CellKey(id, null, procurement.Field)).ToArray()
+        : [new(previous.Intent.Changes[0].Target.Id, previous.NumericInverse?.Field)];
 
     public bool CanApplyInverse(SaveOutcome previous)
     {
@@ -339,18 +406,32 @@ public sealed class SqlScopedNoteOwner
         if (!previous.Published || previous.Intent.ClientSessionId != _session ||
             !previous.HasExactInverse)
             return false;
-        var key = HistoryKey(previous);
-        if (!CanEditCell(key) || !_history.TryGetValue(key, out var latest) || !ReferenceEquals(latest, previous) ||
-            previous.Result is not { } result || !SqlWriteReceipt.IsConfirmed(_session, previous.Intent, result))
+        if (previous.Result is not { } result || !SqlWriteReceipt.IsConfirmed(_session, previous.Intent, result))
             return false;
-        var cell = _originals[key];
-        if (cell.Procurement is { } procurement)
-            return result.Receipt!.Changes.All(change => change.After.Equals(
-                change.Target.Field == SqlProcurementFieldPolicy.Column(procurement.Field) ? procurement.Value : procurement.Companion));
-        if (cell.Number is not { } numeric)
-            return result.Receipt!.Changes.Count == 1 && cell.Identity.OriginalNote.Equals(result.Receipt.Changes[0].After);
-        return result.Receipt!.Changes.All(change => change.After.Equals(
-            change.Target.Field == SqlPositionNumericPolicy.Column(numeric.Field) ? numeric.Value : numeric.FormulaEvidence));
+        foreach (var key in HistoryKeys(previous))
+        {
+            if (!CanEditCell(key) || !_history.TryGetValue(key, out var latest) || !ReferenceEquals(latest, previous))
+                return false;
+            var cell = _originals[key];
+            if (cell.Procurement is { } procurement)
+            {
+                var changes = result.Receipt!.Changes.Where(change => change.Target.Entity == SqlWriteEntity.Procurement &&
+                    change.Target.Id == procurement.ProcurementId).ToArray();
+                if (changes.Length != (procurement.Companion is null ? 1 : 2) ||
+                    changes.Any(change => !change.After.Equals(
+                        change.Target.Field == SqlProcurementFieldPolicy.Column(procurement.Field) ? procurement.Value : procurement.Companion)))
+                    return false;
+            }
+            else if (cell.Number is { } numeric)
+            {
+                if (result.Receipt!.Changes.Any(change => !change.After.Equals(
+                    change.Target.Field == SqlPositionNumericPolicy.Column(numeric.Field) ? numeric.Value : numeric.FormulaEvidence)))
+                    return false;
+            }
+            else if (result.Receipt!.Changes.Count != 1 || !cell.Identity.OriginalNote.Equals(result.Receipt.Changes[0].After))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>Execute the exact last own inverse through the same protected
@@ -362,7 +443,7 @@ public sealed class SqlScopedNoteOwner
         ArgumentNullException.ThrowIfNull(previous);
         if (previous.NumericInverse is not null || previous.ProcurementInverse is not null)
             throw new ArgumentException("Use the matching inverse for this receipt.");
-        return ApplyInverseCore(previous, cell => publish(cell.Identity));
+        return ApplyInverseCore(previous, cells => publish(cells.Single().Identity));
     }
 
     public Task<SaveOutcome> ApplyNumericInverseAsync(SaveOutcome previous, Action<SqlScopedNumericCell> publish)
@@ -370,18 +451,29 @@ public sealed class SqlScopedNoteOwner
         ArgumentNullException.ThrowIfNull(publish);
         ArgumentNullException.ThrowIfNull(previous);
         if (previous.NumericInverse is null) throw new ArgumentException("Exact numeric inverse required.");
-        return ApplyInverseCore(previous, cell => publish(cell.Number!));
+        return ApplyInverseCore(previous, cells => publish(cells.Single().Number!));
     }
 
     public Task<SaveOutcome> ApplyProcurementInverseAsync(SaveOutcome previous, Action<SqlProcurementFieldOriginal> publish)
     {
         ArgumentNullException.ThrowIfNull(publish);
         ArgumentNullException.ThrowIfNull(previous);
-        if (previous.ProcurementInverse is null) throw new ArgumentException("Exact procurement inverse required.");
-        return ApplyInverseCore(previous, cell => publish(cell.Procurement!));
+        if (previous.ProcurementInverse is null || HistoryKeys(previous).Length != 1)
+            throw new ArgumentException("Exact single procurement inverse required.");
+        return ApplyInverseCore(previous, cells => publish(cells.Single().Procurement!));
     }
 
-    private Task<SaveOutcome> ApplyInverseCore(SaveOutcome previous, Action<Cell> publish)
+    public Task<SaveOutcome> ApplyProcurementGroupInverseAsync(SaveOutcome previous,
+        Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        ArgumentNullException.ThrowIfNull(previous);
+        if (previous.ProcurementInverse is null || HistoryKeys(previous).Length < 2)
+            throw new ArgumentException("Exact procurement group inverse required.");
+        return ApplyInverseCore(previous, cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
+    }
+
+    private Task<SaveOutcome> ApplyInverseCore(SaveOutcome previous, Action<IReadOnlyList<Cell>> publish)
     {
         RequireOwner();
         if (!CanApplyInverse(previous))
@@ -407,50 +499,61 @@ public sealed class SqlScopedNoteOwner
         }
         else throw new InvalidOperationException("Inverse belongs to a different schema route.");
         var command = SqlWriteExecutor.Prepare(intent, adapter);
-        var key = HistoryKey(previous);
-        var raw = key.Procurement is { } pf
-            ? (pf == SqlProcurementField.Supplier
-                ? previous.ProcurementInverse!.DesiredSupplierName
-                : SqlProcurementFieldOriginal.FormatInput(pf, intent.Changes.Single(c => c.Target.Field == SqlProcurementFieldPolicy.Column(pf)).Desired))
+        var keys = HistoryKeys(previous);
+        var key = keys[0];
+        var raw = previous.ProcurementInverse is { } proc
+            ? keys.Length == 1 ? proc.DesiredInput(key.Id) :
+                System.Text.Json.JsonSerializer.Serialize(keys.ToDictionary(k => k.Id, k => proc.DesiredInput(k.Id)))
             : key.Field is { } field
             ? SqlScopedNumericCell.DisplayEvidence(intent.Changes.Single(c => c.Target.Field == SqlPositionNumericPolicy.Column(field)).Desired,
                 intent.Changes.FirstOrDefault(c => c.Target.Field.StartsWith("formula_", StringComparison.Ordinal))?.Desired)
             : (string?)intent.Changes[0].Desired.Value ?? "";
-        var edit = BeginCell(key);
-        try { return Submit(edit, raw, command, publish); }
+        var edits = BeginGroup(keys);
+        try { return SubmitGroup(edits, raw, command, publish); }
         catch
         {
-            if (_editors.TryGetValue(key, out var current) && ReferenceEquals(current, edit))
-                CancelEdit(edit);
+            foreach (var edit in edits)
+                if (_editors.TryGetValue(Key(edit), out var current) && ReferenceEquals(current, edit))
+                    CancelEdit(edit);
             throw;
         }
     }
 
+    private static CellKey Key(EditTicket edit) => new(edit.Original.PositionId, edit.Numeric?.Field, edit.Procurement?.Field);
+
     private Task<SaveOutcome> Submit(EditTicket edit, string rawInput, SqlWritePreparedCommand command,
-        Action<Cell> publish)
+        Action<Cell> publish) => SubmitGroup([edit], rawInput, command, cells => publish(cells.Single()));
+
+    private Task<SaveOutcome> SubmitGroup(EditTicket[] edits, string rawInput, SqlWritePreparedCommand command,
+        Action<IReadOnlyList<Cell>> publish)
     {
-        var key = new CellKey(edit.Original.PositionId, edit.Numeric?.Field, edit.Procurement?.Field);
-        var input = _recovery.Begin([key.Id], key.Procurement is { } pf ? SqlProcurementFieldPolicy.Column(pf) :
+        var keys = edits.Select(Key).ToArray();
+        var key = keys[0];
+        var input = _recovery.Begin(keys.Select(k => k.Id).ToArray(), key.Procurement is { } pf ? SqlProcurementFieldPolicy.Column(pf) :
             key.Field is { } field ? SqlPositionNumericPolicy.Column(field) : "note", rawInput, "");
-        var submission = _financialSnapshot is null && edit.Procurement is null
+        var submission = _financialSnapshot is null && key.Procurement is null
             ? _queue.EnqueueProtectedPosition(command, _order, _publication)
             : _queue.EnqueueProtected(command, _order, _publication);
         if (_financialSnapshot is not null) _financialDirty = true;
-        var pending = new PendingWrite(edit, input, submission, command.Adapter);
-        _writes.Add(key, pending);
-        _history.Remove(key); // consumed on admission, never replay a previous inverse
-        _editors.Remove(key);
-        edit.Protection.Dispose(); // queued protection was acquired first
+        var pending = new PendingWrite(edits, input, submission, command.Adapter);
+        foreach (var edit in edits)
+        {
+            var k = Key(edit);
+            _writes.Add(k, pending);
+            _history.Remove(k); // consumed on admission, never replay a previous inverse
+            _editors.Remove(k);
+            edit.Protection.Dispose(); // queued protection was acquired first
+        }
         return pending.Task = CompleteAsync(pending, publish);
     }
 
-    private async Task<SaveOutcome> CompleteAsync(PendingWrite pending, Action<Cell> publish)
+    private async Task<SaveOutcome> CompleteAsync(PendingWrite pending, Action<IReadOnlyList<Cell>> publish)
     {
         var intent = pending.Submission.Intent;
         var receipt = await pending.Submission.Completion;
         RequireOwner();
-        var original = pending.Edit.Original;
-        var key = new CellKey(original.PositionId, pending.Edit.Numeric?.Field, pending.Edit.Procurement?.Field);
+        var original = pending.Edits[0].Original;
+        var keys = pending.Edits.Select(Key).ToArray();
         if (!receipt.Saved || receipt.ScopedResult is not { } result ||
             !SqlWriteReceipt.IsConfirmed(_session, intent, result))
             return Retain(pending, receipt.UnknownCommit || receipt.Saved,
@@ -459,18 +562,21 @@ public sealed class SqlScopedNoteOwner
         try
         {
             // No second SQL read and no publication after detach/close.
-            if (_stopping || _requiresBootstrap || !ReferenceEquals(_originals[key].Identity, original) ||
-                !ReferenceEquals(_originals[key].Number, pending.Edit.Numeric) ||
-                !ReferenceEquals(_originals[key].Procurement, pending.Edit.Procurement))
+            if (_stopping || _requiresBootstrap || pending.Edits.Any(edit =>
+                !ReferenceEquals(_originals[Key(edit)].Identity, edit.Original) ||
+                !ReferenceEquals(_originals[Key(edit)].Number, edit.Numeric) ||
+                !ReferenceEquals(_originals[Key(edit)].Procurement, edit.Procurement)))
                 throw new InvalidOperationException("Confirmed receipt requires a new owner bootstrap.");
-            var next = pending.Adapter switch
+            Cell[] next = pending.Adapter switch
             {
-                SqlProcurementFieldCommand procurement => Cell.From(procurement.AdvanceConfirmed(_session, result).Single()),
-                SqlPurchasePriceKeyCommand numeric => Cell.From(numeric.AdvanceOwnedLogical(_session, result)),
-                SqlSchema32NoteCommand fixture => new Cell(fixture.AdvanceConfirmed(result).Single(), null),
-                SqlNoteWriteHistoryCommand history => new Cell(history.AdvanceConfirmed(result).Single(), null),
-                _ => new Cell(original.AdvanceConfirmed(intent, result), null)
+                SqlProcurementFieldCommand procurement => procurement.AdvanceConfirmed(_session, result).Select(Cell.From).ToArray(),
+                SqlPurchasePriceKeyCommand numeric => [Cell.From(numeric.AdvanceOwnedLogical(_session, result))],
+                SqlSchema32NoteCommand fixture => fixture.AdvanceConfirmed(result).Select(o => new Cell(o, null)).ToArray(),
+                SqlNoteWriteHistoryCommand history => history.AdvanceConfirmed(result).Select(o => new Cell(o, null)).ToArray(),
+                _ => [new Cell(original.AdvanceConfirmed(intent, result), null)]
             };
+            if (next.Length != keys.Length || !next.Select(cell => cell.Key).ToHashSet().SetEquals(keys))
+                throw new InvalidOperationException("Confirmed receipt changed the editor selection.");
             SqlNoteWriteHistoryCommand? inverse = null;
             SqlSchema32NoteCommand? fixtureInverse = null;
             SqlPurchasePriceKeyCommand? numericInverse = null;
@@ -487,14 +593,16 @@ public sealed class SqlScopedNoteOwner
                     inverse = SqlNoteWriteHistoryCommand.CreateInverse(_session, [original], intent, result, Guid.NewGuid());
             }
             _publication.Retire();
-            if (next.Procurement is not null)
+            foreach (var cell in next)
             {
-                var changed = result.Receipt!.Changes.Where(change => !change.Before.Equals(change.After))
+                if (cell.Procurement is not { } procurement) continue;
+                var changed = result.Receipt!.Changes.Where(change => change.Target.Id == procurement.ProcurementId &&
+                        !change.Before.Equals(change.After))
                     .Aggregate((SqlPositionFeedFields)0, (mask, change) => mask | SqlProcurementFeedProjection.GroupFor(change.Target.Field));
                 foreach (var field in Enum.GetValues<SqlProcurementField>())
                 {
-                    var sibling = new CellKey(key.Id, null, field);
-                    if (sibling == key || !_originals.ContainsKey(sibling) ||
+                    var sibling = new CellKey(cell.Key.Id, null, field);
+                    if (sibling == cell.Key || !_originals.ContainsKey(sibling) ||
                         (SqlProcurementFeedProjection.ProjectionGroup(field) & changed) == 0) continue;
                     _staleCompanions.Add(sibling);
                     _history.Remove(sibling);
@@ -503,12 +611,15 @@ public sealed class SqlScopedNoteOwner
             publish(next);
             if (_stopping || _requiresBootstrap)
                 throw new InvalidOperationException("Owner changed while publishing the receipt.");
-            _originals[key] = next;
+            foreach (var cell in next) _originals[cell.Key] = cell;
             pending.Submission.ReleaseAfterOwnerResolution();
-            _writes.Remove(key);
             var outcome = new SaveOutcome(true, false, null, intent, result, inverse)
                 { Schema32Inverse = fixtureInverse, NumericInverse = numericInverse, ProcurementInverse = procurementInverse };
-            if (outcome.HasExactInverse) _history[key] = outcome;
+            foreach (var key in keys)
+            {
+                _writes.Remove(key);
+                if (outcome.HasExactInverse) _history[key] = outcome;
+            }
             return outcome;
         }
         catch (Exception ex)
@@ -529,7 +640,7 @@ public sealed class SqlScopedNoteOwner
     public IReadOnlyList<RecoveryItem> Recovery()
     {
         RequireOwner();
-        return _writes.Values.Where(w => w.Outcome is not null)
+        return _writes.Values.Distinct().Where(w => w.Outcome is not null)
             .Select(w => new RecoveryItem(w.Input, w.Submission.Intent, w.Outcome!))
             .OrderBy(w => w.Input.Sequence).ToArray();
     }
@@ -542,7 +653,7 @@ public sealed class SqlScopedNoteOwner
         RequireOwner();
         if (_reconciliation is { IsCompleted: false })
             throw new InvalidOperationException("Reconciliation is already in progress.");
-        var pending = _writes.Values.SingleOrDefault(w => w.Submission.Intent.OperationId == operationId &&
+        var pending = _writes.Values.Distinct().SingleOrDefault(w => w.Submission.Intent.OperationId == operationId &&
             w.Outcome is { UnknownCommit: true });
         if (pending is null || _stopping) throw new InvalidOperationException("Unknown operation not retained by this owner.");
         if (_editors.Count != 0) throw new InvalidOperationException("Resolve the active editor first.");
@@ -745,7 +856,7 @@ public sealed class SqlScopedNoteOwner
         _readCancellation?.Cancel();
         var read = _read;
         var reconciliation = _reconciliation;
-        var writes = _writes.Values.Select(w => w.Task).OfType<Task<SaveOutcome>>().ToArray();
+        var writes = _writes.Values.Distinct().Select(w => w.Task).OfType<Task<SaveOutcome>>().ToArray();
         await _queue.SealScopedAndDrainAsync();
         await Task.WhenAll(writes);
         if (reconciliation is not null) await reconciliation;

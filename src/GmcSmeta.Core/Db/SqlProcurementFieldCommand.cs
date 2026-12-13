@@ -200,12 +200,17 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return advanced;
     }
 
-    internal long SinglePositionId => originals.Length == 1 ? originals[0].PositionId :
-        throw new InvalidOperationException("Single procurement original required.");
+    internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
 
-    internal string DesiredSupplierName => Field == SqlProcurementField.Supplier &&
-        Intent.Changes.Single(c => c.Target.Field == "supplier_id").Desired.Value is long id
-            ? supplierChoices.Single(c => c.Id == id).Name : "";
+    internal string DesiredInput(long positionId)
+    {
+        var index = Array.FindIndex(originals, o => o.PositionId == positionId);
+        if (index < 0) throw new ArgumentOutOfRangeException(nameof(positionId));
+        var (change, _) = Changes(Intent, originals[index], index);
+        var supplier = Field == SqlProcurementField.Supplier && change.Desired.Value is long id
+            ? supplierChoices.Single(c => c.Id == id).Name : null;
+        return SqlProcurementFieldOriginal.FormatInput(Field, change.Desired, supplier);
+    }
 
     private void RequireIntent(SqlWriteIntent intent)
     {
