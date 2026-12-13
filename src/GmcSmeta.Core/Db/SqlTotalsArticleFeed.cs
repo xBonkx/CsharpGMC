@@ -15,7 +15,9 @@ public sealed class SqlTotalsArticleFeed
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
         Array.AsReadOnly(new[] { SqlPositionFeedFields.PnrCost, SqlPositionFeedFields.TransportCost,
-            SqlPositionFeedFields.ConsumablesCost, SqlPositionFeedFields.OtherCost, SqlPositionFeedFields.ReserveCost });
+            SqlPositionFeedFields.ConsumablesCost, SqlPositionFeedFields.OtherCost, SqlPositionFeedFields.ReserveCost,
+            SqlPositionFeedFields.PnrAmount, SqlPositionFeedFields.TransportAmount,
+            SqlPositionFeedFields.SmrAmount, SqlPositionFeedFields.SmrPercent });
 
     internal static SqlPositionFeedFields GroupFor(string field) => field switch
     {
@@ -24,6 +26,10 @@ public sealed class SqlTotalsArticleFeed
         "consumables_cost" => SqlPositionFeedFields.ConsumablesCost,
         "other_cost" => SqlPositionFeedFields.OtherCost,
         "reserve_cost" => SqlPositionFeedFields.ReserveCost,
+        "pnr_amount" => SqlPositionFeedFields.PnrAmount,
+        "transport_amount" => SqlPositionFeedFields.TransportAmount,
+        "smr_amount" => SqlPositionFeedFields.SmrAmount,
+        "smr_percent" => SqlPositionFeedFields.SmrPercent,
         _ => 0
     };
 
@@ -66,8 +72,12 @@ public sealed class SqlTotalsArticleFeed
                     continue;
                 if (target.Entity != SqlWriteEntity.Contract || GroupFor(target.Field) == 0)
                     return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
+                var group = GroupFor(target.Field);
+                if ((group & SqlPositionFeedFields.ClientTotalsArticles) != 0 &&
+                    (ticket.View.Fields & SqlPositionFeedFields.ClientTotalsArticles) == 0)
+                    return new(SqlNoteFeedRefreshState.RequiresResync, [], "ClientArticleProjectionNotEnabled");
                 if (target.Id != ticket.View.ContractId) continue;
-                var field = GroupFor(target.Field) & ticket.View.Fields;
+                var field = group & ticket.View.Fields;
                 if (field == 0) continue;
                 overlaps |= ticket.Pending.Contains((target.Id, field));
                 changed |= field;
