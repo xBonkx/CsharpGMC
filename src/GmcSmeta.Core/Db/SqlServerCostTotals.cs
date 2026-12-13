@@ -74,8 +74,9 @@ public static class SqlServerCostTotals
         "WHERE stage.stage_of=c.id AND stage.stage_sum IS NOT NULL AND ISNULL(stage.stage_rest,0)=0) " +
         "THEN 1 ELSE 0 END) FROM dbo.contracts c WHERE c.id=@id";
 
-    private static CostTotalsData BuildTotals(SqlConnection conn, int contractId,
-        CostSummaryData summary, ContractTotals? totals, TagRules rules, CancellationToken token)
+    internal static CostTotalsData BuildTotals(SqlConnection conn, int contractId,
+        CostSummaryData summary, ContractTotals? totals, TagRules rules, CancellationToken token,
+        SqlTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
@@ -99,6 +100,7 @@ public static class SqlServerCostTotals
             bool fromStages;
             using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
             {
+                if (transaction is not null) read.Transaction = transaction;
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
                 using var cancellation = SqlReadCancellation.Register(read, token);
                 using var r = SqlReadCancellation.ExecuteReader(read, token);
@@ -131,11 +133,11 @@ public static class SqlServerCostTotals
             {
                 new("mat", "Материалы", Round2(matCost), totals?.Materials ?? 0m, false, false),
                 new("smr", "СМР (монтаж)", Round2(smrCost), totals?.Smr ?? 0m, false, smrEditable),
-                new("pnr", "ПНР (пусконаладка)", pnrCost == 0m ? null : pnrCost, pnrAmount, true, !locked),
-                new("trans", "Транспортные", transportCost == 0m ? null : transportCost, transportAmount, true, !locked),
-                new("consumables", "Расходные материалы", consumables == 0m ? null : consumables, null, true, false),
-                new("other", "Прочие расходы", other == 0m ? null : other, null, true, false),
-                new("reserve", "Непредвиденные", reserve == 0m ? null : reserve, null, true, false),
+                new("pnr", "ПНР (пусконаладка)", CostArticleProjection.DisplayCost(pnrCost), pnrAmount, true, !locked),
+                new("trans", "Транспортные", CostArticleProjection.DisplayCost(transportCost), transportAmount, true, !locked),
+                new("consumables", "Расходные материалы", CostArticleProjection.DisplayCost(consumables), null, true, false),
+                new("other", "Прочие расходы", CostArticleProjection.DisplayCost(other), null, true, false),
+                new("reserve", "Непредвиденные", CostArticleProjection.DisplayCost(reserve), null, true, false),
             };
             token.ThrowIfCancellationRequested();
             return new CostTotalsData(lines, noCost, vatTop, vatRate, vat, total, locked, smrEditable)
