@@ -15,15 +15,19 @@ public sealed class SqlNoteFeedRefreshResult
     public IReadOnlyList<SqlPurchasePriceOriginal> NumericOriginals { get; }
     public IReadOnlyList<SqlProcurementFieldOriginal> ProcurementOriginals { get; }
     public string? Reason { get; }
+    public SqlTotalsArticleOriginal? ArticleOriginal { get; }
+    public SqlPositionFeedFields ArticleFields { get; }
 
     internal SqlNoteFeedRefreshResult(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page,
         SqlNoteFeedRefreshState state, IReadOnlyList<SqlNoteWriteBaseline> originals, string? reason = null,
         IReadOnlyList<SqlPurchasePriceOriginal>? numericOriginals = null,
-        IReadOnlyList<SqlProcurementFieldOriginal>? procurementOriginals = null)
+        IReadOnlyList<SqlProcurementFieldOriginal>? procurementOriginals = null,
+        SqlTotalsArticleOriginal? articleOriginal = null, SqlPositionFeedFields articleFields = 0)
     {
         Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason;
         NumericOriginals = numericOriginals ?? [];
         ProcurementOriginals = procurementOriginals ?? [];
+        ArticleOriginal = articleOriginal; ArticleFields = articleFields;
         PurchasePrices = NumericOriginals.Count == 0 ? [] :
             Array.AsReadOnly(NumericOriginals.Where(o => o.Field == SqlPositionNumericField.PurchasePrice).ToArray());
     }
@@ -33,6 +37,7 @@ internal sealed record SqlNoteFeedPlan(SqlNoteFeedRefreshState State, long[] Pos
 {
     internal (long Id, SqlPositionFeedFields Fields)[] Targets { get; init; } = [];
     internal (long Id, SqlPositionFeedFields Fields)[] ProcurementTargets { get; init; } = [];
+    internal SqlPositionFeedFields ArticleFields { get; init; }
     internal long[] PurchasePositions => Targets.Where(t => (t.Fields & SqlPositionFeedFields.PurchasePrice) != 0)
         .Select(t => t.Id).ToArray();
 }
@@ -69,10 +74,17 @@ public static class SqlNoteFeedReadback
         var plan = Plan(ticket, page, token);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
             return new(ticket, page, plan.State, [], plan.Reason);
-        if (plan.Targets.Length == 0 && plan.ProcurementTargets.Length == 0)
+        if (plan.Targets.Length == 0 && plan.ProcurementTargets.Length == 0 && plan.ArticleFields == 0)
             return new(ticket, page, SqlNoteFeedRefreshState.Ready, []);
         try
         {
+            if (plan.ArticleFields != 0)
+            {
+                var articles = SqlTotalsArticleOriginal.Capture(connection, transaction, ticket.View.ContractId, token);
+                if (articles.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
+                    return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
+                return new(ticket, page, SqlNoteFeedRefreshState.Ready, [], articleOriginal: articles, articleFields: plan.ArticleFields);
+            }
             if (plan.ProcurementTargets.Length != 0)
             {
                 var procurement = SqlProcurementFeedProjection.Read(connection, transaction, ticket.View, plan.ProcurementTargets, token);
@@ -98,6 +110,7 @@ public static class SqlNoteFeedReadback
     {
         token.ThrowIfCancellationRequested();
         if (page.RequiresResync) return new(SqlNoteFeedRefreshState.RequiresResync, [], page.Reason);
+        if (ticket.View.IsTotalsArticles) return SqlTotalsArticleFeed.Plan(ticket, page, token);
         var targets = new Dictionary<long, SqlPositionFeedFields>();
         var procurements = new Dictionary<long, SqlPositionFeedFields>();
         var count = 0;
