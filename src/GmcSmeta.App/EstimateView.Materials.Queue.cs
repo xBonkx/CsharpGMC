@@ -182,7 +182,7 @@ public partial class EstimateView
         internal CostMaterialsPosition? Source { get; set; }
 
         private static readonly PropertyInfo[] PresentationProperties = typeof(MaterialsRow).GetProperties()
-            .Where(p => p.Name != nameof(IsExpanded)).ToArray();
+            .Where(p => p.Name != nameof(IsExpanded) && p.Name != nameof(IsDisplayedExpanded)).ToArray();
 
         internal void ApplyPresentation(MaterialsRow next)
         {

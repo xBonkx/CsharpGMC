@@ -83,6 +83,7 @@ public partial class EstimateView : UserControl
             _doc with { Materials = 0m, Smr = 0m, Total = 0m, Positions = 0 },
             row with { Materials = 0m, Smr = 0m, Total = 0m, Positions = 0 });
     private readonly HashSet<int> _collapsedSectionIds = new();
+    private readonly GridSearchSectionDisclosure<int> _estimateSearchDisclosure = new();
     // Shared with other open estimate windows for this SQL contract.
     // The wrapper adds the lazy undo baseline while the lock is held.
     private readonly UndoAwareWriteLock _writeLock;
@@ -436,8 +437,8 @@ public partial class EstimateView : UserControl
             return;
         }
         var id = section.Source.SystemId;
-        if (!_collapsedSectionIds.Add(id)) _collapsedSectionIds.Remove(id);
-        section.IsCollapsed = _collapsedSectionIds.Contains(id);
+        _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
+        _estimateSearchDisclosure.Toggle(id, _collapsedSectionIds);
         ApplyFilter();
         e.Handled = true;
     }
@@ -712,6 +713,7 @@ public partial class EstimateView : UserControl
     {
         if (_estimateSearchTimer is null || _estimate is null) return;
         _searchPending = true;
+        _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
         _estimateSearchTimer.Schedule(EstimateSearch.Text);
     }
 
@@ -807,9 +809,9 @@ public partial class EstimateView : UserControl
         // systems, or the user could see a blank result with no expandable
         // header to reach the undistributed positions.
         // Reveal section headers for filtered matches, not their component folds.
-        var revealNested = !string.IsNullOrWhiteSpace(EstimateSearch.Text) ||
-            (_inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All);
-        var honorFolds = !_flatTemporaryView && !revealNested;
+        _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
+        var revealStageSections = _inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All;
+        var honorFolds = !_flatTemporaryView && !revealStageSections;
         var rootFolded = false;
         var subFolded = false;
         var visible = new List<EditableEstimateRow>(projected.Count);
@@ -817,13 +819,19 @@ public partial class EstimateView : UserControl
         var showPositionNumbers = EstimateViewProjection.SortField(_temporarySort) == EstimateViewProjection.ByNumber;
         foreach (var row in index.Project(projected, display.Rows))
         {
-            if (row.IsSystem && row.Level == 0)
+            if (row.IsSystem)
             {
-                rootFolded = honorFolds && _collapsedSectionIds.Contains(row.Source.SystemId);
-                subFolded = false;
+                var collapsed = honorFolds && _estimateSearchDisclosure.IsCollapsed(
+                    row.Source.SystemId, _collapsedSectionIds.Contains(row.Source.SystemId));
+                row.IsCollapsed = collapsed;
+                if (row.Level == 0)
+                {
+                    rootFolded = collapsed;
+                    subFolded = false;
+                }
+                else if (row.Level == 1)
+                    subFolded = collapsed;
             }
-            else if (row.IsSystem && row.Level == 1)
-                subFolded = honorFolds && _collapsedSectionIds.Contains(row.Source.SystemId);
 
             if (rootFolded && row.Level > 0) continue;
             if (subFolded && row.Level > 1) continue;

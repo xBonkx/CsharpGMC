@@ -133,9 +133,13 @@ public partial class EstimateView
     private readonly GridSearchRequestSlot _materialsSearchProjection = new();
     private sealed record MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
 
-    private MaterialsFilterOptions CaptureMaterialsFilter() => new(MaterialsSearch?.Text ?? "",
-        MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
-        (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
+    private MaterialsFilterOptions CaptureMaterialsFilter()
+    {
+        var query = MaterialsSearch?.Text ?? "";
+        _materialsSearchDisclosure.UpdateQuery(query);
+        return new(query, MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
+            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
+    }
 
     private void CancelMaterialsSearchProjection() => _materialsSearchProjection.Cancel();
 
@@ -153,7 +157,7 @@ public partial class EstimateView
         var token = request.Token;
         try
         {
-            var expansion = index.CaptureExpansion();
+            var expansion = index.CaptureExpansion(options.Query, _materialsSearchDisclosure.SearchCollapsed);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_search_projection");
             var result = await Task.Run(() => index.Filter(options.Query, options.NoCost, options.NoPrice,
                 options.SystemId, expanded: expansion, token: token), token);
@@ -163,7 +167,7 @@ public partial class EstimateView
                 !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
                 !_materialsSearchDirty || HasGridEdit(MaterialsGrid)) return;
             if (!index.TryRememberFilter(options.Query, options.NoCost, options.NoPrice,
-                    options.SystemId, expansion, result))
+                    options.SystemId, expansion, result, _materialsSearchDisclosure.SearchCollapsed))
             {
                 // A disclosure change superseded this worker. Re-run only
                 // the still-dirty search, never publish its obsolete rows.

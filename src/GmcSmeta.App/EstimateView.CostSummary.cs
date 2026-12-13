@@ -154,6 +154,8 @@ public partial class EstimateView
     private bool _summaryMissingOn;
     private readonly HashSet<long> _collapsedSummarySystems = new();
     private readonly HashSet<string> _collapsedSummarySuppliers = new(StringComparer.Ordinal);
+    private readonly GridSearchSectionDisclosure<long> _summarySearchSystems = new();
+    private readonly GridSearchSectionDisclosure<string> _summarySearchSuppliers = new();
     private readonly HashSet<long> _summarySelectedSystems = new();
     private List<(long Id, string Label)> _summarySystemOptions = new();
     private GridSearchDebounce? _summarySearchDebounce;
@@ -702,6 +704,8 @@ public partial class EstimateView
         if (_costSummaryData is null || _detached) return;
         CancelSummarySearchProjection();
         _summarySearchDirty = true;
+        _summarySearchSystems.UpdateQuery(SummarySearch.Text);
+        _summarySearchSuppliers.UpdateQuery(SummarySearch.Text);
         SummaryUpdateTransferButton();
         if (_visibleEstimateMode != "summary") return;
         _summarySearchDebounce ??= GridSearchDebounce.Create(
@@ -835,19 +839,18 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ collapse
-    private bool SummaryGroupCollapsed(long systemId, string? supplierKey) =>
-        supplierKey is not null ? _collapsedSummarySuppliers.Contains(supplierKey) :
-        systemId != 0 && _collapsedSummarySystems.Contains(systemId);
-
     internal void SummaryToggleSystem_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: SummaryRow row } || !row.CanCollapseSystem) return;
+        if (HasGridEdit(SummaryGrid) || _detached || _visibleEstimateMode != "summary" ||
+            SummaryGrid.Items.Contains(row) != true) return;
+        _summarySearchSystems.UpdateQuery(SummarySearch.Text);
+        _summarySearchSuppliers.UpdateQuery(SummarySearch.Text);
         if (row.SupplierGroupKey is { } supplierKey)
-        {
-            if (!_collapsedSummarySuppliers.Add(supplierKey)) _collapsedSummarySuppliers.Remove(supplierKey);
-        }
-        else if (!_collapsedSummarySystems.Add(row.SystemId)) _collapsedSummarySystems.Remove(row.SystemId);
-        SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
+            _summarySearchSuppliers.Toggle(supplierKey, _collapsedSummarySuppliers);
+        else
+            _summarySearchSystems.Toggle(row.SystemId, _collapsedSummarySystems);
+        SummaryRebuild(forceRebind: true);
         e.Handled = true;
     }
 

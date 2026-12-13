@@ -41,6 +41,7 @@ internal static class MaterialsVisibleRowsChecks
         if (MaterialsVisibleRows.SameReferences(original, replacement))
             throw new Exception("Authoritative row replacement was skipped.");
         CheckSharedSearch();
+        CheckSectionSearchDisclosure();
         CheckNested();
         CheckReuse();
         CheckSparseIndex();
@@ -212,6 +213,33 @@ internal static class MaterialsVisibleRowsChecks
                 visible.RefreshPatchedRows(live, patches.Select(p => p.Row)).FilterCurrent("", false, false, null)))
                 throw new Exception("Stable ordered patch changed visible membership.");
         }
+    }
+
+    private static void CheckSectionSearchDisclosure()
+    {
+        var section = new Row { IsSystemHeader = true, Name = "П1", SystemId = 1, IsExpanded = false };
+        var area = new Row { Parent = section, Name = "Воздуховоды", SystemId = 1, IsExpanded = false };
+        var child = new Row { Parent = area, Name = "Воздуховоды", SystemId = 1, IsSub = true };
+        var index = new MaterialsVisibleRows(new[] { section, area, child });
+        var disclosure = new GridSearchSectionDisclosure<Row>();
+        const string query = "воздуховоды";
+        disclosure.UpdateQuery(query);
+        var expansion = index.CaptureExpansion(query, disclosure.SearchCollapsed);
+        var found = index.FilterCurrent(query, false, false, null, disclosure.SearchCollapsed);
+        index.UpdateDisplayedExpansion(query, disclosure.SearchCollapsed);
+        if (!found.SequenceEqual(new[] { section, area }) || !section.IsDisplayedExpanded ||
+            section.IsExpanded || area.IsDisplayedExpanded)
+            throw new Exception("Search must reveal sections, not nested components or stored folds.");
+        disclosure.TryToggleSearch(section);
+        if (index.TryRememberFilter(query, false, false, null, expansion, found, disclosure.SearchCollapsed) ||
+            !index.FilterCurrent(query, false, false, null, disclosure.SearchCollapsed).SequenceEqual(new[] { section }))
+            throw new Exception("Manual search fold must reject the old worker result.");
+        index.UpdateDisplayedExpansion(query, disclosure.SearchCollapsed);
+        if (section.IsDisplayedExpanded) throw new Exception("Search fold chevron must reflect visible rows.");
+        disclosure.UpdateQuery("");
+        index.UpdateDisplayedExpansion("", disclosure.SearchCollapsed);
+        if (section.IsDisplayedExpanded || !index.FilterCurrent("", false, false, null).SequenceEqual(new[] { section }))
+            throw new Exception("Clearing search must restore the normal fold.");
     }
 
     private static void CheckNested()

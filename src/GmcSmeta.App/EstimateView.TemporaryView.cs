@@ -388,6 +388,7 @@ public partial class EstimateView
         // their nested area summaries and combined duplicate-position groups.
         // ApplyFilter uses these sets, not EditableEstimateRow.IsCollapsed alone.
         _collapsedSectionIds.Clear();
+        _estimateSearchDisclosure.ExpandSearchSections();
         _collapsedTypeKeys.Clear();
         _expandedGroupKeys.Clear();
         _expandedAreaSummaries.Clear();
@@ -406,6 +407,7 @@ public partial class EstimateView
         // Python tree.expandAll: expand real systems, area rows, type headings
         // and every synthetic multi-position group in the current projection.
         _collapsedSectionIds.Clear();
+        _estimateSearchDisclosure.ExpandSearchSections();
         _collapsedTypeKeys.Clear();
         _expandedGroupKeys.Clear();
         foreach (var row in _rows)

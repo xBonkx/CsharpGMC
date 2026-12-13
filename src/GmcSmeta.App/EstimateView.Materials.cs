@@ -39,7 +39,17 @@ public partial class EstimateView
                 if (_expanded == value) return;
                 _expanded = value;
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDisplayedExpanded)));
             }
+        }
+        private bool? _searchExpansion;
+        public bool IsDisplayedExpanded => _searchExpansion ?? IsExpanded;
+        internal void SetSearchExpansion(bool? value)
+        {
+            var before = IsDisplayedExpanded;
+            _searchExpansion = value;
+            if (before != IsDisplayedExpanded)
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDisplayedExpanded)));
         }
         public event PropertyChangedEventHandler? PropertyChanged;
         public Thickness NameIndent => new(Parent is null ? 0 : Parent.Parent is null ? 12 : 24, 0, 0, 0);
@@ -620,8 +630,8 @@ public partial class EstimateView
         CancelMaterialsSearchProjection();
         _materialsSearchDebounce?.Stop();
         var options = CaptureMaterialsFilter();
-        PublishMaterialsFilter(_materialsVisibleRows.FilterCurrent(options.Query, options.NoCost, options.NoPrice, options.SystemId),
-            deferWhileEditing);
+        PublishMaterialsFilter(_materialsVisibleRows.FilterCurrent(options.Query, options.NoCost, options.NoPrice, options.SystemId,
+            _materialsSearchDisclosure.SearchCollapsed), deferWhileEditing);
     }
 
     private void PublishMaterialsFilter(List<MaterialsRow> result, bool deferWhileEditing = false)
@@ -633,6 +643,7 @@ public partial class EstimateView
         if (grid.ItemsSource is ObservableCollection<MaterialsRow> existing &&
             MaterialsVisibleRows.SameReferences(existing, result))
         {
+            _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
             _materialsFilterDeferred = false;
             return;
         }
@@ -642,6 +653,7 @@ public partial class EstimateView
             return;
         }
         _materialsFilterDeferred = false;
+        _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
         // A search/filter changes membership, not the identity of surviving
         // rows. Restore only those exact references; never select a deleted row.
         var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
@@ -920,6 +932,7 @@ public partial class EstimateView
         if (_materialsData is null || _detached) return;
         CancelMaterialsSearchProjection();
         _materialsSearchDirty = true;
+        _materialsSearchDisclosure.UpdateQuery(MaterialsSearch.Text);
         if (_visibleEstimateMode != "materials") return;
         _materialsSearchDebounce ??= GridSearchDebounce.Create(
             RequestMaterialsSearchProjection,

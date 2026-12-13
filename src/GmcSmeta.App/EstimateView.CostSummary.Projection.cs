@@ -34,10 +34,13 @@ public partial class EstimateView
     {
         var chosen = SummaryMissingSelected();
         var mask = chosen.Aggregate(CostMissingPrice.None, (value, key) => value | SummaryFlag(key));
-        return new(SummarySearch?.Text ?? "", _summaryMode, _summarySort, _summaryMissingOn, mask,
+        var query = SummarySearch?.Text ?? "";
+        _summarySearchSystems.UpdateQuery(query);
+        _summarySearchSuppliers.UpdateQuery(query);
+        return new(query, _summaryMode, _summarySort, _summaryMissingOn, mask,
             _summaryMissingOn ? new HashSet<string>(chosen) : new HashSet<string>(),
-            new HashSet<long>(_summarySelectedSystems), new HashSet<long>(_collapsedSummarySystems),
-            new HashSet<string>(_collapsedSummarySuppliers, StringComparer.Ordinal));
+            new HashSet<long>(_summarySelectedSystems), _summarySearchSystems.CaptureCollapsed(_collapsedSummarySystems),
+            _summarySearchSuppliers.CaptureCollapsed(_collapsedSummarySuppliers));
     }
 
     private static SummaryProjectionInput MakeSummaryProjectionInput(CostSummaryData data,

@@ -202,7 +202,7 @@
                                                 <Style TargetType="Path" BasedOn="{StaticResource SvgGlyphPath}">
                                                     <Setter Property="Data" Value="{StaticResource GlyphChevronDown}"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsExpanded}" Value="False">
+                                                        <DataTrigger Binding="{Binding IsDisplayedExpanded}" Value="False">
                                                             <Setter Property="Data" Value="{StaticResource GlyphChevronRight}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>

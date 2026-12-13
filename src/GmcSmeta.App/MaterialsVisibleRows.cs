@@ -69,7 +69,7 @@ internal sealed class MaterialsVisibleRows
         bool missing, bool noPrice, long? system, System.Threading.CancellationToken token)
     {
         var index = new MaterialsVisibleRows(rows, token);
-        var expansion = index.CaptureExpansion();
+        var expansion = index.CaptureExpansion(query);
         var visible = index.Filter(query, missing, noPrice, system, expanded: expansion, token: token);
         index._lastUiFilter = new(query, missing, noPrice, system, expansion, visible);
         token.ThrowIfCancellationRequested();
@@ -161,14 +161,15 @@ internal sealed class MaterialsVisibleRows
     // Dispatcher-only memo after publication. PrepareDetached initializes it
     // while the worker exclusively owns the new rows; background searches and
     // exports of published rows use Filter and never mutate this cache.
-    internal List<Row> FilterCurrent(string? query, bool missing, bool noPrice, long? system)
+    internal List<Row> FilterCurrent(string? query, bool missing, bool noPrice, long? system,
+        IReadOnlySet<Row>? searchCollapsed = null)
     {
         query ??= "";
         if (_lastUiFilter is { } cached && cached.Query == query &&
             cached.Missing == missing && cached.NoPrice == noPrice && cached.System == system &&
-            MatchesExpansion(cached.Expansion))
+            MatchesExpansion(cached.Expansion, query, searchCollapsed))
             return cached.Rows;
-        var expansion = CaptureExpansion();
+        var expansion = CaptureExpansion(query, searchCollapsed);
         var rows = Filter(query, missing, noPrice, system, expanded: expansion);
         _lastUiFilter = new(query, missing, noPrice, system, expansion, rows);
         return rows;
@@ -178,19 +179,38 @@ internal sealed class MaterialsVisibleRows
     // index identity, revision and filter options. Disclosure is checked
     // here as well; a stale result must never seed the UI memo.
     internal bool TryRememberFilter(string? query, bool missing, bool noPrice, long? system,
-        bool[] expansion, List<Row> result)
+        bool[] expansion, List<Row> result, IReadOnlySet<Row>? searchCollapsed = null)
     {
-        if (!MatchesExpansion(expansion)) return false;
+        if (!MatchesExpansion(expansion, query, searchCollapsed)) return false;
         _lastUiFilter = new(query ?? "", missing, noPrice, system, expansion, result);
         return true;
     }
 
-    private bool MatchesExpansion(bool[] expansion)
+    private bool MatchesExpansion(bool[] expansion, string? query, IReadOnlySet<Row>? searchCollapsed)
     {
         if (expansion.Length != _entries.Length) return false;
+        var searching = GridSearchDisclosure.IsSearching(query);
         foreach (var i in _parentIndices)
-            if (_entries[i].Row.IsExpanded != expansion[i]) return false;
+            if (EffectiveExpanded(_entries[i], searching, searchCollapsed) != expansion[i]) return false;
         return true;
+    }
+
+    private static bool EffectiveExpanded(Entry entry, bool searching, IReadOnlySet<Row>? searchCollapsed) =>
+        entry.IsSystemHeader
+            ? !GridSearchDisclosure.SectionCollapsed(searching, !entry.Row.IsExpanded,
+                searchCollapsed?.Contains(entry.Row) == true)
+            : entry.Row.IsExpanded;
+
+    // Publish only the section chevrons. Nested groups retain their saved state.
+    internal void UpdateDisplayedExpansion(string? query, IReadOnlySet<Row>? searchCollapsed)
+    {
+        var searching = GridSearchDisclosure.IsSearching(query);
+        foreach (var i in _parentIndices)
+        {
+            var entry = _entries[i];
+            if (entry.IsSystemHeader)
+                entry.Row.SetSearchExpansion(searching ? EffectiveExpanded(entry, true, searchCollapsed) : null);
+        }
     }
 
     internal void SetNestedExpanded(bool expand)
@@ -204,11 +224,12 @@ internal sealed class MaterialsVisibleRows
 
     // Capture disclosure on the Dispatcher. All other filter inputs are
     // frozen in the entries, independent of in-place presentation updates.
-    internal bool[] CaptureExpansion()
+    internal bool[] CaptureExpansion(string? query = null, IReadOnlySet<Row>? searchCollapsed = null)
     {
         var expansion = new bool[_entries.Length];
+        var searching = GridSearchDisclosure.IsSearching(query);
         // Leaf flags cannot affect visibility; avoid reading every live row.
-        foreach (var i in _parentIndices) expansion[i] = _entries[i].Row.IsExpanded;
+        foreach (var i in _parentIndices) expansion[i] = EffectiveExpanded(_entries[i], searching, searchCollapsed);
         return expansion;
     }
 
@@ -261,7 +282,8 @@ internal sealed class MaterialsVisibleRows
                 var parent = _entries[e.Parent];
                 // The old material report contains the aggregate once, not its
                 // newly inspectable members. The normal view respects disclosure.
-                if (export ? parent.IsGroup && !parent.IsSystemHeader : !(expanded is null ? parent.Row.IsExpanded : expanded[e.Parent]))
+                if (export ? parent.IsGroup && !parent.IsSystemHeader :
+                    !(expanded is null ? EffectiveExpanded(parent, words.Length != 0, null) : expanded[e.Parent]))
                     continue;
             }
             visible[i] = true;
