@@ -80,6 +80,29 @@ internal static class PilotCostSummaryCases
             data.Amounts.PositionSell == 365m && data.Amounts.Margin == 200m,
             "Extra order, null transport, independent SMR or monetary totals changed: " + data.Amounts);
         var contractId = checked((int)contract);
+        // One scoped SELECT batch must match full financial rows exactly,
+        // including component rounding and zero actual cost overriding plan.
+        var selected = SqlServerCostSummary.ReadSelectedCostRowsAsync(p.PilotConnection, contractId,
+            [work, zero, material]).GetAwaiter().GetResult();
+        PilotRunner.Check(selected.SequenceEqual(new[] { data.Rows[3], data.Rows[1], data.Rows[0] }) &&
+            SqlServerDatabase.Revision(conn) == before,
+            "Selected Snapshot financial rows changed full projection or request order");
+        try
+        {
+            _ = SqlServerCostSummary.ReadSelectedCostRowsAsync(p.PilotConnection, contractId,
+                [material, long.MaxValue]).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Missing row returned a partial financial projection.");
+        }
+        catch (SqlWriteDependencyException) { }
+        try
+        {
+            _ = SqlServerCostSummary.ReadSelectedCostRowsAsync(p.PilotConnection, contractId,
+                [material, material]).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Duplicate selection accepted.");
+        }
+        catch (ArgumentException) { }
+        PilotRunner.Check(SqlServerDatabase.Revision(conn) == before, "Scoped financial reader changed revision");
+
         using var readCancellation = new CancellationTokenSource();
         var cancellable = SqlServerCostSummary.Summary(conn, contractId, readCancellation.Token);
         PilotRunner.Check(cancellable.Rows.SequenceEqual(data.Rows) &&
