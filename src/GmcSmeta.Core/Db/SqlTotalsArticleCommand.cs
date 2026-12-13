@@ -4,8 +4,9 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Internal cost articles of the Totals tab, not customer sums or SMR modes.</summary>
-public enum SqlTotalsArticle { PnrCost, TransportCost, ConsumablesCost, OtherCost, ReserveCost }
+/// <summary>Direct Totals fields; client amounts are separately admitted. Not mode switching.</summary>
+public enum SqlTotalsArticle { PnrCost, TransportCost, ConsumablesCost, OtherCost, ReserveCost,
+    PnrAmount, TransportAmount, SmrAmount, SmrPercent }
 
 internal static class SqlTotalsArticlePolicy
 {
@@ -18,8 +19,34 @@ internal static class SqlTotalsArticlePolicy
         SqlTotalsArticle.ConsumablesCost => "consumables_cost",
         SqlTotalsArticle.OtherCost => "other_cost",
         SqlTotalsArticle.ReserveCost => "reserve_cost",
+        SqlTotalsArticle.PnrAmount => "pnr_amount",
+        SqlTotalsArticle.TransportAmount => "transport_amount",
+        SqlTotalsArticle.SmrAmount => "smr_amount",
+        SqlTotalsArticle.SmrPercent => "smr_percent",
         _ => throw new ArgumentOutOfRangeException(nameof(article))
     };
+
+    internal static bool IsClient(SqlTotalsArticle article)
+    {
+        _ = Column(article);
+        return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
+    }
+
+    internal static string? RequiredMode(SqlTotalsArticle article) => article switch
+    {
+        SqlTotalsArticle.SmrAmount => "sum", SqlTotalsArticle.SmrPercent => "percent", _ => null
+    };
+
+    internal static SqlWriteValue Prepare(SqlTotalsArticle article, decimal? amount)
+    {
+        _ = Column(article);
+        if (article == SqlTotalsArticle.SmrPercent)
+        {
+            amount ??= 0m;
+            if (amount > NumberText.MaxNumber) throw new ArgumentOutOfRangeException(nameof(amount));
+        }
+        return Prepare(amount);
+    }
 
     internal static SqlWriteValue Prepare(decimal? amount)
     {
@@ -39,9 +66,11 @@ public sealed class SqlTotalsArticleOriginal
     public Guid ProtocolEpoch { get; }
     internal SqlWriteValue Form { get; }
     private readonly SqlWriteValue[] values;
+    internal SqlWriteValue Locked { get; }
+    internal SqlWriteValue SmrMode { get; }
 
-    private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values)
-    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; }
+    private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode)
+    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; }
 
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
@@ -56,7 +85,7 @@ public sealed class SqlTotalsArticleOriginal
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
         ProtocolEpoch == other.ProtocolEpoch && Form.Equals(other.Form);
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    internal IEnumerable<SqlWriteExpectation> Dependencies(IEnumerable<SqlTotalsArticle> selected)
     {
         yield return new(new(SqlWriteEntity.Contract, ContractId, "object_id"), SqlWriteValue.From(ObjectId));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "kind"), SqlWriteValue.From("kp"));
@@ -67,6 +96,22 @@ public sealed class SqlTotalsArticleOriginal
         yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_rest"), SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "kp_archived"), SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.Object, ObjectId, "archived"), SqlWriteValue.From(false));
+        if (selected.Any(SqlTotalsArticlePolicy.IsClient))
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), Locked);
+        if (selected.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null))
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), SmrMode);
+    }
+
+    internal void RequireEditable(IEnumerable<SqlTotalsArticle> selected)
+    {
+        foreach (var article in selected)
+        {
+            if (SqlTotalsArticlePolicy.IsClient(article) && !Locked.Equals(SqlWriteValue.From(false)))
+                throw new SqlWriteDependencyException("Signed contract cannot change customer amounts.");
+            if (SqlTotalsArticlePolicy.RequiredMode(article) is string mode &&
+                !string.Equals(SmrMode.Value as string ?? "sum", mode, StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Current SMR mode does not permit this direct amount.");
+        }
     }
 
     internal IEnumerable<SqlWriteScopeRequest> IdentityScopes() => [
@@ -96,7 +141,8 @@ public sealed class SqlTotalsArticleOriginal
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("""
-            SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost
+            SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
+                   c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode
             FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id CROSS JOIN dbo.gmc_write_protocol pm
             WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
               AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
@@ -107,14 +153,16 @@ public sealed class SqlTotalsArticleOriginal
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id);
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        using var reader = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
         token.ThrowIfCancellationRequested();
         var values = new SqlWriteValue[SqlTotalsArticlePolicy.Articles.Length];
         for (var i = 0; i < values.Length; i++)
             values[i] = SqlWriteValue.From(reader.IsDBNull(i + 3) ? null : reader.GetDouble(i + 3));
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
-            reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values);
+            reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
+            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -142,7 +190,7 @@ public sealed class SqlTotalsArticleOriginal
         foreach (var article in SqlTotalsArticlePolicy.Articles)
             if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
                 next[(int)article] = observed.Value(article);
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode);
     }
 
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
@@ -156,17 +204,19 @@ public sealed class SqlTotalsArticleOriginal
             if (!Value(article).Equals(change.Before)) throw new InvalidOperationException("Article receipt lost its original.");
             next[(int)article] = change.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode);
     }
 }
 
-/// <summary>Single or explicit atomic internal article edit, with one guarded
+/// <summary>Single or explicit atomic direct article edit, with one guarded
 /// update and exact receipt. A change to another article or position is not
 /// an expected-value dependency. Existing legacy writers are not switched.</summary>
 public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "totals_internal_articles";
     public const string HistoryKind = "totals_internal_articles_history";
+    public const string ClientKind = "totals_client_articles";
+    public const string ClientHistoryKind = "totals_client_articles_history";
     private readonly SqlTotalsArticleOriginal original;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
@@ -186,17 +236,20 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         ArgumentNullException.ThrowIfNull(amounts);
-        if (amounts.Count is < 1 or > 5 || amounts.Count > 1 && atomicGroupId is null)
+        if (amounts.Count is < 1 or > 9 || amounts.Count > 1 && atomicGroupId is null)
             throw new ArgumentException("Explicit identity required for a bounded article group.");
+        var selected = amounts.Keys.ToArray();
+        original.RequireEditable(selected);
+        var client = selected.Any(SqlTotalsArticlePolicy.IsClient);
         var changes = amounts.Select(pair => new SqlWriteChange(original.Target(pair.Key),
-            original.Value(pair.Key), SqlTotalsArticlePolicy.Prepare(pair.Value)));
-        return new(original, new(operationId, session, CommandKind, changes, original.Dependencies(),
+            original.Value(pair.Key), SqlTotalsArticlePolicy.Prepare(pair.Key, pair.Value)));
+        return new(original, new(operationId, session, client ? ClientKind : CommandKind, changes, original.Dependencies(selected),
             atomicGroupId, original.ProtocolEpoch));
     }
 
     public SqlTotalsArticleCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
-        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind);
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
         return new(original.Advance(result.Receipt!), inverse);
     }
 
@@ -223,6 +276,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
         var articles = intent.Changes.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
+        current.RequireEditable(articles);
+        if (articles.Any(SqlTotalsArticlePolicy.IsClient) && !original.Locked.Equals(current.Locked) ||
+            articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
+            throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
         {
             var change = intent.Changes[i];
