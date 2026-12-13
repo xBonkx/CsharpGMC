@@ -37,7 +37,6 @@ public sealed class SqlFinancialArticleSnapshot
             token, transaction: tx, rehearsalSchema: 28);
         if (documentTotals is null || documentTotals.Id != contractId)
             throw new SqlWriteDependencyException("Financial document totals missing.");
-        var totals = SqlServerCostTotals.BuildTotals(conn, contractId, summary, documentTotals, rules, token, tx);
         // The freshly built lists are local to this bootstrap. Wrap instead of
         // copying all rows again, and do not expose mutable predecessors.
         summary = summary with
@@ -46,13 +45,15 @@ public sealed class SqlFinancialArticleSnapshot
             Extra = Freeze(summary.Extra), Notes = Freeze(summary.Notes),
             SystemParents = new ReadOnlyDictionary<long, long>(summary.SystemParents.ToDictionary(p => p.Key, p => p.Value))
         };
+        var amounts = CostSummaryAmounts.PrepareSnapshot(summary, token);
+        var totals = SqlServerCostTotals.BuildTotals(conn, contractId, summary, documentTotals, rules, token, tx, amounts);
         totals = totals with { Lines = Freeze(totals.Lines) };
         if (!TryProject(summary, totals, articles.Original, out var verified, out var verifiedTotals) ||
             !summary.Extra.SequenceEqual(verified.Extra) || !summary.Notes.SequenceEqual(verified.Notes) ||
             !totals.Lines.SequenceEqual(verifiedTotals.Lines))
             throw new SqlWriteDependencyException("Article financial baseline differs from canonical full projection.");
         token.ThrowIfCancellationRequested();
-        return new(articles.Original, articles.View, articles.Cursor, CostSummaryAmounts.PrepareSnapshot(summary, token), totals);
+        return new(articles.Original, articles.View, articles.Cursor, amounts, totals);
     }
 
     private static IReadOnlyList<T> Freeze<T>(IReadOnlyList<T> source) =>
