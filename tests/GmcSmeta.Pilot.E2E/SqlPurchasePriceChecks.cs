@@ -9,7 +9,7 @@ internal static class SqlPurchasePriceChecks
     {
         using var conn = new SqlConnection(cs);
         conn.Open();
-        using (var register = new SqlCommand("INSERT dbo.gmc_write_adapters VALUES(N'position_purchase_price',2,1),(N'position_purchase_price_history',2,1),(N'formula_probe',2,1)", conn))
+        using (var register = new SqlCommand("INSERT dbo.gmc_write_adapters VALUES(N'position_purchase_price',2,1),(N'position_purchase_price_history',2,1),(N'formula_probe',2,1),(N'position_purchase_price_key',2,1),(N'position_purchase_price_key_history',2,1)", conn))
             register.ExecuteNonQuery();
         var outcomes = new List<string>();
         void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS " + name); }
@@ -252,10 +252,11 @@ internal static class SqlPurchasePriceChecks
             throw new Exception("Deferred formula-only change was lost.");
         publication.Close();
         Pass("purchase_feed_defers_formula_only_change_during_price_edit_and_replays_afterward");
+        outcomes.AddRange(SqlPurchasePriceKeyChecks.Run(cs, epoch, session, document, row, setPhase));
         return outcomes.ToArray();
     }
 
-    private sealed class FormulaProbe : ISqlWriteAdapter
+    internal sealed class FormulaProbe : ISqlWriteAdapter
     {
         public string Kind => "formula_probe";
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) => new([
