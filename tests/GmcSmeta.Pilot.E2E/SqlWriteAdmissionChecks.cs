@@ -154,6 +154,8 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlSectionRenameChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlSeparateProcessChecks.Run(cs, session, document, row));
         results.AddRange(SqlHundredEditQueueChecks.Run(cs, epoch, session, document, row));
+        // The feed checks end with a tracking generation reset that requires protocol readmission again.
+        results.AddRange(SqlUnknownCommitQueueChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlWriteFeedChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
