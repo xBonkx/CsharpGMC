@@ -35,14 +35,17 @@ internal static class SqlPurchasePriceWriteSql
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey)
     {
-        if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-            intent.Changes.Count != edits.Count * 2)
-            throw new ArgumentException("Exact bounded price group required.");
+        if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            throw new ArgumentException("Exact bounded numeric group required.");
         var field = edits[0].Original.Field;
+        var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
+        if (intent.Changes.Count != edits.Count * (hasFormula ? 2 : 1))
+            throw new ArgumentException("Exact numeric evidence required.");
         if (edits.Any(e => e.Original.Field != field) || !logicalKey && field != SqlPositionNumericField.PurchasePrice)
             throw new ArgumentException("One whitelisted numeric field per physical group required.");
         var column = SqlPositionNumericPolicy.Column(field);
-        var exactBefore = ExactBeforeTemplate.Replace("{{column}}", column);
+        var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
+            "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         var sql = new StringBuilder("""
             SET NOCOUNT ON;
@@ -82,9 +85,10 @@ internal static class SqlPurchasePriceWriteSql
         sql.AppendLine(";");
         if (changedCount > 0)
         {
-            sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap,formulas=r.af ")
+            sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
+                .Append(hasFormula ? ",formulas=r.af " : " ")
                 .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
-                .Append("],deleted.formulas,inserted.formulas INTO @actual ")
+                .Append(hasFormula ? "],deleted.formulas,inserted.formulas INTO @actual " : "],NULL,NULL INTO @actual ")
                 .Append("FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(exactBefore).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase price changed',1;");
@@ -93,7 +97,7 @@ internal static class SqlPurchasePriceWriteSql
         if (changedCount < edits.Count)
         {
             sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
-                .Append("],p.formulas,p.formulas FROM dbo.positions p ")
+                .Append(hasFormula ? "],p.formulas,p.formulas FROM dbo.positions p " : "],NULL,NULL FROM dbo.positions p ")
                 .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(exactBefore).AppendLine(";");
         }
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded purchase price changed',1;");
@@ -133,11 +137,14 @@ internal static class SqlPurchasePriceWriteSql
                 if (!beforePrice.Equals(edit.Price.Expected) || !afterPrice.Equals(edit.Price.Desired) ||
                     !beforeMap.Equals(edit.Formulas.Expected) || !afterMap.Equals(edit.Formulas.Desired))
                     throw new InvalidDataException("Physical purchase price evidence mismatch.");
-                if (logicalKey)
-                    yield return new(new(SqlWriteEntity.Position, id, SqlPositionNumericPolicy.FormulaTarget(field)),
-                        SqlFormulaKeyEvidence.Read(beforeMap, column), SqlFormulaKeyEvidence.Read(afterMap, column));
-                else
-                    yield return new(new(SqlWriteEntity.Position, id, "formulas"), beforeMap, afterMap);
+                if (hasFormula)
+                {
+                    if (logicalKey)
+                        yield return new(new(SqlWriteEntity.Position, id, SqlPositionNumericPolicy.FormulaTarget(field)),
+                            SqlFormulaKeyEvidence.Read(beforeMap, column), SqlFormulaKeyEvidence.Read(afterMap, column));
+                    else
+                        yield return new(new(SqlWriteEntity.Position, id, "formulas"), beforeMap, afterMap);
+                }
                 yield return new(new(SqlWriteEntity.Position, id, column), beforePrice, afterPrice);
             }
             if (index != edits.Count || reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");

@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>
-/// Shared per-key candidate for all four plain numeric fields. Historical class
+/// Shared candidate for plain numeric and internal planning fields. Historical class
 /// name and purchase-price kind retained for compatibility. Unlike the raw-map command,
 /// the immutable intent and receipt do not own any foreign formula keys.
 /// Same physical formulas lock and SQL CAS as the earlier adapter; no new writer queue.
@@ -29,8 +29,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
-            .Concat(originals.Select(o => SqlPlainPositionRead.FieldScope(
-                Target(o, "formulas"), SqlWriteLockMode.Exclusive)))
+            .Concat(SqlPositionNumericPolicy.HasFormula(field) ? originals.Select(o => SqlPlainPositionRead.FieldScope(
+                Target(o, "formulas"), SqlWriteLockMode.Exclusive)) : [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         details = new string[originals.Length];
@@ -78,26 +78,30 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var field = rows[0].Field;
         var column = SqlPositionNumericPolicy.Column(field);
         var originals = new Basis[rows.Length];
-        var changes = new SqlWriteChange[rows.Length * 2];
+        var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
+        var stride = hasFormula ? 2 : 1;
+        var changes = new SqlWriteChange[rows.Length * stride];
         for (var i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            var formula = SqlFormulaKeyEvidence.Read(row.Formulas, column);
+            var formula = row.FormulaEvidence;
             var original = originals[i] = new(row.Identity, row.Price, formula);
             var desired = SqlPositionNumericPolicy.Prepare(field, row.Price, formula, inputs[row.PositionId]);
-            changes[i * 2] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
-            changes[i * 2 + 1] = new(Target(original, column), row.Price, desired.Value);
+            if (hasFormula)
+                changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
+            changes[i * stride + stride - 1] = new(Target(original, column), row.Price, desired.Value);
         }
         var intent = new SqlWriteIntent(operationId, session, SqlPositionNumericPolicy.Kind(field), changes,
-            originals.SelectMany(o => o.Identity.Dependencies(SqlPositionNumericPolicy.RequiresUnsigned(field))), group, rows[0].ProtocolEpoch);
+            originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field)), group, rows[0].ProtocolEpoch);
         return new(originals, intent, field);
     }
 
-    private (SqlWriteChange Formula, SqlWriteChange Price) Changes(int index)
+    private (SqlWriteChange? Formula, SqlWriteChange Price) Changes(int index)
     {
-        var formula = Intent.Changes[index * 2];
-        var price = Intent.Changes[index * 2 + 1];
-        if (formula.Target != Target(originals[index], SqlPositionNumericPolicy.FormulaTarget(Field)) ||
+        var hasFormula = SqlPositionNumericPolicy.HasFormula(Field);
+        var formula = hasFormula ? Intent.Changes[index * 2] : null;
+        var price = Intent.Changes[hasFormula ? index * 2 + 1 : index];
+        if (formula is not null && formula.Target != Target(originals[index], SqlPositionNumericPolicy.FormulaTarget(Field)) ||
             price.Target != Target(originals[index], SqlPositionNumericPolicy.Column(Field)))
             throw new InvalidOperationException("Logical price target order mismatch.");
         return (formula, price);
@@ -112,13 +116,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         for (var i = 0; i < advanced.Length; i++)
         {
             var (formula, price) = Changes(i);
-            var f = result.Receipt!.Changes[i * 2];
-            var p = result.Receipt.Changes[i * 2 + 1];
-            if (f.Target != formula.Target || p.Target != price.Target ||
-                !f.Before.Equals(formula.Expected) || !p.Before.Equals(price.Expected) ||
-                !f.After.Equals(formula.Desired) || !p.After.Equals(price.Desired))
-                throw new InvalidOperationException("Logical price receipt mismatch.");
-            advanced[i] = new(originals[i].Identity, p.After, f.After);
+            var f = formula is null ? null : result.Receipt!.Changes[i * 2];
+            var p = result.Receipt!.Changes[formula is null ? i : i * 2 + 1];
+            if (formula is not null && (f!.Target != formula.Target ||
+                !f.Before.Equals(formula.Expected) || !f.After.Equals(formula.Desired)) ||
+                p.Target != price.Target || !p.Before.Equals(price.Expected) || !p.After.Equals(price.Desired))
+                throw new InvalidOperationException("Logical numeric receipt mismatch.");
+            advanced[i] = new(originals[i].Identity, p.After, f?.After ?? SqlWriteValue.From(null));
         }
         return new(advanced, step.CreateInverse(operationId, SqlPositionNumericPolicy.Kind(Field, history: true)), Field);
     }
@@ -161,17 +165,18 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             if (!SqlPlainPositionRead.SameIdentity(old.Identity, now.Identity))
                 throw new SqlWriteDependencyException("Price identity, ownership or protocol changed.");
             var (formula, price) = Changes(i);
-            var actualFormula = SqlFormulaKeyEvidence.Read(now.Formulas, column);
+            var actualFormula = now.FormulaEvidence;
             void Check(SqlWriteChange change, SqlWriteValue actual)
             {
                 if (change.Expected.Equals(actual)) return;
                 firstConflict ??= new(change.Target, change.Expected, actual, change.Desired, Isolated: false);
                 conflicts++;
             }
-            Check(formula, actualFormula);
+            if (formula is not null) Check(formula, actualFormula);
             Check(price, now.Price);
             if (conflicts != 0) continue;
-            var patched = SqlFormulaKeyEvidence.Patch(now.Formulas, column, actualFormula, formula.Desired);
+            var patched = formula is null ? now.Formulas :
+                SqlFormulaKeyEvidence.Patch(now.Formulas, column, actualFormula, formula.Desired);
             physicalBytes += 2L * (((string?)now.Formulas.Value)?.Length ?? 0);
             physicalBytes += 2L * (((string?)patched.Value)?.Length ?? 0);
             if (physicalBytes > SqlWriteBinaryCodec.MaxPayloadBytes)

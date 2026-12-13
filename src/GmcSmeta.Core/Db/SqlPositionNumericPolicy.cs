@@ -1,7 +1,7 @@
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Closed whitelist of numeric columns in the narrow plain-position protocol.</summary>
-public enum SqlPositionNumericField { PurchasePrice, Quantity, SalePrice, WorkPrice }
+public enum SqlPositionNumericField { PurchasePrice, Quantity, SalePrice, WorkPrice, WorkCost, WorkSell }
 
 internal static class SqlPositionNumericPolicy
 {
@@ -11,20 +11,40 @@ internal static class SqlPositionNumericPolicy
         SqlPositionNumericField.Quantity => "qty",
         SqlPositionNumericField.SalePrice => "price",
         SqlPositionNumericField.WorkPrice => "work_price",
+        SqlPositionNumericField.WorkCost => "work_cost",
+        SqlPositionNumericField.WorkSell => "work_sell",
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
-    internal static string FormulaTarget(SqlPositionNumericField field) => "formula_" + Column(field);
+    internal static bool HasFormula(SqlPositionNumericField field) => Column(field) is not ("work_cost" or "work_sell");
+    internal static string FormulaTarget(SqlPositionNumericField field) => HasFormula(field)
+        ? "formula_" + Column(field) : throw new ArgumentException("Planning costs have no stored formula key.", nameof(field));
     internal static string Kind(SqlPositionNumericField field, bool history = false) =>
-        "position_" + Column(field) + "_key" + (history ? "_history" : "");
+        "position_" + Column(field) + (HasFormula(field) ? "_key" : "_scalar") + (history ? "_history" : "");
     internal static bool RequiresUnsigned(SqlPositionNumericField field) =>
-        Column(field) != "purchase_price";
+        Column(field) is not ("purchase_price" or "work_cost");
+
+    internal static IEnumerable<SqlWriteExpectation> Dependencies(SqlNoteWriteBaseline original, SqlPositionNumericField field)
+    {
+        foreach (var dependency in original.Dependencies(RequiresUnsigned(field))) yield return dependency;
+        if (!HasFormula(field))
+            yield return new(new(SqlWriteEntity.Position, original.PositionId, "out_of_kp"), SqlWriteValue.From(false));
+    }
 
     internal static (SqlWriteValue Value, SqlWriteValue Formula) Prepare(SqlPositionNumericField field,
         SqlWriteValue original, SqlWriteValue originalFormula, string input)
     {
         ArgumentNullException.ThrowIfNull(input);
         var column = Column(field);
+        if (!HasFormula(field))
+        {
+            // SaveSummaryCells accepts signed planning amounts (including negative
+            // values), stores empty as SQL NULL, and does not persist formula text.
+            var trimmed = input.Trim();
+            var planning = trimmed.Length == 0 ? (decimal?)null : NumberText.Parse(trimmed)
+                ?? throw new ArgumentException("Недопустимое число: " + trimmed, nameof(input));
+            return (SqlWriteValue.From(planning is null ? null : (object)(double)planning.Value), SqlWriteValue.From(null));
+        }
         var error = SqlServerDatabase.ValidateCellInput(column, input, out _, out _, out var value);
         if (error is not null) throw new ArgumentException(error, nameof(input));
         if (original.Value is not (null or double)) throw new ArgumentException("SQL-native float original required.");

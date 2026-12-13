@@ -20,7 +20,8 @@ public sealed class SqlPurchasePriceOriginal
     /// <summary>Raw evidence for SQL CAS; never replace the whole UI formula map from a field refresh.</summary>
     public SqlWriteValue Formulas { get; }
     /// <summary>Logical value of just this field's formula, not a document snapshot.</summary>
-    public SqlWriteValue FormulaEvidence => SqlFormulaKeyEvidence.Read(Formulas, SqlPositionNumericPolicy.Column(Field));
+    public SqlWriteValue FormulaEvidence => SqlPositionNumericPolicy.HasFormula(Field)
+        ? SqlFormulaKeyEvidence.Read(Formulas, SqlPositionNumericPolicy.Column(Field)) : SqlWriteValue.From(null);
 
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field)

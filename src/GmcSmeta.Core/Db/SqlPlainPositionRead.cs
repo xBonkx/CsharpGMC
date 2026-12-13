@@ -51,8 +51,10 @@ internal static class SqlPlainPositionRead
             // Purchase price is editable even in signed documents. All other narrow
             // eligibility/ownership restrictions remain identical. Do not fetch the note.
             SqlPlainPositionField.Numeric => CandidateSql.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
-                .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "],p.formulas")
-                .Replace("{{lockPredicate}}", SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0" : ""),
+                .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
+                    (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))"))
+                .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
+                    (SqlPositionNumericPolicy.HasFormula(numericField) ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         return ReadCore(conn, tx, targets, template, project, null);
