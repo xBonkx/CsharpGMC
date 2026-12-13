@@ -78,8 +78,10 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     public void LegacyFitSkipsCurrentMeasurementsAndEmptyColumnScans()
     {
         var code = Source("LegacyCostColumnFit.cs");
-        Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", code);
-        Assert.Contains("if (!Ready() || Current()) return;", code);
+        var schedule = Source("GridColumnFitSchedule.cs");
+        Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", schedule);
+        Assert.Contains("if (!Ready() || _current()) return;", schedule);
+        Assert.Contains("new GridColumnFitSchedule(grid, active, Current,", code);
         Assert.Contains("if (columns.Length != 0 && grid.ItemsSource is { } source)", code);
     }
 
@@ -104,9 +106,13 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     public void InactiveFitterCannotRunQueuedMeasurement(string file)
     {
         var code = Source(file);
-        Assert.Contains("Ready() => _active() && !Suspended && !_queued", code);
-        Assert.Contains("_queued = false;", code);
-        Assert.Contains("_active = active ?? (() => true);", code);
+        var schedule = Source("GridColumnFitSchedule.cs");
+        Assert.Contains("new GridColumnFitSchedule(grid, active, Current,", code);
+        Assert.Contains("Ready() => _active() && !Suspended && !_queued", schedule);
+        Assert.Contains("_queued = false;", schedule);
+        Assert.Contains("_active = active ?? (() => true);", schedule);
+        Assert.Contains("if (Ready() && !_current()) _apply();", schedule);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(_grid)", schedule);
     }
 
     [Theory]
@@ -115,9 +121,10 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     public void ChangedCollectionOrCommittedEditInvalidatesWidths(string file, string invalidate)
     {
         var code = Source(file);
-        Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", code);
-        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, code);
+        var lifecycle = file == "LegacyCostColumnFit.cs" ? Source("GridColumnFitSchedule.cs") : code;
+        Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);
+        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, lifecycle);
         Assert.Contains("WeakReference<object>", code);
-        Assert.Contains("DispatcherPriority.Loaded", code);
+        Assert.Contains("DispatcherPriority.Loaded", lifecycle);
     }
 }

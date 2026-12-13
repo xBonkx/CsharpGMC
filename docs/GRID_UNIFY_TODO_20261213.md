@@ -245,3 +245,7 @@
 
 ## 13.12 — общий commit редактора в диалогах (.01/.02/.07)
 - 13.12.2026 — GRID-UNIFY-01.01/.02/.07 / UNIFY-01.03 PARTIAL: ещё 8 call sites диалогов закупок, этапов, импорта Excel и каталога используют общий GridEditInteraction.TryCommitEditor; вместе с предыдущим блоком 22 новых места. Сохранены short-circuit Cell→Row, pre/post guards, локальные сообщения, SQL/FIFO/Undo. Source tests обновлены; сборка/WPF не выполнялись, 12 PARTIAL/0 DONE.
+
+## 13.12 — общий lifecycle подбора ширины столбцов (.09/.10/.12)
+- 13.12.2026 — GRID-UNIFY-01.09/.10/.12 PARTIAL: общий GridColumnFitSchedule для DocumentColumnFit/LegacyCostColumnFit, один lifecycle attach/visibility/collection/edit/layout, один queued callback с повторной проверкой ownership и cache signature. Сохранены разные правила ширины/minimum/DTO/converter/DPI, document invalidate-on-load и legacy reuse-on-load. GridEditInteraction.HasPendingEdit общий для fit и TableColumnMenu. Summary sliced fit оставлен отдельным. Source tests обновлены; сборка/WPF и замеры не выполнялись; 12 PARTIAL/0 DONE.
+- Приёмка: manual widths, loaded/unloaded, profile change before callback, edit/new-row, source replacement, converters and DataView, DPI and large table.

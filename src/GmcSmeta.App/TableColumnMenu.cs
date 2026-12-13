@@ -170,9 +170,7 @@ public static class TableColumnMenu
     }
 
     private static bool CanChange(DataGrid grid) =>
-        grid.IsEnabled &&
-        CollectionViewSource.GetDefaultView(grid.ItemsSource ?? grid.Items) is not
-            IEditableCollectionView { IsEditingItem: true } and not IEditableCollectionView { IsAddingNew: true };
+        grid.IsEnabled && !GridEditInteraction.HasPendingEdit(grid);
 
     internal static string Title(DataGridColumn column)
     {

@@ -1,10 +1,7 @@
-using System.Collections.Specialized;
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -15,34 +12,21 @@ internal sealed class LegacyCostColumnFit
 {
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
-    private readonly Func<bool> _active;
-    private bool _queued;
+    private readonly GridColumnFitSchedule _schedule;
     private WeakReference<object>? _source;
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double Pixels) _font;
     private (DataGridColumn Column, string Path, string Header, double Preferred)[] _columns = [];
     private bool _measured;
 
-    internal bool Suspended { get; set; }
+    internal bool Suspended { get => _schedule.Suspended; set => _schedule.Suspended = value; }
 
     internal LegacyCostColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
-        _active = active ?? (() => true);
-        grid.Loaded += (_, _) => Request();
-        grid.Unloaded += (_, _) => Suspended = false;
-        grid.IsVisibleChanged += (_, _) => Request();
-        CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => Invalidate());
-        grid.CellEditEnding += (_, e) =>
-        {
-            if (e.EditAction == DataGridEditAction.Commit) Invalidate();
-        };
-        grid.LayoutUpdated += (_, _) => Request();
+        _schedule = new GridColumnFitSchedule(grid, active, Current,
+            Apply, () => _measured = false);
     }
-
-    private bool Ready() => _active() && !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
-        _grid.ActualWidth > 0 && _grid.Items is not IEditableCollectionView { IsEditingItem: true } and
-        not IEditableCollectionView { IsAddingNew: true };
 
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double Pixels) Font()
     {
@@ -77,16 +61,7 @@ internal sealed class LegacyCostColumnFit
             _font.Equals(Font()) && _columns.SequenceEqual(Columns());
     }
 
-    internal void Request()
-    {
-        if (!Ready() || Current()) return;
-        _queued = true;
-        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            _queued = false;
-            if (Ready() && !Current()) Apply();
-        }));
-    }
+    internal void Request() => _schedule.Request();
 
     internal static string Value(object item, string path) => item switch
     {
@@ -140,9 +115,5 @@ internal sealed class LegacyCostColumnFit
         _measured = true;
     }
 
-    internal void Invalidate()
-    {
-        _measured = false;
-        Request();
-    }
+    internal void Invalidate() => _schedule.Invalidate();
 }

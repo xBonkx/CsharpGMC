@@ -173,6 +173,12 @@ internal static class GridEditInteraction
         grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
         grid.CommitEdit(DataGridEditingUnit.Row, true);
 
+    // The collection transaction can outlive keyboard focus. Layout and
+    // column commands must not mutate the grid while either operation is open.
+    internal static bool HasPendingEdit(DataGrid? grid) =>
+        grid?.Items is System.ComponentModel.IEditableCollectionView { IsEditingItem: true }
+            or System.ComponentModel.IEditableCollectionView { IsAddingNew: true };
+
     internal static bool HasActiveCellEditor(DataGrid grid) => ActiveEditorContent(grid) is not null;
 
     private static FrameworkElement? ActiveEditorContent(DataGrid grid) =>

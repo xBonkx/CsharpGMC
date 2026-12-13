@@ -1,4 +1,3 @@
-using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Data;
 using System.Globalization;
@@ -6,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -20,35 +18,21 @@ internal sealed class DocumentColumnFit
         IValueConverter? Converter = null, object? Parameter = null);
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double?> _preferred;
-    private readonly Func<bool> _active;
+    private readonly GridColumnFitSchedule _schedule;
     private WeakReference<object>? _source;
     private Input[] _last = [];
     private readonly Dictionary<DataGridColumn, double> _originalMin = new();
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) _font;
-    private bool _valid, _queued;
-    internal bool Suspended { get; set; }
+    private bool _valid;
+    internal bool Suspended { get => _schedule.Suspended; set => _schedule.Suspended = value; }
 
     internal DocumentColumnFit(DataGrid grid, Func<DataGridColumn, double?> preferred, Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
-        _active = active ?? (() => true);
-        grid.Loaded += (_, _) => Invalidate();
-        grid.Unloaded += (_, _) => Suspended = false;
-        grid.IsVisibleChanged += (_, _) => Request();
-        // ItemCollection remains stable when its underlying source changes.
-        // Observe replace/add/remove/reset as well as a fresh ItemsSource.
-        CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => Invalidate());
-        grid.CellEditEnding += (_, e) =>
-        {
-            if (e.EditAction == DataGridEditAction.Commit) Invalidate();
-        };
-        grid.LayoutUpdated += (_, _) => Request();
+        _schedule = new GridColumnFitSchedule(grid, active, Current,
+            () => Apply(Columns().ToArray()), () => _valid = false, invalidateOnLoad: true);
     }
-
-    private bool Ready() => _active() && !Suspended && !_queued && _grid.IsLoaded && _grid.IsVisible &&
-        _grid.ActualWidth > 0 && _grid.Items is not IEditableCollectionView { IsEditingItem: true } and
-        not IEditableCollectionView { IsAddingNew: true };
 
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Pixels) Font() =>
         (_grid.FontFamily, _grid.FontSize, _grid.FontStyle, _grid.FontStretch,
@@ -117,28 +101,13 @@ internal sealed class DocumentColumnFit
         (char.IsAsciiLetter(path[0]) || path[0] == '_') &&
         path.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
 
-    internal void Invalidate()
-    {
-        _valid = false;
-        Request();
-    }
+    internal void Invalidate() => _schedule.Invalidate();
 
     private bool Current() => _valid && _font.Equals(Font()) &&
         (_grid.ItemsSource is { } source ? _source is not null && _source.TryGetTarget(out var prior) &&
             ReferenceEquals(prior, source) : _source is null) && _last.SequenceEqual(Columns());
 
-    internal void Request()
-    {
-        if (!Ready()) return;
-        if (Current()) return;
-        _queued = true;
-        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            _queued = false;
-            if (!Ready()) return;
-            if (!Current()) Apply(Columns().ToArray());
-        }));
-    }
+    internal void Request() => _schedule.Request();
 
     internal static string Display(object? value, string? format, CultureInfo culture)
     {

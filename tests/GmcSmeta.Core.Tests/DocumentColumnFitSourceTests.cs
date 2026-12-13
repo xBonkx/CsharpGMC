@@ -81,9 +81,13 @@ public sealed class DocumentColumnFitSourceTests
         Assert.Contains("_documentFit?.Invalidate()", menu);
         Assert.Contains("_documentFit?.ReleaseMinWidths()", menu);
         var fit = File.ReadAllText(Path.Combine(app, "DocumentColumnFit.cs"));
-        Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items", fit);
-        Assert.Contains("DataGridEditAction.Commit", fit);
-        Assert.Contains("IsEditingItem: true", fit);
+        var lifecycle = File.ReadAllText(Path.Combine(app, "GridColumnFitSchedule.cs"));
+        var editing = File.ReadAllText(Path.Combine(app, "GridEditInteraction.cs"));
+        Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items", lifecycle);
+        Assert.Contains("DataGridEditAction.Commit", lifecycle);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(_grid)", lifecycle);
+        Assert.Contains("IsEditingItem: true", editing);
+        Assert.Contains("invalidateOnLoad: true", fit);
         Assert.Contains("binding.Converter is not null", fit);
         Assert.Contains("DefaultDisplayPath(candidate)", fit);
         Assert.Contains("converter is MetalAreaConverter or MetalPaidTextConverter or KsActValueConverter", fit);
