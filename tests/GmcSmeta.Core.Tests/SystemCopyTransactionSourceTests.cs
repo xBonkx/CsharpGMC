@@ -53,6 +53,11 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("var (sourceSystem, targetSystem) = bound", physical);
         Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
         Assert.Contains("foreach (var child in children[root.Id]) yield return child", physical);
+        Assert.Contains("var parentPredicate = \"p.parent_id IS NULL\"", physical);
+        Assert.Contains("parentPredicate = \"p.parent_id=\" + oldParent", physical);
+        Assert.Contains("AND {parentPredicate}", physical);
+        Assert.DoesNotContain("row.Parent is long original ? original : DBNull.Value", physical);
+        Assert.DoesNotContain("!roots[parent].Outside).ToArray()", physical);
     }
 
     [Fact]
