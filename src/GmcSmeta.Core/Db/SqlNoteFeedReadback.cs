@@ -24,7 +24,8 @@ public sealed class SqlNoteFeedRefreshResult
         Ticket = ticket; Page = page; State = state; Originals = originals; Reason = reason;
         NumericOriginals = numericOriginals ?? [];
         ProcurementOriginals = procurementOriginals ?? [];
-        PurchasePrices = Array.AsReadOnly(NumericOriginals.Where(o => o.Field == SqlPositionNumericField.PurchasePrice).ToArray());
+        PurchasePrices = NumericOriginals.Count == 0 ? [] :
+            Array.AsReadOnly(NumericOriginals.Where(o => o.Field == SqlPositionNumericField.PurchasePrice).ToArray());
     }
 }
 
@@ -53,19 +54,8 @@ public static class SqlNoteFeedReadback
         SqlNoteFeedReadTicket ticket, CancellationToken token, int pageSize = 64)
     {
         ArgumentNullException.ThrowIfNull(ticket);
-        return Task.Run(async () =>
-        {
-            token.ThrowIfCancellationRequested();
-            SqlServerWorkspace.RequirePilotDatabase(connectionString);
-            using var connection = await SqlServerDatabase.OpenAsync(connectionString, token).ConfigureAwait(false);
-            using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Snapshot, token).ConfigureAwait(false);
-            var result = Read(connection, transaction, ticket, pageSize, token);
-            token.ThrowIfCancellationRequested();
-            // Read-only Snapshot; do not hand a result to the UI before it has completed.
-            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            return result;
-        }, token);
+        return SqlFeedSnapshot.RunAsync(connectionString,
+            (connection, transaction, ct) => Read(connection, transaction, ticket, pageSize, ct), token);
     }
 
     public static SqlNoteFeedRefreshResult Read(SqlConnection connection, SqlTransaction transaction,
