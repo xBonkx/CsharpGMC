@@ -19,9 +19,9 @@ public sealed class SqlSmrModeOriginal
     { Identity = identity; Evidence = evidence; }
 
     internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool schema32Fixture = false)
     {
-        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token);
+        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture);
         if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
             !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
             !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
@@ -40,6 +40,11 @@ public sealed class SqlSmrModeOriginal
     public static Task<SqlSmrModeOriginal> CaptureAsync(string connectionString, long contractId,
         CancellationToken token = default) =>
         SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
+
+    internal static Task<SqlSmrModeOriginal> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+            (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
 
     public SmrModeSwitchPlan Preview(string mode)
     {
@@ -86,13 +91,16 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "smr_mode_safe";
     public const string HistoryKind = "smr_mode_safe_history";
+    internal const string FixtureKind = "fixture32_smr_mode_safe";
+    internal string? FixtureNonce { get; }
     private readonly SqlSmrModeOriginal original;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private SqlSmrModeCommand(SqlSmrModeOriginal original, SqlWriteIntent intent)
+    private SqlSmrModeCommand(SqlSmrModeOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
+        FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
         scope = new(original.Identity.IdentityScopes().Select(s =>
@@ -102,24 +110,38 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
 
-    public static SqlSmrModeCommand Create(SqlSmrModeOriginal original, Guid operationId, Guid session, string mode)
+    public static SqlSmrModeCommand Create(SqlSmrModeOriginal original, Guid operationId, Guid session, string mode) =>
+        CreateCore(original, operationId, session, mode, null);
+
+    internal static SqlSmrModeCommand CreateOwnedSchema32(string nonce, SqlSmrModeOriginal original, Guid operationId,
+        Guid session, string mode)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
+        return CreateCore(original, operationId, session, mode, nonce);
+    }
+
+    private static SqlSmrModeCommand CreateCore(SqlSmrModeOriginal original, Guid operationId, Guid session, string mode,
+        string? fixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(original);
+        if (original.Identity.Schema32Fixture != (fixtureNonce is not null))
+            throw new ArgumentException("SMR original belongs to a different schema route.", nameof(original));
         var plan = original.Preview(mode);
         if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
-        return new(original, new(operationId, session, CommandKind,
+        return new(original, new(operationId, session, fixtureNonce is null ? CommandKind : FixtureKind,
             [new(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
                 original.Evidence.RawMode, SqlWriteValue.From(mode))],
-            original.Dependencies(), protocolEpoch: original.ProtocolEpoch));
+            original.Dependencies(), protocolEpoch: original.ProtocolEpoch), fixtureNonce);
     }
 
     public SqlSmrModeCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
-        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind);
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, FixtureNonce is null ? HistoryKind : FixtureKind);
         var current = original.WithConfirmedMode((string)Intent.Changes[0].Desired.Value!);
         if (!current.Preview((string)inverse.Changes[0].Desired.Value!).Allowed)
             throw new SqlWriteDependencyException("Confirmed mode switch does not have a safe inverse.");
-        return new(current, inverse);
+        return new(current, inverse, FixtureNonce);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -135,7 +157,7 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId);
+        var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
         if (!original.SameEvidence(current))
             throw new SqlWriteDependencyException("Displayed SMR switch evidence changed; refresh preview.");
         var change = intent.Changes.Single();

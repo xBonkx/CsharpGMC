@@ -173,16 +173,16 @@ public static class SqlServerSmrMode
     // result sets. Same SQL statements and locks, same transaction, no gap
     // between a separately dispatched identity read and the evidence read.
     internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence) ReadScopedEvidence(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
-        var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true);
+        var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true, schema32Fixture: schema32Fixture);
         return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
         SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
-        CancellationToken token, bool proveCanonical)
+        CancellationToken token, bool proveCanonical, bool schema32Fixture = false)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -191,8 +191,10 @@ public static class SqlServerSmrMode
         var snapshotRead = tx.IsolationLevel == IsolationLevel.Snapshot;
         var hold = snapshotRead ? "" : " WITH (HOLDLOCK)";
         var update = snapshotRead ? "" : " WITH (UPDLOCK,HOLDLOCK)";
+        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
+            : SqlTotalsArticleOriginal.OriginalSql;
         using var cmd = new SqlCommand(
-            (proveCanonical ? SqlTotalsArticleOriginal.OriginalSql + "\n" : "") +
+            (proveCanonical ? identitySql + "\n" : "") +
             "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id," +
             "CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
             " WHERE d.stage_of=@id AND d.stage_sum IS NOT NULL AND ISNULL(d.stage_rest,0)=0) THEN 1 ELSE 0 END," +
@@ -215,7 +217,7 @@ public static class SqlServerSmrMode
         SqlTotalsArticleOriginal? identity = null;
         if (proveCanonical)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token);
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture);
             revision = identity.ProtocolEpoch.ToString("N");
             Next();
         }

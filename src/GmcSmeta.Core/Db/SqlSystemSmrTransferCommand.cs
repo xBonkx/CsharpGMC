@@ -21,9 +21,9 @@ public sealed class SqlSystemSmrTransferOriginal
     }
 
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
-        long contractId, CancellationToken token = default)
+        long contractId, CancellationToken token = default, bool schema32Fixture = false)
     {
-        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token);
+        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture);
         return new(identity, entries);
     }
 
@@ -37,6 +37,11 @@ public sealed class SqlSystemSmrTransferOriginal
     public static Task<SqlSystemSmrTransferOriginal> CaptureAsync(string connectionString, long contractId,
         CancellationToken token = default) =>
         SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
+
+    internal static Task<SqlSystemSmrTransferOriginal> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+            (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
@@ -64,13 +69,16 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "smr_system_transfer";
     public const string HistoryKind = "smr_system_transfer_history";
+    internal const string FixtureKind = "fixture32_smr_system_transfer";
+    internal string? FixtureNonce { get; }
     private readonly SqlSystemSmrTransferOriginal original;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private SqlSystemSmrTransferCommand(SqlSystemSmrTransferOriginal original, SqlWriteIntent intent)
+    private SqlSystemSmrTransferCommand(SqlSystemSmrTransferOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
+        FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
         scope = new(original.Identity.IdentityScopes().Select(s =>
@@ -83,9 +91,24 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     }
 
     public static SqlSystemSmrTransferCommand Create(SqlSystemSmrTransferOriginal original,
+        Guid operationId, Guid session, Guid atomicGroupId) =>
+        CreateCore(original, operationId, session, atomicGroupId, null);
+
+    internal static SqlSystemSmrTransferCommand CreateOwnedSchema32(string nonce, SqlSystemSmrTransferOriginal original,
         Guid operationId, Guid session, Guid atomicGroupId)
     {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
+        return CreateCore(original, operationId, session, atomicGroupId, nonce);
+    }
+
+    private static SqlSystemSmrTransferCommand CreateCore(SqlSystemSmrTransferOriginal original,
+        Guid operationId, Guid session, Guid atomicGroupId, string? fixtureNonce)
+    {
         ArgumentNullException.ThrowIfNull(original);
+        if (original.Identity.Schema32Fixture != (fixtureNonce is not null))
+            throw new ArgumentException("SMR transfer original belongs to a different schema route.", nameof(original));
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
         if (original.Entries.Count == 0) throw new SqlWriteDependencyException("В «Сводной» нет рассчитанных цен СМР для переноса.");
         var noOp = original.Identity.SmrMode.Equals(SqlWriteValue.From("systems")) &&
             original.Entries.All(SqlSystemSmrTransfer.LegacyUnchanged);
@@ -94,12 +117,13 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             noOp ? e.Original : SqlWriteValue.From((double)e.Amount)))
             .Append(new(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
                 original.Identity.SmrMode, SqlWriteValue.From("systems")));
-        return new(original, new(operationId, session, CommandKind, changes, original.Dependencies(),
-            atomicGroupId, original.ProtocolEpoch));
+        return new(original, new(operationId, session, fixtureNonce is null ? CommandKind : FixtureKind,
+            changes, original.Dependencies(), atomicGroupId, original.ProtocolEpoch), fixtureNonce);
     }
 
     public SqlSystemSmrTransferCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
-        => new(original, SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind));
+        => new(original, SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result)
+            .CreateInverse(operationId, FixtureNonce is null ? HistoryKind : FixtureKind), FixtureNonce);
 
     private void RequireIntent(SqlWriteIntent intent)
     {
@@ -114,7 +138,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId);
+        var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("Calculated system SMR or membership changed; refresh preview.");
         var amounts = current.Entries.ToDictionary(e => e.Id, e => e.Original);
