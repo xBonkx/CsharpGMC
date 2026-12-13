@@ -29,3 +29,5 @@ dotnet run --no-build --project tools/sql-concurrency/SqlWriteInventory -- . art
 ## Локальный SQL baseline
 
 `tools/sql-concurrency/Invoke-Baseline.ps1` собирает Pilot harness и создаёт новый собственный LocalDB/синтетический Pilot fixture с двумя документами по 2500 строк. Выполняет только `--sql-concurrency-baseline`, не полный E2E-набор. Нужен установленный SqlLocalDB.exe. Wrapper не подключается к пользовательскому экземпляру, не меняет hosts и ничего не удаляет; завершившийся экземпляр останавливается, данные сохраняются. Результаты — в artifacts/sql-concurrency/baseline-*/baseline.json и instance.json. Не запускать многократно без причины: каждый прогон сохраняет отдельную тестовую БД. [Область доказательства и результат](../../docs/SQL_CONCURRENCY_BASELINE_20261213.md).
+
+`-ProtocolProbe` запускает отдельный test-only эксперимент логических SQL locks, атомарной квитанции и уведомлений Change Tracking в новом fixture. Это не готовый writer приложения и не его полная приёмка. [11 проверок и границы доказательства](../../docs/SQL_CONCURRENCY_PROTOCOL_20261213.md).

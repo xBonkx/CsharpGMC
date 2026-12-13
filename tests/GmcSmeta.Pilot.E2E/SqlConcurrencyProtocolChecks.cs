@@ -1,0 +1,210 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>
+/// Isolated SQL primitive experiments only, not a production writer or permission/dependency adapter.
+/// Runs exclusively after the retained runner has created its own synthetic fixture.
+/// </summary>
+internal static class SqlConcurrencyProtocolChecks
+{
+    internal static string[] Run(string cs, string nonce, int document, long row, long otherRow)
+    {
+        var builder = new SqlConnectionStringBuilder(cs);
+        if (!builder.DataSource.StartsWith("(localdb)\\GmcSqlConcur_", StringComparison.OrdinalIgnoreCase) ||
+            !builder.InitialCatalog.StartsWith("GmcSmetaPilot_SqlConcur_", StringComparison.Ordinal) || !builder.IntegratedSecurity)
+            throw new InvalidOperationException("Owned protocol fixture required.");
+        using var conn = new SqlConnection(cs);
+        conn.Open();
+        using (var provenance = new SqlCommand("SELECT token FROM dbo.__pilot_provenance WHERE database_name=DB_NAME()", conn))
+            if (!Equals(provenance.ExecuteScalar(), nonce)) throw new InvalidOperationException("Fixture nonce mismatch.");
+        var results = new List<string>();
+        void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
+
+        using var second = new SqlConnection(cs);
+        second.Open();
+        foreach (var target in new[] { (Row: otherRow, Field: "note", Name: "different_rows_shared_parent"),
+                     (Row: row, Field: "purchase_price", Name: "same_row_independent_fields_shared_parent") })
+        {
+            using var firstTx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            using var secondTx = second.BeginTransaction(IsolationLevel.ReadCommitted);
+            Acquire(conn, firstTx, $"sqlconcur:document:{document}:structure", "Shared");
+            Acquire(conn, firstTx, $"sqlconcur:position:{row}:field:note", "Exclusive");
+            Acquire(second, secondTx, $"sqlconcur:document:{document}:structure", "Shared");
+            Acquire(second, secondTx, $"sqlconcur:position:{target.Row}:field:{target.Field}", "Exclusive");
+            firstTx.Rollback();
+            secondTx.Rollback();
+            Pass(target.Name);
+        }
+        using (var firstTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        using (var secondTx = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            Acquire(conn, firstTx, $"sqlconcur:document:{document}:structure", "Shared");
+            Acquire(conn, firstTx, $"sqlconcur:position:{row}:field:note", "Exclusive");
+            if (Lock(second, secondTx, $"sqlconcur:position:{row}:field:note", "Exclusive") != -1)
+                throw new InvalidOperationException("Same field did not exclude a concurrent writer.");
+            if (Lock(second, secondTx, $"sqlconcur:document:{document}:structure", "Exclusive") != -1)
+                throw new InvalidOperationException("Structural writer bypassed a dependent cell.");
+            firstTx.Rollback();
+            secondTx.Rollback();
+            Pass("same_field_and_structural_overlap_excluded");
+        }
+        // The ended transaction must not leave a session-owned lock in a pooled connection.
+        using (var releasedTx = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            Acquire(second, releasedTx, $"sqlconcur:document:{document}:structure", "Exclusive");
+            releasedTx.Rollback();
+            Pass("transaction_owned_locks_released");
+        }
+
+        // Test-only receipt table. No existing product table is rebuilt or migrated.
+        using (var ddl = new SqlCommand("CREATE TABLE dbo.__sql_concur_probe_receipts(" +
+                   "operation_id uniqueidentifier NOT NULL PRIMARY KEY,document_id int NOT NULL," +
+                   "position_id bigint NOT NULL,before_value nvarchar(max) NOT NULL,after_value nvarchar(max) NOT NULL)", conn))
+            ddl.ExecuteNonQuery();
+        using (var master = new SqlConnection(new SqlConnectionStringBuilder(cs) { InitialCatalog = "master" }.ConnectionString))
+        {
+            master.Open();
+            using var options = new SqlCommand($"ALTER DATABASE [{builder.InitialCatalog}] SET ALLOW_SNAPSHOT_ISOLATION ON; " +
+                $"ALTER DATABASE [{builder.InitialCatalog}] SET CHANGE_TRACKING = ON (CHANGE_RETENTION = 2 DAYS, AUTO_CLEANUP = ON)", master);
+            options.ExecuteNonQuery();
+        }
+        using (var track = new SqlCommand("ALTER TABLE dbo.__sql_concur_probe_receipts ENABLE CHANGE_TRACKING", conn))
+            track.ExecuteNonQuery();
+
+        var firstOperation = Guid.NewGuid();
+        var secondOperation = Guid.NewGuid();
+        var initial = ReadChanges(conn, 0).Version;
+        using (var slow = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        using (var fast = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            InsertReceipt(conn, slow, firstOperation, document, row, "slow before", "slow after");
+            InsertReceipt(second, fast, secondOperation, document, otherRow, "fast before", "fast after");
+            fast.Commit();
+            // Third independent connection: first transaction remains open and invisible.
+            using var observer = new SqlConnection(cs);
+            observer.Open();
+            var beforeSlowCommit = ReadChanges(observer, initial);
+            if (!beforeSlowCommit.Operations.Contains(secondOperation) || beforeSlowCommit.Operations.Contains(firstOperation))
+                throw new InvalidOperationException("Uncommitted receipt became visible or fast receipt missing.");
+            slow.Commit();
+            var afterSlowCommit = ReadChanges(observer, beforeSlowCommit.Version);
+            if (!afterSlowCommit.Operations.Contains(firstOperation))
+                throw new InvalidOperationException("Late committed operation skipped by notification cursor.");
+            Pass("late_commit_notification_not_lost");
+            if (ReadChanges(observer, afterSlowCommit.Version).Operations.Length != 0)
+                throw new InvalidOperationException("Unchanged feed did not advance stably.");
+            Pass("unchanged_notification_cursor_stable");
+        }
+        var rolledBack = Guid.NewGuid();
+        var beforeRollback = ReadChanges(conn, initial).Version;
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            InsertReceipt(conn, tx, rolledBack, document, row, "rollback before", "rollback after");
+            tx.Rollback();
+        }
+        if (ReadChanges(conn, beforeRollback).Operations.Contains(rolledBack))
+            throw new InvalidOperationException("Rolled back notification exposed.");
+        Pass("rollback_notification_absent");
+
+        // Exact cell CAS + actual before/after in one transaction. Other field changes must survive.
+        var operation = Guid.NewGuid();
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            Acquire(conn, tx, $"sqlconcur:document:{document}:structure", "Shared");
+            Acquire(conn, tx, $"sqlconcur:position:{row}:field:note", "Exclusive");
+            using var update = new SqlCommand("UPDATE dbo.positions SET note=@after " +
+                "OUTPUT @operation,@document,inserted.id,ISNULL(deleted.note,N''),ISNULL(inserted.note,N'') " +
+                "INTO dbo.__sql_concur_probe_receipts(operation_id,document_id,position_id,before_value,after_value) " +
+                "WHERE id=@row AND ISNULL(note,N'') COLLATE Latin1_General_100_BIN2=@before COLLATE Latin1_General_100_BIN2 " +
+                "AND DATALENGTH(ISNULL(note,N''))=DATALENGTH(@before)", conn, tx);
+            update.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+            update.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = operation;
+            update.Parameters.Add("@document", SqlDbType.Int).Value = document;
+            update.Parameters.Add("@before", SqlDbType.NVarChar, -1).Value = "";
+            update.Parameters.Add("@after", SqlDbType.NVarChar, -1).Value = "probe note";
+            if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("Cell CAS update failed.");
+            tx.Commit();
+        }
+        using (var receipt = new SqlCommand("SELECT before_value,after_value FROM dbo.__sql_concur_probe_receipts WHERE operation_id=@id", conn))
+        {
+            receipt.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = operation;
+            using var reader = receipt.ExecuteReader();
+            if (!reader.Read() || reader.GetString(0) != "" || reader.GetString(1) != "probe note")
+                throw new InvalidOperationException("Atomic before/after receipt mismatch.");
+        }
+        Pass("actual_before_after_receipt_committed");
+        // SQL string equality ignores trailing spaces even under BIN2: byte length is required.
+        using (var wrongExpected = new SqlCommand("UPDATE dbo.positions SET note=N'wrong' WHERE id=@id " +
+                   "AND note COLLATE Latin1_General_100_BIN2=@before COLLATE Latin1_General_100_BIN2 " +
+                   "AND DATALENGTH(note)=DATALENGTH(@before)", conn))
+        {
+            wrongExpected.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
+            wrongExpected.Parameters.Add("@before", SqlDbType.NVarChar, -1).Value = "probe note ";
+            if (wrongExpected.ExecuteNonQuery() != 0) throw new InvalidOperationException("Trailing-space CAS mismatch accepted.");
+        }
+        Pass("exact_text_cas_rejects_trailing_space_mismatch");
+        foreach (var invalidVersion in new[] { -1L, long.MaxValue })
+        {
+            try
+            {
+                ReadChanges(conn, invalidVersion);
+                throw new InvalidOperationException("Invalid notification cursor accepted.");
+            }
+            catch (SqlException ex) when (ex.Number == 51001) { }
+        }
+        Pass("expired_or_future_cursor_requires_resync");
+        if (!ReadChanges(conn, initial).Operations.ToHashSet().SetEquals(ReadChanges(conn, initial).Operations))
+            throw new InvalidOperationException("Repeat poll did not expose the same operation identities.");
+        Pass("repeat_poll_keeps_operation_identity");
+        return results.ToArray();
+    }
+
+    private static int Lock(SqlConnection conn, SqlTransaction tx, string resource, string mode)
+    {
+        using var cmd = new SqlCommand("DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@resource," +
+            "@LockMode=@mode,@LockOwner=N'Transaction',@LockTimeout=0; SELECT @r", conn, tx);
+        cmd.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = resource;
+        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 32).Value = mode;
+        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static void Acquire(SqlConnection conn, SqlTransaction tx, string resource, string mode)
+    {
+        if (Lock(conn, tx, resource, mode) < 0) throw new InvalidOperationException("Independent logical scope unexpectedly blocked.");
+    }
+
+    private static void InsertReceipt(SqlConnection conn, SqlTransaction tx, Guid operation, int document,
+        long row, string before, string after)
+    {
+        using var cmd = new SqlCommand("INSERT dbo.__sql_concur_probe_receipts VALUES(@operation,@document,@row,@before,@after)", conn, tx);
+        cmd.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = operation;
+        cmd.Parameters.Add("@document", SqlDbType.Int).Value = document;
+        cmd.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+        cmd.Parameters.Add("@before", SqlDbType.NVarChar, -1).Value = before;
+        cmd.Parameters.Add("@after", SqlDbType.NVarChar, -1).Value = after;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static (long Version, Guid[] Operations) ReadChanges(SqlConnection conn, long version)
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        using var cmd = new SqlCommand("DECLARE @min bigint=CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(N'dbo.__sql_concur_probe_receipts')), " +
+            "@next bigint=CHANGE_TRACKING_CURRENT_VERSION(); " +
+            "IF @min IS NULL OR @next IS NULL OR @last<@min OR @last>@next THROW 51001,'Full resync required',1; " +
+            "SELECT @next; " +
+            "SELECT operation_id FROM CHANGETABLE(CHANGES dbo.__sql_concur_probe_receipts,@last) changes", conn, tx);
+        cmd.Parameters.Add("@last", SqlDbType.BigInt).Value = version;
+        long next;
+        var operations = new List<Guid>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            if (!reader.Read()) throw new InvalidOperationException("Notification version missing.");
+            next = reader.GetInt64(0);
+            if (!reader.NextResult()) throw new InvalidOperationException("Notification changes missing.");
+            while (reader.Read()) operations.Add(reader.GetGuid(0));
+        }
+        tx.Commit();
+        return (next, operations.ToArray());
+    }
+}

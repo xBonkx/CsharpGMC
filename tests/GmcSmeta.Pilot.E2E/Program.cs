@@ -15,6 +15,8 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "--sql-concurrency-baseline")
             return SqlConcurrencyBaselineChecks.Run();
+        if (args.Length == 1 && args[0] == "--sql-concurrency-protocol-probe")
+            return SqlConcurrencyBaselineChecks.Run(protocolProbe: true);
         if (args.Length > 0 && args[0].StartsWith("--f61-home", StringComparison.Ordinal))
         {
             var mode = args[0].Replace("--f61-home1433", "--f61-home", StringComparison.Ordinal);

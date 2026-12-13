@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$ProtocolProbe)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
@@ -21,7 +21,8 @@ try {
     $env:GMC_SQL_CONCUR_ADMIN = "Data Source=(localdb)\$taskInstance;Initial Catalog=master;Integrated Security=True;Encrypt=False"
     $env:GMC_SQL_CONCUR_OUT = $taskRun
     $env:GMC_SQL_CONCUR_SHA = (& git -C $taskRoot rev-parse HEAD).Trim()
-    & dotnet (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/bin/Debug/net10.0/GmcSmeta.Pilot.E2E.dll') --sql-concurrency-baseline
+    $taskMode = if ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } else { '--sql-concurrency-baseline' }
+    & dotnet (Join-Path $taskRoot 'tests/GmcSmeta.Pilot.E2E/bin/Debug/net10.0/GmcSmeta.Pilot.E2E.dll') $taskMode
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
 } finally {
     $env:GMC_SQL_CONCUR_ADMIN = $taskPreviousAdmin
