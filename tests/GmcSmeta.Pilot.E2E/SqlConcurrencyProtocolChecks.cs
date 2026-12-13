@@ -23,36 +23,48 @@ internal static class SqlConcurrencyProtocolChecks
 
         using var second = new SqlConnection(cs);
         second.Open();
+        using (var validationTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteScopeLocks.Acquire(second, validationTx, CellPlan(document, row, "note"), 0);
+                throw new InvalidOperationException("Mismatched transaction connection accepted.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.StartsWith("Scope locks require", StringComparison.Ordinal)) { }
+            var oversized = new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i =>
+                new SqlWriteScopeRequest(Field(i, "note"), SqlWriteLockMode.Exclusive)));
+            try
+            {
+                SqlWriteScopeLocks.Acquire(conn, validationTx, oversized, 0);
+                throw new InvalidOperationException("Oversized SQL parameter plan accepted.");
+            }
+            catch (ArgumentException ex) when (ex.ParamName == "plan") { }
+            validationTx.Rollback();
+            Pass("invalid_connection_and_parameter_budget_rejected");
+        }
         foreach (var target in new[] { (Row: otherRow, Field: "note", Name: "different_rows_shared_parent"),
                      (Row: row, Field: "purchase_price", Name: "same_row_independent_fields_shared_parent") })
         {
             using var firstTx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
             using var secondTx = second.BeginTransaction(IsolationLevel.ReadCommitted);
-            Acquire(conn, firstTx, $"sqlconcur:document:{document}:structure", "Shared");
-            Acquire(conn, firstTx, $"sqlconcur:position:{row}:field:note", "Exclusive");
-            Acquire(second, secondTx, $"sqlconcur:document:{document}:structure", "Shared");
-            Acquire(second, secondTx, $"sqlconcur:position:{target.Row}:field:{target.Field}", "Exclusive");
+            SqlWriteScopeLocks.Acquire(conn, firstTx, CellPlan(document, row, "note"), 0);
+            SqlWriteScopeLocks.Acquire(second, secondTx, CellPlan(document, target.Row, target.Field), 0);
             firstTx.Rollback();
             secondTx.Rollback();
             Pass(target.Name);
         }
         using (var firstTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
-        using (var secondTx = second.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            Acquire(conn, firstTx, $"sqlconcur:document:{document}:structure", "Shared");
-            Acquire(conn, firstTx, $"sqlconcur:position:{row}:field:note", "Exclusive");
-            if (Lock(second, secondTx, $"sqlconcur:position:{row}:field:note", "Exclusive") != -1)
-                throw new InvalidOperationException("Same field did not exclude a concurrent writer.");
-            if (Lock(second, secondTx, $"sqlconcur:document:{document}:structure", "Exclusive") != -1)
-                throw new InvalidOperationException("Structural writer bypassed a dependent cell.");
+            SqlWriteScopeLocks.Acquire(conn, firstTx, CellPlan(document, row, "note"), 0);
+            ExpectBlocked(second, new([new(Field(row, "note"), SqlWriteLockMode.Exclusive)]));
+            ExpectBlocked(second, new([new(Structure(document), SqlWriteLockMode.Exclusive)]));
             firstTx.Rollback();
-            secondTx.Rollback();
             Pass("same_field_and_structural_overlap_excluded");
         }
         // The ended transaction must not leave a session-owned lock in a pooled connection.
         using (var releasedTx = second.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            Acquire(second, releasedTx, $"sqlconcur:document:{document}:structure", "Exclusive");
+            SqlWriteScopeLocks.Acquire(second, releasedTx, new([new(Structure(document), SqlWriteLockMode.Exclusive)]), 0);
             releasedTx.Rollback();
             Pass("transaction_owned_locks_released");
         }
@@ -111,8 +123,7 @@ internal static class SqlConcurrencyProtocolChecks
         var operation = Guid.NewGuid();
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            Acquire(conn, tx, $"sqlconcur:document:{document}:structure", "Shared");
-            Acquire(conn, tx, $"sqlconcur:position:{row}:field:note", "Exclusive");
+            SqlWriteScopeLocks.Acquire(conn, tx, CellPlan(document, row, "note"), 0);
             using var update = new SqlCommand("UPDATE dbo.positions SET note=@after " +
                 "OUTPUT @operation,@document,inserted.id,ISNULL(deleted.note,N''),ISNULL(inserted.note,N'') " +
                 "INTO dbo.__sql_concur_probe_receipts(operation_id,document_id,position_id,before_value,after_value) " +
@@ -160,18 +171,21 @@ internal static class SqlConcurrencyProtocolChecks
         return results.ToArray();
     }
 
-    private static int Lock(SqlConnection conn, SqlTransaction tx, string resource, string mode)
-    {
-        using var cmd = new SqlCommand("DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@resource," +
-            "@LockMode=@mode,@LockOwner=N'Transaction',@LockTimeout=0; SELECT @r", conn, tx);
-        cmd.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = resource;
-        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 32).Value = mode;
-        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
-    }
+    private static SqlWriteScopeKey Structure(int document) => new(SqlWriteEntity.Contract, document, SqlWriteScopeRole.Structure);
+    private static SqlWriteScopeKey Field(long row, string field) => new(SqlWriteEntity.Position, row, SqlWriteScopeRole.Field, field);
+    private static SqlWriteScopePlan CellPlan(int document, long row, string field) => new([
+        new(Structure(document), SqlWriteLockMode.Shared), new(Field(row, field), SqlWriteLockMode.Exclusive)]);
 
-    private static void Acquire(SqlConnection conn, SqlTransaction tx, string resource, string mode)
+    private static void ExpectBlocked(SqlConnection conn, SqlWriteScopePlan plan)
     {
-        if (Lock(conn, tx, resource, mode) < 0) throw new InvalidOperationException("Independent logical scope unexpectedly blocked.");
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        try
+        {
+            SqlWriteScopeLocks.Acquire(conn, tx, plan, 0);
+            throw new InvalidOperationException("Conflicting scope unexpectedly admitted.");
+        }
+        catch (SqlWriteScopeLockException ex) when (ex.ReturnCode == -1) { }
+        finally { tx.Rollback(); }
     }
 
     private static void InsertReceipt(SqlConnection conn, SqlTransaction tx, Guid operation, int document,
