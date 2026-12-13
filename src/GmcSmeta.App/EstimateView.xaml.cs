@@ -160,11 +160,7 @@ public partial class EstimateView : UserControl
             Interval = TimeSpan.FromMilliseconds(650)
         };
         _reloadTimer.Tick += RefreshAfterSave;
-        _estimateSearchTimer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(180),
-        };
-        _estimateSearchTimer.Tick += (_, _) => ApplyPendingSearch();
+        _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch);
         Unloaded += (_, _) =>
         {
             _detached = true;
@@ -1282,7 +1278,11 @@ public partial class EstimateView : UserControl
     }
 
 
-    private void RefreshNow_Click(object sender, RoutedEventArgs e) => RequestRefresh();
+    private void RefreshNow_Click(object sender, RoutedEventArgs e)
+    {
+        RequestRefresh();
+        RunRequestedRefreshNow();
+    }
 
     internal void RequestRefresh()
     {

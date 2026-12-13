@@ -705,18 +705,11 @@ public partial class EstimateView
         _summarySearchDirty = true;
         SummaryUpdateTransferButton();
         if (_visibleEstimateMode != "summary") return;
-        if (_summarySearchDebounce is null)
-        {
-            _summarySearchDebounce = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
-            _summarySearchDebounce.Tick += (_, _) =>
-            {
-                if (_detached || _visibleEstimateMode != "summary") { _summarySearchDebounce.Stop(); return; }
-                if (_summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid)) return;
-                RequestSummarySearchProjection();
-            };
-        }
-        _summarySearchDebounce.Stop();
-        _summarySearchDebounce.Start();
+        _summarySearchDebounce ??= GridSearchDebounce.Create(
+            RequestSummarySearchProjection,
+            () => !_detached && _visibleEstimateMode == "summary",
+            () => _summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid));
+        GridSearchDebounce.Restart(_summarySearchDebounce);
     }
 
     internal void ClearSummarySearch_Click(object sender, RoutedEventArgs e)

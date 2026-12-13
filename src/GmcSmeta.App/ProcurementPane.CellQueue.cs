@@ -133,7 +133,8 @@ public partial class ProcurementPane
         }
         try
         {
-            await Task.Delay(60);
+            // Unwind the WPF commit without delaying the first SQL write.
+            await Task.Yield();
             while (true)
             {
                 if (!BuyQueueContextCurrent(session))
@@ -211,7 +212,6 @@ public partial class ProcurementPane
                 // and perform a full authoritative reload, without replay.
                 if (session.IsolatedFailure is { } isolatedFailure)
                     throw new InvalidOperationException(isolatedFailure);
-                await Task.Delay(180);
                 if (!BuyQueueContextCurrent(session))
                     throw new InvalidOperationException("Контекст закупок изменился.");
                 if (session.Processed < session.Edits.Count || session.PreviewError is not null)
@@ -219,12 +219,14 @@ public partial class ProcurementPane
                 if (_buyEditSnapshot is not null)
                 {
                     SetStatus("Записи подтверждены. Завершите текущую ячейку для сверки.");
+                    await Task.Delay(180); // only while an editor actually blocks publication
                     continue;
                 }
                 if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true } &&
                     !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
                 {
                     SetStatus("Завершите редактирование строки для сверки.");
+                    await Task.Delay(180); // validation blocks row commit; do not spin
                     continue;
                 }
                 if (session.Processed < session.Edits.Count || _buyEditSnapshot is not null)

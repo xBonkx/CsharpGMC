@@ -923,18 +923,11 @@ public partial class EstimateView
         CancelMaterialsSearchProjection();
         _materialsSearchDirty = true;
         if (_visibleEstimateMode != "materials") return;
-        if (_materialsSearchDebounce is null)
-        {
-            _materialsSearchDebounce = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
-            _materialsSearchDebounce.Tick += (_, _) =>
-            {
-                if (_detached || _visibleEstimateMode != "materials") { _materialsSearchDebounce.Stop(); return; }
-                if (_materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid)) return;
-                RequestMaterialsSearchProjection();
-            };
-        }
-        _materialsSearchDebounce.Stop();
-        _materialsSearchDebounce.Start();
+        _materialsSearchDebounce ??= GridSearchDebounce.Create(
+            RequestMaterialsSearchProjection,
+            () => !_detached && _visibleEstimateMode == "materials",
+            () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
+        GridSearchDebounce.Restart(_materialsSearchDebounce);
     }
 
     private void MaterialsSystemFilter_Changed(object sender, SelectionChangedEventArgs e) =>

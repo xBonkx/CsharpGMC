@@ -75,6 +75,30 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Equal(-1, tail.IndexOf("if (failed) RunRequestedRefreshNow();", now + 1, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void ExplicitRefreshAndCompletedCellQueuesUseGuardedImmediateTick()
+    {
+        Assert.Contains("RequestRefresh();\n        RunRequestedRefreshNow();", ReadEditor());
+        Assert.Contains("RunRequestedRefreshNow();", ReadApp("EstimateView.QueueSave.cs"));
+        var stages = ReadApp("EstimateView.InlineStages.Queue.cs");
+        Assert.Contains("RunRequestedRefreshNow();", stages);
+        Assert.DoesNotContain("Task.Delay(60)", stages);
+        var buy = ReadApp("ProcurementPane.CellQueue.cs");
+        Assert.DoesNotContain("Task.Delay(60)", buy);
+        Assert.Contains("await Task.Delay(180); // only while an editor actually blocks publication", buy);
+    }
+
+    [Fact]
+    public void AllThreeSearchEditorsShareOneDebounce()
+    {
+        Assert.Contains("GridSearchDebounce.Create(ApplyPendingSearch)", ReadEditor());
+        Assert.Contains("GridSearchDebounce.Create(", ReadApp("EstimateView.Materials.cs"));
+        Assert.Contains("GridSearchDebounce.Create(", ReadApp("EstimateView.CostSummary.cs"));
+        var helper = ReadApp("GridSearchDebounce.cs");
+        Assert.Contains("TimeSpan.FromMilliseconds(150)", helper);
+        Assert.Contains("if (blocked?.Invoke() == true) return;", helper);
+    }
+
     private static string ReadApp(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

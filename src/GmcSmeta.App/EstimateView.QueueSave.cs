@@ -130,7 +130,7 @@ public partial class EstimateView
         TrackCellMoneyEdit(previewRowId ?? rowId, field, input);
         try
         {
-            // Reserve synchronously before the queue's first-edit debounce.
+            // Reserve synchronously before the background FIFO starts.
             var receipt = await _cellSaveQueue.Enqueue(
                 new ContractCellSaveQueue.Edit(rowId, field, input), _writeLock.Reserve());
             if (!receipt.Saved)
@@ -176,6 +176,8 @@ public partial class EstimateView
                 if (_saveError is null && !_saveAwaitingReadback &&
                     !_cellSaveQueue.Blocked)
                     DetachSaveCloseGuard();
+                // Use the existing guarded immediate tick after the final receipt.
+                RunRequestedRefreshNow();
             }
         }
         return saved;

@@ -50,7 +50,7 @@ public sealed class ContractCellSaveQueue
         TimeSpan? debounce = null)
     {
         _write = write ?? throw new ArgumentNullException(nameof(write));
-        _debounce = debounce ?? TimeSpan.FromMilliseconds(85);
+        _debounce = debounce ?? TimeSpan.Zero;
         if (_debounce < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(debounce));
     }
@@ -112,10 +112,11 @@ public sealed class ContractCellSaveQueue
 
     private async Task DrainAsync()
     {
-        // Delay the FIRST edit in a burst, not every subsequent edit.
-        // Distinct cells remain separate SaveCell transactions until a
-        // verified atomic SQL batch API exists; no unsafe pseudo-batching.
-        await Task.Delay(_debounce).ConfigureAwait(false);
+        // Default: start immediately on the background consumer. A caller
+        // may explicitly request a delay (e.g. deterministic test fixtures).
+        // Each cell is still a separate transaction, not a SQL batch.
+        if (_debounce > TimeSpan.Zero)
+            await Task.Delay(_debounce).ConfigureAwait(false);
         var conflictedRows = new HashSet<long>();
         OrderedWriteGate.Ticket? previous = null;
         while (true)

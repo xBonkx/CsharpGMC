@@ -137,9 +137,9 @@ public partial class EstimateView
         var dispatched = false;
         try
         {
-            // Reserve synchronously on acceptance; merge a rapid burst before
-            // entering the existing ordered SQL/Undo gate.
-            await Task.Delay(60);
+            // Let the WPF commit unwind without an artificial wait. Each
+            // stage cell already uses its own SQL transaction and FIFO ticket.
+            await Task.Yield();
             await _writeLock.WaitReservedAsync(reservation);
             acquired = true;
             while (session.Waiting.Count > 0)
@@ -195,6 +195,7 @@ public partial class EstimateView
             SetStatus(_saveError ?? "Этапы записаны · ожидается сверка…", _saveError is not null);
             _reloadTimer.Stop();
             _reloadTimer.Start();
+            RunRequestedRefreshNow();
         }
     }
 
