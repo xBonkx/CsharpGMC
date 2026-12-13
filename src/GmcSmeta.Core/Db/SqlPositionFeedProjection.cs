@@ -35,11 +35,11 @@ internal static class SqlPositionFeedProjection
 
     internal sealed record Result(IReadOnlyList<SqlNoteWriteBaseline> Notes, IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default)
+        IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
-        long bytes = 0;
+        var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
             targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token);
         return new(notes.AsReadOnly(), numbers.AsReadOnly());
@@ -47,8 +47,9 @@ internal static class SqlPositionFeedProjection
         bool Project(SqlDataReader reader, long contract, long position)
         {
             var fields = (SqlPositionFeedFields)reader.GetInt32(16);
-            Budget(reader, 6);
-            Budget(reader, 15);
+            textBudget.ChargeIdentity(reader);
+            textBudget.Charge(reader, 6);
+            textBudget.Charge(reader, 15);
             var identity = new SqlNoteWriteBaseline(reader, contract, position);
             if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
             if ((fields & SqlPositionFeedFields.Numeric) == 0) return true;
@@ -62,13 +63,5 @@ internal static class SqlPositionFeedProjection
             return true;
         }
 
-        void Budget(SqlDataReader reader, int ordinal)
-        {
-            var length = reader.IsDBNull(ordinal) ? 0 : reader.GetChars(ordinal, 0, null, 0, 0);
-            if (length > SqlWriteBinaryCodec.MaxTextLength ||
-                length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
-                throw new SqlWriteDependencyException("Position projection text budget exceeded.");
-            bytes += length * 2;
-        }
     }
 }
