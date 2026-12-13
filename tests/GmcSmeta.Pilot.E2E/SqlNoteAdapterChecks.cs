@@ -155,7 +155,7 @@ internal static class SqlNoteAdapterChecks
         return outcomes.ToArray();
     }
 
-    private sealed class StateProbeAdapter : ISqlWriteAdapter
+    internal sealed class StateProbeAdapter : ISqlWriteAdapter
     {
         public string Kind => "note_state_probe";
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)

@@ -68,25 +68,49 @@ public sealed class SqlNoteWriteBaseline
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
     }
 
-    public static SqlNoteWriteBaseline ReadOriginal(string connectionString, long contractId, long positionId)
+    public static SqlNoteWriteBaseline ReadOriginal(string connectionString, long contractId, long positionId) =>
+        ReadOriginals(connectionString, [(contractId, positionId)])[0];
+
+    /// <summary>One Snapshot and one bounded query batch. Publish these originals before accepting edits.</summary>
+    public static IReadOnlyList<SqlNoteWriteBaseline> ReadOriginals(string connectionString,
+        IEnumerable<(long ContractId, long PositionId)> targets)
     {
-        if (contractId <= 0 || positionId <= 0) throw new ArgumentOutOfRangeException(nameof(positionId));
+        ArgumentNullException.ThrowIfNull(targets);
+        var requested = targets.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
+        if (requested.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
+            requested.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            requested.Select(t => t.PositionId).Distinct().Count() != requested.Length)
+            throw new ArgumentException("One to 32 distinct existing note positions required.", nameof(targets));
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-        var baseline = ReadCurrent(conn, tx, contractId, positionId);
+        var baselines = ReadCurrentMany(conn, tx, requested);
         tx.Commit();
-        return baseline;
+        return baselines;
     }
 
-    internal static SqlNoteWriteBaseline ReadCurrent(SqlConnection conn, SqlTransaction tx, long contractId, long positionId)
+    internal static IReadOnlyList<SqlNoteWriteBaseline> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets)
     {
-        using var command = new SqlCommand(CandidateSql, conn, tx);
-        command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-        command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        using var command = new SqlCommand { Connection = conn, Transaction = tx };
+        for (var index = 0; index < targets.Count; index++)
+        {
+            command.CommandText += CandidateSql.Replace("@position", "@position" + index)
+                .Replace("@contract", "@contract" + index) + ";\n";
+            command.Parameters.Add("@position" + index, SqlDbType.BigInt).Value = targets[index].PositionId;
+            command.Parameters.Add("@contract" + index, SqlDbType.BigInt).Value = targets[index].ContractId;
+        }
         using var reader = command.ExecuteReader();
-        if (!reader.Read()) throw new SqlWriteDependencyException("Note target is missing, protected, linked or outside the supported original scope.");
-        return new SqlNoteWriteBaseline(reader, contractId, positionId);
+        var result = new SqlNoteWriteBaseline[targets.Count];
+        for (var index = 0; index < targets.Count; index++)
+        {
+            if (index > 0 && !reader.NextResult() || !reader.Read())
+                throw new SqlWriteDependencyException("Note target is missing, protected, linked or outside the supported original scope.");
+            result[index] = new(reader, targets[index].ContractId, targets[index].PositionId);
+            if (reader.Read()) throw new InvalidDataException("Ambiguous note original.");
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected note original result.");
+        return Array.AsReadOnly(result);
     }
 
     public SqlWriteIntent CreateIntent(Guid operationId, Guid clientSessionId, string input, Guid? atomicGroupId = null)
@@ -111,8 +135,11 @@ public sealed class SqlNoteWriteBaseline
             receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1 ||
             receipt.Changes[0].Target != intent.Changes[0].Target || !receipt.Changes[0].Before.Equals(OriginalNote))
             throw new InvalidOperationException("Only the exact confirmed own note receipt can advance this original.");
-        return receipt.Changes[0].After.Equals(OriginalNote) ? this : new(this, receipt.Changes[0].After);
+        return WithConfirmedValue(receipt.Changes[0].After);
     }
+
+    internal SqlNoteWriteBaseline WithConfirmedValue(SqlWriteValue after) =>
+        after.Equals(OriginalNote) ? this : new(this, after);
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {

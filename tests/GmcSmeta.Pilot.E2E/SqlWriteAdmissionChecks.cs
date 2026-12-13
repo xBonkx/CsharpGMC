@@ -143,6 +143,7 @@ internal static class SqlWriteAdmissionChecks
         }
         Pass("unreviewed_business_trigger_rejected_before_receipt_can_misstate_actual_after");
         results.AddRange(SqlNoteAdapterChecks.Run(cs, epoch, session, document, row, setPhase));
+        results.AddRange(SqlNoteBatchChecks.Run(cs, epoch, session, document, row, setPhase));
         return results.ToArray();
 
         SqlWriteValue ReadScalar(long target, string field)
