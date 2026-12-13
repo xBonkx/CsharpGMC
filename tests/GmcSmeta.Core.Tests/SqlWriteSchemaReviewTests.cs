@@ -1,0 +1,104 @@
+using GmcSmeta.Core.Db;
+using static GmcSmeta.Core.Db.SqlWriteSchemaReview;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteSchemaReviewTests
+{
+    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false);
+
+    private static Column[] Columns()
+    {
+        return Required32.Select(c =>
+        {
+            var shape = (c.Table,c.Column) switch
+            {
+                ("contracts","agreement_id") => (8,true),
+                ("contracts","annex_number") => (400,false),
+                ("contracts","discount_percent") or ("acts","discount_percent") or
+                    ("acts","manual_total_cents") or ("agreements","row_version") => (8,false),
+                ("acts","discount_override") => (1,false),
+                _ => (-1,false)
+            };
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,0,0,shape.Item2,false,false,null,false);
+        }).ToArray();
+    }
+
+    private static ForeignKey[] Composite() =>
+    [
+        new("contracts","fk","agreement_id","dbo","agreements","id",1,"NO_ACTION","NO_ACTION",false,false),
+        new("contracts","fk","object_id","dbo","agreements","object_id",2,"NO_ACTION","NO_ACTION",false,false)
+    ];
+
+    private static IndexColumn[] Keys() =>
+        new[] { "objects", "contracts", "systems", "positions", "agreements" }
+            .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false)).ToArray();
+
+    [Fact]
+    public void EvenCompatibleSyntheticMetadataCannotAuthorizeWriter()
+    {
+        var issues = Assess(Healthy(), Columns(), Composite(), Keys(), []);
+        Assert.Single(issues);
+        Assert.Contains("not writer admission", issues[0]);
+    }
+
+    [Fact]
+    public void MissingMetadataAndOldServerAreExplicitBlockers()
+    {
+        var header = Healthy() with { ProductVersion = "11.0.7001.0", Compatibility = 110,
+            SnapshotState = 0, Tracking = false, MetadataVisible = false, Schema = "28",
+            AgreementManifest = "", ProtocolFootprint = true };
+        var issues = Assess(header, [], [], [], []);
+        Assert.Contains(issues,b => b.Contains("SQL Server 2016"));
+        Assert.Contains(issues,b => b.Contains("Compatibility level"));
+        Assert.Contains(issues,b => b.Contains("visibility"));
+        Assert.Contains(issues,b => b.Contains("Snapshot isolation"));
+        Assert.Contains(issues,b => b.Contains("change tracking"));
+        Assert.Contains(issues,b => b.Contains("protocol footprint"));
+        Assert.Contains(issues,b => b.Contains("schema32"));
+        Assert.Contains(issues,b => b.Contains("contracts.agreement_id"));
+        Assert.Contains(issues,b => b.Contains("primary identity: positions"));
+    }
+
+    [Fact]
+    public void SeparateOrUntrustedForeignKeysCannotProveAgreementObjectMembership()
+    {
+        var fk = Composite();
+        foreach (var invalid in new[] {
+            new[] { fk[0], fk[1] with { Name = "different" } },
+            new[] { fk[0], fk[1] with { Untrusted = true } },
+            new[] { fk[0], fk[1] with { Disabled = true } },
+            new[] { fk[0], fk[1] with { DeleteAction = "CASCADE" } }
+        })
+            Assert.Contains(Assess(Healthy(),Columns(),invalid,Keys(),[]),
+                b => b.Contains("composite contract/agreement"));
+    }
+
+    [Fact]
+    public void IncorrectColumnShapeTriggerAndIdentityRemainBlockers()
+    {
+        var columns = Columns().Select(c => (c.Table,c.Name) switch
+        {
+            ("contracts","agreement_id") => c with { Nullable = false },
+            ("contracts","annex_number") => c with { Length = 200 },
+            ("positions","note") => c with { Length = 200 },
+            ("positions","qty") => c with { Type = "nvarchar" },
+            _ => c
+        }).ToArray();
+        var keys = Keys().Select(k => k.Table == "positions" ? k with { Disabled = true } : k).ToArray();
+        var issues = Assess(Healthy(),columns,Composite(),keys,[new("positions","extra",false,false,true)]);
+        Assert.Contains(issues,b => b.Contains("length/nullability: contracts.agreement_id"));
+        Assert.Contains(issues,b => b.Contains("length/nullability: contracts.annex_number"));
+        Assert.Contains(issues,b => b.Contains("text capacity: positions.note"));
+        Assert.Contains(issues,b => b.Contains("incompatible column: positions.qty"));
+        Assert.Contains(issues,b => b.Contains("identity: positions"));
+        Assert.Contains(issues,b => b.Contains("positions.extra"));
+    }
+
+    [Fact]
+    public void ReviewRefusesUnownedTargetBeforeNetwork()
+    {
+        Assert.Throws<InvalidOperationException>(() => CaptureOwned(
+            "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True", Guid.NewGuid().ToString("N")));
+    }
+}
