@@ -22,19 +22,43 @@ public sealed class SqlWriteReceipt
         OperationId = intent.OperationId;
         ClientSessionId = intent.ClientSessionId;
         RequestFingerprint = intent.RequestFingerprint;
-        var requested = intent.Changes.ToDictionary(c => c.Target);
-        var witnessed = new Dictionary<SqlWriteTarget, SqlWriteAppliedChange>();
+        // Intent already has canonical target order. Allocate just the final receipt
+        // array; the common ordered SQL result needs no dictionary or second sort.
+        var witnessed = new SqlWriteAppliedChange[intent.Changes.Count];
+        var count = 0;
         foreach (var change in actual)
         {
             if (change is null || change.Target is null || change.Before is null || change.After is null ||
-                !requested.TryGetValue(change.Target, out var original) ||
-                !original.Expected.Equals(change.Before) || !original.Desired.Equals(change.After) ||
-                !witnessed.TryAdd(change.Target, change))
+                count == witnessed.Length)
                 throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+            var index = intent.Changes[count].Target == change.Target ? count : FindTarget(intent, change.Target);
+            if (index < 0 || witnessed[index] is not null ||
+                !intent.Changes[index].Expected.Equals(change.Before) ||
+                !intent.Changes[index].Desired.Equals(change.After))
+                throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+            witnessed[index] = change;
+            count++;
         }
-        if (witnessed.Count != requested.Count) throw new InvalidOperationException("Incomplete actual receipt.");
-        Changes = Array.AsReadOnly(witnessed.OrderBy(p => p.Key.Entity).ThenBy(p => p.Key.Id)
-            .ThenBy(p => p.Key.Field, StringComparer.Ordinal).Select(p => p.Value).ToArray());
+        if (count != witnessed.Length) throw new InvalidOperationException("Incomplete actual receipt.");
+        Changes = Array.AsReadOnly(witnessed);
+    }
+
+    private static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
+    {
+        var low = 0;
+        var high = intent.Changes.Count - 1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            var candidate = intent.Changes[middle].Target;
+            var order = ((int)candidate.Entity).CompareTo((int)target.Entity);
+            if (order == 0) order = candidate.Id.CompareTo(target.Id);
+            if (order == 0) order = StringComparer.Ordinal.Compare(candidate.Field, target.Field);
+            if (order == 0) return middle;
+            if (order < 0) low = middle + 1;
+            else high = middle - 1;
+        }
+        return -1;
     }
 }
 
@@ -78,10 +102,13 @@ internal static class SqlWriteReceiptCodec
         var count = reader.ReadInt32();
         if (count < 1 || count > MaxChanges || count != intent.Changes.Count)
             throw new InvalidDataException("Receipt target count mismatch.");
-        var changes = new List<SqlWriteAppliedChange>(count);
-        for (var index = 0; index < count; index++)
-            changes.Add(new(SqlWriteBinaryCodec.Target(reader), SqlWriteBinaryCodec.Scalar(reader), SqlWriteBinaryCodec.Scalar(reader)));
-        if (buffer.Position != buffer.Length) throw new InvalidDataException("Unexpected trailing receipt data.");
-        return new SqlWriteReceipt(intent, changes);
+        return new SqlWriteReceipt(intent, ReadChanges());
+
+        IEnumerable<SqlWriteAppliedChange> ReadChanges()
+        {
+            for (var index = 0; index < count; index++)
+                yield return new(SqlWriteBinaryCodec.Target(reader), SqlWriteBinaryCodec.Scalar(reader), SqlWriteBinaryCodec.Scalar(reader));
+            if (buffer.Position != buffer.Length) throw new InvalidDataException("Unexpected trailing receipt data.");
+        }
     }
 }

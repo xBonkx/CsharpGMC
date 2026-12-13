@@ -6,10 +6,21 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 public sealed class SqlWriteUndoStep
 {
-    private readonly SqlWriteIntent source;
     private readonly SqlWriteReceipt receipt;
+    private readonly Guid? atomicGroupId;
+    private readonly Guid? protocolEpoch;
+    private readonly SqlWriteExpectation[] dependencies;
+
     private SqlWriteUndoStep(SqlWriteIntent source, SqlWriteReceipt receipt)
-    { this.source = source; this.receipt = receipt; }
+    {
+        this.receipt = receipt;
+        atomicGroupId = source.AtomicGroupId;
+        protocolEpoch = source.ProtocolEpoch;
+        // The confirmed receipt already holds exact before/after values and
+        // owner identity. Retain only the non-written originals from the intent.
+        var written = receipt.Changes.Select(c => c.Target).ToHashSet();
+        dependencies = source.Expectations.Where(e => !written.Contains(e.Target)).ToArray();
+    }
 
     public static SqlWriteUndoStep FromConfirmed(Guid ownerSession, SqlWriteIntent source, SqlWriteExecutionResult result)
     {
@@ -28,10 +39,9 @@ public sealed class SqlWriteUndoStep
 
     public SqlWriteIntent CreateInverse(Guid operationId, string adapterKind)
     {
-        if (operationId == source.OperationId) throw new ArgumentException("Inverse operation needs a new identity.", nameof(operationId));
-        var written = receipt.Changes.Select(c => c.Target).ToHashSet();
-        return new(operationId, source.ClientSessionId, adapterKind,
+        if (operationId == receipt.OperationId) throw new ArgumentException("Inverse operation needs a new identity.", nameof(operationId));
+        return new(operationId, receipt.ClientSessionId, adapterKind,
             receipt.Changes.Select(c => new SqlWriteChange(c.Target, c.After, c.Before)),
-            source.Expectations.Where(e => !written.Contains(e.Target)), source.AtomicGroupId, source.ProtocolEpoch);
+            dependencies, atomicGroupId, protocolEpoch);
     }
 }
