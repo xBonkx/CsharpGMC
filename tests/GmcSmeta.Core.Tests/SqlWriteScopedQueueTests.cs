@@ -278,4 +278,66 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Equal(0, attempts);
     }
 
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SealStopsAdmissionsButDrainsAcceptedPrefixWithoutCancellingCommit(bool unknown)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var attempts = new List<Guid>();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+        {
+            attempts.Add(c.Intent.OperationId);
+            return Task.FromResult(unknown
+                ? new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed)
+                : Confirm(c));
+        }));
+        var first = Command(session, epoch, 1);
+        var second = Command(session, epoch, 2);
+        var a = queue.EnqueueScoped(first, gate.Reserve());
+        var b = queue.EnqueueScoped(second, gate.Reserve());
+        var closed = queue.SealScopedAndDrainAsync();
+        Assert.False(closed.IsCompleted);
+        Assert.True(queue.Blocked);
+        Assert.Same(closed, queue.SealScopedAndDrainAsync());
+        var late = Command(session, epoch, 3);
+        var lateReceipt = await queue.EnqueueScoped(late, gate.Reserve());
+        Assert.False(lateReceipt.Saved);
+        Assert.Same(late.Intent, lateReceipt.ScopedIntent);
+        Assert.Null(lateReceipt.ScopedResult);
+        hold.Dispose();
+        await closed.WaitAsync(TimeSpan.FromSeconds(5));
+        var receipts = await Task.WhenAll(a, b);
+        Assert.Equal(0, queue.PendingCount);
+        Assert.Equal(unknown ? 1 : 2, attempts.Count);
+        Assert.Equal(unknown, receipts[0].UnknownCommit);
+        Assert.Equal(!unknown, receipts[1].Saved);
+        Assert.Same(second.Intent, receipts[1].ScopedIntent);
+        if (unknown) Assert.True(queue.FirstFailure!.Value.UnknownCommit);
+        else Assert.Null(queue.FirstFailure);
+        Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
+        Assert.True(queue.SealScopedAndDrainAsync().IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task SealEmptyScopedContextCannotBeReopened()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            c => Task.FromResult(Confirm(c))));
+        Assert.True(queue.SealScopedAndDrainAsync().IsCompletedSuccessfully);
+        Assert.True(queue.Blocked);
+        Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
+        var input = Command(session, epoch, 1);
+        var rejected = await queue.EnqueueScoped(input, new OrderedWriteGate().Reserve());
+        Assert.False(rejected.Saved);
+        Assert.Same(input.Intent, rejected.ScopedIntent);
+        Assert.Null(rejected.ScopedResult);
+    }
+
 }
