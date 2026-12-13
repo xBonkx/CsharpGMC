@@ -313,6 +313,22 @@ public sealed class SqlNoteFeedPublicationGate
         return true;
     }
 
+    /// <summary>
+    /// Call if UI publication was attempted but could not be completed atomically.
+    /// Even a retired current ticket may have changed part of the display.
+    /// Never advance its cursor or start a new poll over an uncertain baseline;
+    /// the owner must replace the view from an authoritative bootstrap.
+    /// </summary>
+    public bool InvalidatePublication(SqlNoteFeedReadTicket ticket)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(ticket);
+        if (!ReferenceEquals(_active, ticket)) return false;
+        _requiresResync = true;
+        Retire();
+        return true;
+    }
+
     // Call from the owner's finally after a physical read completes, fails or is cancelled.
     // A failed/stale worker cannot release another ticket or advance the watermark.
     public void Release(SqlNoteFeedReadTicket ticket)
