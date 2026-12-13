@@ -9,7 +9,8 @@ internal static class SqlTotalsArticleChecks
         using var conn = new SqlConnection(cs);
         conn.Open();
         using (var register = new SqlCommand("""
-            INSERT dbo.gmc_write_adapters VALUES (N'totals_internal_articles',2,1),(N'totals_internal_articles_history',2,1)
+            INSERT dbo.gmc_write_adapters VALUES (N'totals_internal_articles',2,1),(N'totals_internal_articles_history',2,1),
+              (N'totals_client_articles',2,1),(N'totals_client_articles_history',2,1)
             """, conn)) register.ExecuteNonQuery();
         var outcomes = new List<string>();
         var peer = Guid.NewGuid();
@@ -420,6 +421,105 @@ internal static class SqlTotalsArticleChecks
         CompareFull(financial);
         financialGate.Close();
         Pass("financial_client_exact_proof_fallback_rebuild_and_resume");
+
+        // Direct customer articles use the same guarded adapter with separate
+        // admission kinds, exact original and own inverse. No mode mutation.
+        var directBasis = Read();
+        var direct = SqlTotalsArticleCommand.Create(directBasis, Guid.NewGuid(), session,
+            new Dictionary<SqlTotalsArticle, decimal?> {
+                [SqlTotalsArticle.PnrAmount] = 77.125m,
+                [SqlTotalsArticle.TransportAmount] = 88m }, Guid.NewGuid());
+        if (direct.Intent.Kind != SqlTotalsArticleCommand.ClientKind)
+            throw new Exception("Client write reused internal-only admission.");
+        var transportNoteBefore = Scalar("transport_note");
+        Set(SqlTotalsArticle.TransportCost, 93m);
+        var directAck = Applied(Execute(direct));
+        Expect(SqlTotalsArticle.PnrAmount, 77.125d);
+        Expect(SqlTotalsArticle.TransportAmount, 88d);
+        Expect(SqlTotalsArticle.TransportCost, 93d);
+        if (!Equals(Scalar("transport_note"), transportNoteBefore))
+            throw new Exception("Direct client write changed transport calculator note.");
+        var directInverse = direct.CreateInverse(session, directAck, Guid.NewGuid());
+        if (directInverse.Intent.Kind != SqlTotalsArticleCommand.ClientHistoryKind)
+            throw new Exception("Client history used internal-only admission.");
+        Applied(Execute(directInverse));
+        Expect(SqlTotalsArticle.PnrAmount, directBasis.Value(SqlTotalsArticle.PnrAmount).Value);
+        Expect(SqlTotalsArticle.TransportAmount, directBasis.Value(SqlTotalsArticle.TransportAmount).Value);
+        Expect(SqlTotalsArticle.TransportCost, 93d);
+        Pass("totals_client_atomic_amounts_and_own_undo_preserve_independent_cost");
+
+        var unsignedClient = Create(Read(), SqlTotalsArticle.PnrAmount, 101m);
+        State(SqlWriteEntity.Contract, document, "locked", false, true);
+        try
+        {
+            if (Execute(unsignedClient).State != SqlWriteExecutionState.Rejected)
+                throw new Exception("Stale unsigned client article accepted after signing.");
+            try
+            {
+                _ = Create(Read(), SqlTotalsArticle.TransportAmount, 101m);
+                throw new Exception("Signed customer article prepared.");
+            }
+            catch (SqlWriteDependencyException) { }
+            Set(SqlTotalsArticle.PnrCost, 102m);
+        }
+        finally { State(SqlWriteEntity.Contract, document, "locked", true, false); }
+        var mode = Read().SmrMode.Value as string ?? "sum";
+        foreach (var article in new[] { SqlTotalsArticle.SmrAmount, SqlTotalsArticle.SmrPercent })
+        {
+            if (SqlTotalsArticlePolicy.RequiredMode(article) == mode) continue;
+            try
+            {
+                _ = Create(Read(), article, 103m);
+                throw new Exception("Wrong SMR mode accepted for direct amount.");
+            }
+            catch (SqlWriteDependencyException) { }
+        }
+        Pass("totals_client_signed_state_and_smr_mode_guards_keep_internal_cost_exception");
+
+        financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document,
+            includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
+        financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        var termsBasis = financial;
+        financialGate.SetPending(document, SqlPositionFeedFields.SmrAmount, true);
+        Set(SqlTotalsArticle.PnrAmount, 111m);
+        Set(SqlTotalsArticle.TransportAmount, 112m);
+        Set(SqlTotalsArticle.TransportCost, null);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Direct customer article refresh refused.");
+        if (delta.ClientCalculation != SqlClientCalculation.ExactDelta ||
+            !ReferenceEquals(termsBasis.Summary.Rows, financial.Summary.Rows) ||
+            !ReferenceEquals(termsBasis.Summary.Systems, financial.Summary.Systems) ||
+            financial.Totals.Lines[2].Sell != 111m || financial.Totals.Lines[3].Sell != 112m ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Client terms failed exact repricing or replaced root rows.");
+        CompareFull(financial);
+        Pass("financial_client_direct_terms_reprice_without_selected_root_or_full_numeric_read");
+
+        financialGate.SetPending(document, SqlPositionFeedFields.SmrAmount, false);
+        var editableSmr = mode == "sum" ? SqlTotalsArticle.SmrAmount :
+            mode == "percent" ? SqlTotalsArticle.SmrPercent : (SqlTotalsArticle?)null;
+        if (editableSmr is { } smr)
+        {
+            var mask = SqlTotalsArticleFeed.GroupFor(smr);
+            financialGate.SetPending(document, mask, true);
+            Set(smr, 113m);
+            financialTicket = financialGate.TryBegin()!;
+            delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+            if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+                !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+                throw new Exception("SMR amount publication overwrote pending input.");
+            financialGate.SetPending(document, mask, false);
+            Numeric(target, SqlPositionNumericField.Quantity, "55");
+            financialTicket = financialGate.TryBegin()!;
+            delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+            financial = delta.Next ?? throw new Exception("SMR and position catch-up refused.");
+            if (delta.ClientCalculation != SqlClientCalculation.ExactDelta || !financialGate.ConfirmPublished(delta.Readback))
+                throw new Exception("SMR and position catch-up did not use exact basis.");
+            CompareFull(financial);
+            Pass("financial_client_smr_terms_pending_and_position_delta_reprice_together");
+        }
+        financialGate.Close();
         return outcomes.ToArray();
     }
 }
