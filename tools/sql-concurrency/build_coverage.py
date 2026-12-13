@@ -10,7 +10,7 @@ Kind: W  = SQL write evidence in this owner (ExecuteNonQuery, bulk copy, DML/DDL
       U  = no write evidence resolved; NOT proof of read-only behavior. Cross-type calls,
            generic execution and runtime reachability still require review.
 Generic names are never used as sinks: Execute may run reads; Add and Register also belong to
-collections, parameters and SqlReadCancellation.Register. A missed wrapper stays visible as R.
+collections, parameters and SqlReadCancellation.Register. A missed wrapper stays visible as U.
 
 Usage: python tools/sql-concurrency/build_coverage.py <inventory.json> <registry.csv> <coverage.csv>
 """
@@ -55,6 +55,8 @@ RULES = [
     ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", {"PositionsToSections"}, "structure", "29", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerEditorOps.cs", {"ApplyDiscount"}, "acts", "32", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerSectionActions.cs", {"MovePositionToSection"}, "structure", "29", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs", {"DragSectionCore"}, "sections", "30", "", None),
+    ("src/GmcSmeta.Core/Db/SqlServerProcurement.cs", {"DeleteMovement"}, "procurement-group", "28", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"SetSupplierBatch"}, "procurement-direct", "27", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"ClearMaterialCells", "MarkupMaterials", "FillPurchaseFromCatalog"}, "materials", "24", "", None),
     ("src/GmcSmeta.Core/Db/SqlServerCostOperations*.cs", {"SaveTransport"}, "totals", "26", "", None),

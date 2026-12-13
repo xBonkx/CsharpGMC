@@ -86,6 +86,14 @@ class CoverageChecks(unittest.TestCase):
     def test_deferred_has_explicit_exclusion(self):
         self.assertEqual(coverage.rule_for(method("Db/Store", file="src/GmcSmeta.Core/Db/SqlServerPto.cs"))[3], "X-DEFERRED")
 
+    def test_multi_family_file_overrides(self):
+        for owner, file, assignment in [
+            ("Db/DeleteMovement", "src/GmcSmeta.Core/Db/SqlServerProcurement.cs", "28"),
+            ("Db/DragSectionCore", "src/GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs", "30")
+        ]:
+            with self.subTest(owner=owner):
+                self.assertEqual(coverage.rule_for(method(owner, file=file))[1], assignment)
+
 
 if __name__ == "__main__":
     unittest.main()
