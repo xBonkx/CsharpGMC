@@ -11,14 +11,13 @@ internal static class SqlWritePreparation
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         SqlWriteScopeLocks.AppendAcquisition(command, plan);
         SqlWriteReceiptStore.AppendLookup(command, intent);
-        if (admitMissing)
-        {
-            // The operation lock remains held throughout the batch. Existing terminal evidence is
-            // readable even if this adapter was subsequently disabled or its epoch retired.
-            command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_operations WHERE operation_id=@operation) BEGIN ";
-            SqlWriteProtocolAdmission.AppendEnter(command, intent);
-            command.CommandText += " END; ";
-        }
+        // @@ROWCOUNT is from the immediately preceding journal SELECT (unique operation PK).
+        // No intervening statement may reset it. Existing terminal evidence remains readable
+        // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
+        command.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
+        if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent);
+        else SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);
+        command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";
         using var reader = command.ExecuteReader();
         SqlWriteScopeLocks.ReadAcquisition(reader);

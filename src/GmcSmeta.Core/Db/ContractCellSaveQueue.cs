@@ -193,20 +193,20 @@ public sealed class ContractCellSaveQueue
                 }
                 else
                 {
-                var edit = entry.Edit!.Value;
-                var isolating = conflictedRows.Count != 0;
-                // Do not cross a reserved non-cell operation, even if it later
-                // gets rejected. The original FIFO proof would be lost.
-                var contiguous = previous is null ? entry.Reservation is null :
-                    entry.Reservation?.ImmediatelyFollows(previous) == true;
-                if (isolating && (!contiguous || !edit.IsIndependentDirect))
-                    receipt = Receipt.Reject("Правка не отправлена: после конфликта требуется сверка зависимых операций.");
-                else if (isolating && conflictedRows.Contains(edit.PositionId))
-                    receipt = Receipt.Reject("Правка не отправлена: эта строка уже имеет конфликт.") with
-                        { IsolatedConflict = true };
-                else
-                    receipt = await _write!(edit with { AfterIsolatedConflict = isolating },
-                        entry.Reservation).ConfigureAwait(false);
+                    var edit = entry.Edit!.Value;
+                    var isolating = conflictedRows.Count != 0;
+                    // Do not cross a reserved non-cell operation, even if it later
+                    // gets rejected. The original FIFO proof would be lost.
+                    var contiguous = previous is null ? entry.Reservation is null :
+                        entry.Reservation?.ImmediatelyFollows(previous) == true;
+                    if (isolating && (!contiguous || !edit.IsIndependentDirect))
+                        receipt = Receipt.Reject("Правка не отправлена: после конфликта требуется сверка зависимых операций.");
+                    else if (isolating && conflictedRows.Contains(edit.PositionId))
+                        receipt = Receipt.Reject("Правка не отправлена: эта строка уже имеет конфликт.") with
+                            { IsolatedConflict = true };
+                    else
+                        receipt = await _write!(edit with { AfterIsolatedConflict = isolating },
+                            entry.Reservation).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -215,7 +215,6 @@ public sealed class ContractCellSaveQueue
                 // Conservatively require readback and never blind-retry.
                 receipt = Receipt.Reject(ex.Message, unknownCommit: true) with { ScopedIntent = entry.Command?.Intent };
             }
-            finally { entry.Reservation?.Dispose(); }
             previous = entry.Reservation;
 
             lock (_sync)
@@ -236,8 +235,9 @@ public sealed class ContractCellSaveQueue
                             Error = receipt.Error ?? "SQL Server отклонил запись."
                         };
                 }
-                // Publish the failure under the same lock before waking any
-                // UI continuation, including the first failed entry.
+                // Close admissions before releasing the next reservation or waking UI.
+                // This also prevents a new submission in the failure/disposal gap.
+                entry.Reservation?.Dispose();
                 entry.Completion.TrySetResult(receipt);
                 _outstanding--;
                 _pendingPayloadBytes -= entry.PayloadBytes;

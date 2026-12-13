@@ -81,9 +81,8 @@ public static class SqlWriteExecutor
         {
             if (found.State != SqlWriteJournalState.NotRecorded)
                 return (found, found.State == SqlWriteJournalState.Recorded);
-            // An old epoch plus missing history can mean expired evidence; never invent non-commit.
-            SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
-            // Preparation already observed absence under this transaction's exclusive operation lock.
+            // Preparation already checked epoch and absence under the same exclusive operation lock.
+            // An old epoch plus missing history never reaches the fence.
             return (SqlWriteReceiptStore.FenceKnownMissing(conn, tx, intent), false);
         }, reconciling: true);
     }
@@ -125,7 +124,13 @@ public static class SqlWriteExecutor
             // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
             try { tx?.Dispose(); } catch { Trace.TraceError("SQL write transaction cleanup incomplete."); }
             if (conn?.State == ConnectionState.Open)
-                try { SqlWriteProtocolAdmission.Clear(conn); } catch { Trace.TraceError("SQL write protocol context cleanup incomplete."); }
+                try { SqlWriteProtocolAdmission.Clear(conn); }
+                catch
+                {
+                    Trace.TraceError("SQL write protocol context cleanup incomplete; retiring pooled connection.");
+                    try { SqlConnection.ClearPool(conn); }
+                    catch { Trace.TraceError("SQL write connection pool retirement incomplete."); }
+                }
             try { conn?.Dispose(); } catch { Trace.TraceError("SQL write connection cleanup incomplete."); }
         }
     }

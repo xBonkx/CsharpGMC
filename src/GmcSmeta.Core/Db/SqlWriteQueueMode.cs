@@ -32,7 +32,15 @@ internal sealed class SqlWriteQueueMode
             { ScopedIntent = command.Intent, IsolatedConflict = decision == SqlWriteBurstDecision.PreserveOverlappingInput };
 
         // A reservation is claimed only on the physical dispatch path.
-        await reservation.WaitAsync().ConfigureAwait(false);
+        try { await reservation.WaitAsync().ConfigureAwait(false); }
+        catch (Exception)
+        {
+            // No SQL dispatch has occurred; never call this a lost COMMIT.
+            var rejected = new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected, errorType: "ReservationUnavailable");
+            policy.Observe(command, rejected);
+            return ContractCellSaveQueue.Receipt.Reject("Правка не отправлена: резерв очереди недоступен.") with
+            { ScopedIntent = command.Intent };
+        }
         var result = await _execute(command).ConfigureAwait(false);
         policy.Observe(command, result);
         if (result.State == SqlWriteExecutionState.ConfirmedApplied && !policy.Stopped)
