@@ -169,6 +169,29 @@ internal static class SqlProcurementFieldChecks
             finally { Sign(true, false); }
             Pass("procurement_signed_document_remains_protected");
             outcomes.AddRange(SqlProcurementSupplierChecks.Run(cs, epoch, session, document, a, b));
+            var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document, includePlanningRows: true).GetAwaiter().GetResult();
+            var financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+            Fixture(b, true, false);
+            Fixture(b, false, true);
+            // Even direct scoped projection with a stale identity map must
+            // refuse a replacement row; the journal path must also resync.
+            using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+            {
+                try
+                {
+                    _ = SqlServerCostSummary.ReadFinancialRootRows(conn, snapshot, financial.View, [b], default);
+                    throw new Exception("Stale financial procurement identity accepted.");
+                }
+                catch (SqlWriteDependencyException) { }
+                snapshot.Commit();
+            }
+            var financialTicket = financialGate.TryBegin()!;
+            var refresh = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+            if (refresh.Next is not null || refresh.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+                !financialGate.Reject(refresh.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+                throw new Exception("Procurement replacement advanced stale financial cursor.");
+            financialGate.Close();
+            Pass("financial_procurement_replacement_rejects_stale_identity_and_requires_rebootstrap");
             outcomes.AddRange(SqlMixedCellChecks.Run(cs, epoch, session, document, row, a));
         }
         finally
