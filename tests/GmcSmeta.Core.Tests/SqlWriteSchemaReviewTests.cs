@@ -21,6 +21,15 @@ public sealed class SqlWriteSchemaReviewTests
                 ("positions","qty") or ("positions","price") => (8,false),
                 ("positions","purchase_price") or ("positions","work_price") or
                     ("positions","work_cost") or ("positions","work_sell") => (8,true),
+                ("procurement","id") or ("procurement","position_id") => (8,false),
+                ("procurement","supplier_id") => (8,true),
+                ("procurement","order_ref") or ("procurement","invoice_ref") => (256,false),
+                ("procurement","due_date") => (3,true),
+                ("procurement","stage") => (32,false),
+                ("procurement","source") or ("contracts","smr_mode") => (16,false),
+                ("procurement","updated_by") => (128,false),
+                ("suppliers","name") => (510,false),
+                _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
             return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,0,shape.Item2,false,false,null,false);
@@ -34,8 +43,9 @@ public sealed class SqlWriteSchemaReviewTests
     ];
 
     private static IndexColumn[] Keys() =>
-        new[] { "objects", "contracts", "systems", "positions", "agreements" }
-            .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false)).ToArray();
+        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers" }
+            .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false))
+            .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false)).ToArray();
 
     [Fact]
     public void EvenCompatibleSyntheticMetadataCannotAuthorizeWriter()
@@ -106,6 +116,22 @@ public sealed class SqlWriteSchemaReviewTests
         var issues = Assess(Healthy(),columns,Composite(),Keys(),[]);
         Assert.Contains(issues,b=>b.Contains("incompatible column: positions.out_of_kp"));
         Assert.Contains(issues,b=>b.Contains("numeric storage: positions.work_cost"));
+    }
+
+    [Fact]
+    public void FinancialShapeRefusesTruncatedReferencesLossyAmountsAndFilteredProcurementIdentity()
+    {
+        var columns = Columns().Select(c => (c.Table,c.Name) switch
+        {
+            ("procurement","order_ref") => c with { Length=128 },
+            ("contracts","transport_cost") => c with { Length=4, Precision=24 },
+            _ => c
+        }).ToArray();
+        var keys = Keys().Select(k=>k.Index=="uq_position"?k with { Filtered=true }:k).ToArray();
+        var issues = Assess(Healthy(),columns,Composite(),keys,[]);
+        Assert.Contains(issues,b=>b.Contains("length/nullability: procurement.order_ref"));
+        Assert.Contains(issues,b=>b.Contains("numeric storage: contracts.transport_cost"));
+        Assert.Contains(issues,b=>b.Contains("unique procurement position identity"));
     }
 
     [Fact]

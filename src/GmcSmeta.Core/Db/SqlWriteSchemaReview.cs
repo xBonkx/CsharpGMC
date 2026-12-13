@@ -36,6 +36,11 @@ internal static class SqlWriteSchemaReview
         ("contracts","discount_percent","float"), ("contracts","company_id","bigint"),
         ("contracts","base_contract_id","bigint"), ("contracts","stage_of","bigint"),
         ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
+        ("contracts","smr_mode","nvarchar"), ("contracts","pnr_cost","float"),
+        ("contracts","transport_cost","float"), ("contracts","consumables_cost","float"),
+        ("contracts","other_cost","float"), ("contracts","reserve_cost","float"),
+        ("contracts","pnr_amount","float"), ("contracts","transport_amount","float"),
+        ("contracts","smr_amount","float"), ("contracts","smr_percent","float"),
         ("systems","id","bigint"), ("systems","contract_id","bigint"),
         ("positions","id","bigint"), ("positions","system_id","bigint"),
         ("positions","parent_id","bigint"), ("positions","stage_src","bigint"),
@@ -52,7 +57,13 @@ internal static class SqlWriteSchemaReview
         ("agreement_migration_links","document_id","bigint"),
         ("agreement_migration_links","agreement_id","bigint"),
         ("act_lines","position_id","bigint"), ("shipment_lines","position_id","bigint"),
-        ("movements","position_id","bigint"), ("procurement","position_id","bigint")
+        ("movements","position_id","bigint"), ("procurement","position_id","bigint"),
+        ("procurement","id","bigint"), ("procurement","supplier_id","bigint"),
+        ("procurement","cost_price","float"), ("procurement","note","nvarchar"),
+        ("procurement","order_ref","nvarchar"), ("procurement","invoice_ref","nvarchar"),
+        ("procurement","due_date","date"), ("procurement","stage","nvarchar"),
+        ("procurement","source","nvarchar"), ("procurement","updated_at","datetime2"),
+        ("procurement","updated_by","nvarchar"), ("suppliers","id","bigint"), ("suppliers","name","nvarchar")
     ];
 
     internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
@@ -239,7 +250,11 @@ internal static class SqlWriteSchemaReview
             ("contracts","agreement_id",8,true), ("contracts","annex_number",400,false),
             ("contracts","discount_percent",8,false), ("acts","discount_percent",8,false),
             ("acts","section_amounts_json",-1,false), ("acts","discount_override",1,false),
-            ("acts","manual_total_cents",8,false), ("agreements","row_version",8,false)
+            ("acts","manual_total_cents",8,false), ("agreements","row_version",8,false),
+            ("procurement","id",8,false), ("procurement","position_id",8,false), ("procurement","supplier_id",8,true),
+            ("procurement","note",-1,false), ("procurement","order_ref",256,false), ("procurement","invoice_ref",256,false),
+            ("procurement","due_date",3,true), ("procurement","stage",32,false), ("procurement","source",16,false),
+            ("procurement","updated_by",128,false), ("suppliers","name",510,false), ("contracts","smr_mode",16,false)
         })
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
@@ -249,10 +264,14 @@ internal static class SqlWriteSchemaReview
                 blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);
         // The logical numeric reader and CAS require SQL float(53), not
         // four-byte/low-precision values. No coercion of financial originals.
-        foreach (var field in new[] { "qty", "price", "purchase_price", "work_price", "work_cost", "work_sell" })
-            if (byName.TryGetValue(("positions",field), out var numeric) &&
+        var numericFields = new[] { "qty", "price", "purchase_price", "work_price", "work_cost", "work_sell" }
+            .Select(field => (Table: "positions", Field: field))
+            .Concat(SqlTotalsArticlePolicy.Articles.Select(a => (Table: "contracts", Field: SqlTotalsArticlePolicy.Column(a))))
+            .Append((Table: "procurement", Field: "cost_price"));
+        foreach (var key in numericFields)
+            if (byName.TryGetValue((key.Table,key.Field), out var numeric) &&
                 (numeric.Length != 8 || numeric.Precision != 53))
-                blockers.Add("Unreviewed numeric storage: positions." + field);
+                blockers.Add("Unreviewed numeric storage: " + key.Table + "." + key.Field);
         // Composite membership must remain a trusted enabled FK. Separate
         // single-column foreign keys do not establish same-object ownership.
         var composite = foreignKeys.Where(f => f.Table == "contracts" && f.ReferencedSchema == "dbo" &&
@@ -262,10 +281,16 @@ internal static class SqlWriteSchemaReview
             g.Any(f => f.Ordinal == 1 && f.Column == "agreement_id" && f.ReferencedColumn == "id") &&
             g.Any(f => f.Ordinal == 2 && f.Column == "object_id" && f.ReferencedColumn == "object_id")))
             blockers.Add("Missing trusted composite contract/agreement object FK.");
-        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements" })
+        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers" })
             if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
                 .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
                 blockers.Add("Unreviewed primary identity: " + table);
+        // A bounded existing-row reader requires exactly one procurement row
+        // per position, not a filtered or composite uniqueness promise.
+        var procurementKeys = indexes.Where(i => i.Table == "procurement" && i.Unique && !i.Disabled &&
+            !i.Filtered && !i.Included && i.Ordinal > 0).GroupBy(i => i.Index);
+        if (!procurementKeys.Any(g => g.Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("position_id",1) })))
+            blockers.Add("Missing unfiltered unique procurement position identity.");
         foreach (var trigger in triggers.Where(t => !t.Disabled))
             blockers.Add("Enabled trigger requires individual review: " + trigger.Table + "." + trigger.Name);
         return blockers;
