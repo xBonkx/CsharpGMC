@@ -139,6 +139,31 @@ internal static class SqlPurchasePriceKeyChecks
             throw new Exception("Logical formula-only notification failed scoped refresh.");
         gate.Close();
         Pass("purchase_key_formula_only_notification_refreshes_exact_price_projection");
+
+        // A newly entered value may reuse the published own ACK, not a new
+        // full-map read. A peer can still change another logical key.
+        var nextId = Guid.NewGuid();
+        var firstEdit = Create(Read(id), "12*10");
+        var firstAck = Applied(Execute(firstEdit));
+        var peerMap = Map(id);
+        peerMap["qty"] = "=11*11";
+        SeedFormula(id, peerMap.ToJsonString());
+        var nextEdit = firstEdit.CreateNextConfirmed(session, firstAck, nextId, "13*10");
+        var freshEquivalent = SqlPurchasePriceKeyCommand.Create(Read(id), nextId, session, "13*10");
+        if (nextEdit.Intent.RequestFingerprint != freshEquivalent.Intent.RequestFingerprint ||
+            nextEdit.Intent.Expectations.Any(e => e.Target.Field == "formulas"))
+            throw new Exception("Own ACK did not reproduce the exact next logical original.");
+        var nextAck = Applied(Execute(nextEdit));
+        if (Formula(id, "qty") != "=11*11" || !Read(id).Price.Equals(SqlWriteValue.From(130d)))
+            throw new Exception("Next edit from ACK overwrote a peer key or lost the desired price.");
+        var pendingNext = nextEdit.CreateNextConfirmed(session, nextAck, Guid.NewGuid(), "140");
+        Applied(Execute(Create(Read(id), "150", Guid.NewGuid())));
+        var nextConflict = Execute(pendingNext);
+        if (nextConflict.State != SqlWriteExecutionState.Rejected ||
+            !Read(id).Price.Equals(SqlWriteValue.From(150d)))
+            throw new Exception("Next edit from ACK silently rebased after a peer edit.");
+        Pass("purchase_key_next_edit_from_own_ack_preserves_peer_keys_and_refuses_overlap");
+
         return outcomes.ToArray();
     }
 }
