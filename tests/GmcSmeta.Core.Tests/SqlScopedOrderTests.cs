@@ -48,6 +48,13 @@ public sealed class SqlScopedOrderTests
     public void KsChargeInputUsesSharedPolicyAndRefusesOrdinaryTarget()
     {
         Assert.Equal(12.5d,SqlActChargeOriginal.Prepare(12.5m).Value);
+        Assert.Equal("smr_amount", SqlActChargeOriginal.Column(SqlActChargeField.Smr));
+        foreach (var mode in new[] { "", "sum", "pos", "percent", "systems" })
+        {
+            Assert.Equal(mode == "sum", SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, mode));
+            Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Transport, mode));
+            Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, mode));
+        }
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(-1m));
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(1_000_000_000_001m));
         Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Column((SqlActChargeField)99));

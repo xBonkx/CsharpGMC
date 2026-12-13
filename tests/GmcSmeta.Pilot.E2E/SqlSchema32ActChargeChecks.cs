@@ -40,9 +40,11 @@ internal static class SqlSchema32ActChargeChecks
             SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(),default));
         var pnr=Capture(SqlActChargeField.Pnr);
         var transport=Capture(SqlActChargeField.Transport);
+        var smr=Capture(SqlActChargeField.Smr);
         var baseline=Canonical();
         Check(Execute(Make(pnr,10m)).State==SqlWriteExecutionState.Rejected,"Disabled KS writer executed.");
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,SqlActChargeField.Pnr)));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,SqlActChargeField.Smr)));
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,signed,SqlActChargeField.Transport)));
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -82,6 +84,22 @@ internal static class SqlSchema32ActChargeChecks
             SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
             Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale KS inverse overwrote peer or replayed.");
         Pass("s1_schema32_act_charge_own_history_peer_overlap_and_terminal_fence");
+
+        var beforeSmr=Canonical();
+        var ownSmr=Make(smr,37.5m);
+        Check(!ownSmr.PrepareScope(ownSmr.Intent).ConflictsWith(own.PrepareScope(own.Intent)) &&
+            !ownSmr.PrepareScope(ownSmr.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Direct sum SMR shares a charge field lock.");
+        var smrAck=Applied(ownSmr);
+        var withSmr=Canonical();
+        Check(smrAck.Receipt?.Changes.Single().Target.Field=="smr_amount" &&
+            withSmr.Smr==37.5m && withSmr.Pnr==beforeSmr.Pnr && withSmr.Transport==beforeSmr.Transport &&
+            withSmr.Materials==beforeSmr.Materials && withSmr.Lines==beforeSmr.Lines,
+            "Manual sum SMR changed unrelated charges or rows.");
+        var undoSmr=ownSmr.CreateInverse(session,smrAck,Guid.NewGuid());
+        Applied(undoSmr);
+        Check(Canonical()==beforeSmr,"Manual SMR inverse changed peer amounts or canonical totals.");
+        Pass("s1_schema32_act_manual_sum_smr_uses_existing_charge_writer_and_own_inverse");
         return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m));
     }
 }

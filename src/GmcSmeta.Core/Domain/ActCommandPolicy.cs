@@ -16,6 +16,16 @@ public static class ActCommandPolicy
     public static bool ChargesMatchMode(string smrMode, decimal? smr) =>
         (smrMode == "pos") == (smr is null);
 
+    // Direct charge edits share the ordinary UI/SQL rules. Manual section
+    // allocations can only be changed through their own grouped writer.
+    public static bool CanEditCharge(string charge, string smrMode, bool manualSections) => charge switch
+    {
+        "Smr" => smrMode != "pos" && !manualSections,
+        "Transport" => !manualSections,
+        "Pnr" => true,
+        _ => false
+    };
+
     public static string? BatchInputError(IReadOnlyList<(long PositionId, decimal Qty)>? changes,
         bool hasCharges)
     {

@@ -125,7 +125,7 @@ internal static class SqlSchema32NoteWriterChecks
             using (var ks = new SqlCommand("""
                 INSERT dbo.agreements(object_id,number) SELECT object_id,number FROM dbo.contracts WHERE id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing legal KS fixture',1;
-                UPDATE c SET kind=N'main',form=N'',agreement_id=g.id
+                UPDATE c SET kind=N'main',form=N'',agreement_id=g.id,smr_mode=N'sum'
                 FROM dbo.contracts c JOIN dbo.agreements g ON g.object_id=c.object_id AND g.number=c.number
                 WHERE c.id IN (@draft,@signed);
                 IF @@ROWCOUNT<>2 THROW 51007,'Incomplete legal KS fixture',1;

@@ -15,6 +15,16 @@ public sealed class ActCommandPolicyTests
         Assert.False(ActCommandPolicy.ChargesMatchMode("pos", 0m));
         Assert.False(ActCommandPolicy.ChargesMatchMode("sum", null));
         Assert.True(ActCommandPolicy.ChargesMatchMode("sum", 0m));
+        foreach (var mode in new[] { "", "sum", "pos", "percent", "systems" })
+        {
+            Assert.Equal(mode != "pos", ActCommandPolicy.CanEditCharge("Smr", mode, false));
+            Assert.False(ActCommandPolicy.CanEditCharge("Smr", mode, true));
+            Assert.True(ActCommandPolicy.CanEditCharge("Transport", mode, false));
+            Assert.False(ActCommandPolicy.CanEditCharge("Transport", mode, true));
+            Assert.True(ActCommandPolicy.CanEditCharge("Pnr", mode, false));
+            Assert.True(ActCommandPolicy.CanEditCharge("Pnr", mode, true));
+            Assert.False(ActCommandPolicy.CanEditCharge("unknown", mode, false));
+        }
     }
 
     [Fact]

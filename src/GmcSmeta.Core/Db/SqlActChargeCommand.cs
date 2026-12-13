@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-internal enum SqlActChargeField { Pnr, Transport }
+internal enum SqlActChargeField { Pnr, Transport, Smr }
 
 /// <summary>First narrow linked KS-2 charge original. Only one ordinary main
 /// document per object and legal agreement, one draft act, no special KS-3
@@ -12,7 +12,7 @@ internal enum SqlActChargeField { Pnr, Transport }
 internal sealed class SqlActChargeOriginal
 {
     internal sealed record Scope(Guid Epoch,long ObjectId,long ContractId,long AgreementId,string AgreementVersion,
-        string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To);
+        string DocumentNumber,string Form,string ActNumber,DateTime Date,DateTime From,DateTime To,string SmrMode);
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -25,8 +25,15 @@ internal sealed class SqlActChargeOriginal
     {
         SqlActChargeField.Pnr=>"pnr_amount",
         SqlActChargeField.Transport=>"transport_amount",
+        SqlActChargeField.Smr=>"smr_amount",
         _=>throw new ArgumentOutOfRangeException(nameof(field))
     };
+
+    // Only the sum mode is admitted for a manual SMR write here. Other
+    // modes need their own system/position dependency and receipt coverage.
+    internal static bool SupportsMode(SqlActChargeField field,string mode) =>
+        ActCommandPolicy.CanEditCharge(field.ToString(),mode,manualSections:false) &&
+        (field!=SqlActChargeField.Smr || mode=="sum");
 
     internal static SqlWriteValue Prepare(decimal amount)
     {
@@ -52,12 +59,12 @@ internal sealed class SqlActChargeOriginal
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
-            """ + " a.[" + Column(field) + "] " + """
+            """ + " a.[" + Column(field) + "],ISNULL(c.smr_mode,N'') " + """
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
             CROSS JOIN dbo.gmc_write_protocol pm
-            WHERE a.id=@act AND c.id=@contract AND pm.id=1 AND pm.protocol_version=2
+            WHERE a.id=@act AND c.id=@cid AND pm.id=1 AND pm.protocol_version=2
               AND a.signed=0 AND o.archived=0 AND g.archived=0
               AND c.kind=N'main' AND DATALENGTH(c.number)>0 AND c.form=N''
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
@@ -82,10 +89,11 @@ internal sealed class SqlActChargeOriginal
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)))
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
                   WHERE al.act_id=a.id AND (p.out_of_kp<>0 OR p.stage_src IS NOT NULL))
-              AND (
-            """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");",conn,tx);
+              AND NOT (
+            """ + SqlServerActs.InvalidActLinesPredicate + ") AND (" +
+            SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         SqlActChargeOriginal result;
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
@@ -94,18 +102,13 @@ internal sealed class SqlActChargeOriginal
                 throw new SqlWriteDependencyException("Act or legal scope is outside the narrow direct charge candidate.");
             var scope=new Scope(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),contractId,
                 SqlInteger.ReadInt64(reader,2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),
-                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9));
+                reader.GetDateTime(7),reader.GetDateTime(8),reader.GetDateTime(9),reader.GetString(11));
             var amount=reader.GetDouble(10);
-            if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d ||
+            if(!SupportsMode(field,scope.SmrMode) || !double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d ||
                 reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
             result=new(scope,actId,field,SqlWriteValue.From(amount));
         }
-        token.ThrowIfCancellationRequested();
-        // Reuse the production line ownership/duplicate validation, not a
-        // new weaker version. Scope locks exclude future membership writers.
-        if(!SqlServerActs.ActLinesMatchContract(conn,tx,actId,contractId,token))
-            throw new SqlWriteDependencyException("Act contains foreign, child or duplicate positions.");
         token.ThrowIfCancellationRequested();
         return result;
     }
@@ -122,6 +125,7 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"kind"),SqlWriteValue.From("main"));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"form"),SqlWriteValue.From(s.Form));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"number"),SqlWriteValue.From(s.DocumentNumber));
+        yield return new(new(SqlWriteEntity.Contract,s.ContractId,"smr_mode"),SqlWriteValue.From(s.SmrMode));
         yield return new(new(SqlWriteEntity.Act,ActId,"contract_id"),SqlWriteValue.From(s.ContractId));
         yield return new(new(SqlWriteEntity.Act,ActId,"signed"),SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.Act,ActId,"number"),SqlWriteValue.From(s.ActNumber));

@@ -123,9 +123,8 @@ public static partial class SqlServerActs
             var actual = ReadDetails(conn, actId, transaction: tx);
             if (changedCharge is not null)
             {
-                if (changedCharge is not ("Smr" or "Transport" or "Pnr") ||
-                    (changedCharge == "Smr" && actual.SmrMode == "pos") ||
-                    (changedCharge != "Pnr" && !string.IsNullOrEmpty(actual.SectionAmountsJson)))
+                if (!ActCommandPolicy.CanEditCharge(changedCharge, actual.SmrMode,
+                    !string.IsNullOrEmpty(actual.SectionAmountsJson)))
                     return SqlServerDatabase.SaveResult.Fail("Режим расчёта изменился.", rev);
                 // Only the intended charge comes from the queued input; all
                 // other fields are read under this transaction's lock.

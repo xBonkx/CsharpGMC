@@ -49,8 +49,8 @@ public partial class ActsEditorView
         var target = existing?.Target ?? CaptureActCommand();
         var details = existing?.PreviewDetails ?? _details;
         var editor = ChargeEditor(kind);
-        if (kind == ActChargeKind.Smr && _isPosSmr ||
-            kind != ActChargeKind.Pnr && !string.IsNullOrEmpty(details.SectionAmountsJson)) return;
+        if (!ActCommandPolicy.CanEditCharge(kind.ToString(), _isPosSmr ? "pos" : details.SmrMode,
+            !string.IsNullOrEmpty(details.SectionAmountsJson))) return;
         if (target is null || (existing is not null && !CanEditQueuedQuantity))
         {
             editor.Text = Money.Format(ChargeValue(details, kind));
@@ -118,8 +118,8 @@ public partial class ActsEditorView
         var details = SqlServerActs.ReadDetails(target.ConnectionString, target.ActId);
         if (details.Id != target.ActId || details.ContractId != target.ContractId ||
             details.Signed || details.ContractLocked ||
-            kind == ActChargeKind.Smr && details.SmrMode == "pos" ||
-            kind != ActChargeKind.Pnr && !string.IsNullOrEmpty(details.SectionAmountsJson))
+            !ActCommandPolicy.CanEditCharge(kind.ToString(), details.SmrMode,
+                !string.IsNullOrEmpty(details.SectionAmountsJson)))
             return SqlServerDatabase.SaveResult.Fail("Акт или режим расчёта изменился.", revision);
         var next = WithCharge(details, kind, value);
         var edit = new SqlServerActs.ActDraftEdit(next.Number, next.Date, next.PeriodFrom,

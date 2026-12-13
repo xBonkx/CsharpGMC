@@ -45,5 +45,15 @@ public sealed class ActMutationLineScopeTests
             "WHERE al.act_id=@act", "WHERE act_id=@act", "conn, tx",
             "SqlDbType.BigInt).Value = actId", "SqlDbType.BigInt).Value = contractId" })
             Assert.Contains(check, method);
+        Assert.Contains("InvalidActLinesPredicate", method);
+        var scopedPath = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, scopedPath))) root = root.Parent;
+        Assert.NotNull(root);
+        var scoped = File.ReadAllText(Path.Combine(root!.FullName, scopedPath));
+        Assert.Contains("SqlServerActs.InvalidActLinesPredicate", scoped);
+        Assert.DoesNotContain("SqlServerActs.ActLinesMatchContract(", scoped);
+        Assert.Contains("c.id=@cid", scoped);
+        Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
     }
 }

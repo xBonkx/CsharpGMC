@@ -715,8 +715,11 @@ public static partial class SqlServerActs
 
         long contractId;
         string smrMode;
+        var readSections = charges is not null && SqlSchemaCompatibility.HasPreviewColumns(conn);
+        var manualSections = false;
         using (var command = new SqlCommand(
-            "SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(c.smr_mode,N'') FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT a.contract_id,a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(c.smr_mode,N'')" +
+            (readSections ? ",a.section_amounts_json" : "") + " FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=a.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
             "WHERE a.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
@@ -726,6 +729,7 @@ public static partial class SqlServerActs
             if (!reader.Read()) return SqlServerDatabase.SaveResult.Fail("Акт не найден.", rev);
             contractId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             smrMode = reader.GetString(3);
+            manualSections = readSections && !reader.IsDBNull(4) && !string.IsNullOrEmpty(reader.GetString(4));
             if (expectedContractId is long expected && contractId != expected)
                 return SqlServerDatabase.SaveResult.Fail("Акт относится к другому договору.", rev);
             if (Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture) ||
@@ -739,13 +743,8 @@ public static partial class SqlServerActs
         if (charges is not null && !ActCommandPolicy.ChargesMatchMode(smrMode, charges.Smr))
             return SqlServerDatabase.SaveResult.Fail("Режим расчёта СМР изменился. Обновите КС.", rev);
 
-        if(charges is not null&&SqlSchemaCompatibility.HasPreviewColumns(conn))
-        {
-            using var manual=new SqlCommand("SELECT section_amounts_json FROM dbo.acts WHERE id=@id",conn,tx);
-            manual.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
-            if(!string.IsNullOrEmpty(Convert.ToString(manual.ExecuteScalar(),CultureInfo.InvariantCulture)))
-                return SqlServerDatabase.SaveResult.Fail("Сначала отредактируйте ручную разбивку СМР/транспорта по разделам; пакет не меняет её автоматически.",rev);
-        }
+        if (manualSections)
+            return SqlServerDatabase.SaveResult.Fail("Сначала отредактируйте ручную разбивку СМР/транспорта по разделам; пакет не меняет её автоматически.",rev);
         try
         {
             // Ordinary unique quantities without any stored formula or extra
@@ -982,19 +981,23 @@ public static partial class SqlServerActs
         long actId, long contractId, CancellationToken token = default)
     {
         using var command = new SqlCommand(
-            "SELECT CASE WHEN EXISTS (" +
-            "SELECT 1 FROM dbo.act_lines al " +
-            "LEFT JOIN dbo.positions p ON p.id=al.position_id " +
-            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE al.act_id=@act AND (p.id IS NULL OR sy.id IS NULL OR " +
-            "sy.contract_id IS NULL OR sy.contract_id<>@cid OR p.parent_id IS NOT NULL)) " +
-            "OR EXISTS (SELECT 1 FROM dbo.act_lines WHERE act_id=@act " +
-            "GROUP BY position_id HAVING COUNT_BIG(*)>1) THEN 0 ELSE 1 END", conn, tx);
+            "SELECT CASE WHEN " + InvalidActLinesPredicate + " THEN 0 ELSE 1 END", conn, tx);
         command.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
         command.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(command, token);
         return SqlInteger.RequireInt32(SqlReadCancellation.Scalar(command, token)) == 1;
     }
+
+    // Shared by the ordinary act writers and the scoped original read.
+    // @act and @cid must be the exact requested act and owning contract.
+    internal const string InvalidActLinesPredicate =
+        "EXISTS (SELECT 1 FROM dbo.act_lines al " +
+        "LEFT JOIN dbo.positions p ON p.id=al.position_id " +
+        "LEFT JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE al.act_id=@act AND (p.id IS NULL OR sy.id IS NULL OR " +
+        "sy.contract_id IS NULL OR sy.contract_id<>@cid OR p.parent_id IS NOT NULL)) " +
+        "OR EXISTS (SELECT 1 FROM dbo.act_lines WHERE act_id=@act " +
+        "GROUP BY position_id HAVING COUNT_BIG(*)>1)";
 
     /// <summary>Prevent cross-contract act lines when callers supply an arbitrary position ID.</summary>
     private static bool PositionBelongsToContract(SqlConnection conn, SqlTransaction tx,
