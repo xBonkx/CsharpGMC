@@ -164,7 +164,7 @@ internal static class SummaryLayoutChecks
             "grouping/sorting/wrap/'Без цен'/conditional reset/markup on the left, the 170-DIP system filter " +
             "and 200-DIP search on the right; the 6-DIP gap is the free space (" +
             $"{wideFree:0.#} DIP at 1500, {grownGap:0.#} DIP after +120) and grows with the window " +
-            "instead of a fixed spacer; the Excel, search and table right edges coincide; at 1100 DIP the " +
+            $"instead of a fixed spacer; the Excel, search and table right edges coincide; at {narrowWidth:0.#} DIP the " +
             "whole right group wraps intact without clipped or trimmed captions; 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("SUM-VIS-01 A03 evidence: " + output);
     }
