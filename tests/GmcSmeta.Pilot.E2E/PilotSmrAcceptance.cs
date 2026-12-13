@@ -6,7 +6,7 @@ internal static class PilotSmrAcceptance
     private static string State(PilotRunner p)
     {
         using var c = p.Conn();
-        return string.Join("|", new[] { "positions", "contracts", "systems", "meta", "change_log" }
+        return string.Join("|", new[] { "positions", "contracts", "systems", "smr_costs", "meta", "change_log" }
             .Select(t => PilotRunner.Text(c, "SELECT * FROM dbo.[" + t + "] ORDER BY " + (t == "meta" ? "[key]" : "id") + " FOR JSON PATH, INCLUDE_NULL_VALUES")));
     }
 
@@ -50,6 +50,32 @@ internal static class PilotSmrAcceptance
             State(p) == beforeRepeat, "Repeat transfer is a non-mutating Python-equivalent no-op");
         Reject(p, () => SqlServerCostSummary.TransferSmrToSystemsWithRevision(cs, id, p.Revision()),
             "legacy repeat transfer wrapper");
+
+        // Cross the system write chunk boundary without changing the existing
+        // rounding fixtures. Every selected system has its own persisted value.
+        using (var c = p.Conn())
+        {
+            PilotRunner.Execute(c,
+                "INSERT dbo.systems(contract_id,name,[order],heading,source_num) " +
+                "SELECT TOP(401) @id,N'S1 transfer fixture',100,N'',N'' FROM sys.all_objects; " +
+                "INSERT dbo.positions(system_id,qty,work_sell) " +
+                "SELECT id,1,2 FROM dbo.systems WHERE contract_id=@id AND name=N'S1 transfer fixture';",
+                ("@id", id));
+        }
+        var large = SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, id, p.Revision());
+        PilotRunner.Check(large.Changed && large.Systems == 403 && large.Total == 804.85m,
+            "Multi-chunk system transfer preserves rounded totals");
+        using (var c = p.Conn())
+        {
+            PilotRunner.Check(PilotRunner.Long(c,
+                "SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id=@id AND name=N'S1 transfer fixture' AND smr_amount=2",
+                ("@id", id)) == 401, "All system chunks persisted");
+            PilotRunner.Check(PilotRunner.Double(c, "SELECT smr_amount FROM dbo.systems WHERE id=@id", ("@id", empty)) == 77,
+                "No-price system unchanged after multi-chunk transfer");
+        }
+        var largeState = State(p);
+        PilotRunner.Check(!SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, id, p.Revision()).Changed &&
+            State(p) == largeState, "Multi-chunk transfer repeat is a true no-op");
     }
 
     internal static void Batches(PilotRunner p)
@@ -75,6 +101,25 @@ internal static class PilotSmrAcceptance
         bad = ids.Concat(new[] { long.MaxValue }).ToArray();
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, bad, 10, p.Revision()), "missing last markup ID");
         Reject(p, () => SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, bad, "work_sell", 20, false, p.Revision()), "missing last price ID");
+        // Empty-only assignment must not replace an existing internal price.
+        var firstTwo = ids.Take(2).ToArray();
+        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, [firstTwo[0]], "work_sell", 5, false, p.Revision()).Changed == 1,
+            "Seed an explicit price");
+        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", 7, true, p.Revision()).Changed == 1,
+            "Only-empty updates one target");
+        using (var c = p.Conn())
+        {
+            PilotRunner.Check(PilotRunner.Double(c, "SELECT work_sell FROM dbo.positions WHERE id=@id", ("@id", firstTwo[0])) == 5,
+                "Only-empty preserves existing value");
+            PilotRunner.Check(PilotRunner.Double(c, "SELECT work_sell FROM dbo.positions WHERE id=@id", ("@id", firstTwo[1])) == 7,
+                "Only-empty sets missing value");
+        }
+        var priceState = State(p);
+        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", 7, true, p.Revision()).Changed == 0 &&
+            State(p) == priceState, "Only-empty no-op preserves revision and audit");
+        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", null, false, p.Revision()).Changed == 2,
+            "Restore exact NULL fixture for markup");
+        ExpenseDeleteBatch(p, id);
         UndoSnapshot original;
         using (var c = p.Conn()) original = SqlServerUndo.Snapshot(c, null, id)!;
         var changed = SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, ids, -100, p.Revision());
@@ -98,5 +143,52 @@ internal static class PilotSmrAcceptance
         SqlServerWorkspace.SetObjectArchived(cs, p.ObjectId, true, p.Revision());
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, ids, 10, p.Revision()), "archive markup");
         Reject(p, () => SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, ids, "work_cost", null, false, p.Revision()), "archive internal clear");
+    }
+
+    private static void ExpenseDeleteBatch(PilotRunner p, int contractId)
+    {
+        var cs = p.PilotConnection;
+        long[] ids;
+        long foreign;
+        using (var c = p.Conn())
+        {
+            PilotRunner.Execute(c,
+                "INSERT dbo.smr_costs(contract_id,note) SELECT TOP(401) @id,N'S1 owned expense' FROM sys.all_objects; " +
+                "INSERT dbo.smr_costs(contract_id,note) VALUES(@foreign,N'S1 foreign expense');",
+                ("@id", contractId), ("@foreign", p.SmallContract));
+            foreign = PilotRunner.Long(c,
+                "SELECT id FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 foreign expense'",
+                ("@id", p.SmallContract));
+            using var cmd = new Microsoft.Data.SqlClient.SqlCommand(
+                "SELECT id FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 owned expense' ORDER BY id", c);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+            using var reader = cmd.ExecuteReader();
+            var selected = new List<long>();
+            while (reader.Read()) selected.Add(SqlInteger.ReadInt64(reader, 0));
+            ids = selected.ToArray();
+        }
+        PilotRunner.Check(ids.Length == 401, "Expense chunk boundary fixture");
+        Reject(p, () => SqlServerSmrExpenses.Delete(cs, contractId, ids.Append(foreign).ToArray(), p.Revision()),
+            "Foreign expense in last chunk rolls back rows and audit");
+        Reject(p, () => SqlServerSmrExpenses.Delete(cs, contractId, ids.Append(long.MaxValue).ToArray(), p.Revision()),
+            "Missing expense in last chunk rolls back rows and audit");
+        var before = State(p);
+        PilotRunner.Check(!SqlServerSmrExpenses.Delete(cs, contractId, [ids[0], ids[0]], p.Revision()).Saved &&
+            State(p) == before, "Duplicate expense refuses without write");
+        var result = SqlServerSmrExpenses.Delete(cs, contractId, ids, p.Revision());
+        PilotRunner.Check(result.Saved && result.Revision == p.Revision(), "Expense batch confirmed");
+        using var verify = p.Conn();
+        PilotRunner.Check(PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(*) FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 owned expense'",
+            ("@id", contractId)) == 0, "All expense chunks removed");
+        PilotRunner.Check(PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(*) FROM dbo.smr_costs WHERE id=@id", ("@id", foreign)) == 1,
+            "Foreign expense preserved");
+        PilotRunner.Check(PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@id AND entity=N'smr_cost' AND action=N'delete'",
+            ("@id", contractId)) == 401 &&
+            PilotRunner.Long(verify,
+            "SELECT COUNT_BIG(DISTINCT entity_id) FROM dbo.change_log WHERE contract_id=@id AND entity=N'smr_cost' AND action=N'delete'",
+            ("@id", contractId)) == 401, "Exactly one audit per deleted expense");
     }
 }

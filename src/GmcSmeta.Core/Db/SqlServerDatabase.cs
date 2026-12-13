@@ -523,14 +523,26 @@ public static partial class SqlServerDatabase
 
     /// <summary>Неподписанные акты, содержащие строку (для пересчёта СМР «по поз.»).</summary>
     internal static List<long> TouchedUnsignedActs(SqlConnection conn, SqlTransaction tx,
-        long positionId, long contractId)
+        long positionId, long contractId) =>
+        TouchedUnsignedActs(conn, tx, new[] { positionId }, contractId);
+
+    internal static List<long> TouchedUnsignedActs(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<long> positionIds, long contractId)
     {
         var ids = new List<long>();
-        using var cmd = new SqlCommand(
-            "SELECT DISTINCT act_id FROM dbo.act_lines WHERE position_id=@id " +
-            "AND act_id IN (SELECT id FROM dbo.acts WHERE contract_id=@cid AND signed=0)", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
+        if (positionIds.Count == 0) return ids;
+        if (positionIds.Count > 500) throw new ArgumentOutOfRangeException(nameof(positionIds));
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+        var names = new string[positionIds.Count];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = "@p" + i.ToString(CultureInfo.InvariantCulture);
+            cmd.Parameters.Add(names[i], SqlDbType.BigInt).Value = positionIds[i];
+        }
+        cmd.CommandText = "SELECT DISTINCT act_id FROM dbo.act_lines WHERE position_id IN (" +
+            string.Join(",", names) + ") AND act_id IN " +
+            "(SELECT id FROM dbo.acts WHERE contract_id=@cid AND signed=0)";
         using var r = cmd.ExecuteReader();
         while (r.Read())
             ids.Add(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture));

@@ -452,6 +452,7 @@ public static partial class SqlServerCostSummary
             }
             if (candidates.Count != chunk.Count)
                 throw new DBConcurrencyException("Выделение содержит отсутствующие или чужие позиции. Наценка отменена.");
+            var updates = new List<(long Id, decimal Amount)>(candidates.Count);
             foreach (var item in candidates)
             {
                 if (item.Cost == 0m) { skipped++; continue; }
@@ -460,17 +461,13 @@ public static partial class SqlServerCostSummary
                 if (newSell < 0m || newSell > GmcSmeta.Core.NumberText.MaxNumber)
                     throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
                 if (item.Sell == newSell) continue;
-                using (var update = new SqlCommand(
-                    "UPDATE dbo.positions SET work_sell=@v WHERE id=@id", conn, tx))
-                {
-                    update.Parameters.Add("@v", SqlDbType.Float).Value = (double)newSell;
-                    update.Parameters.Add("@id", SqlDbType.BigInt).Value = item.Id;
-                    if (update.ExecuteNonQuery() != 1)
-                        throw new DBConcurrencyException("Позиция исчезла во время массовой наценки.");
-                }
-                touchedActs.UnionWith(SqlServerDatabase.TouchedUnsignedActs(conn, tx, item.Id, contractId));
-                changed++;
+                updates.Add((item.Id, newSell));
             }
+            if (updates.Count == 0) continue;
+            ApplySmrMarkupBatch(conn, tx, contractId, updates);
+            touchedActs.UnionWith(SqlServerDatabase.TouchedUnsignedActs(conn, tx,
+                updates.Select(item => item.Id).ToArray(), contractId));
+            changed += updates.Count;
         }
         SqlServerDatabase.SyncActWork(conn, tx, touchedActs);
         if (changed > 0)
@@ -492,6 +489,33 @@ public static partial class SqlServerCostSummary
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, committedRevision, documentBefore);
         tx.Commit();
         return new SqlServerCostOperations.BatchResult(changed, skipped, committedRevision) { WriteReceipt = receipt };
+    }
+
+    // Explicit, already validated rows, all in the caller's original transaction.
+    // The SQL-native float values are still calculated by the existing callers;
+    // never replace Python-compatible rounding with SQL arithmetic.
+    private static void ApplySmrMarkupBatch(SqlConnection conn, SqlTransaction tx,
+        int contractId, IReadOnlyList<(long Id, decimal Amount)> rows)
+    {
+        if (rows.Count is < 1 or > 500) throw new ArgumentOutOfRangeException(nameof(rows));
+        using var update = new SqlCommand { Connection = conn, Transaction = tx };
+        update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        var values = new string[rows.Count];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var suffix = i.ToString(CultureInfo.InvariantCulture);
+            var id = "@id" + suffix;
+            var amount = "@v" + suffix;
+            update.Parameters.Add(id, SqlDbType.BigInt).Value = rows[i].Id;
+            update.Parameters.Add(amount, SqlDbType.Float).Value = (double)rows[i].Amount;
+            values[i] = "(" + id + "," + amount + ")";
+        }
+        var source = " JOIN (VALUES " + string.Join(",", values) + ") AS v(id,amount)";
+        update.CommandText = "UPDATE p SET work_sell=v.amount FROM dbo.positions p" + source +
+            " ON v.id=p.id JOIN dbo.systems sy ON sy.id=p.system_id" +
+            " WHERE sy.contract_id=@contract AND p.parent_id IS NULL AND p.out_of_kp=0";
+        if (update.ExecuteNonQuery() != rows.Count)
+            throw new DBConcurrencyException("Не все строки СМР принадлежат договору или доступны. Операция отменена.");
     }
 
     /// <summary>

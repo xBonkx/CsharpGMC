@@ -176,13 +176,20 @@ public static class SqlServerSmrExpenses
                 paramNames.Add(param);
             }
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            cmd.CommandText = "DELETE FROM dbo.smr_costs WHERE contract_id=@contract AND id IN (" +
-                string.Join(",", paramNames) + ")";
-            if (cmd.ExecuteNonQuery() != chunk.Length)
-                throw new DBConcurrencyException("Не все затраты принадлежат договору — удаление отменено.");
+            cmd.Parameters.Add("@expected", SqlDbType.Int).Value = chunk.Length;
+            cmd.Parameters.Add("@u", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+            cmd.CommandText =
+                "DECLARE @deleted TABLE(id bigint NOT NULL PRIMARY KEY); " +
+                "DELETE FROM dbo.smr_costs OUTPUT deleted.id INTO @deleted(id) " +
+                "WHERE contract_id=@contract AND id IN (" + string.Join(",", paramNames) + "); " +
+                "IF (SELECT COUNT(*) FROM @deleted)<>@expected SELECT CAST(-1 AS int); ELSE BEGIN " +
+                "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
+                "SELECT SYSDATETIME(),@u,N'smr_cost',d.id,N'delete',N'Затрата на монтаж удалена'," +
+                "@contract,(SELECT object_id FROM dbo.contracts WHERE id=@contract) FROM @deleted d; " +
+                "SELECT @@ROWCOUNT; END;";
+            if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != chunk.Length)
+                throw new DBConcurrencyException("Не все затраты принадлежат договору или журнал неполон — удаление отменено.");
         }
-        foreach (var id in ids)
-            Log(conn, tx, contractId, id, "delete", "Затрата на монтаж удалена");
         var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, next);
@@ -218,16 +225,20 @@ public static class SqlServerSmrExpenses
                 "JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
                 "WHERE sy.contract_id=@contract AND o.archived=0 AND p.parent_id IS NULL " +
                 "AND ISNULL(p.out_of_kp,0)=0 AND p.id IN (" + string.Join(",", names) + ")";
-            cmd.CommandText = "SELECT COUNT_BIG(*)" + scope;
-            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != chunk.Length)
-                throw new DBConcurrencyException("Выделение содержит чужие, отсутствующие или архивные позиции. Изменение отменено.");
-            // Internal work costs and selling prices remain editable according
-            // to the existing cost-accounting rules, including signed estimates.
-            cmd.CommandText = "UPDATE p SET [" + field + "]=@v" + scope +
+            cmd.Parameters.Add("@expected", SqlDbType.Int).Value = chunk.Length;
+            // Keep the original locks and membership check, but dispatch the
+            // guarded update in the same SQL command. Signed internal prices
+            // remain editable; a missing target rolls back the entire selection.
+            cmd.CommandText = "IF (SELECT COUNT_BIG(*)" + scope + ")<>@expected " +
+                "SELECT CAST(-1 AS int); ELSE BEGIN UPDATE p SET [" + field + "]=@v" + scope +
                 (onlyEmpty ? " AND p.[" + field + "] IS NULL" : "") +
                 " AND ((@v IS NULL AND p.[" + field + "] IS NOT NULL) OR " +
-                "(@v IS NOT NULL AND (p.[" + field + "]<>@v OR p.[" + field + "] IS NULL)))";
-            changed += cmd.ExecuteNonQuery();
+                "(@v IS NOT NULL AND (p.[" + field + "]<>@v OR p.[" + field + "] IS NULL))); " +
+                "SELECT @@ROWCOUNT; END;";
+            var affected = SqlInteger.RequireInt32(cmd.ExecuteScalar());
+            if (affected < 0 || affected > chunk.Length)
+                throw new DBConcurrencyException("Выделение содержит чужие, отсутствующие или архивные позиции. Изменение отменено.");
+            changed += affected;
         }
         if (changed > 0)
         {
