@@ -73,8 +73,7 @@ internal sealed class SqlWriteBurstPolicy
         _inFlight = null;
         if (result.State == SqlWriteExecutionState.ConfirmedApplied)
         {
-            if (result.Receipt is not { } receipt || receipt.OperationId != command.Intent.OperationId ||
-                receipt.ClientSessionId != _session || receipt.RequestFingerprint != command.Intent.RequestFingerprint)
+            if (!SqlWriteReceipt.IsConfirmed(_session, command.Intent, result))
                 Stop();
             return;
         }
