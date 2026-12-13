@@ -109,16 +109,23 @@ public sealed class ContractCellSaveQueue
             {
                 reservation?.Dispose();
                 return Task.FromResult(Receipt.Reject(
-                    "Правка не отправлена: предыдущая операция не подтверждена или изменился контекст SQL.",
+                    _blocked ? "Правка не отправлена: предыдущая операция не подтверждена SQL Server."
+                        : "Правка не отправлена: изменился контекст SQL.",
                     _firstFailure?.Revision ?? "") with { ScopedIntent = command?.Intent });
             }
             var bytes = command?.Intent.EncodedPayloadBytes ?? 0;
             if (command is not null && (_outstanding >= SqlWriteQueueMode.MaxPendingCommands ||
                 bytes > SqlWriteBinaryCodec.MaxPayloadBytes - _pendingPayloadBytes))
             {
+                // A refused action is a FIFO gap: do not admit later input ahead
+                // of it just because the outstanding byte/count budget drops.
+                // Already accepted entries still drain normally.
+                _blocked = true;
+                var refused = Receipt.Reject("Правка не отправлена: достигнут предел очереди SQL.") with
+                    { ScopedIntent = command.Intent };
+                _firstFailure ??= refused;
                 reservation?.Dispose();
-                return Task.FromResult(Receipt.Reject("Правка не отправлена: достигнут предел очереди SQL.") with
-                    { ScopedIntent = command.Intent });
+                return Task.FromResult(refused);
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -229,7 +236,9 @@ public sealed class ContractCellSaveQueue
                 {
                     _blocked = true; // reject new submissions until full readback
                     if (isolated && entry.Edit is { } legacy) conflictedRows.Add(legacy.PositionId);
-                    if (_firstFailure is null || (_firstFailure.Value.IsolatedConflict && !isolated))
+                    if (_firstFailure is null ||
+                        (receipt.UnknownCommit && !_firstFailure.Value.UnknownCommit) ||
+                        (_firstFailure.Value.IsolatedConflict && !isolated))
                         _firstFailure = receipt with
                         {
                             Error = receipt.Error ?? "SQL Server отклонил запись."

@@ -156,8 +156,8 @@ internal static class SqlNoteBatchChecks
         var noopLogCount = Logs();
         var allNoopIntent = allNoopAdapter.CreateIntent(Guid.NewGuid(), session, noopInputs);
         var allNoop = SqlWriteExecutor.Execute(cs, allNoopIntent, allNoopAdapter);
-        if (allNoop.State != SqlWriteExecutionState.ConfirmedApplied || allNoop.Receipt?.Changes.Count != 32 ||
-            allNoop.Receipt.Changes.Any(c => !c.Before.Equals(c.After)) || Logs() != noopLogCount)
+        if (allNoop.State != SqlWriteExecutionState.ConfirmedApplied || allNoop.Receipt is not { } exactReceipt ||
+            exactReceipt.Changes.Count != 32 || exactReceipt.Changes.Any(c => !c.Before.Equals(c.After)) || Logs() != noopLogCount)
             throw new Exception("Set-based all-noop group produced mutation/audit or omitted actual receipt.");
         RequireValues(noopInputs);
         Pass("note_batch_set_based_all_noop_group_keeps_all_exact_receipts_without_audit");

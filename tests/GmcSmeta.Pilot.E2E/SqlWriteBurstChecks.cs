@@ -82,7 +82,9 @@ internal static class SqlWriteBurstChecks
         var failedGroup = Group(fresh[0], fresh[1]);
         var skippedGroup = Group(fresh[1], fresh[2]);
         var skippedSingle = Single(fresh[2]);
-        var successful = Single(fresh[3]);
+        var successful = SqlWriteExecutor.Prepare(
+            fresh[3].CreateIntent(Guid.NewGuid(), session, "actual FIFO independent change"),
+            new SqlNoteWriteAdapter(fresh[3]));
         var foreignAgain = fresh[0].CreateIntent(Guid.NewGuid(), Guid.NewGuid(), "foreign before queue");
         if (SqlWriteExecutor.Execute(cs, foreignAgain, new SqlNoteWriteAdapter(fresh[0])).State != SqlWriteExecutionState.ConfirmedApplied)
             throw new Exception("Queue conflict setup failed.");

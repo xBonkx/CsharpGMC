@@ -102,7 +102,11 @@ public sealed class SqlWriteScopedQueueTests
         hold.Dispose();
         Assert.All(await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5)), r => Assert.True(r.Saved));
         await queue.WhenIdleAsync();
-        Assert.True((await queue.EnqueueScoped(excess, gate.Reserve()).WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+        Assert.True(queue.Blocked);
+        Assert.False((await queue.EnqueueScoped(Command(session, epoch, 1000), gate.Reserve())).Saved);
+        queue.ResumeAfterReadback();
+        // An explicit new action after readback has a new operation identity.
+        Assert.True((await queue.EnqueueScoped(Command(session, epoch, 999), gate.Reserve()).WaitAsync(TimeSpan.FromSeconds(5))).Saved);
     }
 
     [Fact]
@@ -124,6 +128,29 @@ public sealed class SqlWriteScopedQueueTests
         hold.Dispose();
         Assert.All(await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5)), r => Assert.True(r.Saved));
         await queue.WhenIdleAsync();
+    }
+
+    [Fact]
+    public async Task OverflowCannotHideLaterUnknownCommit()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch,
+            _ => Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed))));
+        var commands = Enumerable.Range(1, SqlWriteQueueMode.MaxPendingCommands)
+            .Select(i => Command(session, epoch, i)).ToArray();
+        var pending = commands.Select(c => queue.EnqueueScoped(c, gate.Reserve())).ToArray();
+        var refused = await queue.EnqueueScoped(Command(session, epoch, 999), gate.Reserve());
+        Assert.False(refused.Saved);
+        Assert.False(refused.UnknownCommit);
+        hold.Dispose();
+        await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync();
+        Assert.True(queue.FirstFailure!.Value.UnknownCommit);
+        Assert.Same(commands[0].Intent, queue.FirstFailure.Value.ScopedIntent);
+        Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
     }
 
     [Fact]
