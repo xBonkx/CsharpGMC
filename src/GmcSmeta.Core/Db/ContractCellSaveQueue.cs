@@ -42,6 +42,8 @@ public sealed class ContractCellSaveQueue
     private readonly Func<Edit, OrderedWriteGate.Ticket?, Task<Receipt>>? _write;
     private readonly SqlWriteQueueMode? _scoped;
     private int _pendingPayloadBytes;
+    private object? _scopedGateIdentity;
+    private long _lastScopedSequence;
     private readonly TimeSpan _debounce;
     private TaskCompletionSource<bool>? _idle;
     private bool _running;
@@ -83,7 +85,7 @@ public sealed class ContractCellSaveQueue
     {
         if (_scoped is not null)
         {
-            reservation?.Dispose();
+            if (reservation is { HasScopedAdmission: false }) reservation.Dispose();
             throw new InvalidOperationException("Legacy edits are not admitted to a scoped queue.");
         }
         return EnqueueCore(edit with { AfterIsolatedConflict = false }, reservation, null);
@@ -95,7 +97,7 @@ public sealed class ContractCellSaveQueue
         ArgumentNullException.ThrowIfNull(reservation);
         if (_scoped is null)
         {
-            reservation.Dispose();
+            if (!reservation.HasScopedAdmission) reservation.Dispose();
             throw new InvalidOperationException("Scoped edits are not admitted to a legacy queue.");
         }
         return EnqueueCore(null, reservation, command);
@@ -105,13 +107,41 @@ public sealed class ContractCellSaveQueue
     {
         lock (_sync)
         {
-            if (_blocked || command is not null && !_scoped!.Owns(command.Intent))
+            if (command is not null)
+            {
+                var ticket = reservation!;
+                // Transfer before any rejection that might dispose the reservation.
+                // A repeated submission must not release another in-flight entry.
+                if (!ticket.TryAdmitScoped())
+                    return Task.FromResult(RefuseScoped(command, "Повтор резерва очереди SQL."));
+                if (!ticket.AvailableForScopedDispatch)
+                    return Task.FromResult(RefuseScoped(command, "Резерв очереди SQL недоступен."));
+                if (_blocked)
+                {
+                    ticket.Dispose();
+                    return Task.FromResult(Receipt.Reject(
+                        "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
+                        _firstFailure?.Revision ?? "") with { ScopedIntent = command.Intent });
+                }
+                if (!_scoped!.Owns(command.Intent) ||
+                    _scopedGateIdentity is not null && (!ReferenceEquals(_scopedGateIdentity, ticket.GateIdentity) ||
+                        ticket.Sequence <= _lastScopedSequence))
+                {
+                    // A refused action creates a gap in the input sequence.
+                    // Keep the accepted prefix; stop new submissions until readback.
+                    var refused = RefuseScoped(command, "Изменился контекст или порядок очереди SQL.");
+                    ticket.Dispose();
+                    return Task.FromResult(refused);
+                }
+                _scopedGateIdentity ??= ticket.GateIdentity;
+                _lastScopedSequence = ticket.Sequence;
+            }
+            else if (_blocked)
             {
                 reservation?.Dispose();
                 return Task.FromResult(Receipt.Reject(
-                    _blocked ? "Правка не отправлена: предыдущая операция не подтверждена SQL Server."
-                        : "Правка не отправлена: изменился контекст SQL.",
-                    _firstFailure?.Revision ?? "") with { ScopedIntent = command?.Intent });
+                    "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
+                    _firstFailure?.Revision ?? ""));
             }
             var bytes = command?.Intent.EncodedPayloadBytes ?? 0;
             if (command is not null && (_outstanding >= SqlWriteQueueMode.MaxPendingCommands ||
@@ -141,6 +171,16 @@ public sealed class ContractCellSaveQueue
             }
             return completion.Task;
         }
+    }
+
+    // Caller holds _sync. Preserve the refused immutable input and make the
+    // gap visible to the owner; a later unknown COMMIT still takes priority.
+    private Receipt RefuseScoped(SqlWritePreparedCommand command, string reason)
+    {
+        _blocked = true;
+        var refused = Receipt.Reject("Правка не отправлена: " + reason) with { ScopedIntent = command.Intent };
+        _firstFailure ??= refused;
+        return refused;
     }
 
     /// <summary>Wait for writes already queued; does not cancel a possible SQL COMMIT.</summary>
