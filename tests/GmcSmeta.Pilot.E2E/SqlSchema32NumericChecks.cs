@@ -87,6 +87,24 @@ internal static class SqlSchema32NumericChecks
         Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
         Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
 
+        var logicalGroupRows=new[]{logicalId+1,logicalId+2};
+        var logicalGroupOriginals=logicalGroupRows.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var logicalGroup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,logicalGroupOriginals,Guid.NewGuid(),session,
+            logicalGroupRows.ToDictionary(position=>position,_=>"3*7"),Guid.NewGuid());
+        var logicalGroupAck=Applied(logicalGroup);
+        Check(logicalGroup.AdvanceOwnedLogicalCells(session,logicalGroupAck).All(cell=>cell.InputText=="3*7"),
+            "Logical group ACK did not advance all exact values.");
+        Applied(Make(Read(logicalGroupRows[0],SqlPositionNumericField.Quantity),"7*9",peer));
+        var logicalUndo=logicalGroup.CreateInverse(session,logicalGroupAck,Guid.NewGuid());
+        var logicalUndone=Applied(logicalUndo);
+        var restoredLogical=logicalUndo.AdvanceOwnedLogicalCells(session,logicalUndone);
+        Check(restoredLogical.Length==2 && restoredLogical.Zip(logicalGroupOriginals).All(pair=>
+            pair.First.Value.Equals(pair.Second.Value) && pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Logical group exact originals not restored.");
+        Value(logicalGroupRows[0],SqlPositionNumericField.Quantity,63d,"7*9");
+        Pass("s1_schema32_logical_numeric_group_exact_ack_and_own_history");
+
         // Separate signed plain KP: preserve exactly the existing two planning/
         // purchase exceptions, without admitting linked or unsigned-only fields.
         Applied(Make(Read(signedRow,SqlPositionNumericField.PurchasePrice,signedContract),"123"));

@@ -48,6 +48,26 @@ public sealed class SqlSchema32NoteAdmissionTests
     }
 
     [Fact]
+    public void LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql()
+    {
+        var op=Guid.NewGuid();
+        var session=Guid.NewGuid();
+        var inputs=new Dictionary<long,string>();
+        Assert.Throws<InvalidOperationException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            Nonce,[],op,session,inputs,Guid.Empty));
+        Assert.Throws<ArgumentException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            Nonce,[],op,session,inputs,Guid.NewGuid()));
+        var count=0;
+        IEnumerable<SqlScopedNumericCell> TooMany()
+        {
+            while(true) { count++; yield return null!; }
+        }
+        Assert.Throws<ArgumentException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
+            Nonce,TooMany(),op,session,inputs,Guid.NewGuid()));
+        Assert.Equal(33,count);
+    }
+
+    [Fact]
     public void Schema32GroupRequiresExplicitIdentityAndBoundedOriginalsBeforeSql()
     {
         var operation = Guid.NewGuid();

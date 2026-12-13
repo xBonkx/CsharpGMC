@@ -208,8 +208,72 @@ internal static class S1ScopedNoteOwnerChecks
                 : "PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
             if (schema == "32")
             {
+                CheckPlainGroups();
                 CheckFinancial();
                 CheckProcurement();
+            }
+
+            void CheckPlainGroups()
+            {
+                var groupOwner=Await(Open(),"plain group bootstrap");
+                var other=Await(Open(),"plain group peer bootstrap");
+                var shownNumbers=groupOwner.DisplayedNumericCells().ToDictionary(o=>(o.PositionId,o.Field),o=>new S1ScopedNoteEditor(groupOwner,o));
+                var shownNotes=groupOwner.DisplayedOriginals().ToDictionary(o=>o.PositionId,o=>new S1ScopedNoteEditor(groupOwner,o));
+                foreach(var editor in shownNumbers.Values.Concat(shownNotes.Values)) panel.Children.Add(editor);
+                void Numbers(IReadOnlyList<SqlScopedNumericCell> numbers)
+                {
+                    foreach(var number in numbers) shownNumbers[(number.PositionId,number.Field)].PublishObserved(number);
+                }
+                void Notes(IReadOnlyList<SqlNoteWriteBaseline> notes)
+                {
+                    foreach(var note in notes) shownNotes[note.PositionId].PublishObserved(note);
+                }
+                var field=SqlPositionNumericField.PurchasePrice;
+                var before=ids.ToDictionary(id=>id,id=>shownNumbers[(id,field)].Input.Text);
+                var edits=groupOwner.BeginNumericGroupEdit(ids,field);
+                var peerEdit=other.BeginNumericEdit(ids[0],SqlPositionNumericField.SalePrice);
+                Check(Await(other.SaveNumericAsync(peerEdit,"8*9",_=>{}),"independent price formula").Published,
+                    "Peer formula edit failed.");
+                var calls=0;
+                void PublishGroup(IReadOnlyList<SqlScopedNumericCell> numbers)
+                {
+                    Check(numbers.Count==2,"Plain group partial publication.");
+                    calls++;
+                    Numbers(numbers);
+                }
+                var group=Await(groupOwner.SaveNumericGroupAsync(edits,"2*13",PublishGroup),"numeric group save");
+                Check(group.Published && group.HasExactInverse && calls==1 &&
+                    Await(groupOwner.RefreshCellsAsync(Notes,Numbers),"plain group readback")==SqlNoteFeedRefreshState.Ready &&
+                    shownNumbers[(ids[0],SqlPositionNumericField.SalePrice)].Input.Text=="8*9" &&
+                    groupOwner.CanApplyInverse(group),"Numeric group lost peer formula or exact history.");
+                var inverse=Await(groupOwner.ApplyNumericGroupInverseAsync(group,PublishGroup),"numeric group undo");
+                Check(inverse.Published && calls==2 && ids.All(id=>shownNumbers[(id,field)].Input.Text==before[id]) &&
+                    shownNumbers[(ids[0],SqlPositionNumericField.SalePrice)].Input.Text=="8*9",
+                    "Numeric group inverse changed another formula.");
+                var redo=Await(groupOwner.ApplyNumericGroupInverseAsync(inverse,PublishGroup),"numeric group redo");
+                Check(redo.Published && calls==3 && ids.All(id=>shownNumbers[(id,field)].Input.Text=="2*13"),
+                    "Numeric group redo failed.");
+                Console.WriteLine("PASS s1_schema32_wpf_numeric_atomic_group_history_preserves_foreign_formula");
+
+                var firstBefore=shownNotes[ids[0]].Input.Text;
+                edits=groupOwner.BeginNoteGroupEdit(ids);
+                var peerNote=other.BeginEdit(ids[1]);
+                Check(Await(other.SaveAsync(peerNote,"peer group note",_=>{}),"peer group note").Published,
+                    "Peer note failed.");
+                Check(Await(groupOwner.RefreshCellsAsync(Notes,Numbers),"note group pending")==SqlNoteFeedRefreshState.DeferredPendingInput,
+                    "Pending group advanced past a conflicting note.");
+                var rejected=Await(groupOwner.SaveNoteGroupAsync(edits,"  retained notes  ",_=>throw new InvalidOperationException("Partial publication.")),
+                    "note group conflict");
+                Check(!rejected.Published && !rejected.UnknownCommit && groupOwner.Recovery().Single().Input.Input=="  retained notes  ",
+                    "Note group recovery lost exact input.");
+                var verifier=Await(Open(),"note group authoritative verification");
+                Check((string?)verifier.DisplayedOriginals().Single(o=>o.PositionId==ids[0]).OriginalNote.Value==firstBefore &&
+                    (string?)verifier.DisplayedOriginals().Single(o=>o.PositionId==ids[1]).OriginalNote.Value=="peer group note",
+                    "Note group partially applied or overwrote peer.");
+                Wait(verifier.StopAsync(),"plain group verifier drain");
+                Wait(groupOwner.StopAsync(),"plain group drain");
+                Wait(other.StopAsync(),"plain group peer drain");
+                Console.WriteLine("PASS s1_schema32_wpf_note_atomic_group_conflict_preserves_raw_input");
             }
 
             void CheckProcurement()
