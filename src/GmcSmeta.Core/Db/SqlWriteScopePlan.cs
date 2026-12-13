@@ -9,6 +9,13 @@ public enum SqlWriteLockMode { Shared, Exclusive }
 public sealed record SqlWriteScopeKey
 {
     public string Resource { get; }
+    private SqlWriteScopeKey(string resource) => Resource = resource;
+
+    public static SqlWriteScopeKey ForOperation(Guid operationId)
+    {
+        if (operationId == Guid.Empty) throw new ArgumentException("Operation identity required.", nameof(operationId));
+        return new SqlWriteScopeKey("GMC.SqlWrite.v2/00Operation/" + operationId.ToString("N"));
+    }
 
     public SqlWriteScopeKey(SqlWriteEntity entity, long id, SqlWriteScopeRole role, string? partition = null)
     {

@@ -4,6 +4,7 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlWriteIntentTests
 {
+    private static readonly Guid Session = Guid.NewGuid();
     private static SqlWriteTarget Target(long id = 1, string field = "note") => new(SqlWriteEntity.Position, id, field);
     private static SqlWriteChange Change(long id = 1, string field = "note") => new(Target(id, field), SqlWriteValue.From("old"), SqlWriteValue.From("new"));
 
@@ -12,7 +13,7 @@ public sealed class SqlWriteIntentTests
     {
         var submitted = new List<SqlWriteChange> { Change() };
         var dependencies = new List<SqlWriteExpectation> { new(Target(2), SqlWriteValue.From("peer-original")) };
-        var intent = new SqlWriteIntent(Guid.NewGuid(), "Cell", submitted, dependencies);
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Session, "Cell", submitted, dependencies);
         submitted[0] = new(Target(), SqlWriteValue.From("fresh-server-value"), SqlWriteValue.From("replacement"));
         dependencies.Clear();
         Assert.Equal("old", intent.Changes[0].Expected.Value);
@@ -33,24 +34,25 @@ public sealed class SqlWriteIntentTests
     public void SameCellHasOneCanonicalAddressAndDuplicateChangesAreRejected()
     {
         Assert.Equal(Target(field: "Note"), Target(field: "note"));
-        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), "cell", [Change(), Change(field: "NOTE")]));
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell", [Change(), Change(field: "NOTE")]));
     }
 
     [Fact]
     public void ConflictingDependencyCannotReplaceSubmittedOriginal()
     {
-        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), "cell", [Change()],
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell", [Change()],
             [new(Target(), SqlWriteValue.From("fresh-server-value"))]));
-        var intent = new SqlWriteIntent(Guid.NewGuid(), "cell", [Change()], [new(Target(), SqlWriteValue.From("old"))]);
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Session, "cell", [Change()], [new(Target(), SqlWriteValue.From("old"))]);
         Assert.Single(intent.Expectations);
     }
 
     [Fact]
     public void EmptyIdentityTargetsAndInvalidEntityFailBeforeAnySql()
     {
-        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.Empty, "cell", [Change()]));
-        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), "cell", []));
-        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), "cell", [Change()], atomicGroupId: Guid.Empty));
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.Empty, Session, "cell", [Change()]));
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Guid.Empty, "cell", [Change()]));
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell", []));
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell", [Change()], atomicGroupId: Guid.Empty));
         Assert.Throws<ArgumentOutOfRangeException>(() => Target(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new SqlWriteTarget((SqlWriteEntity)999, 1, "note"));
     }
@@ -59,8 +61,8 @@ public sealed class SqlWriteIntentTests
     public void DifferentFieldsAndRowsRemainDistinctAndInputOrderIsDeterministic()
     {
         var changes = new[] { Change(2), Change(1, "price"), Change(1) };
-        var first = new SqlWriteIntent(Guid.NewGuid(), "cells", changes);
-        var second = new SqlWriteIntent(Guid.NewGuid(), "cells", changes.Reverse());
+        var first = new SqlWriteIntent(Guid.NewGuid(), Session, "cells", changes);
+        var second = new SqlWriteIntent(Guid.NewGuid(), Session, "cells", changes.Reverse());
         Assert.Equal(first.Changes, second.Changes);
         Assert.Equal(3, first.Expectations.Count);
     }

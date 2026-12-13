@@ -1,0 +1,84 @@
+using System.Globalization;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteFingerprintTests
+{
+    private static readonly Guid Operation = Guid.NewGuid();
+    private static readonly Guid Session = Guid.NewGuid();
+    private static SqlWriteTarget Target(long id = 1, string field = "note") => new(SqlWriteEntity.Position, id, field);
+    private static SqlWriteIntent Intent(object? expected = null, object? desired = null, Guid? session = null, Guid? group = null) =>
+        new(Operation, session ?? Session, "cell", [new(Target(), SqlWriteValue.From(expected), SqlWriteValue.From(desired))], atomicGroupId: group);
+
+    [Fact]
+    public void VersionOneFingerprintMatchesIndependentBinaryProtocolVector()
+    {
+        var intent = new SqlWriteIntent(Guid.Parse("00000000-0000-0000-0000-000000000001"),
+            Guid.Parse("00000000-0000-0000-0000-000000000002"), "cell",
+            [new(Target(), SqlWriteValue.From("old"), SqlWriteValue.From("new"))]);
+        Assert.Equal("E9DBB0F30DBC2E6D68096A0A1A1B00BE812DE24653565D31CB4EAFAA08AF1518", intent.RequestFingerprint);
+    }
+
+    [Fact]
+    public void SameSubmittedCommandHasStableFingerprintAcrossCultureAndSourceOrder()
+    {
+        var changes = new[] { new SqlWriteChange(Target(2), SqlWriteValue.From(1.25m), SqlWriteValue.From(2.5d)),
+            new SqlWriteChange(Target(), SqlWriteValue.From("до"), SqlWriteValue.From("после")) };
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+            var first = new SqlWriteIntent(Operation, Session, "Cell", changes);
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            var second = new SqlWriteIntent(Operation, Session, "cell", changes.Reverse());
+            Assert.Equal(first.RequestFingerprint, second.RequestFingerprint);
+            Assert.Equal(64, first.RequestFingerprint.Length);
+        }
+        finally { CultureInfo.CurrentCulture = originalCulture; }
+    }
+
+    [Fact]
+    public void ChangedOriginalDesiredTypeOwnerOrGroupCannotReuseSameRequestIdentity()
+    {
+        var original = Intent("old", "new");
+        Assert.NotEqual(original.RequestFingerprint, Intent("current", "new").RequestFingerprint);
+        Assert.NotEqual(original.RequestFingerprint, Intent("old", "different").RequestFingerprint);
+        Assert.NotEqual(original.RequestFingerprint, Intent("old", "new", Guid.NewGuid()).RequestFingerprint);
+        Assert.NotEqual(original.RequestFingerprint, Intent("old", "new", group: Guid.NewGuid()).RequestFingerprint);
+        Assert.NotEqual(Intent(1, 2).RequestFingerprint, Intent(1L, 2L).RequestFingerprint);
+    }
+
+    [Fact]
+    public void ExactTextNullAndSignedZeroAreNotCollapsed()
+    {
+        Assert.NotEqual(Intent("a", "b").RequestFingerprint, Intent("a ", "b").RequestFingerprint);
+        Assert.NotEqual(Intent(null, "").RequestFingerprint, Intent("", "").RequestFingerprint);
+        Assert.NotEqual(Intent(0d, 1d).RequestFingerprint, Intent(-0d, 1d).RequestFingerprint);
+        Assert.NotEqual(Intent("\uD800", "x").RequestFingerprint, Intent("\uD801", "x").RequestFingerprint);
+    }
+
+    [Fact]
+    public void EquivalentDecimalScaleHasEquivalentFingerprint()
+    {
+        Assert.Equal(Intent(1.0m, 2.00m).RequestFingerprint, Intent(1.00m, 2.0m).RequestFingerprint);
+        Assert.Equal(Intent(0m, 0m).RequestFingerprint, Intent(new decimal(0, 0, 0, true, 2), 0.00m).RequestFingerprint);
+    }
+
+    [Fact]
+    public void OversizedScalarCannotEnterSqlCommandPreparation()
+    {
+        Assert.Throws<ArgumentException>(() => Intent(new string('x', SqlWriteBinaryCodec.MaxTextLength + 1), "after"));
+    }
+
+    [Fact]
+    public void DependencyAndTargetIdentityArePartOfFingerprint()
+    {
+        var change = new SqlWriteChange(Target(), SqlWriteValue.From("old"), SqlWriteValue.From("new"));
+        var first = new SqlWriteIntent(Operation, Session, "cell", [change], [new(Target(2), SqlWriteValue.From("dependency"))]);
+        var changed = new SqlWriteIntent(Operation, Session, "cell", [change], [new(Target(2), SqlWriteValue.From("changed"))]);
+        var otherTarget = new SqlWriteIntent(Operation, Session, "cell", [new(Target(3), change.Expected, change.Desired)]);
+        Assert.NotEqual(first.RequestFingerprint, changed.RequestFingerprint);
+        Assert.NotEqual(Intent("old", "new").RequestFingerprint, otherTarget.RequestFingerprint);
+    }
+}

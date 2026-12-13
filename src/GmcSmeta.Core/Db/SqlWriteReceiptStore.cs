@@ -1,0 +1,110 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// Transactional observations, never a COMMIT ACK. Values also match the journal's outcome markers.
+public enum SqlWriteJournalState { NotRecorded = 0, Recorded = 1, Fenced = 2 }
+public sealed record SqlWriteJournalResult
+{
+    public SqlWriteJournalState State { get; }
+    public SqlWriteReceipt? Receipt { get; }
+    private SqlWriteJournalResult(SqlWriteJournalState state, SqlWriteReceipt? receipt) { State = state; Receipt = receipt; }
+    internal static SqlWriteJournalResult Missing() => new(SqlWriteJournalState.NotRecorded, null);
+    internal static SqlWriteJournalResult Fenced() => new(SqlWriteJournalState.Fenced, null);
+    internal static SqlWriteJournalResult Recorded(SqlWriteReceipt receipt) => new(SqlWriteJournalState.Recorded, receipt);
+}
+
+/// <summary>
+/// Stores a receipt inside the caller's mutation transaction. Does not create/migrate its table or publish success.
+/// Absence never permits a blind retry: fence an unrecorded operation and confirm that fence's COMMIT first.
+/// Every writer must check the same operation journal under its lock before mutating data.
+/// No receipt cleanup, transaction orchestration or automatic retry is provided.
+/// </summary>
+public static class SqlWriteReceiptStore
+{
+    private const string RequireOperationLock = "IF ISNULL(APPLOCK_MODE(N'public',@resource,N'Transaction'),N'NoLock')<>N'Exclusive' " +
+        "THROW 51002,'Exclusive operation lock required',1; ";
+
+    public static SqlWriteJournalResult Lookup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        Validate(connection, transaction, intent);
+        using var command = Command(connection, transaction, intent);
+        command.CommandText = RequireOperationLock + "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt),receipt " +
+            "FROM dbo.gmc_write_operations WHERE operation_id=@operation";
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return SqlWriteJournalResult.Missing();
+        if (reader.GetGuid(0) != intent.ClientSessionId ||
+            !((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)) ||
+            reader.GetInt32(2) != SqlWriteReceiptCodec.Version)
+            throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
+        var outcome = reader.GetByte(3);
+        if (outcome == 2)
+        {
+            if (!reader.IsDBNull(4) || !reader.IsDBNull(5)) throw new InvalidDataException("Invalid aborted-operation payload.");
+            return SqlWriteJournalResult.Fenced();
+        }
+        if (outcome != 1 || reader.IsDBNull(4)) throw new InvalidDataException("Unknown operation outcome.");
+        var length = reader.GetInt64(4);
+        if (length is < 1 or > SqlWriteReceiptCodec.MaxPayloadBytes) throw new InvalidDataException("Invalid receipt payload length.");
+        var payload = new byte[checked((int)length)];
+        if (reader.GetBytes(5, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL receipt.");
+        return SqlWriteJournalResult.Recorded(SqlWriteReceiptCodec.Decode(payload, intent));
+    }
+
+    public static void Record(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
+    {
+        Validate(connection, transaction, intent);
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
+            receipt.RequestFingerprint != intent.RequestFingerprint)
+            throw new InvalidOperationException("Receipt does not belong to this submitted intent.");
+        var payload = SqlWriteReceiptCodec.Encode(receipt);
+        using var command = Command(connection, transaction, intent);
+        command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
+            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt) VALUES(@operation,@session,@hash,@version,1,@receipt)";
+        command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
+        command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+        command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+        command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = payload;
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Fences a never-recorded operation against any delayed writer that obeys Lookup-before-mutation.
+    /// Result remains transactional; caller must receive COMMIT ACK/reconcile before publishing Aborted.
+    /// A committed receipt is returned unchanged. Repeating this method is safe under the operation lock.
+    /// </summary>
+    public static SqlWriteJournalResult FenceIfUnrecorded(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        var found = Lookup(connection, transaction, intent);
+        if (found.State != SqlWriteJournalState.NotRecorded) return found;
+        using var command = Command(connection, transaction, intent);
+        command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
+            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt) VALUES(@operation,@session,@hash,@version,2,NULL)";
+        command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
+        command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+        command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+        command.ExecuteNonQuery();
+        return SqlWriteJournalResult.Fenced();
+    }
+
+    private static SqlCommand Command(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        command.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
+        command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
+        return command;
+    }
+
+    private static void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(intent);
+        if (!ReferenceEquals(transaction.Connection, connection)) throw new InvalidOperationException("Active caller transaction required.");
+        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Journal reconciliation requires READ COMMITTED, never a stale Snapshot transaction.");
+        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+    }
+}

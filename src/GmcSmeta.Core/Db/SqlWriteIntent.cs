@@ -5,7 +5,9 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Addresses data, not SQL identifiers. Domain adapters must still whitelist their columns.</summary>
 public enum SqlWriteEntity
 {
-    Object, Contract, System, Position, Act, ActLine, Procurement, Supplier, CatalogItem, Agreement, Attachment
+    // Values are part of the v1 durable encoding; append new entries without renumbering existing ones.
+    Object = 0, Contract = 1, System = 2, Position = 3, Act = 4, ActLine = 5,
+    Procurement = 6, Supplier = 7, CatalogItem = 8, Agreement = 9, Attachment = 10
 }
 
 public sealed record SqlWriteTarget
@@ -43,22 +45,27 @@ public sealed record SqlWriteExpectation(SqlWriteTarget Target, SqlWriteValue Ex
 public sealed class SqlWriteIntent
 {
     public Guid OperationId { get; }
+    public Guid ClientSessionId { get; }
     public Guid? AtomicGroupId { get; }
     public string Kind { get; }
+    public string RequestFingerprint { get; }
     public ReadOnlyCollection<SqlWriteChange> Changes { get; }
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
 
-    public SqlWriteIntent(Guid operationId, string kind, IEnumerable<SqlWriteChange> changes,
+    public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
         IEnumerable<SqlWriteExpectation>? dependencies = null, Guid? atomicGroupId = null)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("Operation identity required.", nameof(operationId));
+        if (clientSessionId == Guid.Empty) throw new ArgumentException("Client session identity required.", nameof(clientSessionId));
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Empty atomic group identity.", nameof(atomicGroupId));
         ArgumentNullException.ThrowIfNull(changes);
         OperationId = operationId;
+        ClientSessionId = clientSessionId;
         AtomicGroupId = atomicGroupId;
         Kind = SqlWriteTarget.Identifier(kind);
         var submitted = changes.ToArray();
         if (submitted.Length == 0) throw new ArgumentException("At least one exact target required.", nameof(changes));
+        if (submitted.Length > SqlWriteBinaryCodec.MaxItems) throw new ArgumentException("Command target budget exceeded.", nameof(changes));
         var originals = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         foreach (var change in submitted)
         {
@@ -74,10 +81,12 @@ public sealed class SqlWriteIntent
             if (originals.TryGetValue(dependency.Target, out var original) && !original.Equals(dependency.Expected))
                 throw new ArgumentException("Contradictory original values for one target.", nameof(dependencies));
             originals[dependency.Target] = dependency.Expected;
+            if (originals.Count > SqlWriteBinaryCodec.MaxItems) throw new ArgumentException("Dependency budget exceeded.", nameof(dependencies));
         }
         Changes = Array.AsReadOnly(submitted.OrderBy(c => c.Target.Entity).ThenBy(c => c.Target.Id)
             .ThenBy(c => c.Target.Field, StringComparer.Ordinal).ToArray());
         Expectations = Array.AsReadOnly(originals.OrderBy(p => p.Key.Entity).ThenBy(p => p.Key.Id)
             .ThenBy(p => p.Key.Field, StringComparer.Ordinal).Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());
+        RequestFingerprint = SqlWriteFingerprint.Compute(this);
     }
 }

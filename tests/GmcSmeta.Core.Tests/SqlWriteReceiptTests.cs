@@ -1,0 +1,71 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteReceiptTests
+{
+    private static SqlWriteIntent Intent(object? before = null, object? after = null) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), "cell", [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(before), SqlWriteValue.From(after))]);
+    private static SqlWriteReceipt Actual(SqlWriteIntent intent) => new(intent,
+        intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+
+    [Fact]
+    public void ActualReceiptRejectsMissingForeignDuplicateOrInventedChanges()
+    {
+        var intent = Intent("old", "new");
+        var change = new SqlWriteAppliedChange(intent.Changes[0].Target, intent.Changes[0].Expected, intent.Changes[0].Desired);
+        Assert.Throws<InvalidOperationException>(() => new SqlWriteReceipt(intent, []));
+        Assert.Throws<InvalidOperationException>(() => new SqlWriteReceipt(intent, [change, change]));
+        Assert.Throws<InvalidOperationException>(() => new SqlWriteReceipt(intent, [change with { Target = new(SqlWriteEntity.Position, 2, "note") }]));
+        Assert.Throws<InvalidOperationException>(() => new SqlWriteReceipt(intent, [change with { Before = SqlWriteValue.From("foreign") }]));
+        Assert.Throws<InvalidOperationException>(() => new SqlWriteReceipt(intent, [change with { After = SqlWriteValue.From("invented") }]));
+    }
+
+    [Fact]
+    public void CodecPreservesEverySupportedScalarAndExactUtf16()
+    {
+        object?[] values = [null, "", "Примечание \uD800", true, (byte)3, (short)4, 5, 6L, 7.2500m,
+            -0d, -0f, new DateTime(2026, 12, 13, 1, 2, 3, DateTimeKind.Utc),
+            new DateTimeOffset(2026, 12, 13, 1, 2, 3, TimeSpan.FromHours(10)), Guid.NewGuid()];
+        foreach (var value in values)
+        {
+            var intent = Intent(value, value);
+            var decoded = SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(Actual(intent)), intent);
+            Assert.Equal(intent.OperationId, decoded.OperationId);
+            Assert.Equal(intent.ClientSessionId, decoded.ClientSessionId);
+            Assert.Equal(intent.Changes[0].Expected, decoded.Changes[0].Before);
+            Assert.Equal(intent.Changes[0].Desired, decoded.Changes[0].After);
+        }
+    }
+
+    [Fact]
+    public void CorruptTruncatedTrailingAndOtherOperationPayloadsAreRejected()
+    {
+        var intent = Intent("before", "after");
+        var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(encoded, Intent("before", "after")));
+        Assert.ThrowsAny<IOException>(() => SqlWriteReceiptCodec.Decode(encoded[..^1], intent));
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode([.. encoded, 0], intent));
+        var wrongVersion = (byte[])encoded.Clone();
+        wrongVersion[0] = 127;
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(wrongVersion, intent));
+        var badCount = (byte[])encoded.Clone();
+        // Header: int32 version + 16 operation + 16 session + 32 hash, then int32 target count.
+        Array.Copy(BitConverter.GetBytes(int.MaxValue), 0, badCount, 68, 4);
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(badCount, intent));
+    }
+
+    [Fact]
+    public void MutationCannotChangeExistingReceiptAndOperationLockComesFirst()
+    {
+        var intent = Intent("old", "new");
+        var changes = new List<SqlWriteAppliedChange> { new(intent.Changes[0].Target, intent.Changes[0].Expected, intent.Changes[0].Desired) };
+        var actual = new SqlWriteReceipt(intent, changes);
+        changes.Clear();
+        Assert.Single(actual.Changes);
+        Assert.Throws<NotSupportedException>(() => ((IList<SqlWriteAppliedChange>)actual.Changes).Clear());
+        var plan = new SqlWriteScopePlan([new(new(SqlWriteEntity.Contract, 1, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+            new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive)]);
+        Assert.Equal(SqlWriteScopeKey.ForOperation(intent.OperationId), plan.Requests[0].Key);
+    }
+}
