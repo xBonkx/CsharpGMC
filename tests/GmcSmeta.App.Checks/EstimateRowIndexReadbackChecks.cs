@@ -142,6 +142,13 @@ internal static class EstimateRowIndexReadbackChecks
         if (!result.Selected.SequenceEqual(new[] { nextPosition, nextSystem, nextGroup }) ||
             !ReferenceEquals(result.Primary, nextGroup) || !ReferenceEquals(result.Current, nextPosition))
             throw new Exception("Full estimate rebind lost or misidentified the selected rows.");
+
+        var ambiguous = EstimateSelectionRestore.Find(
+            new[] { nextPosition, nextSystem, Position(1, 21), Position(1, 22) },
+            new[] { position, system }, position, position);
+        if (ambiguous.Primary is not null || ambiguous.Current is not null ||
+            !ambiguous.Selected.SequenceEqual(new[] { nextSystem }))
+            throw new Exception("Duplicate position identity must never retarget the selection.");
     }
 
 

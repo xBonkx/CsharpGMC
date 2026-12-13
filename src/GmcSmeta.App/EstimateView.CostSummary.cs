@@ -402,8 +402,7 @@ public partial class EstimateView
     private SummaryViewState? _summaryPendingView;
     private long _summaryViewRestoreGeneration;
 
-    private static ScrollViewer? SummaryScroll(DataGrid grid) =>
-        grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer;
+    private static ScrollViewer? SummaryScroll(DataGrid grid) => GridViewportOffsets.FindScrollViewer(grid);
 
     private static ScrollContentPresenter? SummaryViewport(ScrollViewer? scroll) =>
         scroll?.Template?.FindName("PART_ScrollContentPresenter", scroll) as ScrollContentPresenter;

@@ -3,7 +3,6 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows.Controls;
 using System.Windows;
-using System.Windows.Media;
 
 namespace GmcSmeta.App;
 
@@ -126,9 +125,7 @@ internal static class EstimateGridRowUpdates
         bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false,
         bool preserveAllSelection = false)
     {
-        var scroll = preserveViewport ? FindScrollViewer(grid) : null;
-        var vertical = scroll?.VerticalOffset ?? 0;
-        var horizontal = scroll?.HorizontalOffset ?? 0;
+        var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;
         var primary = grid.SelectedItem as EditableEstimateRow;
         var previousCell = grid.CurrentCell;
         var current = previousCell.IsValid ? previousCell.Item as EditableEstimateRow : null;
@@ -153,11 +150,7 @@ internal static class EstimateGridRowUpdates
         else
             grid.ItemsSource = observable ? CreateSource(next) : next;
         RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column);
-        if (scroll is not null)
-        {
-            scroll.ScrollToVerticalOffset(vertical);
-            scroll.ScrollToHorizontalOffset(horizontal);
-        }
+        viewport?.Restore(grid);
     }
 
     // Prefer the next surviving row in the old visual order, then the
@@ -183,14 +176,6 @@ internal static class EstimateGridRowUpdates
         if ((targets.Current ?? neighbor) is { } current && column is not null &&
             grid.Columns.Contains(column) && column.Visibility == Visibility.Visible)
             grid.CurrentCell = new DataGridCellInfo(current, column);
-    }
-
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
-    {
-        if (root is ScrollViewer scroll) return scroll;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } child) return child;
-        return null;
     }
 
     private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>

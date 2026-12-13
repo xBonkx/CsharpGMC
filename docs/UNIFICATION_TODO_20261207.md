@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.04 PARTIAL (6 PARTIAL/6 NOT STARTED, 0 DONE): общий поиск уникальных целей восстановления КП/Сводной/GridSelectionScope; общий ScrollViewer/offsets КП/Материалов/Сводной, доменные anchors сохранены. 3 unit и WPF smoke подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01 PARTIAL, проход 2 (4 PARTIAL/8 NOT STARTED, 0 DONE): Ctrl+F в видимый поиск, общий keyboard target КП/Материалов/Сводной, защита от повторной очистки; КС-2 свободная сверка без 180 мс, batching сохранён. Source-регрессии подготовлены, не запускались; [подробности](GRID_UNIFY_TODO_20261213.md).
 
 # UNIFY-01 — аудит унификации общих механизмов GMC-Сметы

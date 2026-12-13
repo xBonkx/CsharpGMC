@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Domain;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -81,14 +82,7 @@ internal static class GridSelectionScope
             return;
         }
         var wanted = cells.Select(cell => cell.Id).ToHashSet();
-        var rows = new Dictionary<long, T>();
-        var ambiguous = new HashSet<long>();
-        foreach (var row in visible)
-        {
-            var id = identity(row);
-            if (wanted.Contains(id) && !rows.TryAdd(id, row)) ambiguous.Add(id);
-        }
-        foreach (var id in ambiguous) rows.Remove(id);
+        var rows = GridRestoreIdentity.FindUnique(visible, wanted, identity);
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
         ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
             .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)));

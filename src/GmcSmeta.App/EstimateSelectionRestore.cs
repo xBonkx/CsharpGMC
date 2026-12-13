@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.App;
 
 /// <summary>Pure selection reconciliation across estimate projections.
@@ -25,14 +27,7 @@ internal static class EstimateSelectionRestore
         var wanted = selected.Select(Identity).ToHashSet();
         if (primary is not null) wanted.Add(Identity(primary));
         if (current is not null) wanted.Add(Identity(current));
-        var found = new Dictionary<Key, EditableEstimateRow>();
-        if (wanted.Count != 0)
-            foreach (var row in next)
-            {
-                var key = Identity(row);
-                if (wanted.Remove(key)) found.Add(key, row);
-                if (wanted.Count == 0) break;
-            }
+        var found = GridRestoreIdentity.FindUnique(next, wanted, Identity);
         EditableEstimateRow? Map(EditableEstimateRow? row) =>
             row is null ? null : found.GetValueOrDefault(Identity(row));
         return new Result(selected.Select(Map).OfType<EditableEstimateRow>().ToArray(),

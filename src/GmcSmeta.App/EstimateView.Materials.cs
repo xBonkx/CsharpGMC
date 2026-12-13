@@ -647,11 +647,10 @@ public partial class EstimateView
         var selected = grid.SelectedCells.Where(cell => cell.IsValid &&
             cell.Item is MaterialsRow && cell.Column.Visibility == Visibility.Visible).ToArray();
         var current = grid.CurrentCell;
-        var scroll = SummaryScroll(grid);
-        var vertical = scroll?.VerticalOffset ?? 0;
-        var horizontal = scroll?.HorizontalOffset ?? 0;
+        var viewport = GridViewportOffsets.Capture(grid);
         // A first bind has neither selected nor current material rows.
-        var visible = selected.Length != 0 || current.Item is MaterialsRow ? result.ToHashSet() : null;
+        var visible = selected.Length != 0 || current.Item is MaterialsRow
+            ? result.ToHashSet(ReferenceEqualityComparer.Instance) : null;
         grid.ItemsSource = new ObservableCollection<MaterialsRow>(result);
         foreach (var cell in selected)
             if (cell.Item is MaterialsRow row && visible?.Contains(row) == true)
@@ -659,8 +658,7 @@ public partial class EstimateView
         if (current.Item is MaterialsRow item && visible?.Contains(item) == true &&
             current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             grid.CurrentCell = new DataGridCellInfo(item, column);
-        scroll?.ScrollToVerticalOffset(vertical);
-        scroll?.ScrollToHorizontalOffset(horizontal);
+        viewport?.Restore(grid);
     }
 
     private void MaterialsSyncFilters((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
