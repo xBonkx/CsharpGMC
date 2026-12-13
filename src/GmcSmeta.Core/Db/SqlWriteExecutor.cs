@@ -44,6 +44,9 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(adapter);
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
+        if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
+            adapter is not SqlMixedCellWriteCommand)
+            throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
         var domain = adapter.PrepareScope(intent);
         if (domain.Requests.Any(r => r.Key == SqlWriteScopeKey.ForProtocol() ||
             r.Key.Resource.StartsWith("GMC.SqlWrite.v2/00Operation/", StringComparison.Ordinal)))
