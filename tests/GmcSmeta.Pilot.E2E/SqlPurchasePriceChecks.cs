@@ -199,6 +199,59 @@ internal static class SqlPurchasePriceChecks
             SqlNoteWriteBaseline.ReadOriginal(cs, document, id).OriginalNote.Value is not "independent queued note")
             throw new Exception("Scoped FIFO serialized independent fields after price conflict.");
         Pass("purchase_price_conflict_preserves_independent_same_row_note_in_existing_fifo");
+
+        SqlWriteFeedCursor cursor;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            cursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
+            _ = SqlNoteWriteBaseline.ReadOriginals(conn, snapshot, [(document, id), (document, id + 1)]);
+            _ = SqlPurchasePriceOriginal.ReadOriginals(conn, snapshot, [(document, id), (document, id + 1)]);
+            snapshot.Commit();
+        }
+        var view = new SqlNoteFeedView(document, [id, id + 1],
+            SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice);
+        var publication = new SqlNoteFeedPublicationGate(view, cursor);
+        publication.SetPending(id, SqlPositionFeedFields.Note, true);
+        Applied(Execute(Create(Read(id), "120", Guid.NewGuid())));
+        Applied(Execute(Create(Read(id), "60*2", Guid.NewGuid())));
+        Note(id + 1, "other visible note");
+        Note(id + 2, "outside visible note");
+
+        SqlNoteFeedRefreshResult Refresh()
+        {
+            var ticket = publication.TryBegin() ?? throw new Exception("Missing mixed feed ticket.");
+            using var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var result = SqlNoteFeedReadback.Read(conn, snapshot, ticket);
+            snapshot.Commit();
+            return result;
+        }
+        var refreshed = Refresh();
+        if (refreshed.State != SqlNoteFeedRefreshState.Ready ||
+            refreshed.Originals.Count != 1 || refreshed.Originals[0].PositionId != id + 1 ||
+            refreshed.PurchasePrices.Count != 1 || refreshed.PurchasePrices[0].PositionId != id ||
+            !refreshed.PurchasePrices[0].Price.Equals(SqlWriteValue.From(120d)) ||
+            !publication.ConfirmPublished(refreshed))
+            throw new Exception("Mixed refresh overwrote pending note or failed to coalesce price/formula addresses.");
+        Pass("purchase_feed_refreshes_independent_price_and_other_note_without_touching_pending_note");
+
+        publication.SetPending(id, SqlPositionFeedFields.Note, false);
+        publication.SetPending(id, SqlPositionFeedFields.PurchasePrice, true);
+        SeedFormula(id, """{"purchase_price":"=30*4"}""");
+        var deferred = Refresh();
+        var heldCursor = publication.Cursor;
+        if (deferred.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            deferred.PurchasePrices.Count != 0 || !publication.Reject(deferred) ||
+            !ReferenceEquals(heldCursor, publication.Cursor))
+            throw new Exception("Formula-only notification advanced a pending price.");
+        publication.SetPending(id, SqlPositionFeedFields.PurchasePrice, false);
+        var retry = Refresh();
+        if (retry.State != SqlNoteFeedRefreshState.Ready || retry.PurchasePrices.Count != 1 ||
+            retry.Originals.Count != 0 ||
+            !retry.PurchasePrices[0].Formulas.Equals(SqlWriteValue.From("""{"purchase_price":"=30*4"}""")) ||
+            !publication.ConfirmPublished(retry))
+            throw new Exception("Deferred formula-only change was lost.");
+        publication.Close();
+        Pass("purchase_feed_defers_formula_only_change_during_price_edit_and_replays_afterward");
         return outcomes.ToArray();
     }
 
