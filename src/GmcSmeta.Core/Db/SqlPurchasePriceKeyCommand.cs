@@ -122,6 +122,27 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId, fixtureNonce: nonce);
     }
 
+    // Only the captured logical scalar/key survives publication; no raw map
+    // reconstruction or fresh SQL rebase on a second edit.
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
+        Guid operation, Guid session, string input)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Identity.Schema32Fixture)
+            throw new InvalidOperationException("Exact owned logical original required.");
+        return Build([new Basis(original.Identity, original.Value, original.FormulaEvidence, null)],
+            original.Field, operation, session, new Dictionary<long, string> { [original.PositionId] = input },
+            null, null, null, nonce);
+    }
+
+    internal SqlScopedNumericCell AdvanceOwnedLogical(Guid ownerSession, SqlWriteExecutionResult result)
+    {
+        if (FixtureNonce is null || originals.Length != 1 || displayGroup is not null || markup || Intent.AtomicGroupId is not null)
+            throw new InvalidOperationException("Exact single owned numeric command required.");
+        var next = AdvanceBasis(SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result)).Single();
+        return new(next.Identity, Field, next.Price, next.Formula);
+    }
+
     private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup = null, decimal? markupPercent = null, string? fixtureNonce = null)
