@@ -81,6 +81,18 @@ internal static class GridSelectionScopeChecks
         Require(!GridSelectionScope.SelectSingleCell(grid, staleCell) &&
             grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, b),
             "A stale target must not clear or move the real selection.");
+        var calls = 0;
+        Require(!GridSelectionScope.RestoreResolvedCells(grid,
+            new[] { new DataGridCellInfo(b, first), new DataGridCellInfo(c, first) },
+            () => ++calls == 1) && grid.SelectedCells.Count == 1,
+            "A retired restore must not add the next cell.");
+        Require(!GridSelectionScope.RestoreResolvedCells(grid,
+            Array.Empty<DataGridCellInfo>(), () => false),
+            "An empty retired restore must not authorize viewport publication.");
+        Require(GridSelectionScope.RestoreResolvedCells(grid,
+            new[] { staleCell, new DataGridCellInfo(b, first) }, () => true) &&
+            grid.SelectedCells.Count == 1,
+            "Shared restore must reject foreign rows and preserve existing cells.");
         var captured = GridSelectionScope.CaptureCells<Row>(grid, row => row.Name == "B" ? 2L : 1L);
         var replacement = new Row("B2");
         grid.ItemsSource = new[] { a, replacement, c };

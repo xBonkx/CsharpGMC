@@ -529,10 +529,10 @@ public partial class EstimateView
                 if (state.CurrentKey is { } currentKey && byKey.TryGetValue(currentKey, out var restoredCurrent))
                     GridSelectionScope.RestoreCurrentCell(grid, restoredCurrent, state.Column);
 
-                if (!IsCurrent() || HasGridEdit(grid)) return;
-                foreach (var (key, selectedColumn) in state.Cells)
-                    if (byKey.TryGetValue(key, out var item))
-                        GridSelectionScope.RestoreCell(grid, item, selectedColumn);
+                if (!GridSelectionScope.RestoreResolvedCells(grid,
+                    state.Cells.Where(cell => byKey.ContainsKey(cell.Key))
+                        .Select(cell => new DataGridCellInfo(byKey[cell.Key], cell.Column)),
+                    () => IsCurrent() && !HasGridEdit(grid))) return;
 
                 var anchor = SummaryViewportAnchor.Choose(state.CurrentAnchor, state.TopAnchor,
                     byKey.Keys.ToHashSet(StringComparer.Ordinal));

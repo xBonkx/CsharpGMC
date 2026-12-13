@@ -661,13 +661,17 @@ public partial class EstimateView
         // A first bind has neither selected nor current material rows.
         var visible = selected.Length != 0 || current.Item is MaterialsRow
             ? result.ToHashSet(ReferenceEqualityComparer.Instance) : null;
-        grid.ItemsSource = new ObservableCollection<MaterialsRow>(result);
-        foreach (var cell in selected)
-            if (cell.Item is MaterialsRow row && visible?.Contains(row) == true)
-                GridSelectionScope.RestoreCell(grid, row, cell.Column);
+        var contract = _contractId;
+        var source = new ObservableCollection<MaterialsRow>(result);
+        grid.ItemsSource = source;
+        bool IsCurrent() => !_detached && _contractId == contract &&
+            ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
+        if (!GridSelectionScope.RestoreResolvedCells(grid,
+            selected.Where(cell => cell.Item is MaterialsRow row && visible?.Contains(row) == true),
+            IsCurrent)) return;
         if (current.Item is MaterialsRow item && visible?.Contains(item) == true)
             GridSelectionScope.RestoreCurrentCell(grid, item, current.Column);
-        viewport?.Restore(grid);
+        if (IsCurrent()) viewport?.Restore(grid);
     }
 
     private void MaterialsSyncFilters((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)

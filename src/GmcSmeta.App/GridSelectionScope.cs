@@ -162,6 +162,21 @@ internal static class GridSelectionScope
             if (!before.Contains(cell)) grid.SelectedCells.Add(cell);
     }
 
+    // Restore only the resolved live cells, without clearing other selection.
+    // SelectionChanged can synchronously publish a new view or start an edit.
+    // Recheck the caller's ownership before every cell and after the final one.
+    internal static bool RestoreResolvedCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
+        Func<bool> isCurrent)
+    {
+        foreach (var cell in cells)
+        {
+            if (!isCurrent()) return false;
+            if (cell.IsValid && cell.Column is not null)
+                RestoreCell(grid, cell.Item, cell.Column);
+        }
+        return isCurrent();
+    }
+
     internal static bool RestoreCell(DataGrid grid, object item, DataGridColumn column)
     {
         var cell = new DataGridCellInfo(item, column);

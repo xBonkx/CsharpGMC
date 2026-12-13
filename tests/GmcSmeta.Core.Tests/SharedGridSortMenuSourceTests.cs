@@ -51,10 +51,15 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid)", Read("EstimateView.Materials.cs"));
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)", Read("EstimateView.CostSummary.cs"));
         foreach (var file in new[] { "EstimateView.Materials.cs", "EstimateView.CostSummary.cs" })
+        {
             Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid,", Read(file));
+            Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid,", Read(file));
+        }
         var scope = Read("GridSelectionScope.cs");
         Assert.Contains("columns.Contains(cell.Column)", scope);
         Assert.Contains("!IsCurrentRow(grid, item)", scope);
+        Assert.Contains("if (!isCurrent()) return false;", scope);
+        Assert.Contains("return isCurrent();", scope);
     }
 
     [Fact]
