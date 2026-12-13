@@ -31,6 +31,15 @@ public sealed class SqlWriteSchemaReviewTests
                 ("suppliers","name") or ("systems","name") => (510,false),
                 ("systems","order") or ("positions","order") => (4,false),
                 ("systems","stage_sys_src") or ("systems","parent_id") => (8,true),
+                ("acts","id") or ("acts","contract_id") or ("acts","gross_adjustment_cents") => (8,false),
+                ("acts","signed") or ("acts","smr_by_system") or ("acts","rows_exact") => (1,false),
+                ("acts","number") or ("contracts","form") => (64,false),
+                ("acts","date") or ("acts","period_from") or ("acts","period_to") => (3,true),
+                ("acts","pnr_amount") or ("acts","transport_amount") or ("acts","smr_amount") => (8,false),
+                ("contracts","number") => (128,false),
+                ("contracts","kind") => (32,false),
+                ("act_lines","qty_formula") => (-1,false),
+                _ when c.Table=="act_lines" => (8,false),
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
@@ -45,7 +54,7 @@ public sealed class SqlWriteSchemaReviewTests
     ];
 
     private static IndexColumn[] Keys() =>
-        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers" }
+        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines" }
             .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false))
             .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false)).ToArray();
 
@@ -150,6 +159,23 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(issues,b=>b.Contains("incompatible column: tags.rules"));
         Assert.Contains(issues,b=>b.Contains("length/nullability: systems.name"));
         Assert.Contains(issues,b=>b.Contains("numeric storage: systems.smr_amount"));
+    }
+
+    [Fact]
+    public void KsChargeShapeRejectsLossyAmountsMissingLineIdentityAndDateStorage()
+    {
+        var columns=Columns().Select(c=>(c.Table,c.Name) switch
+        {
+            ("acts","pnr_amount")=>c with { Length=4,Precision=24 },
+            ("acts","period_from")=>c with { Type="datetime2" },
+            ("act_lines","qty")=>c with { Length=4,Precision=24 },
+            _=>c
+        }).ToArray();
+        var issues=Assess(Healthy(),columns,Composite(),Keys().Where(k=>k.Table!="act_lines").ToArray(),[]);
+        Assert.Contains(issues,b=>b.Contains("numeric storage: acts.pnr_amount"));
+        Assert.Contains(issues,b=>b.Contains("incompatible column: acts.period_from"));
+        Assert.Contains(issues,b=>b.Contains("numeric storage: act_lines.qty"));
+        Assert.Contains(issues,b=>b.Contains("primary identity: act_lines"));
     }
 
     [Fact]

@@ -33,6 +33,30 @@ public sealed class SqlScopedOrderTests
     }
 
     [Fact]
+    public void SchemaEligibilityRewriteRequiresOneExactReviewedMarker()
+    {
+        const string marker="AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')";
+        Assert.Throws<InvalidOperationException>(()=>SqlPlainPositionRead.WithSchema32Eligibility("SELECT 1"));
+        Assert.Throws<InvalidOperationException>(()=>SqlPlainPositionRead.WithSchema32Eligibility(marker+" "+marker));
+        var rewritten=SqlPlainPositionRead.WithSchema32Eligibility(marker);
+        Assert.Contains("AGR10-expand-1",rewritten);
+        Assert.Contains("c.agreement_id IS NULL",rewritten);
+        Assert.DoesNotContain("[value]=N'28'",rewritten);
+    }
+
+    [Fact]
+    public void KsChargeInputUsesSharedPolicyAndRefusesOrdinaryTarget()
+    {
+        Assert.Equal(12.5d,SqlActChargeOriginal.Prepare(12.5m).Value);
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(-1m));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Prepare(1_000_000_000_001m));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlActChargeOriginal.Column((SqlActChargeField)99));
+        const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        const string nonce="abcdef0123456789abcdef0123456789";
+        Assert.Throws<InvalidOperationException>(()=>SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,7,1,SqlActChargeField.Pnr));
+    }
+
+    [Fact]
     public void BothReordersRefuseOrdinaryTargetBeforeNetwork()
     {
         const string cs="Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";

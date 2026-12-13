@@ -71,7 +71,13 @@ internal static class SqlWriteSchemaReview
         ("procurement","updated_by","nvarchar"), ("suppliers","id","bigint"), ("suppliers","name","nvarchar"),
         ("smr_costs","contract_id","bigint"), ("smr_costs","amount","float"),
         ("tags","key","nvarchar"), ("tags","rules","nvarchar"),
-        ("acts","id","bigint"), ("acts","contract_id","bigint"), ("acts","signed","bit"), ("act_lines","act_id","bigint")
+        ("acts","id","bigint"), ("acts","contract_id","bigint"), ("acts","signed","bit"), ("act_lines","act_id","bigint"),
+        ("acts","number","nvarchar"), ("acts","date","date"), ("acts","period_from","date"), ("acts","period_to","date"),
+        ("acts","pnr_amount","float"), ("acts","transport_amount","float"), ("acts","smr_amount","float"),
+        ("acts","smr_by_system","bit"), ("acts","gross_adjustment_cents","bigint"), ("acts","rows_exact","bit"),
+        ("contracts","number","nvarchar"), ("contracts","kind","nvarchar"), ("contracts","form","nvarchar"),
+        ("act_lines","id","bigint"), ("act_lines","qty","float"), ("act_lines","price","float"),
+        ("act_lines","work_price","float"), ("act_lines","qty_formula","nvarchar")
     ];
 
     internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
@@ -264,7 +270,15 @@ internal static class SqlWriteSchemaReview
             ("procurement","due_date",3,true), ("procurement","stage",32,false), ("procurement","source",16,false),
             ("procurement","updated_by",128,false), ("suppliers","name",510,false), ("contracts","smr_mode",16,false),
             ("systems","name",510,false), ("systems","order",4,false), ("systems","stage_sys_src",8,true),
-            ("systems","parent_id",8,true), ("positions","order",4,false)
+            ("systems","parent_id",8,true), ("positions","order",4,false),
+            ("acts","id",8,false), ("acts","contract_id",8,false), ("acts","signed",1,false),
+            ("acts","number",64,false), ("acts","date",3,true), ("acts","period_from",3,true), ("acts","period_to",3,true),
+            ("acts","pnr_amount",8,false), ("acts","transport_amount",8,false), ("acts","smr_amount",8,false),
+            ("acts","smr_by_system",1,false), ("acts","gross_adjustment_cents",8,false), ("acts","rows_exact",1,false),
+            ("contracts","number",128,false), ("contracts","kind",32,false), ("contracts","form",64,false),
+            ("act_lines","id",8,false), ("act_lines","act_id",8,false), ("act_lines","position_id",8,false),
+            ("act_lines","qty",8,false), ("act_lines","price",8,false), ("act_lines","work_price",8,false),
+            ("act_lines","qty_formula",-1,false)
         })
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
@@ -282,7 +296,9 @@ internal static class SqlWriteSchemaReview
             .Append((Table: "contracts", Field: "vat_rate"))
             .Append((Table: "contracts", Field: "stage_sum"))
             .Append((Table: "contracts", Field: "discount_percent"))
-            .Append((Table: "smr_costs", Field: "amount"));
+            .Append((Table: "smr_costs", Field: "amount"))
+            .Concat(new[] { "pnr_amount","transport_amount","smr_amount","discount_percent" }.Select(field => (Table:"acts",Field:field)))
+            .Concat(new[] { "qty","price","work_price" }.Select(field => (Table:"act_lines",Field:field)));
         foreach (var key in numericFields)
             if (byName.TryGetValue((key.Table,key.Field), out var numeric) &&
                 (numeric.Length != 8 || numeric.Precision != 53))
@@ -296,7 +312,7 @@ internal static class SqlWriteSchemaReview
             g.Any(f => f.Ordinal == 1 && f.Column == "agreement_id" && f.ReferencedColumn == "id") &&
             g.Any(f => f.Ordinal == 2 && f.Column == "object_id" && f.ReferencedColumn == "object_id")))
             blockers.Add("Missing trusted composite contract/agreement object FK.");
-        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers" })
+        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines" })
             if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
                 .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
                 blockers.Add("Unreviewed primary identity: " + table);

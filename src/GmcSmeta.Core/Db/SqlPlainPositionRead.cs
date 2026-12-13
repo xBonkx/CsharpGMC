@@ -143,9 +143,14 @@ internal static class SqlPlainPositionRead
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
-    internal static string WithSchema32Eligibility(string template) => template.Replace(
-        "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
-        Schema32NoteEligibility);
+    internal static string WithSchema32Eligibility(string template)
+    {
+        const string marker="AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')";
+        var index=template.IndexOf(marker,StringComparison.Ordinal);
+        if(index<0 || template.IndexOf(marker,index+marker.Length,StringComparison.Ordinal)>=0)
+            throw new InvalidOperationException("Exact single reviewed schema eligibility predicate required.");
+        return template.Replace(marker,Schema32NoteEligibility,StringComparison.Ordinal);
+    }
 
     // The existing-procurement route shares the same narrow identity and
     // eligibility predicates. Only the exact selected field and (for order) stage
