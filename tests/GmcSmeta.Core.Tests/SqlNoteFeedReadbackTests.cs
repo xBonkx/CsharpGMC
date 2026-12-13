@@ -146,6 +146,9 @@ public sealed class SqlNoteFeedReadbackTests
     {
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll));
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll, [(91L, 2L)]));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 2], SqlPositionFeedFields.ProcurementAll, [(91L, 1L)]));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 2], SqlPositionFeedFields.ProcurementAll, [(91L, 1L), (91L, 2L)]));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1, 2], SqlPositionFeedFields.ProcurementAll, [(91L, 1L), (92L, 1L)]));
         Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.Note, [(91L, 1L)]));
     }
 

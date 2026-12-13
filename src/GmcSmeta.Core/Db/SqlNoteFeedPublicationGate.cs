@@ -41,11 +41,14 @@ public sealed class SqlNoteFeedView
         if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
         if (procurements is not null)
         {
-            var map = procurements.ToFrozenDictionary(p => p.ProcurementId, p => p.PositionId);
-            if (map.Any(p => p.Key <= 0 || !Positions.Contains(p.Value)) ||
-                map.Values.Distinct().Count() != map.Count)
+            var entries = procurements.Take(SqlNoteWriteBaseline.MaxRefreshPositions + 1).ToArray();
+            if (entries.Length > SqlNoteWriteBaseline.MaxRefreshPositions ||
+                entries.Length != Positions.Count ||
+                entries.Any(p => p.ProcurementId <= 0 || !Positions.Contains(p.PositionId)) ||
+                entries.Select(p => p.ProcurementId).Distinct().Count() != entries.Length ||
+                entries.Select(p => p.PositionId).Distinct().Count() != entries.Length)
                 throw new ArgumentException("Exact distinct displayed procurement identities required.", nameof(procurements));
-            ProcurementPositions = map;
+            ProcurementPositions = entries.ToFrozenDictionary(p => p.ProcurementId, p => p.PositionId);
         }
         if (((fields & SqlPositionFeedFields.ProcurementAll) != 0) != (ProcurementPositions is not null))
             throw new ArgumentException("Procurement field projection requires an explicit displayed identity map.");
