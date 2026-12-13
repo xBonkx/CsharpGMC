@@ -18,8 +18,19 @@ public sealed class SqlWriteUndoStep
         protocolEpoch = source.ProtocolEpoch;
         // The confirmed receipt already holds exact before/after values and
         // owner identity. Retain only the non-written originals from the intent.
-        var written = receipt.Changes.Select(c => c.Target).ToHashSet();
-        dependencies = source.Expectations.Where(e => !written.Contains(e.Target)).ToArray();
+        // Both collections have the same canonical target order. Walk them
+        // once; no hash set proportional to the entire written group.
+        var retained = new List<SqlWriteExpectation>(source.Expectations.Count - receipt.Changes.Count);
+        var index = 0;
+        foreach (var original in source.Expectations)
+        {
+            if (index < receipt.Changes.Count && original.Target == receipt.Changes[index].Target)
+                index++;
+            else retained.Add(original);
+        }
+        if (index != receipt.Changes.Count)
+            throw new InvalidOperationException("Receipt targets missing from original evidence.");
+        dependencies = retained.ToArray();
     }
 
     public static SqlWriteUndoStep FromConfirmed(Guid ownerSession, SqlWriteIntent source, SqlWriteExecutionResult result)
@@ -30,12 +41,7 @@ public sealed class SqlWriteUndoStep
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(result);
-        if (ownerSession == Guid.Empty || ownerSession != source.ClientSessionId)
-            throw new InvalidOperationException("Undo history requires the caller's own client session.");
-        if (result.State != SqlWriteExecutionState.ConfirmedApplied || result.Receipt is not { } receipt ||
-            receipt.OperationId != source.OperationId || receipt.ClientSessionId != ownerSession ||
-            receipt.RequestFingerprint != source.RequestFingerprint)
-            throw new InvalidOperationException("Undo history requires this exact confirmed own receipt.");
+        var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, source, result);
         if (!allowUnchanged && receipt.Changes.All(c => c.Before.Equals(c.After)))
             throw new InvalidOperationException("An unchanged operation does not create an undo step.");
         return new(source, receipt);
