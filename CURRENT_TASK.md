@@ -1,3 +1,5 @@
+14.12.2026 — S-1.14/.16/.19/.20/.23/.24/.25/.36/.46 PARTIAL: six direct numeric fields on synthetic schema32 (same logical-key engine, scoped FIFO, own undo, mixed note/numeric readback, both kinds freeze); eight additional SQL outcomes/two unit cases prepared, NOT RUN. Real schema32, remaining domains, WPF and .50 not accepted. No working DB/release. [Evidence](docs/S1_SCHEMA32_REVIEW_20261214.md).
+
 14.12.2026 — S-1.14/.16/.19/.20/.23/.36/.46 PARTIAL: synthetic schema32 atomic32 notes, exact own Undo/Redo and reused note-only feed/bootstrap with pending protection and freeze refusal; two unit/six synthetic SQL outcomes prepared, NOT RUN. No real schema32, ordinary WPF, database change or release. [Evidence](docs/S1_SCHEMA32_REVIEW_20261214.md).
 
 14.12.2026 — S-1.21/.22/.46 PARTIAL: reject older self-consistent guard generations using shared coverage, preserve exact terminal journal evidence; fourth synthetic schema32 scenario and unit assertions prepared, NOT RUN. No migration/release; .50 still NOT STARTED. [Evidence](docs/S1_SCHEMA32_REVIEW_20261214.md).

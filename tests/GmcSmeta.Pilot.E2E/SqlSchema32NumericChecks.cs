@@ -39,10 +39,10 @@ internal static class SqlSchema32NumericChecks
         // Logical evidence is a canonical JSON string token, not raw formula text.
         bool FormulaEquals(SqlPurchasePriceOriginal original, string? formula) =>
             Equals(original.FormulaEvidence.Value, formula is null ? null : System.Text.Json.JsonSerializer.Serialize(formula));
-        void Refuse(Action action)
+        void Refuse<T>(Action action) where T : Exception
         {
             try { action(); }
-            catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is SqlWriteDependencyException) { return; }
+            catch (T) { return; }
             throw new Exception("Ineligible numeric operation was accepted.");
         }
 
@@ -50,12 +50,12 @@ internal static class SqlSchema32NumericChecks
         var original=Read(id,SqlPositionNumericField.PurchasePrice);
         var disabled=Make(original,"101");
         Check(Execute(disabled).State==SqlWriteExecutionState.Rejected,"Disabled numeric kind accepted a write.");
-        Refuse(()=>SqlPurchasePriceKeyCommand.Create(original,Guid.NewGuid(),session,"101"));
-        Refuse(()=>SqlPurchasePriceWriteCommand.Create(original,Guid.NewGuid(),session,"101"));
-        Refuse(()=>SqlPurchasePriceKeyCommand.CreateOwnedSchema32("bad",original,Guid.NewGuid(),session,"101"));
-        Refuse(()=>Read(linkedRow,SqlPositionNumericField.PurchasePrice,linkedContract));
-        Refuse(()=>Read(row+210,SqlPositionNumericField.WorkCost));
-        Refuse(()=>Read(row+210,SqlPositionNumericField.WorkSell));
+        Refuse<ArgumentException>(()=>SqlPurchasePriceKeyCommand.Create(original,Guid.NewGuid(),session,"101"));
+        Refuse<ArgumentException>(()=>SqlPurchasePriceWriteCommand.Create(original,Guid.NewGuid(),session,"101"));
+        Refuse<InvalidOperationException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedSchema32("bad",original,Guid.NewGuid(),session,"101"));
+        Refuse<SqlWriteDependencyException>(()=>Read(linkedRow,SqlPositionNumericField.PurchasePrice,linkedContract));
+        Refuse<SqlWriteDependencyException>(()=>Read(row+210,SqlPositionNumericField.WorkCost));
+        Refuse<SqlWriteDependencyException>(()=>Read(row+210,SqlPositionNumericField.WorkSell));
         Pass("s1_schema32_numeric_disabled_legacy_linked_and_excluded_routes_refused");
 
         using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
@@ -79,13 +79,13 @@ internal static class SqlSchema32NumericChecks
         Value(signedRow,SqlPositionNumericField.WorkCost,45,document:signedContract);
         foreach (var field in new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice,
             SqlPositionNumericField.WorkPrice,SqlPositionNumericField.WorkSell})
-            Refuse(()=>Read(signedRow,field,signedContract));
+            Refuse<SqlWriteDependencyException>(()=>Read(signedRow,field,signedContract));
         var signedProjection=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
             SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(signedProjection.Notes.Count==0 && signedProjection.NumericOriginals.Count==2,
             "Signed projection did not preserve the narrow allowed fields.");
-        Refuse(()=>SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
+        Refuse<SqlWriteDependencyException>(()=>SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
             SqlPositionFeedFields.All).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_numeric_signed_purchase_and_cost_exceptions_only");
 
