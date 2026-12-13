@@ -599,7 +599,8 @@ public static partial class SqlServerCostSummary
             return NoChange("Суммы СМР в смете уже совпадают со «Сводной»");
 
         _ = SqlSystemSmrTransfer.Apply(conn, tx, contractId, amounts.Select(a =>
-            new SqlSystemSmrTransfer.Change(a.Id, a.Original, SqlWriteValue.From((double)a.Amount))).ToArray());
+            new SqlSystemSmrTransfer.Change(a.Id, a.Original, SqlWriteValue.From((double)a.Amount))).ToArray(),
+            retainReceipt: false);
         using (var mode = new SqlCommand(
             "UPDATE dbo.contracts SET smr_mode=N'systems' WHERE id=@id", conn, tx))
         {
