@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
@@ -40,9 +41,12 @@ public sealed class SqlScopedNoteOwner
     private Task<SqlWriteExecutionResult>? _reconciliation;
     private bool _stopping;
     private bool _requiresBootstrap;
+    private readonly FrozenDictionary<long, SqlPositionFeedFields>? _financialSelection;
+    private SqlFinancialArticleSnapshot? _financialSnapshot;
+    private bool _financialDirty;
 
-    private SqlScopedNoteOwner(string cs, OrderedWriteGate order, SqlPositionFeedBootstrap bootstrap,
-        string? schema32Nonce, Dictionary<CellKey, Cell> originals)
+    private SqlScopedNoteOwner(string cs, OrderedWriteGate order, SqlNoteFeedView view, SqlWriteFeedCursor cursor,
+        string? schema32Nonce, Dictionary<CellKey, Cell> originals, SqlOwnedFinancialCells.Bootstrap? financial = null)
     {
         _connectionString = cs;
         _schema32Nonce = schema32Nonce;
@@ -50,8 +54,10 @@ public sealed class SqlScopedNoteOwner
             throw new InvalidOperationException("Note owner bootstrap schema route mismatch.");
         _order = order;
         _originals = originals;
-        _publication = new(bootstrap.View, bootstrap.Cursor);
-        _queue = new(new SqlWriteQueueMode(_session, bootstrap.Cursor.ProtocolEpoch,
+        _financialSnapshot = financial?.Snapshot;
+        _financialSelection = financial?.Selection;
+        _publication = new(view, cursor);
+        _queue = new(new SqlWriteQueueMode(_session, cursor.ProtocolEpoch,
             prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, prepared))));
     }
 
@@ -91,7 +97,42 @@ public sealed class SqlScopedNoteOwner
         if (Environment.CurrentManagedThreadId != thread)
             throw new InvalidOperationException("Bootstrap must return to the owning UI thread.");
         token.ThrowIfCancellationRequested();
-        return new(connectionString, order, bootstrap, schema32 ? nonce : null, originals);
+        return new(connectionString, order, bootstrap.View, bootstrap.Cursor, schema32 ? nonce : null, originals);
+    }
+
+    /// <summary>Isolated financial projection with up to 32 selected plain
+    /// roots editable, full canonical amounts and one owner/queue/cursor.
+    /// Procurement roots and grouped rows are not editable by this candidate.</summary>
+    public static async Task<SqlScopedNoteOwner> OpenOwnedSchema32FinancialAsync(string connectionString, string nonce,
+        int contractId, IEnumerable<long> selectedRows, SqlPositionFeedFields fields, OrderedWriteGate order,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        if (SynchronizationContext.Current is null)
+            throw new InvalidOperationException("A UI synchronization context is required.");
+        var thread = Environment.CurrentManagedThreadId;
+        var bootstrap = await SqlOwnedFinancialCells.CaptureAsync(connectionString, nonce, contractId, selectedRows, fields, token);
+        if (Environment.CurrentManagedThreadId != thread)
+            throw new InvalidOperationException("Bootstrap must return to the owning UI thread.");
+        token.ThrowIfCancellationRequested();
+        var originals = bootstrap.Cells.Select(Cell.From).ToDictionary(o => o.Key);
+        return new(connectionString, order, bootstrap.Snapshot.View, bootstrap.Snapshot.Cursor, nonce, originals, bootstrap);
+    }
+
+    /// <summary>The last coherent financial publication, not a local estimate.
+    /// Check FinancialNeedsRefresh before representing it as confirmed current.</summary>
+    public SqlFinancialArticleSnapshot DisplayedFinancialSnapshot
+    {
+        get { RequireOwner(); return _financialSnapshot ?? throw new InvalidOperationException("Not a financial owner."); }
+    }
+
+    public bool FinancialNeedsRefresh
+    {
+        get
+        {
+            RequireOwner();
+            return _financialSnapshot is not null && (_financialDirty || _requiresBootstrap || _queue.Blocked || _stopping);
+        }
     }
 
     public sealed class EditTicket
@@ -160,7 +201,10 @@ public sealed class SqlScopedNoteOwner
         if (!CanEditCell(key)) throw new InvalidOperationException("This cell cannot begin editing.");
         var cell = _originals[key];
         var mask = key.Field is { } field ? SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field)) : SqlPositionFeedFields.Note;
-        var edit = new EditTicket(cell.Identity, _publication.AcquirePending(key.Id, mask), cell.Number);
+        var protection = _financialSnapshot is null
+            ? _publication.AcquirePending(key.Id, mask)
+            : _publication.AcquireFinancialRowPending(key.Id);
+        var edit = new EditTicket(cell.Identity, protection, cell.Number);
         _editors.Add(key, edit);
         return edit;
     }
@@ -280,7 +324,10 @@ public sealed class SqlScopedNoteOwner
     {
         var key = new CellKey(edit.Original.PositionId, edit.Numeric?.Field);
         var input = _recovery.Begin([key.Id], key.Field is { } field ? SqlPositionNumericPolicy.Column(field) : "note", rawInput, "");
-        var submission = _queue.EnqueueProtectedPosition(command, _order, _publication);
+        var submission = _financialSnapshot is null
+            ? _queue.EnqueueProtectedPosition(command, _order, _publication)
+            : _queue.EnqueueProtected(command, _order, _publication);
+        if (_financialSnapshot is not null) _financialDirty = true;
         var pending = new PendingWrite(edit, input, submission, command.Adapter);
         _writes.Add(key, pending);
         _history.Remove(key); // consumed on admission, never replay a previous inverse
@@ -407,7 +454,7 @@ public sealed class SqlScopedNoteOwner
     {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(publish);
-        if (_originals.Keys.Any(k => k.Field is not null))
+        if (_financialSnapshot is not null || _originals.Keys.Any(k => k.Field is not null))
             throw new InvalidOperationException("Use combined cell refresh for numeric views.");
         return RefreshCellsAsync(publish, _ => { }, token);
     }
@@ -418,25 +465,58 @@ public sealed class SqlScopedNoteOwner
         RequireOwner();
         ArgumentNullException.ThrowIfNull(publishNotes);
         ArgumentNullException.ThrowIfNull(publishNumbers);
+        if (_financialSnapshot is not null)
+            throw new InvalidOperationException("Financial views require atomic financial publication.");
+        return RefreshCoreAsync(publishNotes, publishNumbers, null, token);
+    }
+
+    /// <summary>One atomic callback for the canonical derived snapshot and
+    /// changed editable cells. No separate amounts cursor or worker.</summary>
+    public Task<SqlNoteFeedRefreshState?> RefreshFinancialAsync(
+        Action<SqlFinancialArticleSnapshot, IReadOnlyList<SqlScopedNumericCell>> publish,
+        CancellationToken token = default)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(publish);
+        if (_financialSnapshot is null) throw new InvalidOperationException("Not a financial owner.");
+        return RefreshCoreAsync(null, null, publish, token);
+    }
+
+    private Task<SqlNoteFeedRefreshState?> RefreshCoreAsync(Action<IReadOnlyList<SqlNoteWriteBaseline>>? publishNotes,
+        Action<IReadOnlyList<SqlScopedNumericCell>>? publishNumbers,
+        Action<SqlFinancialArticleSnapshot, IReadOnlyList<SqlScopedNumericCell>>? publishFinancial,
+        CancellationToken token)
+    {
         if (_stopping || _requiresBootstrap || _read is { IsCompleted: false })
             return Task.FromResult<SqlNoteFeedRefreshState?>(null);
         var ticket = _publication.TryBegin();
         if (ticket is null) return Task.FromResult<SqlNoteFeedRefreshState?>(null);
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         _readCancellation = cancellation;
-        return _read = ReadAndPublishAsync(ticket, publishNotes, publishNumbers, cancellation);
+        return _read = ReadAndPublishAsync(ticket, publishNotes, publishNumbers, publishFinancial, cancellation);
     }
 
     private async Task<SqlNoteFeedRefreshState?> ReadAndPublishAsync(SqlNoteFeedReadTicket ticket,
-        Action<IReadOnlyList<SqlNoteWriteBaseline>> publishNotes,
-        Action<IReadOnlyList<SqlScopedNumericCell>> publishNumbers, CancellationTokenSource cancellation)
+        Action<IReadOnlyList<SqlNoteWriteBaseline>>? publishNotes,
+        Action<IReadOnlyList<SqlScopedNumericCell>>? publishNumbers,
+        Action<SqlFinancialArticleSnapshot, IReadOnlyList<SqlScopedNumericCell>>? publishFinancial, CancellationTokenSource cancellation)
     {
         try
         {
-            var result = _schema32Nonce is null
-                ? await SqlFeedSnapshot.RunAsync(_connectionString, (conn, tx, ct) =>
-                    SqlNoteFeedReadback.Read(conn, tx, ticket, token: ct, requireCompleteGuardCoverage: true), cancellation.Token)
-                : await SqlNoteFeedReadback.ReadOwnedSchema32Async(_connectionString, _schema32Nonce, ticket, cancellation.Token);
+            var source = _financialSnapshot;
+            SqlOwnedFinancialCells.Refresh? financial = null;
+            SqlNoteFeedRefreshResult result;
+            if (source is not null)
+            {
+                financial = await SqlOwnedFinancialCells.ReadNextAsync(_connectionString, _schema32Nonce!, source,
+                    _financialSelection!, ticket, cancellation.Token);
+                result = financial.Financial.Readback;
+            }
+            else
+                result = _schema32Nonce is null
+                    ? await SqlFeedSnapshot.RunAsync(_connectionString, (conn, tx, ct) =>
+                        SqlNoteFeedReadback.Read(conn, tx, ticket, token: ct, requireCompleteGuardCoverage: true), cancellation.Token)
+                    : await SqlNoteFeedReadback.ReadOwnedSchema32Async(_connectionString, _schema32Nonce, ticket, cancellation.Token);
             RequireOwner();
             if (_stopping || cancellation.IsCancellationRequested) return null;
             if (result.State != SqlNoteFeedRefreshState.Ready)
@@ -448,7 +528,8 @@ public sealed class SqlScopedNoteOwner
             if (!_publication.CanPublish(result)) return null;
             try
             {
-                SqlScopedNumericCell[] numbers = result.NumericOriginals.Count == 0 ? [] :
+                SqlScopedNumericCell[] numbers = financial is not null ? financial.Cells :
+                    result.NumericOriginals.Count == 0 ? [] :
                     await Task.Run(() => result.NumericOriginals.Select(SqlScopedNumericCell.From).ToArray(), cancellation.Token);
                 RequireOwner();
                 if (_stopping || cancellation.IsCancellationRequested || !_publication.CanPublish(result)) return null;
@@ -464,11 +545,25 @@ public sealed class SqlScopedNoteOwner
                 foreach (var cell in cells)
                     if (!_originals[cell.Key].SameEvidence(cell))
                         _history.Remove(cell.Key);
-                if (result.Originals.Count != 0) publishNotes(result.Originals);
-                if (numbers.Length != 0) publishNumbers(numbers);
+                if (financial is not null)
+                {
+                    if (financial.Financial.Next is not { } next || !ReferenceEquals(_financialSnapshot, source))
+                        throw new InvalidOperationException("Financial source changed during publication.");
+                    publishFinancial!(next, numbers);
+                }
+                else
+                {
+                    if (result.Originals.Count != 0) publishNotes!(result.Originals);
+                    if (numbers.Length != 0) publishNumbers!(numbers);
+                }
                 if (!_publication.ConfirmPublished(result))
                     throw new InvalidOperationException("Owner changed during cell publication.");
                 foreach (var cell in cells) _originals[cell.Key] = cell;
+                if (financial is not null)
+                {
+                    _financialSnapshot = financial.Financial.Next!;
+                    _financialDirty = _writes.Count != 0;
+                }
                 return result.State;
             }
             catch
