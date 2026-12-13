@@ -12,7 +12,9 @@ public enum SqlPositionFeedFields
     All = Note | Numeric,
     FactCost = 128, ProcurementNote = 256, OrderRef = 512, InvoiceRef = 1024,
     DueDate = 2048, ProcurementStage = 4096, Supplier = 8192,
-    ProcurementAll = FactCost | ProcurementNote | OrderRef | InvoiceRef | DueDate | ProcurementStage | Supplier
+    ProcurementAll = FactCost | ProcurementNote | OrderRef | InvoiceRef | DueDate | ProcurementStage | Supplier,
+    PnrCost = 16384, TransportCost = 32768, ConsumablesCost = 65536, OtherCost = 131072, ReserveCost = 262144,
+    TotalsArticles = PnrCost | TransportCost | ConsumablesCost | OtherCost | ReserveCost
 }
 
 /// <summary>
@@ -25,6 +27,10 @@ public sealed class SqlNoteFeedView
     public long ContractId { get; }
     internal FrozenSet<long> Positions { get; }
     public SqlPositionFeedFields Fields { get; }
+    internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.TotalsArticles) != 0;
+
+    public static SqlNoteFeedView ForTotalsArticles(long contractId,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles) => new(contractId, [contractId], fields);
     internal FrozenDictionary<long, long>? ProcurementPositions { get; } // procurement ID -> position ID
 
     public SqlNoteFeedView(long contractId, IEnumerable<long> positions,
@@ -33,10 +39,18 @@ public sealed class SqlNoteFeedView
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(positions);
-        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll)) != 0)
+        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.TotalsArticles)) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
         Fields = fields;
+        if (IsTotalsArticles)
+        {
+            if ((fields & ~SqlPositionFeedFields.TotalsArticles) != 0 || procurements is not null ||
+                !positions.Take(2).SequenceEqual(new[] { contractId }))
+                throw new ArgumentException("Totals article view has exactly one contract identity, not position membership.");
+            Positions = new[] { contractId }.ToFrozenSet();
+            return;
+        }
         if (procurements is not null)
         {
             var ids = positions.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
@@ -125,7 +139,7 @@ public sealed class SqlNoteFeedPublicationGate
         if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
         if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
         var changed = false;
-        foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups))
+        foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups).Concat(SqlTotalsArticleFeed.FieldGroups))
             if ((fields & field) != 0)
                 changed |= pending ? _pending.Add((positionId, field)) : _pending.Remove((positionId, field));
         if (changed)
