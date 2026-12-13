@@ -106,7 +106,7 @@ public static class SqlWriteExecutor
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
         Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null)
     {
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
 
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
