@@ -19,6 +19,15 @@ public sealed class CostEditPreview<T> where T : class
         _output = new(output);
     }
 
+    // Replay only the still-pending local edits, in existing FIFO order,
+    // on the accepted readback. This is display preparation, not a writer.
+    public static T ApplyPending<TEdit>(T confirmed, IEnumerable<TEdit> pending,
+        Func<TEdit, CostEditPreview<T>> preview)
+    {
+        foreach (var edit in pending) confirmed = preview(edit).Apply(confirmed);
+        return confirmed;
+    }
+
     public T Apply(T input) =>
         _input.TryGetTarget(out var original) && ReferenceEquals(original, input) &&
         _output.TryGetTarget(out var projected) ? projected : _project(input);

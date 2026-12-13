@@ -27,6 +27,27 @@ public sealed class CostTabIndependentReadbackTests
 
     private static CellWriteBaseline Image(UndoSnapshot document, string context = "same") => new(document, context);
 
+    [Theory]
+    [InlineData(51, 50, true, false)]
+    [InlineData(51, 77, true, true)]
+    [InlineData(52, 50, false, false)]
+    public void SharedFenceAcceptsOnlyProvenNewerImage(double purchase, double otherPurchase,
+        bool allowed, bool independent)
+    {
+        var committed = Image(Document(purchase: 51));
+        var observed = Image(Document(purchase: purchase, otherPurchase: otherPurchase));
+        int baselineReads = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", committed, Document(),
+            () => "new", () => "data", () => { baselineReads++; return observed; });
+        Assert.Equal(1, baselineReads);
+        if (!allowed) { Assert.Null(accepted); return; }
+        Assert.NotNull(accepted);
+        Assert.Same(observed, accepted!.Baseline);
+        Assert.Equal("new", accepted.Revision);
+        Assert.Equal("data", accepted.Data);
+        Assert.Equal(independent, accepted.Independent);
+    }
+
     [Fact]
     public void ColleagueCellOnAnotherRowIsAccepted()
     {

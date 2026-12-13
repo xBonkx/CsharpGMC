@@ -8,32 +8,38 @@ namespace GmcSmeta.Core.Tests;
 public sealed class CostTabIndependentReadbackSourceTests
 {
     [Theory]
-    [InlineData("EstimateView.CostSummary.Queue.cs", "committedBaseline", "baseline")]
-    [InlineData("EstimateView.CostTabQueue.cs", "receiptBaseline", "freshBaseline")]
-    public void QueuesAcceptOnlyTheProvenIndependentReadbackAndReconcileUndo(
-        string file, string receipt, string read)
+    [InlineData("EstimateView.CostSummary.Queue.cs", "committedBaseline")]
+    [InlineData("EstimateView.CostTabQueue.cs", "receiptBaseline")]
+    public void QueuesAcceptOnlyTheProvenIndependentReadbackAndReconcileUndo(string file, string receipt)
     {
         var source = ReadApp(file);
-        var worker = source.IndexOf("if (head != SqlServerDatabase.Revision(conn)) continue;", StringComparison.Ordinal);
+        var worker = source.IndexOf("CostTabRevisionPolicy.ReadConfirmedSnapshot(contract,", StringComparison.Ordinal);
         Assert.True(worker >= 0);
-        var tail = source[worker..];
-        // The unchanged document keeps its former rule; the newer one needs the evidence rule.
-        var accept = tail.IndexOf("if (" + read + " is null || (!unchanged &&", StringComparison.Ordinal);
-        var rule = tail.IndexOf(receipt + "?.AcceptsIndependentReadback(writtenSince, " + read + ") != true)) break;", StringComparison.Ordinal);
-        Assert.True(accept >= 0 && rule > accept);
-        var unchanged = tail.IndexOf("var unchanged = head == ", StringComparison.Ordinal);
-        Assert.True(unchanged >= 0 && unchanged < accept);
-        Assert.Contains("?.MatchesDocument(" + read + ") == true;", tail[unchanged..accept]);
-        // Only an accepted independent image reconciles the history; the failure path is unchanged.
+        Assert.Contains(receipt + ", writtenSince, () => SqlServerDatabase.Revision(conn)", source[worker..]);
+        Assert.Contains("() => SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract)", source[worker..]);
+        Assert.Contains("?? throw new InvalidOperationException", source[worker..]);
         Assert.Equal(1, Count(source, "ReconcilePublishedDocument("));
         Assert.Contains("if (observed.Independent) undo?.ReconcilePublishedDocument(contract, observed.Baseline);", source);
-        Assert.Equal(2, Count(source, "Independent: !unchanged"));
+        Assert.Equal(2, Count(source, "Independent: accepted.Independent"));
         Assert.Contains("if (!historyConfirmed) undo?.Forget(contract);", source);
-        // The first before-image of the drain is captured after a confirmed write only.
         var recorded = source.IndexOf("writtenSince ??= before;", StringComparison.Ordinal);
         Assert.True(recorded >= 0 && recorded < worker);
         Assert.Contains("acknowledged = true;", source[..recorded]);
         Assert.Equal(1, Count(source, "writtenSince ??= before;"));
+    }
+
+    [Fact]
+    public void SharedFenceReadsDataAndBaselineBeforeCheckingRevisionAndEvidence()
+    {
+        var policy = ReadApp("../GmcSmeta.Core/Db/CostTabRevisionPolicy.cs");
+        var read = policy.IndexOf("var data = readData();", StringComparison.Ordinal);
+        var baseline = policy.IndexOf("var baseline = CanReuseCommittedBaseline", StringComparison.Ordinal);
+        var fence = policy.IndexOf("if (head != readRevision()) continue;", StringComparison.Ordinal);
+        var unchanged = policy.IndexOf("var unchanged = head == expected || committed?.MatchesDocument(baseline) == true;", StringComparison.Ordinal);
+        var evidence = policy.IndexOf("committed?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;", StringComparison.Ordinal);
+        var publish = policy.IndexOf("return new(data, baseline, head, !unchanged);", StringComparison.Ordinal);
+        Assert.True(read >= 0 && baseline > read && fence > baseline &&
+            unchanged > fence && evidence > unchanged && publish > evidence);
     }
 
     private static int Count(string text, string part)

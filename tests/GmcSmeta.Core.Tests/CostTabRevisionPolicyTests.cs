@@ -48,6 +48,58 @@ public sealed class CostTabRevisionPolicyTests
     }
 
     [Theory]
+    [InlineData("", 0, 0)]
+    [InlineData("foreign", 0, 0)]
+    [InlineData("r", 1, 1)]
+    public void ReadbackWithoutReceiptRequiresExpectedRevision(string observed, int dataReads, int baselineReads)
+    {
+        var baseline = new CellWriteBaseline(new UndoSnapshot(1, new()), "same");
+        int dataCount = 0, baselineCount = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", null, null,
+            () => observed, () => ++dataCount, () => { baselineCount++; return baseline; });
+        Assert.Equal(dataReads, dataCount);
+        Assert.Equal(baselineReads, baselineCount);
+        if (observed == "r")
+        {
+            Assert.NotNull(accepted);
+            Assert.Same(baseline, accepted!.Baseline);
+            Assert.False(accepted.Independent);
+        }
+        else Assert.Null(accepted);
+    }
+
+    [Fact]
+    public void ReadbackReusesReceiptAndRetriesOnlyTornRevisionFence()
+    {
+        var receipt = new CellWriteBaseline(new UndoSnapshot(1, new()), "same");
+        var revisions = new Queue<string>(new[] { "r", "torn", "r", "r" });
+        int reads = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", receipt, null,
+            () => revisions.Dequeue(), () => ++reads,
+            () => throw new InvalidOperationException("Same revision reuses receipt."));
+        Assert.NotNull(accepted);
+        Assert.Equal(2, accepted!.Data);
+        Assert.Same(receipt, accepted.Baseline);
+        Assert.False(accepted.Independent);
+        Assert.Empty(revisions);
+    }
+
+    [Fact]
+    public void ThreeTornReadsFailClosedAndNoBaselineAlsoFails()
+    {
+        var receipt = new CellWriteBaseline(new UndoSnapshot(1, new()), "same");
+        var revisions = new Queue<string>(new[] { "r", "x", "r", "y", "r", "z" });
+        int reads = 0;
+        Assert.Null(CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", receipt, null,
+            () => revisions.Dequeue(), () => ++reads,
+            () => throw new InvalidOperationException("Same revision reuses receipt.")));
+        Assert.Equal(3, reads);
+        Assert.Empty(revisions);
+        Assert.Null(CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", null, null,
+            () => "r", () => 1, () => null));
+    }
+
+    [Theory]
     [InlineData(1, "r", "r", true, true)]
     [InlineData(2, "r", "r", true, false)]
     [InlineData(1, "r", "foreign", true, false)]

@@ -212,28 +212,18 @@ public partial class EstimateView
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
-                    for (var attempt = 0; attempt < 3; attempt++)
-                    {
-                        var head = SqlServerDatabase.Revision(conn);
-                        if (string.IsNullOrWhiteSpace(head) || (head != expected && committedBaseline is null)) break;
-                        var data = SqlServerCostSummary.Summary(conn, contract);
-                        var baseline = CostTabRevisionPolicy.CanReuseCommittedBaseline(contract, expected, head, committedBaseline)
-                            ? committedBaseline
-                            : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
-                        if (head != SqlServerDatabase.Revision(conn)) continue;
-                        // A colleague's independent cells arrive with our confirmed write;
-                        // anything else still needs the mandatory full readback.
-                        var unchanged = head == expected || committedBaseline?.MatchesDocument(baseline) == true;
-                        if (baseline is null || (!unchanged &&
-                            committedBaseline?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;
-                        if (summaryPreview is not null &&
-                            SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data) is { } equivalent)
-                            return (Data: equivalent, Baseline: baseline, Revision: head,
-                                Prepared: (PreparedSummaryProjection?)null, Independent: !unchanged);
-                        return (Data: data, Baseline: baseline, Revision: head,
-                            Prepared: PrepareSummaryProjection(data, options, CancellationToken.None), Independent: !unchanged);
-                    }
-                    throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
+                    var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(contract, expected,
+                        committedBaseline, writtenSince, () => SqlServerDatabase.Revision(conn),
+                        () => SqlServerCostSummary.Summary(conn, contract),
+                        () => SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract))
+                        ?? throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить сводную.");
+                    var data = accepted.Data;
+                    if (summaryPreview is not null &&
+                        SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data) is { } equivalent)
+                        return (Data: equivalent, Baseline: accepted.Baseline, Revision: accepted.Revision,
+                            Prepared: (PreparedSummaryProjection?)null, Independent: accepted.Independent);
+                    return (Data: data, Baseline: accepted.Baseline, Revision: accepted.Revision,
+                        Prepared: PrepareSummaryProjection(data, options, CancellationToken.None), Independent: accepted.Independent);
                 });
                 if (_serverConflict || _serverRevision != revision ||
                     !AcceptedCostWriteCurrent(contract, connection, undo))
@@ -251,9 +241,8 @@ public partial class EstimateView
                 }
                 _serverRevision = _summaryRevision = revision = observed.Revision;
                 _summaryConfirmedData = observed.Data;
-                var projection = observed.Data;
-                foreach (var pending in _summaryCellQueue)
-                    projection = pending.Preview.Apply(projection);
+                var projection = CostEditPreview<CostSummaryData>.ApplyPending(observed.Data,
+                    _summaryCellQueue, pending => pending.Preview);
                 var previousDisplay = _costSummaryData;
                 _costSummaryData = projection;
                 _summaryPreparedProjection = _summaryCellQueue.Count == 0 ? observed.Prepared : null;

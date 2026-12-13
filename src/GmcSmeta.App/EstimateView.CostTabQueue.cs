@@ -240,35 +240,22 @@ public partial class EstimateView
                 var observed = await Task.Run(() =>
                 {
                     using var conn = SqlServerDatabase.Open(connection);
-                    for (var attempt = 0; attempt < 3; attempt++)
-                    {
-                        var head = SqlServerDatabase.Revision(conn);
-                        if (string.IsNullOrWhiteSpace(head) ||
-                            (head != revisionBeforeReadback && receiptBaseline is null))
-                            break;
-                        var snapshot = read(conn, contract);
-                        var freshBaseline = CostTabRevisionPolicy.CanReuseCommittedBaseline(contract, revisionBeforeReadback, head, receiptBaseline)
-                            ? receiptBaseline
-                            : SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract);
-                        if (head != SqlServerDatabase.Revision(conn)) continue;
-                        // A colleague's independent cells arrive with our confirmed write;
-                        // anything else still needs the mandatory full readback.
-                        var unchanged = head == revisionBeforeReadback || receiptBaseline?.MatchesDocument(freshBaseline) == true;
-                        if (freshBaseline is null || (!unchanged &&
-                            receiptBaseline?.AcceptsIndependentReadback(writtenSince, freshBaseline) != true)) break;
-                        // The SQL read and all revision/baseline fences have
-                        // already succeeded. An exact display match needs no
-                        // second formatting, grouping or index construction.
-                        if (materialsPreview is not null && snapshot is CostMaterialsData materialReadback &&
-                            MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback) is { } equivalent)
-                            return (Data: (T)(object)equivalent, Baseline: freshBaseline, Revision: head,
-                                Prepared: (MaterialsPreparedProjection?)null, Independent: !unchanged);
-                        return (Data: snapshot, Baseline: freshBaseline, Revision: head,
-                            Prepared: materialsOptions is not null && snapshot is CostMaterialsData materials
-                                ? PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None) : null,
-                            Independent: !unchanged);
-                    }
-                    throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
+                    var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(contract, revisionBeforeReadback,
+                        receiptBaseline, writtenSince, () => SqlServerDatabase.Revision(conn),
+                        () => read(conn, contract),
+                        () => SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract))
+                        ?? throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
+                    var snapshot = accepted.Data;
+                    // The SQL read and all revision/baseline fences have already
+                    // succeeded. An exact display match needs no second projection.
+                    if (materialsPreview is not null && snapshot is CostMaterialsData materialReadback &&
+                        MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback) is { } equivalent)
+                        return (Data: (T)(object)equivalent, Baseline: accepted.Baseline, Revision: accepted.Revision,
+                            Prepared: (MaterialsPreparedProjection?)null, Independent: accepted.Independent);
+                    return (Data: snapshot, Baseline: accepted.Baseline, Revision: accepted.Revision,
+                        Prepared: materialsOptions is not null && snapshot is CostMaterialsData materials
+                            ? PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None) : null,
+                        Independent: accepted.Independent);
                 });
                 CheckContext();
                 // The readback already holds the colleague's cells: retain our confirmed
@@ -301,8 +288,7 @@ public partial class EstimateView
                 confirmed = observed.Data;
                 if (mode == "materials")
                     _materialsPreparedProjection = queue.Count == 0 ? observed.Prepared : null;
-                var projection = confirmed;
-                foreach (var pending in queue) projection = pending.Preview.Apply(projection);
+                var projection = CostEditPreview<T>.ApplyPending(confirmed, queue, pending => pending.Preview);
                 publish(projection);
             }
             if (isolatedFailure is not null)

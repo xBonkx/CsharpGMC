@@ -1360,3 +1360,5 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 13.12.2026 — GRID-UNIFY-01.03/.07 PARTIAL: общий exact live selection guard КП/Материалов/Сводной, общая публикация ПКМ и placement, один mouse hit для очистки Материалов, Сводная проверяет реальные row references до СМР/поставщика. Source/WPF cases подготовлены, не запускались; SQL/FIFO/Undo и статусы прежние. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.02/.03/.04 PARTIAL: один streaming TSV tokenizer для структурного импорта КП и прямоугольной вставки preview; сохранены отдельные лимиты/legacy quotes/форма. Один проход классификации числового столбца КП, общая exact anchor и selection restore для preview. Добавлены regression cases, тесты не запускались. SQL/FIFO/Undo без изменений; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
+13.12.2026 — GRID-UNIFY-01.11/.12 PARTIAL: общий revision-fenced readback Сводной/Материалов/Итогов и FIFO replay pending preview; SQL writers, исходные baselines и локальный Undo сохранены. 9 unit cases и source guards подготовлены, не запускались; 12 PARTIAL/0 DONE. [Подробности](GRID_UNIFY_TODO_20261213.md).

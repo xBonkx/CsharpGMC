@@ -13,6 +13,31 @@ public static class CostTabRevisionPolicy
         committed is not null && committed.ContractId == contractId &&
         !string.IsNullOrWhiteSpace(expected) && expected == observed;
 
+    public sealed record ConfirmedSnapshot<T>(T Data, CellWriteBaseline Baseline, string Revision, bool Independent);
+
+    // One readback fence for all cost tabs. Call on the existing SQL worker
+    // with the same connection for all three readers. No writes or revision
+    // substitution for pending edits; no projection publication here.
+    public static ConfirmedSnapshot<T>? ReadConfirmedSnapshot<T>(int contractId, string expected,
+        CellWriteBaseline? committed, UndoSnapshot? writtenSince, Func<string?> readRevision,
+        Func<T> readData, Func<CellWriteBaseline?> readBaseline)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var head = readRevision();
+            if (string.IsNullOrWhiteSpace(head) || (head != expected && committed is null)) break;
+            var data = readData();
+            var baseline = CanReuseCommittedBaseline(contractId, expected, head, committed)
+                ? committed : readBaseline();
+            if (head != readRevision()) continue;
+            var unchanged = head == expected || committed?.MatchesDocument(baseline) == true;
+            if (baseline is null || (!unchanged &&
+                committed?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;
+            return new(data, baseline, head, !unchanged);
+        }
+        return null;
+    }
+
     // A fully published parent estimate can supply the same immutable
     // comparison image to a cost tab, but never a hybrid queue baseline.
     // The caller must capture it before starting the worker and keep the

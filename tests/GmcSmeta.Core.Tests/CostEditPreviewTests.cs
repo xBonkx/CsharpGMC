@@ -19,6 +19,21 @@ public sealed class CostEditPreviewTests
     }
 
     [Fact]
+    public void PendingReplayPreservesFifoAndForeignCells()
+    {
+        var start = new Data(1, 2);
+        var first = new CostEditPreview<Data>(v => v with { Own = v.Own + 2 }, start, out var one);
+        var second = new CostEditPreview<Data>(v => v with { Own = v.Own * 3 }, one, out var two);
+        var pending = new[] { first, second };
+        Assert.Same(two, CostEditPreview<Data>.ApplyPending(start, pending, v => v));
+        var accepted = new Data(10, 99);
+        Assert.Equal(new Data(36, 99), CostEditPreview<Data>.ApplyPending(accepted, pending, v => v));
+        Assert.Same(accepted, CostEditPreview<Data>.ApplyPending(accepted,
+            Array.Empty<CostEditPreview<Data>>(), v => v));
+        GC.KeepAlive(one);
+    }
+
+    [Fact]
     public void NewAuthoritativeInputReplaysTransformAndKeepsForeignChanges()
     {
         var calls = 0;

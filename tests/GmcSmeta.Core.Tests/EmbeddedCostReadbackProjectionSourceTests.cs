@@ -35,14 +35,14 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     public void SummaryEqualReadbackOnlySkipsAlreadyPublishedView()
     {
         var queue = Source("EstimateView.CostSummary.Queue.cs");
-        var read = queue.IndexOf("var data = SqlServerCostSummary.Summary(conn, contract);", StringComparison.Ordinal);
-        var fence = queue.IndexOf("if (head != SqlServerDatabase.Revision(conn)) continue;", read, StringComparison.Ordinal);
-        var baseline = queue.IndexOf("if (baseline is null ||", fence, StringComparison.Ordinal);
-        var reuse = queue.IndexOf("SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data)", baseline, StringComparison.Ordinal);
-        var full = queue.IndexOf("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None)", reuse, StringComparison.Ordinal);
-        Assert.True(read >= 0 && fence > read && baseline > fence && reuse > baseline && full > reuse);
+        var fence = queue.IndexOf("CostTabRevisionPolicy.ReadConfirmedSnapshot(contract, expected,", StringComparison.Ordinal);
+        var read = queue.IndexOf("() => SqlServerCostSummary.Summary(conn, contract)", StringComparison.Ordinal);
+        var baseline = queue.IndexOf("var data = accepted.Data;", StringComparison.Ordinal);
+        var reuse = queue.IndexOf("SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data)", StringComparison.Ordinal);
+        var full = queue.IndexOf("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None)", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && read > fence && baseline > read && reuse > baseline && full > reuse);
         Assert.Contains("_summaryConfirmedData = observed.Data;", queue);
-        Assert.Contains("projection = pending.Preview.Apply(projection);", queue);
+        Assert.Contains("CostEditPreview<CostSummaryData>.ApplyPending(observed.Data,", queue);
         foreach (var guard in new[] { "_summaryCellQueue.Count == 0 && observed.Prepared is null",
             "previousDisplay == projection", "!_summaryProjection.IsPending && !_summarySearchDirty",
             "_summaryDeferredRows is null && _summaryPendingView is null",
@@ -113,15 +113,15 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     public void MaterialsSkipsDuplicatePresentationOnlyAfterFencedEqualSqlReadback()
     {
         var queue = Source("EstimateView.CostTabQueue.cs");
-        var read = queue.IndexOf("var snapshot = read(conn, contract);", StringComparison.Ordinal);
-        var fence = queue.IndexOf("if (head != SqlServerDatabase.Revision(conn)) continue;", read, StringComparison.Ordinal);
-        var baseline = queue.IndexOf("if (freshBaseline is null ||", fence, StringComparison.Ordinal);
-        var reuse = queue.IndexOf("MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback)", baseline, StringComparison.Ordinal);
-        var full = queue.IndexOf("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", reuse, StringComparison.Ordinal);
-        Assert.True(read >= 0 && fence > read && baseline > fence && reuse > baseline && full > reuse);
-        Assert.Contains("Data: (T)(object)equivalent, Baseline: freshBaseline, Revision: head", queue);
+        var fence = queue.IndexOf("CostTabRevisionPolicy.ReadConfirmedSnapshot(contract, revisionBeforeReadback,", StringComparison.Ordinal);
+        var read = queue.IndexOf("() => read(conn, contract)", StringComparison.Ordinal);
+        var baseline = queue.IndexOf("var snapshot = accepted.Data;", StringComparison.Ordinal);
+        var reuse = queue.IndexOf("MaterialsProjection.TryReuseEqualReadback(materialsPreview, materialReadback)", StringComparison.Ordinal);
+        var full = queue.IndexOf("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && read > fence && baseline > read && reuse > baseline && full > reuse);
+        Assert.Contains("Data: (T)(object)equivalent, Baseline: accepted.Baseline, Revision: accepted.Revision", queue);
         Assert.Contains("confirmed = observed.Data;", queue);
-        Assert.Contains("foreach (var pending in queue) projection = pending.Preview.Apply(projection);", queue);
+        Assert.Contains("CostEditPreview<T>.ApplyPending(confirmed, queue, pending => pending.Preview)", queue);
         var publish = Source("EstimateView.Materials.Queue.cs");
         Assert.Contains("_materialsPreparedProjection is null && _materialsData == data", publish);
         Assert.Contains("_materialsData = data;", publish);
