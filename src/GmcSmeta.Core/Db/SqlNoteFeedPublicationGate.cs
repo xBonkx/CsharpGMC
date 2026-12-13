@@ -29,20 +29,23 @@ public sealed class SqlNoteFeedView
     public SqlPositionFeedFields Fields { get; }
     internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.TotalsArticles) != 0;
     internal FrozenSet<long>? FinancialRows { get; }
+    internal bool FinancialClientAmounts { get; }
     internal FrozenDictionary<long, long>? FinancialProcurements { get; }
     internal FrozenDictionary<long, long>? FinancialProcurementsByRow { get; }
     internal const SqlPositionFeedFields FinancialRowFields = SqlPositionFeedFields.PurchasePrice |
         SqlPositionFeedFields.WorkCost | SqlPositionFeedFields.WorkSell;
+    internal const SqlPositionFeedFields FinancialClientFields = SqlPositionFeedFields.Quantity |
+        SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
     internal const SqlPositionFeedFields FinancialProjectionFields = FinancialRowFields |
         SqlPositionFeedFields.FactCost | SqlPositionFeedFields.Supplier;
 
     // Explicit financial projection mode, not a generic mixed edit view.
     internal static SqlNoteFeedView ForFinancialRows(long contractId, IEnumerable<long> rows,
-        IReadOnlyDictionary<long, long>? procurements = null)
-        => new(contractId, rows, financial: true, financialProcurements: procurements);
+        IReadOnlyDictionary<long, long>? procurements = null, bool includeClientAmounts = false)
+        => new(contractId, rows, financial: true, financialProcurements: procurements, includeClientAmounts: includeClientAmounts);
 
     private SqlNoteFeedView(long contractId, IEnumerable<long> rows, bool financial,
-        IReadOnlyDictionary<long, long>? financialProcurements)
+        IReadOnlyDictionary<long, long>? financialProcurements, bool includeClientAmounts)
         : this(contractId, [contractId], SqlPositionFeedFields.TotalsArticles)
     {
         if (!financial) throw new ArgumentException("Explicit financial view required.", nameof(financial));
@@ -51,6 +54,7 @@ public sealed class SqlNoteFeedView
             ids.Distinct().Count() != ids.Length)
             throw new ArgumentException("Exact bounded financial roots required.", nameof(rows));
         FinancialRows = ids.ToFrozenSet();
+        FinancialClientAmounts = includeClientAmounts;
         if (financialProcurements is not null)
         {
             if (financialProcurements.Count > ids.Length ||
@@ -176,7 +180,8 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         if (_view.FinancialRows?.Contains(positionId) != true)
             throw new ArgumentOutOfRangeException(nameof(positionId));
-        SetPendingCore(positionId, SqlNoteFeedView.FinancialProjectionFields, pending);
+        SetPendingCore(positionId, SqlNoteFeedView.FinancialProjectionFields |
+            (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0), pending);
     }
 
     // Existing row-wide callers retain conservative protection for every projected field.
