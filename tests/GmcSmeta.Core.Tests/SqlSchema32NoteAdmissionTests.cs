@@ -168,8 +168,17 @@ public sealed class SqlSchema32NoteAdmissionTests
     [Fact]
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
-        Assert.Throws<ArgumentException>(() =>
-            SqlWriteExecutor.Prepare(Intent(SqlSchema32NoteCommand.CommandKind), new WrongAdapter()));
+        var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
+        Assert.Equal(11, kinds.Length);
+        Assert.Equal(kinds.Length, kinds.Distinct(StringComparer.Ordinal).Count());
+        foreach (var kind in kinds)
+        {
+            Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+            Assert.Throws<ArgumentException>(() =>
+                SqlWriteExecutor.Prepare(Intent(kind), new WrongAdapter(kind)));
+        }
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(SqlNoteWriteAdapter.CommandKind));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind("fixture32_unreviewed"));
     }
 
     [Fact]

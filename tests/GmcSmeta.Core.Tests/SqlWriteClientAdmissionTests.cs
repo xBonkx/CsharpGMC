@@ -78,6 +78,10 @@ public sealed class SqlWriteClientAdmissionTests
         using var cmd = new SqlCommand();
         SqlWriteProtocolAdmission.AppendEnter(cmd, intent);
         Assert.Contains("@key=N'GMC.SqlWrite.Kind',@value=@kind", cmd.CommandText);
+        Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate, cmd.CommandText);
+        Assert.True(cmd.CommandText.IndexOf("HAS_PERMS_BY_NAME", StringComparison.Ordinal) <
+            cmd.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal));
     }
 
     [Fact]

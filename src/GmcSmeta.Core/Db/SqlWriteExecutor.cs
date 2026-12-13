@@ -44,37 +44,7 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(adapter);
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
-        if (intent.Kind == SqlSchema32NoteCommand.CommandKind && adapter is not SqlSchema32NoteCommand)
-            throw new ArgumentException("Schema32 fixture note kind requires its exact adapter.", nameof(adapter));
-        if (intent.Kind == SqlPurchasePriceKeyCommand.FixtureKind &&
-            adapter is not SqlPurchasePriceKeyCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 numeric kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlProcurementFieldCommand.FixtureKind &&
-            adapter is not SqlProcurementFieldCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 procurement kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlTotalsArticleCommand.FixtureKind &&
-            adapter is not SqlTotalsArticleCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 article kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlSmrModeCommand.FixtureKind &&
-            adapter is not SqlSmrModeCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 SMR mode kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlSystemSmrTransferCommand.FixtureKind &&
-            adapter is not SqlSystemSmrTransferCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 SMR transfer kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlSectionRenameCommand.FixtureKind &&
-            adapter is not SqlSectionRenameCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 section rename kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlActChargeCommand.FixtureKind &&
-            adapter is not SqlActChargeCommand)
-            throw new ArgumentException("Schema32 act charge kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlPositionOrderCommand.FixtureKind && adapter is not SqlPositionOrderCommand)
-            throw new ArgumentException("Schema32 position order kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlSectionOrderCommand.FixtureKind &&
-            adapter is not SqlSectionOrderCommand)
-            throw new ArgumentException("Schema32 section order kind requires its exact owned adapter.", nameof(adapter));
-        if (intent.Kind == SqlMixedCellWriteCommand.FixtureKind &&
-            adapter is not SqlMixedCellWriteCommand { FixtureNonce: not null })
-            throw new ArgumentException("Schema32 mixed kind requires its exact owned adapter.", nameof(adapter));
+        var fixtureNonce = SqlWriteProtocolAdmission.RequireFixtureNonce(intent.Kind, adapter);
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -98,7 +68,7 @@ public static class SqlWriteExecutor
         var plan = new SqlWriteScopePlan(domain.Requests.Concat([
             new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive),
             new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]));
-        return new(intent, adapter, domain, plan);
+        return new(intent, adapter, domain, plan, fixtureNonce);
     }
 
     internal static SqlWriteExecutionResult ExecutePrepared(string connectionString, SqlWritePreparedCommand prepared)
@@ -115,17 +85,7 @@ public static class SqlWriteExecutor
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
-            schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce ??
-                (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce ??
-                (adapter as SqlProcurementFieldCommand)?.FixtureNonce ??
-                (adapter as SqlTotalsArticleCommand)?.FixtureNonce ??
-                (adapter as SqlSmrModeCommand)?.FixtureNonce ??
-                (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce ??
-                (adapter as SqlSectionRenameCommand)?.FixtureNonce ??
-                (adapter as SqlMixedCellWriteCommand)?.FixtureNonce ??
-                 (adapter as SqlSectionOrderCommand)?.FixtureNonce ??
-                 (adapter as SqlPositionOrderCommand)?.FixtureNonce ??
-                 (adapter as SqlActChargeCommand)?.FixtureNonce);
+            schema32FixtureNonce: prepared.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>

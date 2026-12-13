@@ -167,12 +167,17 @@ internal static class SqlSchema32NoteWriterChecks
         var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
         Check(Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
             "Fixture installer must leave note admission disabled.");
-        try
+        using (var installed = new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=0", conn))
+        using (var reader = installed.ExecuteReader())
         {
-            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
-            throw new Exception("Legacy startup admitted the schema32 protocol.");
+            var actual = new HashSet<string>(StringComparer.Ordinal);
+            while (reader.Read()) Check(actual.Add(reader.GetString(0)), "Duplicate installed fixture kind.");
+            Check(actual.SetEquals(SqlWriteProtocolAdmission.Fixture32Kinds), "Installed fixture kind set does not match executor admission.");
         }
-        catch (InvalidOperationException) { }
+        var legacyRefused = false;
+        try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); }
+        catch (InvalidOperationException) { legacyRefused = true; }
+        Check(legacyRefused, "Legacy startup admitted the schema32 protocol.");
         try
         {
             using var legacy = SqlServerDatabase.Open(cs);

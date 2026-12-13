@@ -154,7 +154,9 @@ internal static class SqlWriteSchemaReview
             SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')),CONVERT(int,d.compatibility_level),
                 CONVERT(int,d.snapshot_isolation_state),
                 CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.change_tracking_databases ct WHERE ct.database_id=d.database_id) THEN 1 ELSE 0 END),
-                CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)),
+                CONVERT(bit,CASE WHEN
+            """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
+                THEN 1 ELSE 0 END),
                 ISNULL((SELECT CONVERT(nvarchar(32),[value]) FROM dbo.meta WHERE [key]=N'schema_version'),N''),
                 ISNULL((SELECT CONVERT(nvarchar(64),[value]) FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'),N'')
             FROM sys.databases d WHERE d.database_id=DB_ID();

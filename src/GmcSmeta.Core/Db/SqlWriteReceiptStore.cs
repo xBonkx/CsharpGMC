@@ -32,7 +32,9 @@ public static class SqlWriteReceiptStore
         using var command = Command(connection, transaction, intent);
         command.CommandText = LookupSql;
         using var reader = command.ExecuteReader();
-        return ReadLookup(reader, intent);
+        var result = ReadLookup(reader, intent);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected journal lookup result.");
+        return result;
     }
 
     internal static string LookupSql => RequireOperationLock +
@@ -57,6 +59,7 @@ public static class SqlWriteReceiptStore
         if (outcome == 2)
         {
             if (!reader.IsDBNull(4) || !reader.IsDBNull(5)) throw new InvalidDataException("Invalid aborted-operation payload.");
+            if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
             return SqlWriteJournalResult.Fenced();
         }
         if (outcome != 1 || reader.IsDBNull(4)) throw new InvalidDataException("Unknown operation outcome.");
@@ -64,6 +67,7 @@ public static class SqlWriteReceiptStore
         if (length is < 1 or > SqlWriteReceiptCodec.MaxPayloadBytes) throw new InvalidDataException("Invalid receipt payload length.");
         var payload = new byte[checked((int)length)];
         if (reader.GetBytes(5, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL receipt.");
+        if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
         return SqlWriteJournalResult.Recorded(SqlWriteReceiptCodec.Decode(payload, intent));
     }
 

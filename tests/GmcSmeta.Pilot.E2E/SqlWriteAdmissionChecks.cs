@@ -75,9 +75,16 @@ internal static class SqlWriteAdmissionChecks
         if (applied.State != SqlWriteExecutionState.ConfirmedApplied || applied.AlreadyRecorded || adapter.ApplyCount != 1)
             throw new InvalidOperationException("Admitted executor did not confirm exact mutation: " + applied.ErrorType + "/" + applied.SqlErrorNumber);
         Pass("admitted_executor_commits_actual_receipt");
-        var duplicate = SqlWriteExecutor.Execute(cs, intent, adapter);
-        if (duplicate.State != SqlWriteExecutionState.ConfirmedApplied || !duplicate.AlreadyRecorded || adapter.ApplyCount != 1)
-            throw new InvalidOperationException("Duplicate operation reapplied domain mutation.");
+        // A separate connection holds the exact business scope. Already
+        // committed evidence must not wait for or acquire that scope again.
+        using (var hold = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, hold, adapter.PrepareScope(intent), 0);
+            var duplicate = SqlWriteExecutor.Execute(cs, intent, adapter);
+            if (duplicate.State != SqlWriteExecutionState.ConfirmedApplied || !duplicate.AlreadyRecorded || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Duplicate operation waited for the business scope or reapplied mutation.");
+            hold.Rollback();
+        }
         var reconciled = SqlWriteExecutor.Reconcile(cs, intent);
         if (reconciled.State != SqlWriteExecutionState.ConfirmedApplied || !reconciled.AlreadyRecorded)
             throw new InvalidOperationException("Executor reconciliation lost committed receipt.");
@@ -107,9 +114,15 @@ internal static class SqlWriteAdmissionChecks
         Pass("batched_preparation_rejects_reused_operation_before_domain_mutation");
 
         var missing = Intent("executor note", "delayed note");
-        if (SqlWriteExecutor.Reconcile(cs, missing).State != SqlWriteExecutionState.ConfirmedFenced ||
-            SqlWriteExecutor.Execute(cs, missing, adapter).State != SqlWriteExecutionState.ConfirmedFenced || adapter.ApplyCount != 1)
-            throw new InvalidOperationException("Delayed command bypassed executor terminal fence.");
+        if (SqlWriteExecutor.Reconcile(cs, missing).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new InvalidOperationException("Missing operation was not fenced.");
+        using (var hold = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, hold, adapter.PrepareScope(missing), 0);
+            if (SqlWriteExecutor.Execute(cs, missing, adapter).State != SqlWriteExecutionState.ConfirmedFenced || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Delayed command waited for the business scope or bypassed terminal fence.");
+            hold.Rollback();
+        }
         Pass("executor_reconcile_fences_never_started_attempt");
 
         var oldRevision = SqlServerDatabase.Revision(conn);

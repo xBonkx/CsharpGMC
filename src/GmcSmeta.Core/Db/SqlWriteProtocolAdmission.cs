@@ -73,8 +73,7 @@ internal static class SqlWriteProtocolAdmission
               THROW 51006,'Write adapter is not admitted',1;
             """ +
             "IF NOT " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " THROW 51006,'Journal tracking admission changed',1; " +
-            "IF " + GuardCoverageFailure + " THROW 51006,'Write guard coverage changed',1; " +
-            "IF " + ExtraTriggerExists + " THROW 51006,'Unadmitted business trigger',1; " +
+            "IF NOT (" + CompleteGuardCoveragePredicate + ") THROW 51006,'Write guard coverage or metadata visibility changed',1; " +
             """
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Protocol',@value=2;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@operation;
@@ -88,9 +87,34 @@ internal static class SqlWriteProtocolAdmission
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = intent.Kind;
     }
 
-    internal static bool IsFixture32Kind(string kind) =>
-        kind is SqlSchema32NoteCommand.CommandKind or SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind or SqlTotalsArticleCommand.FixtureKind or SqlSmrModeCommand.FixtureKind
-            or SqlSystemSmrTransferCommand.FixtureKind or SqlSectionRenameCommand.FixtureKind or SqlMixedCellWriteCommand.FixtureKind or SqlSectionOrderCommand.FixtureKind or SqlPositionOrderCommand.FixtureKind or SqlActChargeCommand.FixtureKind;
+    // One closed list for installation, admission, exact adapter identity
+    // and transport selection. A fixture kind never falls back to schema28.
+    private static readonly Dictionary<string, Func<ISqlWriteAdapter, string?>> Fixture32 = new(StringComparer.Ordinal)
+    {
+        [SqlSchema32NoteCommand.CommandKind] = adapter => (adapter as SqlSchema32NoteCommand)?.Nonce,
+        [SqlPurchasePriceKeyCommand.FixtureKind] = adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce,
+        [SqlProcurementFieldCommand.FixtureKind] = adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce,
+        [SqlTotalsArticleCommand.FixtureKind] = adapter => (adapter as SqlTotalsArticleCommand)?.FixtureNonce,
+        [SqlSmrModeCommand.FixtureKind] = adapter => (adapter as SqlSmrModeCommand)?.FixtureNonce,
+        [SqlSystemSmrTransferCommand.FixtureKind] = adapter => (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce,
+        [SqlSectionRenameCommand.FixtureKind] = adapter => (adapter as SqlSectionRenameCommand)?.FixtureNonce,
+        [SqlMixedCellWriteCommand.FixtureKind] = adapter => (adapter as SqlMixedCellWriteCommand)?.FixtureNonce,
+        [SqlSectionOrderCommand.FixtureKind] = adapter => (adapter as SqlSectionOrderCommand)?.FixtureNonce,
+        [SqlPositionOrderCommand.FixtureKind] = adapter => (adapter as SqlPositionOrderCommand)?.FixtureNonce,
+        [SqlActChargeCommand.FixtureKind] = adapter => (adapter as SqlActChargeCommand)?.FixtureNonce,
+    };
+
+    internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
+    internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
+
+    internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
+    {
+        if (!Fixture32.TryGetValue(kind, out var nonceFor)) return null;
+        var nonce = nonceFor(adapter);
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new ArgumentException("Schema32 fixture kind requires its exact owned adapter.", nameof(adapter));
+        return nonce;
+    }
 
     internal const string Fixture32SchemaPredicate =
         "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +
@@ -120,8 +144,13 @@ internal static class SqlWriteProtocolAdmission
         " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
         "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id))";
 
+    // Catalog views hide objects from underprivileged principals. A zero
+    // missing-guard count is not evidence unless the catalog is visible.
+    internal const string MetadataVisiblePredicate =
+        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1";
+
     internal const string CompleteGuardCoveragePredicate =
-        "NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists;
+        MetadataVisiblePredicate + " AND NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists;
 
     internal static void Clear(SqlConnection conn)
     {

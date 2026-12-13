@@ -9,12 +9,22 @@ internal static class SqlWritePreparation
         SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        SqlWriteScopeLocks.AppendAcquisition(command, plan);
+        // The canonical first two locks are the exact operation and shared
+        // protocol barrier. Terminal evidence must not wait on business rows.
+        const int prefixCount = 2;
+        if (plan.Requests.Count < prefixCount ||
+            plan.Requests[0] != new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive) ||
+            plan.Requests[1] != new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared) ||
+            (!admitMissing && plan.Requests.Count != prefixCount))
+            throw new ArgumentException("Exact operation/protocol prefix required.", nameof(plan));
+        var hasDomain = plan.Requests.Count > prefixCount;
+        SqlWriteScopeLocks.AppendAcquisition(command, plan, prefixCount: prefixCount);
         SqlWriteReceiptStore.AppendLookup(command, intent);
         // @@ROWCOUNT is from the immediately preceding journal SELECT (unique operation PK).
         // No intervening statement may reset it. Existing terminal evidence remains readable
         // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
         command.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
+        if (hasDomain) SqlWriteScopeLocks.AppendRemainingAcquisition(command, plan, prefixCount);
         if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent, requiredKinds, schema32FixtureNonce);
         else
         {
@@ -27,6 +37,11 @@ internal static class SqlWritePreparation
         SqlWriteScopeLocks.ReadAcquisition(reader);
         if (!reader.NextResult()) throw new InvalidDataException("Missing operation journal result.");
         var prior = SqlWriteReceiptStore.ReadLookup(reader, intent);
+        if (hasDomain && prior.State == SqlWriteJournalState.NotRecorded)
+        {
+            if (!reader.NextResult()) throw new InvalidDataException("Missing domain lock result.");
+            SqlWriteScopeLocks.ReadAcquisition(reader);
+        }
         // Consume through a final result: receiving the journal row alone does not establish that
         // the trailing admission succeeded. NextResult also propagates late SQL errors.
         if (!reader.NextResult() || !reader.Read() || reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult())

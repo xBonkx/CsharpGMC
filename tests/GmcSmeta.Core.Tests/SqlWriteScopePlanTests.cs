@@ -68,6 +68,17 @@ public sealed class SqlWriteScopePlanTests
         Assert.DoesNotContain(plan.Requests[1].Key.Resource, command.CommandText);
         Assert.DoesNotContain("\\n", command.CommandText);
         Assert.EndsWith("SELECT 0,-1;", command.CommandText);
+
+        using var split = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(split, plan, 123, prefixCount: 1);
+        Assert.Equal(2, split.Parameters.Count);
+        split.CommandText += "SELECT 1; IF @@ROWCOUNT=0 BEGIN ";
+        SqlWriteScopeLocks.AppendRemainingAcquisition(split, plan, 1);
+        split.CommandText += " END;";
+        Assert.Equal(3, split.Parameters.Count);
+        Assert.Equal(plan.Requests[1].Key.Resource, split.Parameters["@resource1"].Value);
+        Assert.True(split.CommandText.IndexOf("IF @@ROWCOUNT=0", StringComparison.Ordinal) <
+            split.CommandText.IndexOf("@Resource=@resource1", StringComparison.Ordinal));
     }
 
     [Fact]

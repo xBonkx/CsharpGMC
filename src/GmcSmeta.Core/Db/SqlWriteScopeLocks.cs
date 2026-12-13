@@ -34,7 +34,8 @@ public static class SqlWriteScopeLocks
         if (reader.NextResult()) throw new InvalidDataException("Unexpected trailing scope acquisition result.");
     }
 
-    internal static void AppendAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
+    internal static void AppendAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs = 15000,
+        int? prefixCount = null)
     {
         var connection = command.Connection;
         var transaction = command.Transaction;
@@ -47,20 +48,38 @@ public static class SqlWriteScopeLocks
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
         SqlWriteClientAdmission.RequireScopedPilot(connection);
 
-        BindAcquisition(command, plan, lockTimeoutMs);
+        BindAcquisition(command, plan, lockTimeoutMs, prefixCount);
     }
 
     // Closed enum -> constant SQL literal. Resource names remain typed parameters.
     // Avoid allocating/transmitting a redundant mode parameter for every scope.
-    internal static void BindAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs)
+    internal static void BindAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs,
+        int? prefixCount = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(plan);
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
         if (plan.Requests.Count > 1000) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
+        var count = prefixCount ?? plan.Requests.Count;
+        if (count < 1 || count > plan.Requests.Count) throw new ArgumentOutOfRangeException(nameof(prefixCount));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
-        var sql = new StringBuilder("DECLARE @result int;\n");
-        for (var index = 0; index < plan.Requests.Count; index++)
+        command.CommandText = "DECLARE @result int;\n" + BindRange(command, plan, 0, count);
+    }
+
+    // Only the existing preparation batch uses this continuation, after the
+    // reserved prefix and journal lookup. Reuse the same lock SQL and indices.
+    internal static void AppendRemainingAcquisition(SqlCommand command, SqlWriteScopePlan plan, int prefixCount)
+    {
+        if (prefixCount < 1 || prefixCount >= plan.Requests.Count || plan.Requests.Count > 1000 ||
+            !command.Parameters.Contains("@timeout"))
+            throw new ArgumentException("An exact initial scope prefix is required.");
+        command.CommandText += BindRange(command, plan, prefixCount, plan.Requests.Count);
+    }
+
+    private static string BindRange(SqlCommand command, SqlWriteScopePlan plan, int start, int end)
+    {
+        var sql = new StringBuilder();
+        for (var index = start; index < end; index++)
         {
             var request = plan.Requests[index];
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -77,7 +96,7 @@ public static class SqlWriteScopeLocks
                 .Append("IF @result<0 BEGIN SELECT @result,").Append(suffix).Append("; RETURN; END;\n");
         }
         sql.Append("SELECT 0,-1;");
-        command.CommandText = sql.ToString();
+        return sql.ToString();
     }
 
     internal static void ReadAcquisition(SqlDataReader reader)

@@ -28,7 +28,8 @@ internal static class SqlWriteProtocolFixtureInstaller
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         using (var preflight = new SqlCommand("""
             SELECT CASE WHEN
-            """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " " + """
+            """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " AND " +
+            SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
               AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=@schema)
               AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
               AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
@@ -68,19 +69,19 @@ internal static class SqlWriteProtocolFixtureInstaller
 
         var epoch = Guid.NewGuid();
         using (var ddl = new SqlCommand(SqlWriteProtocolSchema.MetadataDdl, conn, tx)) ddl.ExecuteNonQuery();
+        var kinds = schema32 ? SqlWriteProtocolAdmission.Fixture32Kinds.ToArray() : new[] { "note_probe", "purchase_probe" };
         using (var marker = new SqlCommand("""
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');
             IF @@ROWCOUNT<>1 THROW 51006,'Missing exact journal generation',1;
-            IF @schema32=1
-                INSERT dbo.gmc_write_adapters VALUES(N'fixture32_position_note',2,0),(N'fixture32_position_numeric',2,0),(N'fixture32_procurement_fields',2,0),(N'fixture32_totals_articles',2,0),
-                    (N'fixture32_smr_mode_safe',2,0),(N'fixture32_smr_system_transfer',2,0),(N'fixture32_section_rename',2,0),(N'fixture32_mixed_existing_cells',2,0),(N'fixture32_section_order',2,0),(N'fixture32_position_order',2,0),(N'fixture32_act_charge',2,0);
-            ELSE
-                INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,0),(N'purchase_probe',2,0);
-            """, conn, tx))
+            INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES
+            """ + string.Join(",", kinds.Select((_, index) => $"(@kind{index},2,0)")) +
+            "; IF @@ROWCOUNT<>@kindCount THROW 51006,'Missing exact adapter installation',1;", conn, tx))
         {
             marker.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
-            marker.Parameters.Add("@schema32", SqlDbType.Bit).Value = schema32;
+            marker.Parameters.Add("@kindCount", SqlDbType.Int).Value = kinds.Length;
+            for (var index = 0; index < kinds.Length; index++)
+                marker.Parameters.Add($"@kind{index}", SqlDbType.NVarChar, 64).Value = kinds[index];
             marker.ExecuteNonQuery();
         }
         foreach (var table in tables)
@@ -103,9 +104,11 @@ internal static class SqlWriteProtocolFixtureInstaller
         using (var verify = new SqlCommand("SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
             " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
             " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
+            " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@kindCount " +
             " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1) THEN 1 ELSE 0 END;", conn, tx))
         {
             verify.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
+            verify.Parameters.Add("@kindCount", SqlDbType.Int).Value = kinds.Length;
             if (!Equals(verify.ExecuteScalar(), 1))
                 throw new InvalidOperationException("Installed guard coverage did not match the preflight.");
         }
