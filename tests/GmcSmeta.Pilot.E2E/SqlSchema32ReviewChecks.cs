@@ -7,6 +7,23 @@ using Microsoft.Data.SqlClient;
 /// All synthetic v31/v32 additions and membership changes roll back.</summary>
 internal static class SqlSchema32ReviewChecks
 {
+    // Same minimum synthetic shape for review and writer rehearsal. Not the
+    // real AGR10 migration, and never applied to a restored/working database.
+    internal const string SyntheticShapeDdl = """
+                ALTER TABLE dbo.contracts ADD discount_percent float NOT NULL DEFAULT(0),
+                    agreement_id bigint NULL, annex_number nvarchar(200) NOT NULL DEFAULT N'';
+                ALTER TABLE dbo.acts ADD discount_percent float NOT NULL DEFAULT(0),
+                    section_amounts_json nvarchar(max) NOT NULL DEFAULT N'',
+                    discount_override bit NOT NULL DEFAULT(0), manual_total_cents bigint NOT NULL DEFAULT(-1);
+                ALTER TABLE dbo.agreements ADD row_version rowversion NOT NULL;
+                ALTER TABLE dbo.agreements ADD CONSTRAINT UQ_s1_review_agreement_object UNIQUE(id,object_id);
+                ALTER TABLE dbo.contracts ADD CONSTRAINT FK_s1_review_contract_agreement_object
+                    FOREIGN KEY(agreement_id,object_id) REFERENCES dbo.agreements(id,object_id);
+                CREATE TABLE dbo.agreement_migration_links(document_id bigint NOT NULL PRIMARY KEY,agreement_id bigint NOT NULL);
+                INSERT dbo.meta([key],[value]) VALUES(N'agr10_schema_manifest',N'AGR10-expand-1');
+                UPDATE dbo.meta SET [value]=N'32' WHERE [key]=N'schema_version';
+                """;
+
     // Separate explicitly approved read-only copy; never use the application's
     // normal connection string or attempt to provision/restore the database.
     internal static int RunRestoredCopy(string outputFile)
@@ -60,20 +77,7 @@ internal static class SqlSchema32ReviewChecks
             // Synthetic minimum review shape only: do not label it an actual
             // schema32 copy. PilotSchema already has simplified agreement
             // tables; the real migration must be rehearsed separately.
-            Execute("""
-                ALTER TABLE dbo.contracts ADD discount_percent float NOT NULL DEFAULT(0),
-                    agreement_id bigint NULL, annex_number nvarchar(200) NOT NULL DEFAULT N'';
-                ALTER TABLE dbo.acts ADD discount_percent float NOT NULL DEFAULT(0),
-                    section_amounts_json nvarchar(max) NOT NULL DEFAULT N'',
-                    discount_override bit NOT NULL DEFAULT(0), manual_total_cents bigint NOT NULL DEFAULT(-1);
-                ALTER TABLE dbo.agreements ADD row_version rowversion NOT NULL;
-                ALTER TABLE dbo.agreements ADD CONSTRAINT UQ_s1_review_agreement_object UNIQUE(id,object_id);
-                ALTER TABLE dbo.contracts ADD CONSTRAINT FK_s1_review_contract_agreement_object
-                    FOREIGN KEY(agreement_id,object_id) REFERENCES dbo.agreements(id,object_id);
-                CREATE TABLE dbo.agreement_migration_links(document_id bigint NOT NULL PRIMARY KEY,agreement_id bigint NOT NULL);
-                INSERT dbo.meta([key],[value]) VALUES(N'agr10_schema_manifest',N'AGR10-expand-1');
-                UPDATE dbo.meta SET [value]=N'32' WHERE [key]=N'schema_version';
-                """);
+            Execute(SyntheticShapeDdl);
             shape = SqlWriteSchemaReview.Capture(conn, tx, nonce);
             if (shape.Environment.Schema != "32" || shape.Environment.AgreementManifest != "AGR10-expand-1" ||
                 shape.Blockers.Any(b => b.StartsWith("Missing or incompatible column:", StringComparison.Ordinal) ||
