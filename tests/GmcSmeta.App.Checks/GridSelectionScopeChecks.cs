@@ -46,6 +46,15 @@ internal static class GridSelectionScopeChecks
         Require(GridSelectionScope.RestoreCell(grid, b, first), "Valid cell restore failed.");
         Require(GridSelectionScope.RestoreCell(grid, b, first) && grid.SelectedCells.Count == 1,
             "Repeated restoration must not duplicate a cell.");
+        var staleEqualRow = new Row("B");
+        var staleCell = new DataGridCellInfo(staleEqualRow, first);
+        Require(!GridSelectionScope.ContainsCell(grid, staleCell),
+            "An equal row from another snapshot is not the selected row.");
+        Require(!GridSelectionScope.RestoreCell(grid, staleEqualRow, first),
+            "An equal row from another snapshot must not be added.");
+        Require(!GridSelectionScope.SelectSingleCell(grid, staleCell) &&
+            grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, b),
+            "A stale target must not clear or move the real selection.");
         var captured = GridSelectionScope.CaptureCells<Row>(grid, row => row.Name == "B" ? 2L : 1L);
         var replacement = new Row("B2");
         grid.ItemsSource = new[] { a, replacement, c };

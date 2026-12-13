@@ -34,18 +34,23 @@ internal static class GridSelectionScope
     }
 
     internal static bool ContainsCell(DataGrid grid, DataGridCellInfo cell) =>
-        cell.IsValid && cell.Column is { Visibility: Visibility.Visible } &&
-        grid.Columns.Contains(cell.Column) && grid.Items.Contains(cell.Item) &&
-        grid.SelectedCells.Contains(cell);
+        IsCurrentVisibleCell(grid, cell) && grid.SelectedCells.Contains(cell);
+
+    private static bool IsCurrentVisibleCell(DataGrid grid, DataGridCellInfo cell)
+    {
+        if (!cell.IsValid || cell.Column is not { Visibility: Visibility.Visible } ||
+            !grid.Columns.Contains(cell.Column)) return false;
+        int index = grid.Items.IndexOf(cell.Item);
+        return index >= 0 && ReferenceEquals(grid.Items[index], cell.Item);
+    }
 
     internal static bool SelectSingleCell(DataGrid grid, DataGridCellInfo cell)
     {
-        if (!cell.IsValid || cell.Column is not { Visibility: Visibility.Visible } ||
-            !grid.Columns.Contains(cell.Column) || !grid.Items.Contains(cell.Item)) return false;
+        if (!IsCurrentVisibleCell(grid, cell)) return false;
         // Never discard an active, uncommittable editor to retarget a command.
         if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
             !grid.CommitEdit(DataGridEditingUnit.Row, true)) return false;
-        if (!grid.Items.Contains(cell.Item) || !grid.Columns.Contains(cell.Column)) return false;
+        if (!IsCurrentVisibleCell(grid, cell)) return false;
         grid.UnselectAllCells();
         grid.CurrentCell = cell;
         if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
@@ -113,8 +118,8 @@ internal static class GridSelectionScope
 
     internal static bool RestoreCell(DataGrid grid, object item, DataGridColumn column)
     {
-        if (column.Visibility != Visibility.Visible || !grid.Columns.Contains(column)) return false;
         var cell = new DataGridCellInfo(item, column);
+        if (!IsCurrentVisibleCell(grid, cell)) return false;
         if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
         return true;
     }
