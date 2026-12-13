@@ -67,7 +67,7 @@ public static class SqlWriteExecutor
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
-        }, reconciling: false);
+        }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent)
@@ -88,7 +88,7 @@ public static class SqlWriteExecutor
     }
 
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
-        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling)
+        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
 
@@ -99,7 +99,7 @@ public static class SqlWriteExecutor
         {
             conn = SqlServerDatabase.Open(connectionString);
             tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling);
+            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling, requiredKinds: requiredKinds);
             var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
