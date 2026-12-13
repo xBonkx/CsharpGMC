@@ -1,0 +1,175 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Coherent original for the existing SAFE metadata-only mode switch.
+/// Preview is not an authorization; the exact evidence is checked again
+/// inside the write transaction. Epoch marker is not a meta.rev dependency.</summary>
+public sealed class SqlSmrModeOriginal
+{
+    internal SqlTotalsArticleOriginal Identity { get; }
+    internal SqlServerSmrMode.ModeEvidence Evidence { get; }
+    public long ContractId => Identity.ContractId;
+    public Guid ProtocolEpoch => Identity.ProtocolEpoch;
+    public SmrModeSwitchSnapshot Snapshot => Evidence.Snapshot;
+
+    private SqlSmrModeOriginal(SqlTotalsArticleOriginal identity, SqlServerSmrMode.ModeEvidence evidence)
+    { Identity = identity; Evidence = evidence; }
+
+    internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        var identity = SqlTotalsArticleOriginal.Read(conn, tx, contractId, token);
+        var evidence = SqlServerSmrMode.ReadEvidence(conn, tx, contractId,
+            identity.ProtocolEpoch.ToString("N"), token, proveCanonical: true);
+        if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
+            !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
+            !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
+            evidence.RawMode.Value is not string)
+            throw new SqlWriteDependencyException("Exact SMR identity or raw mode unavailable.");
+        return new(identity, evidence);
+    }
+
+    public static SqlSmrModeOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        return Read(conn, tx, contractId, token);
+    }
+
+    public static Task<SqlSmrModeOriginal> CaptureAsync(string connectionString, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, ct), token);
+
+    public SmrModeSwitchPlan Preview(string mode)
+    {
+        var plan = SmrModeSwitchPlanning.Build(Snapshot, mode);
+        if (!plan.Allowed || plan.IsNoOp) return plan;
+        if (Evidence.CanonicalPositionSmr is not decimal canonical ||
+            !CanonicalMatches(Evidence.RawStored, canonical))
+            return plan with { Allowed = false, RefusalReason = "Канонический расчёт СМР не совпадает с сохранённой суммой." };
+        return plan;
+    }
+
+    internal static bool CanonicalMatches(SqlWriteValue rawStored, decimal canonical) =>
+        (rawStored.Value is double stored ? Money.FromDouble(stored) : 0m) == canonical;
+
+    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        foreach (var dependency in Identity.Dependencies([])) yield return dependency;
+        SqlWriteExpectation Fact(string name, object value) =>
+            new(new(SqlWriteEntity.Contract, ContractId, name), SqlWriteValue.From(value));
+        yield return Fact("locked", Snapshot.Locked);
+        yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_amount"), Evidence.RawStored);
+        yield return Fact("smr_position_sum", Snapshot.PositionSmrAmount);
+        yield return Fact("smr_canonical_position_sum", Evidence.CanonicalPositionSmr!.Value);
+        yield return Fact("smr_reprice_count", Snapshot.PricesThatWouldBeOverwritten);
+        yield return Fact("smr_formula_risk_count", Snapshot.WorkPriceFormulasAtRisk);
+        yield return Fact("smr_stage_money", Snapshot.StageMoney);
+        yield return Fact("smr_has_acts", Snapshot.HasActsOrPostedQuantities);
+        yield return Fact("smr_has_linked_ds", Snapshot.HasLinkedSupplementaryAgreements);
+    }
+
+    internal bool SameEvidence(SqlSmrModeOriginal other) =>
+        Identity.SameIdentity(other.Identity) && Evidence == other.Evidence;
+
+    internal SqlSmrModeOriginal WithConfirmedMode(string mode) =>
+        new(Identity, Evidence with { RawMode = SqlWriteValue.From(mode),
+            Snapshot = Snapshot with { CurrentMode = mode } });
+}
+
+/// <summary>Conservative one-contract SAFE switch. All admitted row and
+/// article writers share contract State/Structure/Membership scopes, which
+/// this operation takes exclusively for the proof/commit. Other contracts
+/// are not fenced by a global revision. No destructive conversions.</summary>
+public sealed class SqlSmrModeCommand : ISqlWriteAdapter
+{
+    public const string CommandKind = "smr_mode_safe";
+    public const string HistoryKind = "smr_mode_safe_history";
+    private readonly SqlSmrModeOriginal original;
+    private readonly SqlWriteScopePlan scope;
+    public SqlWriteIntent Intent { get; }
+    public string Kind => Intent.Kind;
+
+    private SqlSmrModeCommand(SqlSmrModeOriginal original, SqlWriteIntent intent)
+    {
+        this.original = original;
+        Intent = intent;
+        scope = new(original.Identity.IdentityScopes().Select(s =>
+            s.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, original.Identity.ObjectId, SqlWriteScopeRole.State)
+                ? s : s with { Mode = SqlWriteLockMode.Exclusive })
+            .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
+            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    public static SqlSmrModeCommand Create(SqlSmrModeOriginal original, Guid operationId, Guid session, string mode)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        var plan = original.Preview(mode);
+        if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
+        return new(original, new(operationId, session, CommandKind,
+            [new(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
+                original.Evidence.RawMode, SqlWriteValue.From(mode))],
+            original.Dependencies(), protocolEpoch: original.ProtocolEpoch));
+    }
+
+    public SqlSmrModeCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
+    {
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, HistoryKind);
+        var current = original.WithConfirmedMode((string)Intent.Changes[0].Desired.Value!);
+        if (!current.Preview((string)inverse.Changes[0].Desired.Value!).Allowed)
+            throw new SqlWriteDependencyException("Confirmed mode switch does not have a safe inverse.");
+        return new(current, inverse);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (Intent.RequestFingerprint != intent.RequestFingerprint)
+            throw new ArgumentException("Exact prepared SMR intent required.", nameof(intent));
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId);
+        if (!original.SameEvidence(current))
+            throw new SqlWriteDependencyException("Displayed SMR switch evidence changed; refresh preview.");
+        var change = intent.Changes.Single();
+        var mode = (string)change.Desired.Value!;
+        var plan = current.Preview(mode);
+        if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
+        if (plan.IsNoOp) return new(intent, [new(change.Target, change.Expected, change.Expected)]);
+        using var cmd = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @actual TABLE(before_mode nvarchar(8),after_mode nvarchar(8));
+            UPDATE dbo.contracts SET smr_mode=@mode
+                OUTPUT deleted.smr_mode,inserted.smr_mode INTO @actual
+                WHERE id=@id AND object_id=@object AND smr_mode=@old AND locked=0;
+            IF @@ROWCOUNT<>1 THROW 51007,'SMR mode changed',1;
+            INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                VALUES(@ts,@user,N'contract',@id,N'update',@details,@id,@object);
+            IF @@ROWCOUNT<>1 THROW 51007,'SMR audit incomplete',1;
+            SELECT before_mode,after_mode FROM @actual;
+            """, conn, tx);
+        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = mode;
+        cmd.Parameters.Add("@old", SqlDbType.NVarChar, 8).Value = change.Expected.Value!;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
+        cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
+            "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
+            "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N");
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) throw new InvalidDataException("Missing SMR receipt.");
+        var actual = new SqlWriteAppliedChange(change.Target, SqlWriteValue.From(r.GetString(0)), SqlWriteValue.From(r.GetString(1)));
+        if (r.Read() || r.NextResult()) throw new InvalidDataException("Ambiguous SMR receipt.");
+        return new(intent, [actual]);
+    }
+}
