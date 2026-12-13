@@ -1,0 +1,87 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlSchema32ActChargeChecks
+{
+    internal sealed record Result(string[] Outcomes,SqlActChargeCommand Confirmed,SqlActChargeCommand Delayed);
+    internal static Result Run(string cs,string nonce,Guid session,Guid peer,int contract,int signedContract)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes=new List<string>();
+        void Check(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
+        T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        long Act(int doc)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT id FROM dbo.acts WHERE contract_id=@doc",conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        },default));
+        var act=Act(contract);
+        var signed=Act(signedContract);
+        SqlActChargeOriginal Capture(SqlActChargeField field)=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,act,field));
+        SqlActChargeCommand Make(SqlActChargeOriginal basis,decimal amount,Guid? owner=null)=>
+            SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner??session,amount);
+        SqlWriteExecutionResult Execute(SqlActChargeCommand command)=>SqlWriteExecutor.Execute(cs,command.Intent,command);
+        SqlWriteExecutionResult Applied(SqlActChargeCommand command)
+        {
+            var result=Execute(command);
+            Check(SqlWriteReceipt.IsConfirmed(command.Intent.ClientSessionId,command.Intent,result),
+                "KS charge failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        void Refuse(Action action)
+        {
+            try { action(); } catch(SqlWriteDependencyException) { return; }
+            throw new InvalidOperationException("Ineligible KS charge original accepted.");
+        }
+        SqlServerActs.ActInfo Canonical()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(),default));
+        var pnr=Capture(SqlActChargeField.Pnr);
+        var transport=Capture(SqlActChargeField.Transport);
+        var baseline=Canonical();
+        Check(Execute(Make(pnr,10m)).State==SqlWriteExecutionState.Rejected,"Disabled KS writer executed.");
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,signedContract,signed,SqlActChargeField.Pnr)));
+        Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,signed,SqlActChargeField.Transport)));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_act_charge' AND protocol_version=2 AND enabled=0",conn,tx);
+            Check(enable.ExecuteNonQuery()==1,"Exact KS charge registration missing.");
+            tx.Commit();
+        }
+        var own=Make(pnr,12.5m);
+        var foreign=Make(transport,23.75m,peer);
+        Check(!own.PrepareScope(own.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Independent act charge scopes overlap.");
+        Applied(foreign);
+        var ack=Applied(own);
+        var totals=Canonical();
+        Check(ack.Receipt?.Changes.Count==1 && Execute(own).AlreadyRecorded &&
+            totals.Pnr==12.5m && totals.Transport==23.75m && totals.Materials==baseline.Materials &&
+            totals.Smr==baseline.Smr && totals.Lines==baseline.Lines && totals.Number==baseline.Number,
+            "Canonical act totals lost charge or changed another field.");
+        Pass("s1_schema32_act_charge_legal_draft_disabled_signed_guard_and_canonical_amounts");
+
+        var undo=own.CreateInverse(session,ack,Guid.NewGuid());
+        var undone=Applied(undo);
+        var reverted=Canonical();
+        Check(reverted.Pnr==baseline.Pnr && reverted.Transport==23.75m &&
+            reverted.Materials==baseline.Materials && reverted.Number==baseline.Number,
+            "Own charge inverse changed peer amount or act lines.");
+        var redo=undo.CreateInverse(session,undone,Guid.NewGuid());
+        var redone=Applied(redo);
+        Check(Canonical()==totals,"Charge redo did not restore canonical act.");
+        var stale=redo.CreateInverse(session,redone,Guid.NewGuid());
+        Applied(Make(Capture(SqlActChargeField.Pnr),44m,peer));
+        Check(Execute(stale).State==SqlWriteExecutionState.Rejected && Canonical().Pnr==44m &&
+            Canonical().Transport==23.75m &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            Execute(stale).State==SqlWriteExecutionState.ConfirmedFenced,"Stale KS inverse overwrote peer or replayed.");
+        Pass("s1_schema32_act_charge_own_history_peer_overlap_and_terminal_fence");
+        return new(outcomes.ToArray(),redo,Make(Capture(SqlActChargeField.Pnr),55m));
+    }
+}

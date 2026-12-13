@@ -7,7 +7,8 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
-        int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow)
+        int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
+        int ksContract,long ksRow,int signedKsContract,long signedKsRow)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -118,6 +119,32 @@ internal static class SqlSchema32NoteWriterChecks
             {
                 order.Parameters.Add("@doc",SqlDbType.BigInt).Value=reorderContract;
                 order.ExecuteNonQuery();
+            }
+            // Two separately owned legal main documents on different objects.
+            // One draft and one signed act; one ordinary root line per act.
+            using (var ks = new SqlCommand("""
+                INSERT dbo.agreements(object_id,number) SELECT object_id,number FROM dbo.contracts WHERE id IN (@draft,@signed);
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing legal KS fixture',1;
+                UPDATE c SET kind=N'main',form=N'',agreement_id=g.id
+                FROM dbo.contracts c JOIN dbo.agreements g ON g.object_id=c.object_id AND g.number=c.number
+                WHERE c.id IN (@draft,@signed);
+                IF @@ROWCOUNT<>2 THROW 51007,'Incomplete legal KS fixture',1;
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    SELECT id,N'1',CONVERT(date,'20261214'),CONVERT(date,'20261201'),CONVERT(date,'20261214'),
+                        CONVERT(bit,CASE WHEN id=@signed THEN 1 ELSE 0 END)
+                    FROM dbo.contracts WHERE id IN (@draft,@signed);
+                IF @@ROWCOUNT<>2 THROW 51007,'Incomplete KS act fixture',1;
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    SELECT id,CASE WHEN contract_id=@signed THEN @signedRow ELSE @draftRow END,1,17.5,0
+                    FROM dbo.acts WHERE contract_id IN (@draft,@signed);
+                IF @@ROWCOUNT<>2 THROW 51007,'Incomplete KS line fixture',1;
+                """,conn,tx))
+            {
+                ks.Parameters.Add("@draft",SqlDbType.BigInt).Value=ksContract;
+                ks.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedKsContract;
+                ks.Parameters.Add("@draftRow",SqlDbType.BigInt).Value=ksRow;
+                ks.Parameters.Add("@signedRow",SqlDbType.BigInt).Value=signedKsRow;
+                ks.ExecuteNonQuery();
             }
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""
@@ -445,6 +472,8 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(sectionOrder.Outcomes);
         var positionOrder = SqlSchema32PositionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow);
         results.AddRange(positionOrder.Outcomes);
+        var ksCharge=SqlSchema32ActChargeChecks.Run(cs,nonce,session,peer,ksContract,signedKsContract);
+        results.AddRange(ksCharge.Outcomes);
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {
@@ -470,8 +499,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 10 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all ten reviewed writers.");
+        Check(stopped.DisabledKinds == 11 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all eleven reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -508,6 +537,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteExecutor.Execute(cs,positionOrder.Delayed.Intent,positionOrder.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
             "Frozen position reorder lost receipt or admitted replay.");
         Pass("s1_schema32_position_order_freeze_and_terminal_evidence");
+        Check(SqlWriteExecutor.Execute(cs,ksCharge.Delayed.Intent,ksCharge.Delayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,ksCharge.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,ksCharge.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,ksCharge.Delayed.Intent,ksCharge.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen KS charge lost receipt or admitted replay.");
+        Pass("s1_schema32_act_charge_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&

@@ -66,17 +66,19 @@ internal static class SqlConcurrencyBaselineChecks
             var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("Synthetic SQL-CONCUR baseline"), Rev());
             // The schema32 rehearsal also needs a zero-money unsigned SMR/structure contract.
             // Other baseline modes retain their original two-document shape.
-            var docs = new int[schema32Writer ? 6 : 2];
+            var docs = new int[schema32Writer ? 8 : 2];
             var rows = new long[docs.Length];
             for (var i = 0; i < docs.Length; i++)
             {
-                docs[i] = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                var documentObject=i>=6 ? SqlServerWorkspace.CreateObject(cs,
+                    new ObjectProperties("Synthetic KS charge "+i),Rev()) : obj;
+                docs[i] = checked((int)SqlServerWorkspace.CreateEmptyContract(cs, documentObject,
                     new("kp", "Baseline " + i, "13.12.2026", "Baseline " + i, null, null), Rev()));
                 var system = SqlServerDatabase.AddSection(cs, docs[i], "Synthetic rows", false, null, Rev()).SystemId!.Value;
                 using var insert = new SqlCommand(";WITH n AS(SELECT TOP(@count) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i " +
                     "FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.positions(system_id,name,qty,price,[order]) " +
                     "SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n", seed);
-                insert.Parameters.Add("@count", SqlDbType.Int).Value = rowsPerDocument;
+                insert.Parameters.Add("@count", SqlDbType.Int).Value = i>=6 ? 1 : rowsPerDocument;
                 insert.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
                 insert.ExecuteNonQuery();
                 using var first = new SqlCommand("SELECT MIN(id) FROM dbo.positions WHERE system_id=@system", seed);
@@ -87,7 +89,7 @@ internal static class SqlConcurrencyBaselineChecks
             if (schema32Writer)
             {
                 phase = "schema32_note_writer";
-                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5]);
+                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5], docs[6], rows[6], docs[7], rows[7]);
                 status = "PASS";
                 return 0;
             }
@@ -206,8 +208,8 @@ internal static class SqlConcurrencyBaselineChecks
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
                 ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 6 : 2, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR and section rename/order; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 8 : 2, AdditionalKsDocuments = schema32Writer ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, ProviderSamples = trace.Samples.ToArray()
             };
             File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
