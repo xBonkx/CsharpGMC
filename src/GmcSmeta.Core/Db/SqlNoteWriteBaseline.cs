@@ -10,6 +10,7 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 public sealed class SqlNoteWriteBaseline
 {
+    internal const int MaxRefreshPositions = 256;
     public Guid ProtocolEpoch { get; }
     public long ContractId { get; }
     public long PositionId { get; }
@@ -26,11 +27,12 @@ public sealed class SqlNoteWriteBaseline
     // No meta HOLDLOCK/range lock: v2 state/membership scopes protect absence/eligibility.
     // Unconverted business writers are rejected by the admitted database's DML guards.
     private const string CandidateSql = """
-        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form
-        FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form,requested.ordinal
+        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+        JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
         CROSS JOIN dbo.gmc_write_protocol pm
-        WHERE p.id=@position AND c.id=@contract AND pm.id=1 AND pm.protocol_version=2
+        WHERE c.id=requested.contract_id AND pm.id=1 AND pm.protocol_version=2
           AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')
           AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
@@ -43,6 +45,7 @@ public sealed class SqlNoteWriteBaseline
           AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
+        ORDER BY requested.ordinal;
         """;
 
     private SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId)
@@ -112,24 +115,27 @@ public sealed class SqlNoteWriteBaseline
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets)
     {
+        if (targets.Count is < 1 or > MaxRefreshPositions)
+            throw new ArgumentOutOfRangeException(nameof(targets));
         using var command = new SqlCommand { Connection = conn, Transaction = tx };
+        var values = new string[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
-            command.CommandText += CandidateSql.Replace("@position", "@position" + index)
-                .Replace("@contract", "@contract" + index) + ";\n";
-            command.Parameters.Add("@position" + index, SqlDbType.BigInt).Value = targets[index].PositionId;
-            command.Parameters.Add("@contract" + index, SqlDbType.BigInt).Value = targets[index].ContractId;
+            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            values[index] = "(@contract" + suffix + ",@position" + suffix + "," + suffix + ")";
+            command.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = targets[index].PositionId;
+            command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = targets[index].ContractId;
         }
+        command.CommandText = CandidateSql.Replace("{{targets}}", string.Join(",", values));
         using var reader = command.ExecuteReader();
         var result = new SqlNoteWriteBaseline[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
-            if (index > 0 && !reader.NextResult() || !reader.Read())
+            if (!reader.Read() || reader.GetInt32(10) != index)
                 throw new SqlWriteDependencyException("Note target is missing, protected, linked or outside the supported original scope.");
             result[index] = new(reader, targets[index].ContractId, targets[index].PositionId);
-            if (reader.Read()) throw new InvalidDataException("Ambiguous note original.");
         }
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected note original result.");
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous or unexpected note original result.");
         return Array.AsReadOnly(result);
     }
 
