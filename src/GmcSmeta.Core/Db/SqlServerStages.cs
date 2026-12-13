@@ -267,43 +267,8 @@ public static partial class SqlServerStages
                     "Распределение по этапам изменилось. Сначала обнови смету.", rev);
         }
 
-        if (currentId is long protectedRow)
-            RequireUncommittedQuantity(conn, tx, protectedRow, qty);
-
-        if (qty <= (decimal)Eps)
-        {
-            if (currentId is long rowId)
-            {
-                DropStageRow(conn, tx, rowId);
-                DropEmptySystems(conn, tx, stageId);
-            }
-        }
-        else if (currentId is null)
-        {
-            var stageSystemId = StageSystemFor(conn, tx, stageId, srcSystemId, srcSystemPath);
-            currentId = CopyStageRow(conn, tx, stageId, stageSystemId, srcPositionId, qty, null);
-            if (!string.IsNullOrEmpty(qtyFormula))
-            {
-                using var formula = new SqlCommand("UPDATE dbo.positions SET formulas=@f WHERE id=@id", conn, tx);
-                formula.Parameters.Add("@f", SqlDbType.NVarChar, -1).Value = StageQtyFormulas(conn, tx, currentId.Value, qtyFormula);
-                formula.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-                formula.ExecuteNonQuery();
-            }
-            SyncStageChildren(conn, tx, stageId, srcPositionId, currentId.Value,
-                stageSystemId, srcQty, qty);
-        }
-        else
-        {
-            using var update = new SqlCommand(
-                "UPDATE dbo.positions SET qty=@q, formulas=@formulas WHERE id=@id", conn, tx);
-            update.Parameters.Add("@q", SqlDbType.Float).Value = (double)qty;
-            update.Parameters.AddWithValue("@formulas", StageQtyFormulas(conn, tx, currentId.Value, qtyFormula));
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-            update.ExecuteNonQuery();
-            var parentSystem = StageSystemFor(conn, tx, stageId, srcSystemId, srcSystemPath);
-            SyncStageChildren(conn, tx, stageId, srcPositionId, currentId.Value,
-                parentSystem, srcQty, qty);
-        }
+        SetQtyCore(conn, tx, stageId, srcPositionId, srcSystemId, srcSystemPath,
+            srcQty, qty, currentId, qtyFormula, inlineEdit: true);
 
         if (Math.Abs(oldQty - qty) > (decimal)Eps)
         {
@@ -326,10 +291,7 @@ public static partial class SqlServerStages
         }
         // The full KP is never modified by allocating a stage. Both the
         // stage's money and any computed «Остаток» stay in this transaction.
-        RefreshMoney(conn, tx, fullId, stageId);
-        var restId = RestDoc(conn, tx, fullId);
-        if (restId is long rest && rest != stageId)
-            SyncRestCore(conn, tx, fullId, rest);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, [stageId], stageId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
             expectedRevision, rev, updated, documentBefore);
@@ -828,9 +790,7 @@ public static partial class SqlServerStages
         if (StageWriteProblem(conn, tx, fullId, stageId) is { } problem)
             return (SqlServerDatabase.SaveResult.Fail(problem, rev), 0);
         var n = PutRestCore(conn, tx, fullId, stageId);
-        RefreshMoney(conn, tx, fullId, stageId);
-        var rest = RestDoc(conn, tx, fullId);
-        if (rest is long restId && restId != stageId) SyncRestCore(conn, tx, fullId, restId);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, [stageId], stageId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
             expectedRevision, rev, updated, documentBefore);
@@ -859,9 +819,7 @@ public static partial class SqlServerStages
             if (existing.TryGetValue(row.SrcId, out var mine))
                 SetQtyCore(conn, tx, stageId, fullId, row, 0m, mine.Id);
         }
-        RefreshMoney(conn, tx, fullId, stageId);
-        var rest = RestDoc(conn, tx, fullId);
-        if (rest is long restId && restId != stageId) SyncRestCore(conn, tx, fullId, restId);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, [stageId], stageId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
             expectedRevision, rev, updated, documentBefore);
@@ -951,6 +909,16 @@ public static partial class SqlServerStages
         if (RestDoc(conn, tx, fullId) is long restId)
             SyncRestCore(conn, tx, fullId, restId);
         SyncParentMoney(conn, tx, fullId);
+    }
+
+    // All allocations and derived amounts/rest use the same caller transaction.
+    private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
+        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null)
+    {
+        RefreshMoneyForStages(conn, tx, fullId, stageIds);
+        var rest = RestDoc(conn, tx, fullId);
+        if (rest is long restId && restId != excludedRestId)
+            SyncRestCore(conn, tx, fullId, restId);
     }
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId)
@@ -1069,33 +1037,54 @@ public static partial class SqlServerStages
     }
 
     private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
-        long fullId, StageTableRow row, decimal qty, long? currentId)
+        long fullId, StageTableRow row, decimal qty, long? currentId) =>
+        SetQtyCore(conn, tx, stageId, row.SrcId, row.SystemId, row.SystemName,
+            row.Qty, qty, currentId, qtyFormula: null, inlineEdit: false);
+
+    // One caller-transaction allocation mutation for inline and bulk paths.
+    // Preserve the original differences: inline removes quantities <= Eps
+    // and prunes empty systems; bulk uses exact zero and no inline pruning.
+    // The caller must prove admission, ownership and dependent effects.
+    private static void SetQtyCore(SqlConnection conn, SqlTransaction tx, long stageId,
+        long sourceId, long sourceSystemId, string sourceSystemPath, decimal sourceQty,
+        decimal qty, long? currentId, string? qtyFormula, bool inlineEdit)
     {
-        if (currentId is long existingRow)
-            RequireUncommittedQuantity(conn, tx, existingRow, qty);
-        if (qty <= 0m)
+        if (currentId is long protectedRow)
+            RequireUncommittedQuantity(conn, tx, protectedRow, qty);
+
+        if (qty <= (inlineEdit ? (decimal)Eps : 0m))
         {
-            if (currentId is long id) DropStageRow(conn, tx, id);
+            if (currentId is long rowId)
+            {
+                DropStageRow(conn, tx, rowId);
+                if (inlineEdit) DropEmptySystems(conn, tx, stageId);
+            }
         }
         else if (currentId is null)
         {
-            var stageSystemId = StageSystemFor(conn, tx, stageId, row.SystemId, row.SystemName);
-            var stageParent = CopyStageRow(conn, tx, stageId, stageSystemId, row.SrcId, qty, null);
-            SyncStageChildren(conn, tx, stageId, row.SrcId, stageParent, stageSystemId, row.Qty, qty);
+            var stageSystemId = StageSystemFor(conn, tx, stageId, sourceSystemId, sourceSystemPath);
+            currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, qty, null);
+            if (!string.IsNullOrEmpty(qtyFormula))
+            {
+                using var formula = new SqlCommand("UPDATE dbo.positions SET formulas=@f WHERE id=@id", conn, tx);
+                formula.Parameters.Add("@f", SqlDbType.NVarChar, -1).Value = StageQtyFormulas(conn, tx, currentId.Value, qtyFormula);
+                formula.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
+                formula.ExecuteNonQuery();
+            }
+            SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
+                stageSystemId, sourceQty, qty);
         }
         else
         {
-            using (var update = new SqlCommand(
-                "UPDATE dbo.positions SET qty=@q, formulas=@formulas WHERE id=@id", conn, tx))
-            {
-                update.Parameters.Add("@q", SqlDbType.Float).Value = (double)qty;
-                update.Parameters.AddWithValue("@formulas", RemoveQtyFormula(conn, tx, currentId.Value));
-                update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-                update.ExecuteNonQuery();
-            }
-            var stageSystem = StageSystemFor(conn, tx, stageId, row.SystemId, row.SystemName);
-            SyncStageChildren(conn, tx, stageId, row.SrcId, currentId.Value, stageSystem,
-                row.Qty, qty);
+            using var update = new SqlCommand(
+                "UPDATE dbo.positions SET qty=@q, formulas=@formulas WHERE id=@id", conn, tx);
+            update.Parameters.Add("@q", SqlDbType.Float).Value = (double)qty;
+            update.Parameters.AddWithValue("@formulas", StageQtyFormulas(conn, tx, currentId.Value, qtyFormula));
+            update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
+            update.ExecuteNonQuery();
+            var parentSystem = StageSystemFor(conn, tx, stageId, sourceSystemId, sourceSystemPath);
+            SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
+                parentSystem, sourceQty, qty);
         }
     }
 

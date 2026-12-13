@@ -68,6 +68,47 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
     }
 
     [Fact]
+    public void StageInlineAndBulkReuseOneAllocationMutationAndPreserveLegacyDifferences()
+    {
+        var code = Read("GmcSmeta.Core", "Db/SqlServerStages.cs");
+        Assert.Contains("srcQty, qty, currentId, qtyFormula, inlineEdit: true);", code);
+        Assert.Contains("row.Qty, qty, currentId, qtyFormula: null, inlineEdit: false);", code);
+        var start = code.IndexOf("long sourceId, long sourceSystemId, string sourceSystemPath, decimal sourceQty,", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = code.IndexOf("    private static decimal CurrentQty", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var mutation = code[start..end];
+        Assert.Contains("RequireUncommittedQuantity(conn, tx, protectedRow, qty);", mutation);
+        Assert.Contains("qty <= (inlineEdit ? (decimal)Eps : 0m)", mutation);
+        Assert.Contains("if (inlineEdit) DropEmptySystems", mutation);
+        Assert.Contains("StageQtyFormulas(conn, tx, currentId.Value, qtyFormula)", mutation);
+        Assert.DoesNotContain("BumpPositionRevision", mutation);
+        Assert.DoesNotContain("tx.Commit()", mutation);
+    }
+
+    [Fact]
+    public void StageBatchMutationHasNoIndependentRevisionOrCommitAndKeepsWholeGroupGuards()
+    {
+        var code = Read("GmcSmeta.Core", "Db/SqlServerStages.Batch.cs");
+        var start = code.IndexOf("    private static (int Positions, int Changes, string? Error) ChangeSelectedCore", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var wrapper = code[..start];
+        var mutation = code[start..];
+        Assert.Contains("LockRevision(conn, tx)", wrapper);
+        Assert.Contains("mutation.Changes == 0 ? rev : SqlServerDatabase.BumpPositionRevision", wrapper);
+        Assert.Contains("tx.Commit()", wrapper);
+        Assert.Contains("StageBatchPlanner.Matches", mutation);
+        Assert.Contains("StageWriteProblem", mutation);
+        Assert.True(mutation.IndexOf("StageWriteProblem", StringComparison.Ordinal) <
+            mutation.IndexOf("SetQtyCore(conn, tx", StringComparison.Ordinal));
+        Assert.Contains("RefreshAllocationMoneyAndRest", mutation);
+        Assert.DoesNotContain("LockRevision", mutation);
+        Assert.DoesNotContain("BumpPositionRevision", mutation);
+        Assert.DoesNotContain("BeginTransaction", mutation);
+        Assert.DoesNotContain("tx.Commit()", mutation);
+    }
+
+    [Fact]
     public void PaletteUsesCapturedConnectionAndExactSelectionAndReportsActualCount()
     {
         var code = Read("GmcSmeta.App", "EstimateView.Materials.cs");

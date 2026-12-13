@@ -62,10 +62,7 @@ public static partial class SqlServerStages
             return (noChange, 0);
         }
 
-        RefreshMoney(conn, tx, fullId, stageId);
-        var rest = RestDoc(conn, tx, fullId);
-        if (rest is long restId && restId != stageId)
-            SyncRestCore(conn, tx, fullId, restId);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, [stageId], stageId);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
             expectedRevision, rev, updated, documentBefore);

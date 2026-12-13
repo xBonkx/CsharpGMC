@@ -51,6 +51,23 @@ public static partial class SqlServerStages
             return StageBatchResult.Fail(
                 "КП изменилось в другом окне. Обнови смету и повтори.", rev);
 
+        var mutation = ChangeSelectedCore(conn, tx, fullId, targetStageId, action,
+            positionIds, expectedStageIds, expectedRows);
+        if (mutation.Error is { } error)
+            return StageBatchResult.Fail(error, rev);
+
+        var nextRevision = mutation.Changes == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new StageBatchResult(true, mutation.Positions, mutation.Changes, null, nextRevision);
+    }
+
+    // Existing allocation algorithm separated from legacy revision/commit.
+    // Private until complete scoped dependency and receipt coverage is proven.
+    private static (int Positions, int Changes, string? Error) ChangeSelectedCore(
+        SqlConnection conn, SqlTransaction tx, long fullId, long? targetStageId,
+        StageBatchPlanner.Action action, IReadOnlyCollection<long> positionIds,
+        IReadOnlyList<long> expectedStageIds, IReadOnlyCollection<StageBatchPlanner.Snapshot> expectedRows)
+    {
         // Lock and validate the whole source document, not just its visible
         // row IDs. No stage allocations from another full KP are permitted.
         using (var check = new SqlCommand(
@@ -61,36 +78,32 @@ public static partial class SqlServerStages
             using var r = check.ExecuteReader();
             if (!r.Read() || !r.IsDBNull(0) || r.IsDBNull(1) ||
                 !string.Equals(r.GetString(1), "kp", StringComparison.OrdinalIgnoreCase))
-                return StageBatchResult.Fail("Это не полное КП. Распределение отменено.", rev);
+                return (0, 0, "Это не полное КП. Распределение отменено.");
         }
 
         var (stages, table) = StageTable(conn, fullId, tx);
         if (!stages.Select(x => x.Id).SequenceEqual(expectedStageIds))
-            return StageBatchResult.Fail("Состав или порядок этапов изменился. Обнови смету.", rev);
+            return (0, 0, "Состав или порядок этапов изменился. Обнови смету.");
 
         var snapshots = table.Select(row => new StageBatchPlanner.Snapshot(
             row.SrcId, row.Qty, row.Rest, row.PerStage)).ToArray();
         if (!StageBatchPlanner.Matches(expectedRows, snapshots, positionIds, stages.Count))
-            return StageBatchResult.Fail(
-                "Количество в одной из выделенных строк изменилось. Обнови смету.", rev);
+            return (0, 0, "Количество в одной из выделенных строк изменилось. Обнови смету.");
 
         var targetIndex = action == StageBatchPlanner.Action.PutRemaining
             ? stages.FindIndex(stage => stage.Id == targetStageId) : -1;
         if (action == StageBatchPlanner.Action.PutRemaining && targetIndex < 0)
-            return StageBatchResult.Fail("Выбранный этап больше не существует.", rev);
+            return (0, 0, "Выбранный этап больше не существует.");
 
         var changes = StageBatchPlanner.Plan(snapshots, positionIds, stages.Count,
             action, targetIndex);
         if (changes.Count == 0)
-        {
-            tx.Commit();
-            return new StageBatchResult(true, 0, 0, null, rev);
-        }
+            return (0, 0, null);
 
         var touchedStages = changes.Select(x => x.StageIndex).Distinct().ToArray();
         foreach (var index in touchedStages)
             if (StageWriteProblem(conn, tx, fullId, stages[index].Id) is { } problem)
-                return StageBatchResult.Fail(problem + " Массовая операция отменена целиком.", rev);
+                return (0, 0, problem + " Массовая операция отменена целиком.");
 
         var byId = table.ToDictionary(x => x.SrcId);
         var objectId = ObjectOfContract(conn, tx, fullId);
@@ -119,18 +132,7 @@ public static partial class SqlServerStages
         if (audit.Count != 0)
             SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
 
-        RefreshMoneyForStages(conn, tx, fullId, touchedStages.Select(index => stages[index].Id));
-
-        // The computed rest, its components and monetary totals are refreshed
-        // only ONCE, in the SAME transaction as all allocations.
-        var restId = RestDoc(conn, tx, fullId);
-        if (restId is long rest)
-            SyncRestCore(conn, tx, fullId, rest);
-
-        var nextRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new StageBatchResult(true,
-            changes.Select(x => x.PositionId).Distinct().Count(), changes.Count,
-            null, nextRevision);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, touchedStages.Select(index => stages[index].Id));
+        return (changes.Select(x => x.PositionId).Distinct().Count(), changes.Count, null);
     }
 }
