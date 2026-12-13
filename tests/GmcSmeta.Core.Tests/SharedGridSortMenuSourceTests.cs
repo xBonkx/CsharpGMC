@@ -57,6 +57,13 @@ public sealed class SharedGridSortMenuSourceTests
         }
         var scope = Read("GridSelectionScope.cs");
         Assert.Contains("columns.Contains(cell.Column)", scope);
+        Assert.Contains("using var fence = new CellRestoreFence(grid);", scope);
+        Assert.Contains("_items.CollectionChanged += Changed;", scope);
+        Assert.Contains("_items.CollectionChanged -= Changed;", scope);
+        Assert.Contains("grid.Columns.CollectionChanged += Changed;", scope);
+        Assert.Contains("ReferenceEquals(_grid.ItemsSource, _source)", scope);
+        Assert.Contains("ToHashSet(CellReferenceComparer.Instance)", scope);
+        Assert.Contains("if (!fence.IsCurrent) return false;", scope);
         Assert.Contains("!IsCurrentRow(grid, item)", scope);
         Assert.Contains("if (!isCurrent()) return false;", scope);
         Assert.Contains("return isCurrent();", scope);

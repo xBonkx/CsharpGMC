@@ -279,3 +279,7 @@
 
 ## 13.12 — общий matcher обзора КС и выбора расценок (.05)
 - 13.12.2026 — GRID-UNIFY-01.05 PARTIAL: KsOverviewSearchIndex и оба списка RateTransferDialog используют GridSearchQuery, удалены отдельные lowercase/word loops, любые whitespace delimiters. Сохранены подписи/группы/суммы обзора и точные ID/ручные mappings переноса расценок. Source and 5000-row regressions prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
+
+## 13.12 — защита пакетного восстановления выделения (.03/.04)
+- 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: общий exact-reference CellReferenceComparer и CellRestoreFence в GridSelectionScope для selection replace/restore/group. Fence следит за ItemsSource, same-source collection reset и колонками, снимает handlers в Dispose; stale enumeration/reentrant change прерывает восстановление. Distinct live rows validated once per batch; FullRow command scopes unchanged. WPF/source cases prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
+- Приёмка: equal detached candidate, same-source reset, source rebind during enumeration/selection events, hidden column, group selection, large rectangle and active editor.

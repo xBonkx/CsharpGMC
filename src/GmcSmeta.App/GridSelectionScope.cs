@@ -1,4 +1,6 @@
 using GmcSmeta.Core.Domain;
+using System.Collections.Specialized;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -148,6 +150,7 @@ internal static class GridSelectionScope
         (long Id, DataGridColumn Column)[] cells, Func<T, long> identity,
         long? currentId, DataGridColumn? currentColumn, bool currentFirst = false) where T : class
     {
+        using var fence = new CellRestoreFence(grid);
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
         var restoreCurrent = currentId.HasValue && currentColumn is not null && columns.Contains(currentColumn);
         var wanted = cells.Where(cell => columns.Contains(cell.Column)).Select(cell => cell.Id).ToHashSet();
@@ -155,11 +158,11 @@ internal static class GridSelectionScope
         // FindUnique does not enumerate visible when no identities are requested.
         var rows = GridRestoreIdentity.FindUnique(visible, wanted, identity);
         T? RestoreAnchor() =>
-            restoreCurrent && rows.TryGetValue(currentId!.Value, out var row) &&
-            RestoreCurrentCell(grid, row, currentColumn) ? row : null;
+            fence.IsCurrent && restoreCurrent && rows.TryGetValue(currentId!.Value, out var row) &&
+            RestoreCurrentCell(grid, row, currentColumn) && fence.IsCurrent ? row : null;
         var anchor = currentFirst ? RestoreAnchor() : null;
-        ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
-            .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)));
+        if (!ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
+            .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)), fence)) return null;
         return currentFirst ? anchor : RestoreAnchor();
     }
 
@@ -167,21 +170,82 @@ internal static class GridSelectionScope
     {
         var rows = selection.Distinct(ReferenceEqualityComparer.Instance).ToArray();
         if (rows.Length == 0 || !GridEditInteraction.TryCommitEditor(grid)) return false;
+        using var fence = new CellRestoreFence(grid);
         var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
         if (columns.Length == 0 || rows.Any(row => !current.Contains(row))) return false;
-        ReplaceCells(grid, rows.SelectMany(row => columns.Select(column => new DataGridCellInfo(row, column))));
-        return true;
+        return ReplaceCells(grid, rows.SelectMany(row => columns.Select(column => new DataGridCellInfo(row, column))),
+            fence, targetsValidated: true);
     }
 
-    private static void ReplaceCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells)
+    private sealed class CellReferenceComparer : IEqualityComparer<DataGridCellInfo>
     {
-        var desired = cells.ToHashSet();
-        var before = grid.SelectedCells.ToHashSet();
+        internal static readonly CellReferenceComparer Instance = new();
+        public bool Equals(DataGridCellInfo a, DataGridCellInfo b) =>
+            ReferenceEquals(a.Item, b.Item) && ReferenceEquals(a.Column, b.Column);
+        public int GetHashCode(DataGridCellInfo cell) => HashCode.Combine(
+            cell.Item is { } row ? RuntimeHelpers.GetHashCode(row) : 0,
+            cell.Column is { } column ? RuntimeHelpers.GetHashCode(column) : 0);
+    }
+
+    // SelectedCellsChanged is synchronous and may rebind, refresh or replace
+    // columns. An exact-source check alone does not detect a same-source reset.
+    private sealed class CellRestoreFence : IDisposable
+    {
+        private readonly DataGrid _grid;
+        private readonly object? _source;
+        private readonly INotifyCollectionChanged _items;
+        private bool _changed;
+
+        internal CellRestoreFence(DataGrid grid)
+        {
+            _grid = grid;
+            _source = grid.ItemsSource;
+            _items = (INotifyCollectionChanged)grid.Items;
+            _items.CollectionChanged += Changed;
+            grid.Columns.CollectionChanged += Changed;
+        }
+
+        internal bool IsCurrent => !_changed && ReferenceEquals(_grid.ItemsSource, _source);
+        private void Changed(object? sender, NotifyCollectionChangedEventArgs e) => _changed = true;
+        public void Dispose()
+        {
+            _items.CollectionChanged -= Changed;
+            _grid.Columns.CollectionChanged -= Changed;
+        }
+    }
+
+    private static bool ReplaceCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
+        CellRestoreFence fence, bool targetsValidated = false)
+    {
+        if (!fence.IsCurrent) return false;
+        var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
+        var desired = cells.Where(cell => cell.IsValid && columns.Contains(cell.Column))
+            .ToHashSet(CellReferenceComparer.Instance);
+        if (!targetsValidated)
+        {
+            // Validate distinct row instances once, not once per cell.
+            var wanted = desired.Select(cell => cell.Item).ToHashSet(ReferenceEqualityComparer.Instance);
+            if (!AllCurrentRows(grid, wanted))
+            {
+                var current = grid.Items.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
+                desired.RemoveWhere(cell => !current.Contains(cell.Item));
+            }
+        }
+        if (!fence.IsCurrent) return false;
+        var before = grid.SelectedCells.ToHashSet(CellReferenceComparer.Instance);
         foreach (var cell in before)
+        {
+            if (!fence.IsCurrent) return false;
             if (!desired.Contains(cell)) grid.SelectedCells.Remove(cell);
+        }
         foreach (var cell in desired)
-            if (!before.Contains(cell)) grid.SelectedCells.Add(cell);
+        {
+            if (!fence.IsCurrent) return false;
+            if (cell.Column.Visibility == Visibility.Visible && !before.Contains(cell))
+                grid.SelectedCells.Add(cell);
+        }
+        return fence.IsCurrent;
     }
 
     // Restore only the resolved live cells, without clearing other selection.
@@ -190,13 +254,14 @@ internal static class GridSelectionScope
     internal static bool RestoreResolvedCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
         Func<bool> isCurrent)
     {
+        using var fence = new CellRestoreFence(grid);
         foreach (var cell in cells)
         {
-            if (!isCurrent()) return false;
+            if (!fence.IsCurrent || !isCurrent()) return false;
             if (cell.IsValid && cell.Column is not null)
                 RestoreCell(grid, cell.Item, cell.Column);
         }
-        return isCurrent();
+        return fence.IsCurrent && isCurrent();
     }
 
     internal static bool RestoreCell(DataGrid grid, object item, DataGridColumn column)

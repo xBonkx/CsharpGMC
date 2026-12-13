@@ -122,6 +122,9 @@ internal static class GridSelectionScopeChecks
             state.CurrentId == 2L && state.Column == second,
             "Shared state must capture selection and current cell independently.");
         grid.UnselectAllCells();
+        Require(GridSelectionScope.RestoreCellsAndCurrent(grid, new[] { new Row("B") },
+            captured, _ => 2L, 2L, first) is null && grid.SelectedCells.Count == 0,
+            "An equal row in a detached candidate list must never become selected.");
         var anchorOnly = GridSelectionScope.CaptureState<Row>(grid, row => ReferenceEquals(row, b) ? 2L : 1L);
         Require(anchorOnly.Cells.Length == 0 && anchorOnly.CurrentId == 2L && anchorOnly.Column == second,
             "Current cell alone must never become selected cells in the captured state.");
@@ -130,6 +133,16 @@ internal static class GridSelectionScopeChecks
             throw new InvalidOperationException("Empty capture must not scan visible rows."));
         GridSelectionScope.RestoreCells(grid, mustNotEnumerate, [], _ => 1L);
         Require(grid.SelectedCells.Count == 0, "Empty capture must clear the rebound selection.");
+        IEnumerable<Row> RetiredCandidates()
+        {
+            yield return b;
+            grid.ItemsSource = new[] { new Row("new snapshot") };
+            yield return c;
+        }
+        Require(GridSelectionScope.RestoreCellsAndCurrent(grid, RetiredCandidates(),
+            captured, _ => 2L, 2L, first) is null && grid.SelectedCells.Count == 0,
+            "A source replaced during identity resolution must reject the entire restore.");
+        grid.ItemsSource = new[] { a, b, c };
         Require(GridSelectionScope.SelectRows(grid, new[] { a, b }), "Group selection failed.");
         Require(grid.SelectedCells.Count == 4 &&
             GridSelectionScope.Rows(grid).ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(new object[] { a, b }),
