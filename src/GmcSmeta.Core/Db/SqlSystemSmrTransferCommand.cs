@@ -1,4 +1,3 @@
-using System.Data;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -134,50 +133,12 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             else writes.Add(new(change.Target.Id, before, change.Desired));
         }
         if (writes.Count != 0) actual.AddRange(SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId, writes));
-        if (mode.Expected.Equals(mode.Desired))
-            actual.Add(new(mode.Target, mode.Expected, mode.Expected));
-        else
-            actual.Add(ApplyMode(conn, tx, mode));
         if (writes.Count != 0 || !mode.Expected.Equals(mode.Desired))
-            Audit(conn, tx, intent);
+            actual.Add(SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
+                "SMR system transfer (" + original.Systems + "); " + intent.Kind +
+                "; op=" + intent.OperationId.ToString("N")));
+        else
+            actual.Add(new(mode.Target, mode.Expected, mode.Expected));
         return new(intent, actual);
-    }
-
-    private SqlWriteAppliedChange ApplyMode(SqlConnection conn, SqlTransaction tx, SqlWriteChange mode)
-    {
-        using var cmd = new SqlCommand("""
-            SET NOCOUNT ON;
-            DECLARE @actual TABLE(before_mode nvarchar(8),after_mode nvarchar(8));
-            UPDATE dbo.contracts SET smr_mode=@mode
-                OUTPUT deleted.smr_mode,inserted.smr_mode INTO @actual
-                WHERE id=@id AND object_id=@object AND locked=0 AND smr_mode=@old;
-            IF @@ROWCOUNT<>1 THROW 51007,'System transfer mode changed',1;
-            SELECT before_mode,after_mode FROM @actual;
-            """, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
-        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
-        cmd.Parameters.Add("@old", SqlDbType.NVarChar, 8).Value = mode.Expected.Value!;
-        cmd.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = mode.Desired.Value!;
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) throw new InvalidDataException("Missing transfer mode receipt.");
-        var actual = new SqlWriteAppliedChange(mode.Target, SqlWriteValue.From(r.GetString(0)), SqlWriteValue.From(r.GetString(1)));
-        if (r.Read() || r.NextResult()) throw new InvalidDataException("Ambiguous transfer mode receipt.");
-        return actual;
-    }
-
-    private void Audit(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
-    {
-        using var cmd = new SqlCommand("""
-            INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                VALUES(@ts,@user,N'contract',@id,N'update',@details,@id,@object);
-            IF @@ROWCOUNT<>1 THROW 51007,'System transfer audit incomplete',1;
-            """, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
-        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
-        cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-            "SMR system transfer (" + original.Systems + "); " + intent.Kind + "; op=" + intent.OperationId.ToString("N");
-        cmd.ExecuteNonQuery();
     }
 }
