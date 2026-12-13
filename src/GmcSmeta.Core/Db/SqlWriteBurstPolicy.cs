@@ -17,6 +17,8 @@ internal sealed class SqlWriteBurstPolicy
     private readonly Dictionary<string, SqlWriteLockMode> _blocked = new(StringComparer.Ordinal);
     private bool _isolating;
     private bool _stopped;
+    private OrderedWriteGate.Ticket? _previous;
+    private SqlWritePreparedCommand? _inFlight;
     internal bool AcceptNewSubmissions => !_isolating && !_stopped;
 
     internal SqlWriteBurstPolicy(Guid session, Guid epoch)
@@ -26,13 +28,17 @@ internal sealed class SqlWriteBurstPolicy
         _epoch = epoch;
     }
 
-    // Only the existing ordered consumer calls this. Contiguity must come from
-    // OrderedWriteGate.Ticket.ImmediatelyFollows, not queue length or timestamps.
-    internal SqlWriteBurstDecision BeforeNext(SqlWritePreparedCommand command, bool contiguous)
+    // Only the existing ordered consumer calls this. The policy does not claim
+    // or dispose reservations; it verifies their real FIFO relationship.
+    internal SqlWriteBurstDecision BeforeNext(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation)
     {
         ArgumentNullException.ThrowIfNull(command);
-        if (_stopped || !Owns(command.Intent)) return Stop();
-        if (!_isolating) return SqlWriteBurstDecision.Dispatch;
+        ArgumentNullException.ThrowIfNull(reservation);
+        if (_stopped || _inFlight is not null || !Owns(command.Intent) || ReferenceEquals(_previous, reservation))
+            return Stop();
+        var contiguous = _previous is not null && reservation.ImmediatelyFollows(_previous);
+        _previous = reservation;
+        if (!_isolating) return Dispatch(command);
         if (!contiguous || !HasExactFieldScopes(command)) return Stop();
         foreach (var request in command.DomainScope.Requests)
         {
@@ -45,6 +51,12 @@ internal sealed class SqlWriteBurstPolicy
                     ? SqlWriteBurstDecision.PreserveOverlappingInput : Stop();
             }
         }
+        return Dispatch(command);
+    }
+
+    private SqlWriteBurstDecision Dispatch(SqlWritePreparedCommand command)
+    {
+        _inFlight = command;
         return SqlWriteBurstDecision.Dispatch;
     }
 
@@ -53,7 +65,8 @@ internal sealed class SqlWriteBurstPolicy
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(result);
         if (_stopped) return;
-        if (!Owns(command.Intent)) { Stop(); return; }
+        if (!Owns(command.Intent) || !ReferenceEquals(_inFlight, command)) { Stop(); return; }
+        _inFlight = null;
         if (result.State == SqlWriteExecutionState.ConfirmedApplied)
         {
             if (result.Receipt is not { } receipt || receipt.OperationId != command.Intent.OperationId ||
@@ -122,6 +135,8 @@ internal sealed class SqlWriteBurstPolicy
     private SqlWriteBurstDecision Stop()
     {
         _stopped = true;
+        _inFlight = null;
+        _previous = null;
         _blocked.Clear();
         return SqlWriteBurstDecision.StopForReconciliation;
     }

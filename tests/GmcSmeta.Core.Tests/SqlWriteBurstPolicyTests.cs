@@ -1,0 +1,77 @@
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlWriteBurstPolicyTests
+{
+    private sealed class Adapter : ISqlWriteAdapter
+    {
+        public string Kind => "probe";
+        internal int Preparations;
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            Preparations++;
+            return new(intent.Changes.Select(c => new SqlWriteScopeRequest(
+                new(c.Target.Entity, c.Target.Id, SqlWriteScopeRole.Field, c.Target.Field), SqlWriteLockMode.Exclusive)));
+        }
+        public void Validate(SqlConnection c, SqlTransaction t, SqlWriteIntent intent) => throw new InvalidOperationException();
+        public SqlWriteReceipt Apply(SqlConnection c, SqlTransaction t, SqlWriteIntent intent) => throw new InvalidOperationException();
+    }
+
+    private static SqlWritePreparedCommand Command(Guid session, Guid epoch, long id = 1, Adapter? adapter = null) =>
+        SqlWriteExecutor.Prepare(new(Guid.NewGuid(), session, "probe",
+            [new(new(SqlWriteEntity.Position, id, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+            protocolEpoch: epoch), adapter ?? new Adapter());
+
+    [Fact]
+    public void PreparationRetainsExactIntentAndAddsReservedScopesOnce()
+    {
+        var adapter = new Adapter();
+        var command = Command(Guid.NewGuid(), Guid.NewGuid(), adapter: adapter);
+        Assert.Equal(1, adapter.Preparations);
+        Assert.Single(command.DomainScope.Requests);
+        Assert.Equal(3, command.ExecutionScope.Requests.Count);
+        Assert.Contains(command.ExecutionScope.Requests, r => r.Key == SqlWriteScopeKey.ForOperation(command.Intent.OperationId));
+        Assert.Contains(command.ExecutionScope.Requests, r => r.Key == SqlWriteScopeKey.ForProtocol());
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ExecutePrepared(
+            "Server=localhost;Database=GmcSmetaProd;Integrated Security=True", command));
+        Assert.Equal(1, adapter.Preparations);
+    }
+
+    [Theory]
+    [InlineData(SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlWriteExecutionState.ConfirmedFenced)]
+    [InlineData(SqlWriteExecutionState.Rejected)]
+    public void NonAppliedOrUnprovenOutcomeStopsEvenIndependentNextReservation(SqlWriteExecutionState state)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var policy = new SqlWriteBurstPolicy(session, epoch);
+        var gate = new OrderedWriteGate();
+        using var first = gate.Reserve();
+        using var next = gate.Reserve();
+        var command = Command(session, epoch);
+        Assert.Equal(SqlWriteBurstDecision.Dispatch, policy.BeforeNext(command, first));
+        // Even a synthetic isolated conflict cannot authorize an unreviewed adapter.
+        var change = command.Intent.Changes[0];
+        policy.Observe(command, new(state, conflict: new(change.Target, change.Expected,
+            SqlWriteValue.From("foreign"), change.Desired, true)));
+        Assert.False(policy.AcceptNewSubmissions);
+        Assert.Equal(SqlWriteBurstDecision.StopForReconciliation, policy.BeforeNext(Command(session, epoch, 2), next));
+    }
+
+    [Fact]
+    public void MissingReceiptOrUnexpectedCompletionDoesNotReopenBurst()
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var first = gate.Reserve();
+        var policy = new SqlWriteBurstPolicy(session, epoch);
+        var command = Command(session, epoch);
+        Assert.Equal(SqlWriteBurstDecision.Dispatch, policy.BeforeNext(command, first));
+        policy.Observe(command, new(SqlWriteExecutionState.ConfirmedApplied));
+        Assert.False(policy.AcceptNewSubmissions);
+    }
+}

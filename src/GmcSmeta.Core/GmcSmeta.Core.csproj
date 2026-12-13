@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="GmcSmeta.Core.Tests" />
+    <InternalsVisibleTo Include="GmcSmeta.Pilot.E2E" />
   </ItemGroup>
 
   <ItemGroup>
