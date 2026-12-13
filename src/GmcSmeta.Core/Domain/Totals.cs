@@ -80,7 +80,7 @@ public static partial class Totals
 
     internal static IReadOnlyList<ContractTotals> ReadSqlBatch(DbConnection conn,
         ContractReadScope? scope, out TagRules rules, int? rehearsalSchema = null,
-        CancellationToken token = default, DbTransaction? transaction = null)
+        CancellationToken token = default, DbTransaction? transaction = null, ClientCapture? clientCapture = null)
     {
         token.ThrowIfCancellationRequested();
         if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
@@ -96,7 +96,7 @@ public static partial class Totals
             (schema31 ? ", discount_percent " : " ") +
             "FROM contracts" + Where("id") + " ORDER BY id;" +
             "SELECT id, contract_id, smr_amount FROM systems" + Where("contract_id") + " ORDER BY id;" +
-            "SELECT p.system_id,p.qty,p.price,p.work_price FROM positions p " +
+            "SELECT p.system_id,p.qty,p.price,p.work_price" + (clientCapture is null ? "" : ",p.id") + " FROM positions p " +
             "JOIN systems sy ON sy.id=p.system_id WHERE p.parent_id IS NULL " +
             "AND (p.out_of_kp=0 OR p.out_of_kp IS NULL)" +
             And("sy.contract_id") + " ORDER BY p.system_id,p.[order],p.id;" +
@@ -118,11 +118,28 @@ public static partial class Totals
         Next();
         var systems = ReadSystemRows(r);
         Next();
-        var sums = ReadSqlSums(r, rules, contracts, systems, token);
+        var sums = ReadSqlSums(r, rules, contracts, systems, token, clientCapture);
         Next();
         var counts = ReadCountRows(r);
         token.ThrowIfCancellationRequested();
-        return FinishSqlSums(rules, contracts, systems, sums, counts);
+        var result = FinishSqlSums(rules, contracts, systems, sums, counts);
+        if (clientCapture is not null && contracts.Count == 1 && result.Count == 1)
+        {
+            var c = contracts[0];
+            decimal systemsSmr = 0m;
+            if (systems.TryGetValue(c.Id, out var sections))
+                foreach (var section in sections)
+                {
+                    token.ThrowIfCancellationRequested();
+                    systemsSmr += section.SmrAmount;
+                }
+            clientCapture.Finish(new TotalsContract(c.Id, c.Kind, c.Form, c.VatRate, c.SmrMode,
+                c.SmrAmount, c.SmrPercent, c.Transport, c.Pnr, c.DiscountPercent),
+                rules.Has(c.Form, "round_rows"), rules.Has(c.Form, "vat_top"), systemsSmr,
+                counts.GetValueOrDefault(c.Id), result[0]);
+        }
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
     /// <summary>
