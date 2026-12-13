@@ -23,6 +23,10 @@ public sealed class SqlWriteUndoStep
     }
 
     public static SqlWriteUndoStep FromConfirmed(Guid ownerSession, SqlWriteIntent source, SqlWriteExecutionResult result)
+        => FromConfirmed(ownerSession, source, result, allowUnchanged: false);
+
+    // Only an exact sub-receipt of a confirmed changed atomic group may retain an unchanged guard.
+    internal static SqlWriteUndoStep FromConfirmed(Guid ownerSession, SqlWriteIntent source, SqlWriteExecutionResult result, bool allowUnchanged)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(result);
@@ -32,7 +36,7 @@ public sealed class SqlWriteUndoStep
             receipt.OperationId != source.OperationId || receipt.ClientSessionId != ownerSession ||
             receipt.RequestFingerprint != source.RequestFingerprint)
             throw new InvalidOperationException("Undo history requires this exact confirmed own receipt.");
-        if (receipt.Changes.All(c => c.Before.Equals(c.After)))
+        if (!allowUnchanged && receipt.Changes.All(c => c.Before.Equals(c.After)))
             throw new InvalidOperationException("An unchanged operation does not create an undo step.");
         return new(source, receipt);
     }
