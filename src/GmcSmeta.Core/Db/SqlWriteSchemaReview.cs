@@ -172,6 +172,22 @@ internal static class SqlWriteSchemaReview
         foreach (var required in Required32)
             if (!byName.TryGetValue((required.Table,required.Column), out var column) || column.Type != required.Type || column.Computed)
                 blockers.Add("Missing or incompatible column: " + required.Table + "." + required.Column);
+        // Additional exact shape from the reviewed v31/v32 DDL. SQL Server
+        // nvarchar max_length is bytes, not characters. Do not silently admit
+        // truncated notes or a different agreement membership shape.
+        foreach (var required in new (string Table, string Column, int Length, bool Nullable)[]
+        {
+            ("contracts","agreement_id",8,true), ("contracts","annex_number",400,false),
+            ("contracts","discount_percent",8,false), ("acts","discount_percent",8,false),
+            ("acts","section_amounts_json",-1,false), ("acts","discount_override",1,false),
+            ("acts","manual_total_cents",8,false), ("agreements","row_version",8,false)
+        })
+            if (byName.TryGetValue((required.Table,required.Column), out var column) &&
+                (column.Length != required.Length || column.Nullable != required.Nullable))
+                blockers.Add("Unreviewed length/nullability: " + required.Table + "." + required.Column);
+        foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
+            if (byName.TryGetValue(key, out var column) && column.Length != -1)
+                blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);
         // Composite membership must remain a trusted enabled FK. Separate
         // single-column foreign keys do not establish same-object ownership.
         var composite = foreignKeys.Where(f => f.Table == "contracts" && f.ReferencedSchema == "dbo" &&
