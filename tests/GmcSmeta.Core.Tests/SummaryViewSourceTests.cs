@@ -81,7 +81,7 @@ public sealed class SummaryViewSourceTests
     public void MissingOptionsRefreshOnlyCaptionWhenFilterIsOff()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));", source);
+        Assert.Contains("if (_summaryMissingOn) SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));", source);
         Assert.Contains("SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(", source);
         Assert.Contains("if (_summaryMissingOn == enabled) return;", source);
         Assert.Contains("if ((_summaryMode == key && !_summarySearchDirty) || !SummaryViewChangeAllowed()) return;", source);

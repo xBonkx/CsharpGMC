@@ -131,9 +131,16 @@ public partial class EstimateView
             (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
     }
 
-    private void CancelMaterialsSearchProjection() => _materialsSearchProjection.Cancel();
+    private void CancelMaterialsSearchProjection()
+    {
+        if (!_materialsSearchProjection.IsPending) return;
+        _materialsSearchProjection.Cancel();
+        if (!_detached) UpdateUndoButtons();
+    }
 
-    private async void RequestMaterialsSearchProjection()
+    private void RequestMaterialsSearchProjection() => RequestMaterialsSearchProjection(explicitView: false);
+
+    private async void RequestMaterialsSearchProjection(bool explicitView)
     {
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
@@ -143,12 +150,14 @@ public partial class EstimateView
         var options = CaptureMaterialsFilter();
         var version = _materialsLoadVersion;
         var revision = _materialsRevision;
+        var serverRevision = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
         using var request = _materialsSearchProjection.Begin();
         var token = request.Token;
         try
         {
+            UpdateUndoButtons();
             var expansion = index.CaptureExpansion(options.Query, _materialsSearchDisclosure.SearchCollapsed);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_search_projection");
             var result = await Task.Run(() => index.Filter(options.Query, options.NoCost, options.NoPrice,
@@ -157,13 +166,20 @@ public partial class EstimateView
                 _detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
                 revision != _materialsRevision ||
                 !ReferenceEquals(index, _materialsVisibleRows) || options != CaptureMaterialsFilter() ||
-                !_materialsSearchDirty || HasGridEdit(MaterialsGrid)) return;
+                !_materialsSearchDirty || HasGridEdit(MaterialsGrid) ||
+                (explicitView && (serverRevision != _serverRevision || _materialsViewProjection.IsPending ||
+                    _materialsProjection.IsPending ||
+                    !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))))) return;
             if (!index.TryRememberFilter(options.Query, options.NoCost, options.NoPrice,
                     options.SystemId, expansion, result, _materialsSearchDisclosure.SearchCollapsed))
             {
                 // A disclosure change superseded this worker. Re-run only
                 // the still-dirty search, never publish its obsolete rows.
-                if (_materialsSearchDirty) _materialsSearchDebounce?.Start();
+                if (_materialsSearchDirty)
+                {
+                    if (explicitView) RequestMaterialsSearchProjection(explicitView: true);
+                    else _materialsSearchDebounce?.Start();
+                }
                 return;
             }
             PublishMaterialsFilter(result);
@@ -174,7 +190,15 @@ public partial class EstimateView
             if (CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
                 !_detached && _visibleEstimateMode == "materials" && revision == _materialsRevision &&
                 ReferenceEquals(index, _materialsVisibleRows) && options == CaptureMaterialsFilter())
-                SetStatus("Материалы: ошибка поиска — " + ex.Message, true);
+                SetStatus((explicitView ? "Материалы: ошибка фильтра — " : "Материалы: ошибка поиска — ") + ex.Message, true);
+        }
+        finally
+        {
+            if (request.IsCurrent)
+            {
+                request.Dispose();
+                if (!_detached) UpdateUndoButtons();
+            }
         }
     }
 }

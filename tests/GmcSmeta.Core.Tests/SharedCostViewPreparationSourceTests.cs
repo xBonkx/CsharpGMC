@@ -15,7 +15,7 @@ public sealed class SharedCostViewPreparationSourceTests
     public void ExplicitSummaryViewReusesSearchWorkerWithoutDebounceOrWriteReplay()
     {
         var summary = Read("EstimateView.CostSummary.cs");
-        var start = summary.IndexOf("private void SummaryRefreshExplicitView()", StringComparison.Ordinal);
+        var start = summary.IndexOf("private void SummaryRefreshExplicitView(bool forceRebind = true)", StringComparison.Ordinal);
         var end = summary.IndexOf("// ------------------------------------------------------------------ collapse", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var view = summary[start..end];
@@ -23,7 +23,7 @@ public sealed class SharedCostViewPreparationSourceTests
             "!_summaryProjection.IsPending", "_summaryRevision == _serverRevision",
             "CanPrepareCostViewInBackground(\"summary\"", "_summarySearchDirty = true;",
             "SummaryUpdateTransferButton();", "RequestSummarySearchProjection(explicitView: true)",
-            "SummaryRebuild(forceRebind: true);" })
+            "SummaryRebuild(forceRebind);" })
             Assert.Contains(guard, view);
         Assert.DoesNotContain("Task.Delay", view);
         Assert.DoesNotContain("Schedule(", view);
@@ -52,7 +52,7 @@ public sealed class SharedCostViewPreparationSourceTests
             "Volatile.Read(ref _pendingWrites) == 0", "!HasUnsettledCacheWrites", "!editing" })
             Assert.Contains(check, guard);
         var materials = Read("EstimateView.Materials.Projection.cs");
-        Assert.Equal(2, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, materials.Split("CanPrepareCostViewInBackground(\"materials\"", StringSplitOptions.None).Length - 1);
         Assert.Contains("CanPrepareCostViewInBackground(\"summary\"", Read("EstimateView.CostSummary.Projection.cs"));
         var undo = Read("EstimateView.Undo.cs");
         Assert.Contains("!_materialsViewProjection.IsPending && !_summarySearchProjection.IsPending", undo);

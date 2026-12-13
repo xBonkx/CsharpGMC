@@ -348,7 +348,7 @@ public partial class EstimateView
                 _summarySelectedSystems.Clear();
                 _summarySelectedSystems.UnionWith(selected);
                 SummarySyncSystemFilter();
-                SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
+                SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));
                 return true;
             });
         popup.Open();
@@ -710,7 +710,7 @@ public partial class EstimateView
         var enabled = SummaryMissingToggle?.IsChecked == true;
         if (_summaryMissingOn == enabled) return;
         _summaryMissingOn = enabled;
-        SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
+        SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));
     }
 
     internal void SummaryMissingMenu_Click(object sender, RoutedEventArgs e)
@@ -737,7 +737,7 @@ public partial class EstimateView
                 var changed = item.IsChecked
                     ? _summaryMissingChecked.Add(key) : _summaryMissingChecked.Remove(key);
                 if (!changed) return;
-                if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));
+                if (_summaryMissingOn) SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));
                 else
                 {
                     if (_costSummaryData is { } current) EnsureSummaryIndices(current);
@@ -821,7 +821,7 @@ public partial class EstimateView
     // On large settled documents use the same detached projection as search.
     // Keep desired mode/sort on UI so a newer search or readback sees the latest
     // choice. Dirty state blocks edits/exports against the old visible rows.
-    private void SummaryRefreshExplicitView()
+    private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
         if (_costSummaryData is { } data && data.Rows.Count >= BackgroundSearchRowThreshold &&
             !_summaryCellWorkerActive && !_summaryProjection.IsPending &&
@@ -834,9 +834,9 @@ public partial class EstimateView
             RequestSummarySearchProjection(explicitView: true);
             return;
         }
-        // Small documents and optimistic FIFO/readback keep their previous
-        // immediate projection; no cancellation or reordering of writes.
-        SummaryRebuild(forceRebind: true);
+        // Small documents, live editors and optimistic FIFO/readback keep
+        // their previous immediate projection and deferred-structure policy.
+        SummaryRebuild(forceRebind);
     }
 
     // ------------------------------------------------------------------ collapse
@@ -851,7 +851,7 @@ public partial class EstimateView
             _summarySearchSuppliers.Toggle(supplierKey, _collapsedSummarySuppliers);
         else
             _summarySearchSystems.Toggle(row.SystemId, _collapsedSummarySystems);
-        SummaryRebuild(forceRebind: true);
+        SummaryRefreshExplicitView();
         e.Handled = true;
     }
 

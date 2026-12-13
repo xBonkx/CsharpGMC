@@ -49,6 +49,27 @@ public sealed class SharedGridProjectionLifecycleSourceTests
     }
 
     [Fact]
+    public void ExplicitFilterRequestsUseExistingSlotsWithoutNewTimers()
+    {
+        var materials = Read("EstimateView.Materials.cs");
+        Assert.Contains("private void MaterialsRefreshExplicitFilter()", materials);
+        Assert.Contains("_materialsBuilt.Count >= BackgroundSearchRowThreshold", materials);
+        Assert.Contains("RequestMaterialsSearchProjection(explicitView: true);", materials);
+        Assert.Contains("MaterialsRefreshExplicitFilter();", Read("EstimateView.MaterialsHierarchy.cs"));
+        var summary = Read("EstimateView.CostSummary.cs");
+        Assert.Contains("SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));", summary);
+        Assert.Contains("_summarySearchSystems.Toggle(row.SystemId, _collapsedSummarySystems);\n        SummaryRefreshExplicitView();",
+            summary.ReplaceLineEndings("\n"));
+        var worker = Read("EstimateView.Materials.Projection.cs");
+        Assert.Contains("RequestMaterialsSearchProjection(explicitView: false)", worker);
+        Assert.Contains("explicitView && (serverRevision != _serverRevision", worker);
+        Assert.Contains("if (explicitView) RequestMaterialsSearchProjection(explicitView: true);", worker);
+        Assert.Contains("if (request.IsCurrent)", worker);
+        Assert.Contains("request.Dispose();", worker);
+        Assert.Contains("var mask = _summaryMissingOn", Read("EstimateView.CostSummary.Projection.cs"));
+    }
+
+    [Fact]
     public void EstimateSearchRejectsChangedDocumentAndObsoleteErrors()
     {
         var source = Read("EstimateView.SearchIndex.cs");

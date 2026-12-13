@@ -23,7 +23,8 @@ public partial class EstimateView
     {
         var canEdit = _estimate?.Locked == false && !_serverConflict &&
             Volatile.Read(ref _pendingWrites) == 0 && !HasUnsettledCacheWrites && !_materialsBusy && !_summaryBusy &&
-            !_materialsViewProjection.IsPending && !_summarySearchProjection.IsPending;
+            !_materialsViewProjection.IsPending && !_summarySearchProjection.IsPending &&
+            !_materialsSearchProjection.IsPending;
         UndoButton.IsEnabled = canEdit && MainWindow.Undo?.CanUndo(_contractId) == true;
         RedoButton.IsEnabled = canEdit && MainWindow.Undo?.CanRedo(_contractId) == true;
     }
@@ -80,7 +81,8 @@ public partial class EstimateView
             return;
         }
         if (Volatile.Read(ref _pendingWrites) > 0 || _refreshing || HasUnsettledCacheWrites || _materialsBusy || _summaryBusy ||
-            _materialsViewProjection.IsPending || _summarySearchProjection.IsPending)
+            _materialsViewProjection.IsPending || _summarySearchProjection.IsPending ||
+            _materialsSearchProjection.IsPending)
         {
             SetStatus("Сохранение или обновление ещё выполняется.", false);
             return;

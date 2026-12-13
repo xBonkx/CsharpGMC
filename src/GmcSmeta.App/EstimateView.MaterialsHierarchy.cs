@@ -26,7 +26,7 @@ public partial class EstimateView
         if (!MaterialsCanChangeDisclosure()) return;
         _materialsSearchDisclosure.ExpandSearchSections();
         _materialsVisibleRows.SetNestedExpanded(expand);
-        MaterialsApplyViewFilter();
+        MaterialsRefreshExplicitFilter();
     }
 
     internal void MaterialsToggleChildren_Click(object sender, RoutedEventArgs e)
@@ -37,7 +37,7 @@ public partial class EstimateView
         _materialsSearchDisclosure.UpdateQuery(MaterialsSearch.Text);
         if (!row.IsSystemHeader || !_materialsSearchDisclosure.TryToggleSearch(row))
             row.IsExpanded = !row.IsExpanded;
-        MaterialsApplyViewFilter();
+        MaterialsRefreshExplicitFilter();
         e.Handled = true;
     }
 }

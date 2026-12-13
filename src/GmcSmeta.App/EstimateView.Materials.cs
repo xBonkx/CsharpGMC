@@ -913,10 +913,27 @@ public partial class EstimateView
         _ = MaterialsCommitAsync(column, row, ids, text);
     }
 
+    private void MaterialsRefreshExplicitFilter()
+    {
+        if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
+        if (_materialsBuilt.Count >= BackgroundSearchRowThreshold &&
+            !_materialsViewProjection.IsPending && !_materialsProjection.IsPending &&
+            !string.IsNullOrWhiteSpace(_materialsRevision) && _materialsRevision == _serverRevision &&
+            CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid)))
+        {
+            _materialsSearchDirty = true;
+            RequestMaterialsSearchProjection(explicitView: true);
+            return;
+        }
+        // Keep existing immediate behavior for small views, live editors,
+        // pending optimistic snapshots and internal rebuilds.
+        MaterialsApplyViewFilter();
+    }
+
     private void MaterialsFilter_Click(object sender, RoutedEventArgs e)
     {
         if (sender is ToggleButton)
-            MaterialsApplyViewFilter();
+            MaterialsRefreshExplicitFilter();
     }
 
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
@@ -934,7 +951,7 @@ public partial class EstimateView
     }
 
     private void MaterialsSystemFilter_Changed(object sender, SelectionChangedEventArgs e) =>
-        MaterialsApplyViewFilter();
+        MaterialsRefreshExplicitFilter();
 
     private void MaterialsResetView_Click(object sender, RoutedEventArgs e) =>
         MaterialsSetView("kp", "kp");

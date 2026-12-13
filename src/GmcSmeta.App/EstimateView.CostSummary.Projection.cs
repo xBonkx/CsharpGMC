@@ -36,7 +36,11 @@ public partial class EstimateView
     private SummaryProjectionOptions CaptureSummaryProjectionOptions()
     {
         var chosen = SummaryMissingSelected();
-        var mask = chosen.Aggregate(CostMissingPrice.None, (value, key) => value | SummaryFlag(key));
+        // With the missing filter off, its menu changes only the caption.
+        // Do not invalidate an otherwise identical detached projection.
+        var mask = _summaryMissingOn
+            ? chosen.Aggregate(CostMissingPrice.None, (value, key) => value | SummaryFlag(key))
+            : CostMissingPrice.None;
         var query = SummarySearch?.Text ?? "";
         _summarySearchSystems.UpdateQuery(query);
         _summarySearchSuppliers.UpdateQuery(query);

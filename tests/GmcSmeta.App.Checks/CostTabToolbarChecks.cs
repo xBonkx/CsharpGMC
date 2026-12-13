@@ -160,13 +160,13 @@ internal static class CostTabToolbarChecks
             Wait(() => Ready(materialsReady) && (string?)Field("_materialsMode") == key, "background material grouping " + key);
         }
         Choose(materialButton("Grouping"), "Свернуть все вложенные");
-        Require(!matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials collapse hides components");
+        Wait(() => Ready(materialsReady) && !matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials collapse hides components");
         Choose(materialButton("Grouping"), "Развернуть всё");
-        Require(matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials expand shows components again");
+        Wait(() => Ready(materialsReady) && matGrid.Items.OfType<EstimateView.MaterialsRow>().Any(row => row.IsSub), "Materials expand shows components again");
         var matSystem = Named<ComboBox>(materials, "MaterialsSystemFilter");
-        SelectDifferentSystem(matSystem, matGrid);
+        SelectDifferentSystem(matSystem, matGrid, () => Ready(materialsReady));
         foreach (var name in new[] { "MaterialsNoCostToggle", "MaterialsNoPriceToggle" })
-            ToggleFilter(Named<ToggleButton>(materials, name), matGrid);
+            ToggleFilter(Named<ToggleButton>(materials, name), matGrid, () => Ready(materialsReady));
         SearchAndClear(materials, Named<TextBox>(materials, "MaterialsSearch"), matGrid, "Каталожная ставка");
         materialRow = Material();
         SelectCell(matGrid, materialRow);
@@ -256,7 +256,7 @@ internal static class CostTabToolbarChecks
         var summaryGrid = Named<DataGrid>(summary, "SummaryGrid");
         var sumButton = (string name) => Named<Button>(summary, "Summary" + name + "Button");
         var summarySource = summaryGrid.ItemsSource;
-        ToggleFilter(Named<ToggleButton>(summary, "SummaryMissingToggle"), summaryGrid);
+        ToggleFilter(Named<ToggleButton>(summary, "SummaryMissingToggle"), summaryGrid, () => Ready(summaryReady));
         var missing = Walk<Button>(summary).Single(b => Equals(b.ToolTip, "Какие пропуски цен искать"));
         var missingMenu = OpenMenu(missing, () => Click(missing), Named<Border>(summary, "SummaryMissingChrome"));
         Require(missingMenu.Items.OfType<MenuItem>().Count() == 4,
@@ -278,9 +278,10 @@ internal static class CostTabToolbarChecks
         var systemChoice = PopupElements<CheckBox>().Single(b => Equals(b.ToolTip, "Другая система"));
         systemChoice.IsChecked = true;
         Click(systemChoice);
-        Require(summaryGrid.Items.OfType<EstimateView.SummaryRow>().Count(r => r.Kind == "pos") == 1, "Summary system filter changes visible rows");
+        Wait(() => Ready(summaryReady) && summaryGrid.Items.OfType<EstimateView.SummaryRow>().Count(r => r.Kind == "pos") == 1, "Summary system filter changes visible rows");
         Click(PopupElements<Button>().Single(b => Equals(b.Content, "Все системы")));
         Click(systemDone);
+        Wait(() => Ready(summaryReady) && summaryGrid.Items.Count == rowCount, "Summary all systems restored");
         var systemRow = summaryGrid.Items.OfType<EstimateView.SummaryRow>().First(r => r.CanCollapseSystem);
         Button SummaryDisclosure()
         {
@@ -290,10 +291,10 @@ internal static class CostTabToolbarChecks
                 System.Windows.Automation.AutomationProperties.GetName(b) == "Свернуть или развернуть систему");
         }
         Click(SummaryDisclosure());
-        Require(summaryGrid.Items.Count < rowCount, "Summary collapses a selected system immediately");
+        Wait(() => Ready(summaryReady) && summaryGrid.Items.Count < rowCount, "Summary collapses a selected system");
         systemRow = summaryGrid.Items.OfType<EstimateView.SummaryRow>().First(r => r.CanCollapseSystem);
         Click(SummaryDisclosure());
-        Require(summaryGrid.Items.Count == rowCount, "Summary expands the same system immediately");
+        Wait(() => Ready(summaryReady) && summaryGrid.Items.Count == rowCount, "Summary expands the same system");
         var excel = OpenMenu(sumButton("Excel"), () => Click(sumButton("Excel")));
         Require(excel.Items.OfType<MenuItem>().Count(item => item.IsEnabled) == 3, "All three Summary Excel commands are available");
         excel.IsOpen = false;
@@ -431,13 +432,13 @@ internal static class CostTabToolbarChecks
         Console.WriteLine("PASS Signed estimate: customer transport and SMR are protected, internal transport can be cleared.");
     }
 
-    private static void SelectDifferentSystem(ComboBox combo, DataGrid grid)
+    private static void SelectDifferentSystem(ComboBox combo, DataGrid grid, Func<bool> ready)
     {
         var before = grid.Items.Count;
         combo.SelectedItem = combo.Items.Cast<object>().Single(o => o.ToString() == "Другая система");
-        Require(grid.Items.Count < before, "Materials system filter changes visible rows");
+        Wait(() => ready() && grid.Items.Count < before, "Materials system filter changes visible rows");
         combo.SelectedIndex = 0;
-        Require(grid.Items.Count == before, "All systems restores the grid");
+        Wait(() => ready() && grid.Items.Count == before, "All systems restores the grid");
     }
 
     private static void SearchAndClear(FrameworkElement panel, TextBox search, DataGrid grid, string query)
@@ -449,13 +450,13 @@ internal static class CostTabToolbarChecks
         Wait(() => grid.Items.Count == before, "clear search");
     }
 
-    private static void ToggleFilter(ToggleButton button, DataGrid grid)
+    private static void ToggleFilter(ToggleButton button, DataGrid grid, Func<bool> ready)
     {
         var before = grid.Items.Count;
         button.IsChecked = true;
-        Require(grid.Items.Count < before, "Missing price filter narrows the rows");
+        Wait(() => ready() && grid.Items.Count < before, "Missing price filter narrows the rows");
         button.IsChecked = false;
-        Require(grid.Items.Count == before, "Clearing missing price filter restores the rows");
+        Wait(() => ready() && grid.Items.Count == before, "Clearing missing price filter restores the rows");
     }
 
     private static void CheckSummarySortAndViewport(DataGrid grid, Button sortButton, Func<bool> ready)
