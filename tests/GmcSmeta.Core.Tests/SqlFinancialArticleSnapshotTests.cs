@@ -129,4 +129,49 @@ public sealed class SqlFinancialArticleSnapshotTests
         Assert.Throws<ArgumentOutOfRangeException>(() => gate.SetFinancialRowPending(8, true));
     }
 
+    [Fact]
+    public void FinancialProcurementWindowRoutesActualIdsAndKeepsUnknownScopesConservative()
+    {
+        var cursor = Cursor();
+        var roots = new HashSet<long> { 7, 9 };
+        var map = new Dictionary<long, long> { [99] = 7, [7] = 9 };
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(cursor, Page(cursor,
+            new(SqlWriteEntity.Position, 7, "work_cost"),
+            new(SqlWriteEntity.Procurement, 99, "cost_price"),
+            new(SqlWriteEntity.Procurement, 99, "supplier_id"),
+            new(SqlWriteEntity.Procurement, 99, "source"),
+            new(SqlWriteEntity.Procurement, 7, "invoice_ref")), roots, out var rows, procurements: map));
+        Assert.Single(rows);
+        Assert.Equal(SqlPositionFeedFields.WorkCost | SqlPositionFeedFields.FactCost | SqlPositionFeedFields.Supplier, rows[7]);
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Procurement, 9, "cost_price")), roots, out _, procurements: map));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Procurement, 99, "position_id")), roots, out _, procurements: map));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Supplier, 99, "name")), roots, out _, procurements: map));
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(cursor,
+            Page(cursor, new SqlWriteTarget(SqlWriteEntity.Procurement, 99, "cost_price")), roots, out _));
+    }
+
+    [Fact]
+    public void FinancialProcurementMembershipAndPendingAreExact()
+    {
+        Assert.Throws<ArgumentException>(() => SqlNoteFeedView.ForFinancialRows(7, [7, 9],
+            new Dictionary<long, long> { [99] = 8 }));
+        Assert.Throws<ArgumentException>(() => SqlNoteFeedView.ForFinancialRows(7, [7, 9],
+            new Dictionary<long, long> { [99] = 7, [100] = 7 }));
+        var map = new Dictionary<long, long> { [99] = 7 };
+        var view = SqlNoteFeedView.ForFinancialRows(7, [7, 9], map);
+        map[99] = 9;
+        Assert.Equal(7L, view.FinancialProcurements![99]);
+        Assert.Equal(99L, view.FinancialProcurementsByRow![7]);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        gate.SetFinancialRowPending(7, true);
+        var ticket = gate.TryBegin()!;
+        Assert.Contains((7L, SqlPositionFeedFields.FactCost), ticket.Pending);
+        Assert.Contains((7L, SqlPositionFeedFields.Supplier), ticket.Pending);
+        Assert.DoesNotContain((99L, SqlPositionFeedFields.FactCost), ticket.Pending);
+        Assert.DoesNotContain((7L, SqlPositionFeedFields.PnrCost), ticket.Pending);
+    }
+
 }
