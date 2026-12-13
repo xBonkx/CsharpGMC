@@ -4,6 +4,10 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
+// The physical compare-and-swap is shared by raw-map and logical-key commands.
+internal sealed record SqlPurchasePricePhysicalEdit(SqlPurchasePriceOriginal Original,
+    SqlWriteChange Price, SqlWriteChange Formulas, string Details);
+
 internal static class SqlPurchasePriceWriteSql
 {
     private const string ExactBefore = """
@@ -19,6 +23,21 @@ internal static class SqlPurchasePriceWriteSql
         if (originals.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             intent.Changes.Count != originals.Count * 2 || details.Count != originals.Count)
             throw new ArgumentException("Exact bounded price group required.");
+        var edits = new SqlPurchasePricePhysicalEdit[originals.Count];
+        for (var index = 0; index < edits.Length; index++)
+        {
+            var (price, formulas) = SqlPurchasePriceWriteCommand.GetChanges(intent, index, originals[index]);
+            edits[index] = new(originals[index], price, formulas, details[index]);
+        }
+        return ApplyPhysical(connection, transaction, intent, edits, logicalKey: false);
+    }
+
+    internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey)
+    {
+        if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            intent.Changes.Count != edits.Count * 2)
+            throw new ArgumentException("Exact bounded price group required.");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         var sql = new StringBuilder("""
             SET NOCOUNT ON;
@@ -28,10 +47,12 @@ internal static class SqlPurchasePriceWriteSql
             INSERT @requested(id,bp,ap,bf,af,changed,contract_id,object_id,details) VALUES
             """);
         var changedCount = 0;
-        for (var index = 0; index < originals.Count; index++)
+        for (var index = 0; index < edits.Count; index++)
         {
-            var original = originals[index];
-            var (price, formulas) = SqlPurchasePriceWriteCommand.GetChanges(intent, index, original);
+            var edit = edits[index];
+            var original = edit.Original;
+            var price = edit.Price;
+            var formulas = edit.Formulas;
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var changed = !price.Expected.Equals(price.Desired) || !formulas.Expected.Equals(formulas.Desired);
             if (index != 0) sql.Append(',');
@@ -49,7 +70,7 @@ internal static class SqlPurchasePriceWriteSql
                     .Append(",@details").Append(suffix).Append(')');
                 cmd.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
                 cmd.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.Identity.ObjectId;
-                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = details[index];
+                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = edit.Details;
             }
             else sql.Append("NULL,NULL,NULL)");
         }
@@ -63,13 +84,13 @@ internal static class SqlPurchasePriceWriteSql
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase price changed',1;");
             cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
         }
-        if (changedCount < originals.Count)
+        if (changedCount < edits.Count)
         {
             sql.Append("INSERT @actual SELECT p.id,p.purchase_price,p.purchase_price,p.formulas,p.formulas FROM dbo.positions p ")
                 .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(ExactBefore).AppendLine(";");
         }
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded purchase price changed',1;");
-        cmd.Parameters.Add("@expected_count", SqlDbType.Int).Value = originals.Count;
+        cmd.Parameters.Add("@expected_count", SqlDbType.Int).Value = edits.Count;
         if (changedCount > 0)
         {
             cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
@@ -89,13 +110,30 @@ internal static class SqlPurchasePriceWriteSql
         SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
+            var index = 0;
             while (reader.Read())
             {
                 var id = reader.GetInt64(0);
-                yield return new(new(SqlWriteEntity.Position, id, "formulas"), Value(3), Value(4));
-                yield return new(new(SqlWriteEntity.Position, id, "purchase_price"), Value(1), Value(2));
+                if (index >= edits.Count || edits[index].Original.PositionId != id)
+                    throw new InvalidDataException("Unexpected purchase price row or order.");
+                var edit = edits[index++];
+                var beforePrice = Value(1);
+                var afterPrice = Value(2);
+                var beforeMap = Value(3);
+                var afterMap = Value(4);
+                // Even logical receipts require exact physical SQL evidence, including
+                // the other formula keys which must survive this atomic mutation.
+                if (!beforePrice.Equals(edit.Price.Expected) || !afterPrice.Equals(edit.Price.Desired) ||
+                    !beforeMap.Equals(edit.Formulas.Expected) || !afterMap.Equals(edit.Formulas.Desired))
+                    throw new InvalidDataException("Physical purchase price evidence mismatch.");
+                if (logicalKey)
+                    yield return new(new(SqlWriteEntity.Position, id, SqlFormulaKeyEvidence.PurchaseTarget),
+                        SqlFormulaKeyEvidence.Read(beforeMap, "purchase_price"), SqlFormulaKeyEvidence.Read(afterMap, "purchase_price"));
+                else
+                    yield return new(new(SqlWriteEntity.Position, id, "formulas"), beforeMap, afterMap);
+                yield return new(new(SqlWriteEntity.Position, id, "purchase_price"), beforePrice, afterPrice);
             }
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");
+            if (index != edits.Count || reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");
         }
     }
 }
