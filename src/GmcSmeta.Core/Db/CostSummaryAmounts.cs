@@ -66,31 +66,34 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
         return new(data, amounts, exact);
     }
 
-    // Only the exact immutable predecessor can avoid the ordered full
-    // calculation when money changed. Extras retain their original semantics;
-    // a new extras collection or changed document totals uses full preparation.
+    // Only a proven direct predecessor can avoid the ordered full row sum.
+    // Small non-position article lists can also be updated exactly; the
+    // authoritative document totals are scalar inputs, not recalculated here.
+    private const int MaxDeltaExtras = 64;
+
     public static Snapshot? TryUpdateSnapshot(Snapshot previous, CostSummaryData next,
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var before = previous.Data;
         if (ReferenceEquals(before, next)) return previous;
-        if (!ReferenceEquals(before.Extra, next.Extra) ||
-            before.DocumentTotals?.Materials != next.DocumentTotals?.Materials ||
-            (before.DocumentTotals?.Smr ?? before.SmrContract) !=
-                (next.DocumentTotals?.Smr ?? next.SmrContract) ||
-            before.Rows.Count != next.Rows.Count) return null;
+        if (before.Rows.Count != next.Rows.Count) return null;
+        var extrasChanged = !ReferenceEquals(before.Extra, next.Extra);
+        var documentChanged = before.DocumentTotals?.Materials != next.DocumentTotals?.Materials ||
+            (before.DocumentTotals?.Smr ?? before.SmrContract) != (next.DocumentTotals?.Smr ?? next.SmrContract);
         var changed = CostRowPreview.TryGetChangedIndices(before.Rows, next.Rows);
         if (changed is null)
         {
             // An unproven successor can reuse unchanged sums, but may not
             // inherit a proof for future deltas on a different row collection.
+            if (extrasChanged || documentChanged) return null;
             var unchanged = TryReuseUnchanged(before, previous.Amounts, next, token);
             return unchanged is null ? null : new(next, unchanged, false);
         }
 
         var amounts = previous.Amounts;
-        var (mc, ms, wc, ws) = (amounts.MaterialCost, amounts.MaterialSell, amounts.WorkCost, amounts.WorkSell);
+        var (mc, ms, wc, ws, oc, os) = (amounts.MaterialCost, amounts.MaterialSell,
+            amounts.WorkCost, amounts.WorkSell, amounts.OtherCost, amounts.OtherSell);
         var moneyChanged = false;
         foreach (var i in changed)
         {
@@ -106,9 +109,39 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
             wc -= old.WCost; wc += row.WCost;
             ws -= old.WSell; ws += row.WSell;
         }
-        if (!moneyChanged) return new(next, amounts, previous.Exact);
-        return new(next, new CostSummaryAmounts(mc, ms, wc, ws, amounts.OtherCost, amounts.OtherSell,
-            next.DocumentTotals?.Materials ?? ms, next.DocumentTotals?.Smr ?? next.SmrContract), true);
+        if (extrasChanged)
+        {
+            // Subtract the entire old list before adding any new contribution.
+            // Every intermediate remains inside the existing exact-sum proof.
+            if (!previous.Exact || before.Extra.Count > MaxDeltaExtras || next.Extra.Count > MaxDeltaExtras ||
+                (long)next.Rows.Count + next.Extra.Count > ExactDecimalSum.MaxContributions)
+                return null;
+            foreach (var extra in before.Extra)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ExactDecimalSum.Fits(extra.Cost) || !ExactDecimalSum.Fits(extra.Sell)) return null;
+                AddExtra(extra.Kind, -extra.Cost, -extra.Sell, ref mc, ref ms, ref wc, ref ws, ref oc, ref os);
+            }
+            foreach (var extra in next.Extra)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ExactDecimalSum.Fits(extra.Cost) || !ExactDecimalSum.Fits(extra.Sell)) return null;
+                AddExtra(extra.Kind, extra.Cost, extra.Sell, ref mc, ref ms, ref wc, ref ws, ref oc, ref os);
+            }
+            moneyChanged = true;
+        }
+        if (!moneyChanged && !documentChanged) return new(next, amounts, previous.Exact);
+        var updated = new CostSummaryAmounts(mc, ms, wc, ws, oc, os,
+            next.DocumentTotals?.Materials ?? ms, next.DocumentTotals?.Smr ?? next.SmrContract);
+        return new(next, updated == amounts ? amounts : updated, previous.Exact);
+    }
+
+    private static void AddExtra(string kind, decimal cost, decimal sell,
+        ref decimal mc, ref decimal ms, ref decimal wc, ref decimal ws, ref decimal oc, ref decimal os)
+    {
+        if (kind == "mat") { mc += cost; ms += sell; }
+        else if (kind == "works") { wc += cost; ws += sell; }
+        else { oc += cost; os += sell; }
     }
 
     public static CostSummaryAmounts Calculate(CostSummaryData data) =>
@@ -134,9 +167,8 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
         {
             token.ThrowIfCancellationRequested();
             if (exact) exact = ExactDecimalSum.Fits(extra.Cost) && ExactDecimalSum.Fits(extra.Sell);
-            if (extra.Kind == "mat") { materialCost += extra.Cost; materialSell += extra.Sell; }
-            else if (extra.Kind == "works") { workCost += extra.Cost; workSell += extra.Sell; }
-            else { otherCost += extra.Cost; otherSell += extra.Sell; }
+            AddExtra(extra.Kind, extra.Cost, extra.Sell, ref materialCost, ref materialSell,
+                ref workCost, ref workSell, ref otherCost, ref otherSell);
         }
         return new(materialCost, materialSell, workCost, workSell, otherCost, otherSell,
             data.DocumentTotals?.Materials ?? materialSell,
