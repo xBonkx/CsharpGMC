@@ -44,6 +44,13 @@ public partial class EstimateView
         request.IsCurrent && version == currentVersion && contract == _contractId &&
         connection == _sqlConnectionString;
 
+    // Common admission for detached explicit view preparation. The existing
+    // synchronous path during a FIFO save remains a separate adapter decision.
+    private bool CanPrepareCostViewInBackground(string mode, bool loading, bool busy, bool editing) =>
+        !_detached && _visibleEstimateMode == mode && !loading && !busy &&
+        !_refreshing && !_serverConflict && _costTabSavingMode is null &&
+        Volatile.Read(ref _pendingWrites) == 0 && !HasUnsettledCacheWrites && !editing;
+
     private bool CostTabCanQueue(string mode)
     {
         var pending = Volatile.Read(ref _pendingWrites);

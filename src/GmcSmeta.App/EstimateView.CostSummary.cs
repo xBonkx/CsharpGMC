@@ -765,9 +765,9 @@ public partial class EstimateView
             () => !_detached && _contractId == contract && _visibleEstimateMode == "summary",
             key =>
             {
-                if (_summaryMode == key || !SummaryViewChangeAllowed()) return;
+                if ((_summaryMode == key && !_summarySearchDirty) || !SummaryViewChangeAllowed()) return;
                 _summaryMode = key;
-                SummaryRebuild(forceRebind: true);
+                SummaryRefreshExplicitView();
             });
     }
 
@@ -805,16 +805,37 @@ public partial class EstimateView
             {
                 if (!SummaryViewChangeAllowed()) return;
                 _summarySort = key;
-                SummaryRebuild(forceRebind: true);
+                SummaryRefreshExplicitView();
             });
     }
 
     internal void SummaryResetView_Click(object sender, RoutedEventArgs e)
     {
-        if (_summaryMode == "kp" && _summarySort == "kp") return;
+        if (_summaryMode == "kp" && _summarySort == "kp" && !_summarySearchDirty) return;
         if (!SummaryViewChangeAllowed()) return;
         _summaryMode = "kp";
         _summarySort = "kp";
+        SummaryRefreshExplicitView();
+    }
+
+    // On large settled documents use the same detached projection as search.
+    // Keep desired mode/sort on UI so a newer search or readback sees the latest
+    // choice. Dirty state blocks edits/exports against the old visible rows.
+    private void SummaryRefreshExplicitView()
+    {
+        if (_costSummaryData is { } data && data.Rows.Count >= BackgroundSearchRowThreshold &&
+            !_summaryCellWorkerActive && !_summaryProjection.IsPending &&
+            !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&
+            CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, HasGridEdit(SummaryGrid)))
+        {
+            _summarySearchDirty = true;
+            SummarySyncViewButtons();
+            SummaryUpdateTransferButton();
+            RequestSummarySearchProjection(explicitView: true);
+            return;
+        }
+        // Small documents and optimistic FIFO/readback keep their previous
+        // immediate projection; no cancellation or reordering of writes.
         SummaryRebuild(forceRebind: true);
     }
 

@@ -70,7 +70,7 @@ internal static class CostTabToolbarChecks
             });
             Wait(() => Ready(summaryReady), "summary supplier saved");
             Require(ReadSupplier() == "Склад В", "Supplier persists after releasing the SQL writer");
-            CheckSummarySortAndViewport(summaryGrid, sumButton("Sort"));
+            CheckSummarySortAndViewport(summaryGrid, sumButton("Sort"), () => Ready(summaryReady));
             foreach (var (sort, key) in new[]
             {
                 ("По названию", "name"), ("По рознице", "sell"), ("По закупу", "cost"),
@@ -78,16 +78,16 @@ internal static class CostTabToolbarChecks
             })
             {
                 Choose(sumButton("Sort"), sort);
-                Require(Equals(Field("_summarySort"), key), "Summary sort command: " + sort);
+                Wait(() => Ready(summaryReady) && Equals(Field("_summarySort"), key), "Summary sort command: " + sort);
             }
             foreach (var (grouping, key) in new[] { ("Одинаковые вместе", "same"), ("По поставщику", "sup"), ("Как в КП", "kp") })
             {
                 Choose(sumButton("Group"), grouping);
-                Require(Equals(Field("_summaryMode"), key), "Summary grouping command: " + grouping);
+                Wait(() => Ready(summaryReady) && Equals(Field("_summaryMode"), key), "Summary grouping command: " + grouping);
             }
             Choose(sumButton("Sort"), "По названию");
             Click(sumButton("ResetView"));
-            Require(Equals(Field("_summarySort"), "kp") && Equals(Field("_summaryMode"), "kp"),
+            Wait(() => Ready(summaryReady) && Equals(Field("_summarySort"), "kp") && Equals(Field("_summaryMode"), "kp"),
                 "Summary reset restores document order");
             Console.WriteLine("PASS Summary sort: all six orders, three grouping modes, reset, active edit, pending SQL, selection and viewport.");
             return summary;
@@ -458,7 +458,7 @@ internal static class CostTabToolbarChecks
         Require(grid.Items.Count == before, "Clearing missing price filter restores the rows");
     }
 
-    private static void CheckSummarySortAndViewport(DataGrid grid, Button sortButton)
+    private static void CheckSummarySortAndViewport(DataGrid grid, Button sortButton, Func<bool> ready)
     {
         var positions = grid.Items.OfType<EstimateView.SummaryRow>().Where(row => row.Kind == "pos").ToArray();
         Require(positions.Length >= 2500, "Large Summary loaded in the actual grid");
@@ -478,6 +478,7 @@ internal static class CostTabToolbarChecks
         var beforeIndex = grid.Items.IndexOf(row);
         Require(scroll.VerticalOffset > 0 && beforeY >= 0 && beforeY < viewport.ActualHeight, "Visible Summary scroll anchor");
         Choose(sortButton, "По названию");
+        Wait(ready, "background Summary sort published");
         var sorted = grid.Items.OfType<EstimateView.SummaryRow>().Single(r => r.PositionId == row.PositionId);
         Wait(() => grid.ItemContainerGenerator.ContainerFromItem(sorted) is DataGridRow &&
             Math.Abs(RowY(sorted) - beforeY) <= 2, "restore scrolled Summary anchor");

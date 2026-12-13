@@ -57,10 +57,8 @@ public partial class EstimateView
 
     private async Task RequestMaterialsViewProjectionAsync(string mode, string sort)
     {
-        if (_detached || _visibleEstimateMode != "materials" || _materialsData is not { } data ||
-            _materialsLoading || _materialsBusy || _refreshing || _serverConflict ||
-            _costTabSavingMode is not null || Volatile.Read(ref _pendingWrites) != 0 ||
-            HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)) return;
+        if (_materialsData is not { } data ||
+            !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))) return;
 
         CancelMaterialsViewProjection();
         CancelMaterialsSearchProjection();
@@ -82,13 +80,10 @@ public partial class EstimateView
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
             var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token), token);
             if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
-                _detached || _visibleEstimateMode != "materials" ||
                 orderVersion != _materialsOrderVersion ||
                 revision != _materialsRevision || serverRevision != _serverRevision ||
                 options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
-                _materialsLoading || _materialsBusy || _refreshing || _serverConflict ||
-                _costTabSavingMode is not null || Volatile.Read(ref _pendingWrites) != 0 ||
-                HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)) return;
+                !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))) return;
 
             _materialsMode = options.Mode;
             _materialsSort = options.Sort;

@@ -84,7 +84,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("if (_summaryMissingOn) SummaryRebuild(forceRebind: !HasGridEdit(SummaryGrid));", source);
         Assert.Contains("SummaryUpdateMissingCounts(_summaryMissingChecked.Aggregate(", source);
         Assert.Contains("if (_summaryMissingOn == enabled) return;", source);
-        Assert.Contains("if (_summaryMode == key || !SummaryViewChangeAllowed()) return;", source);
+        Assert.Contains("if ((_summaryMode == key && !_summarySearchDirty) || !SummaryViewChangeAllowed()) return;", source);
         Assert.Contains("if (_summarySelectedSystems.SetEquals(selected)) return true;", source);
         Assert.Contains("_summarySort = key;", source);
         Assert.Contains("ReferenceEquals(_summaryMissingItems, menuItems)", source);
@@ -103,7 +103,7 @@ public sealed class SummaryViewSourceTests
         Assert.DoesNotContain("_summaryCellWorkerActive", source[helper..sort]);
         Assert.Contains("if (!SummaryViewChangeAllowed() || sender is not Button button) return;", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[sort..reset]);
-        Assert.Contains("SummaryRebuild(forceRebind: true);", source[sort..reset]);
+        Assert.Contains("SummaryRefreshExplicitView();", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[reset..]);
         Assert.Contains("private void SummaryRebuild(bool forceRebind = false)", source);
         Assert.Contains("SummaryReplaceRows(built, forceRebind);", source);
@@ -167,7 +167,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("new CostTabScopedReceipt(result.WriteReceipt", source);
         Assert.Contains("result.CommittedDocumentBaseline", queue);
         Assert.Contains("await edit.Write(revision, cellBaseline)", queue);
-        Assert.Contains("committedBaseline?.MatchesDocument(baseline)", queue);
+        Assert.Contains("committed?.MatchesDocument(baseline)", SummarySource("../GmcSmeta.Core/Db/CostTabRevisionPolicy.cs"));
         Assert.DoesNotContain("var before = await Task.Run(() => SqlServerUndo.ReadConsistent", queue);
         Assert.Contains("if (result.Changed)", source);
         Assert.Contains("A clean no-op", source);

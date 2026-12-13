@@ -143,17 +143,25 @@ public partial class EstimateView
         return true;
     }
 
-    private void CancelSummarySearchProjection() => _summarySearchProjection.Cancel();
+    private void CancelSummarySearchProjection()
+    {
+        if (!_summarySearchProjection.IsPending) return;
+        _summarySearchProjection.Cancel();
+        if (!_detached) UpdateUndoButtons();
+    }
 
     // Only the captured financial snapshot and detached rows are used off Dispatcher.
     // Other rebuilds (including authoritative write readback) cancel this search.
-    private async void RequestSummarySearchProjection()
+    private void RequestSummarySearchProjection() => RequestSummarySearchProjection(explicitView: false);
+
+    private async void RequestSummarySearchProjection(bool explicitView)
     {
         _summarySearchDebounce?.Stop();
         CancelSummarySearchProjection();
         if (_detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
             _costSummaryData is not { } data || SummaryGrid is null || HasGridEdit(SummaryGrid)) return;
         var revision = _summaryRevision;
+        var serverRevision = _serverRevision;
         var version = _summaryLoadVersion;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -161,6 +169,8 @@ public partial class EstimateView
         var token = request.Token;
         try
         {
+            UpdateUndoButtons();
+            if (explicitView) SetStatus("Сводная: подготовка вида…", false);
             // Capture immutable data/caches and detached view options on UI.
             var options = CaptureSummaryProjectionOptions();
             var previous = CaptureSummaryIndices();
@@ -173,9 +183,13 @@ public partial class EstimateView
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 revision != _summaryRevision ||
                 !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
-                !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) || HasGridEdit(SummaryGrid)) return;
+                !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) || HasGridEdit(SummaryGrid) ||
+                (explicitView && (serverRevision != _serverRevision || _summaryCellWorkerActive ||
+                    _summaryProjection.IsPending ||
+                    !CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, HasGridEdit(SummaryGrid))))) return;
             PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
             PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind: true);
+            if (explicitView && request.IsCurrent) SetStatus("Сводная: вид обновлён.", false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
@@ -183,7 +197,15 @@ public partial class EstimateView
             if (CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) &&
                 !_detached && _visibleEstimateMode == "summary" && revision == _summaryRevision &&
                 ReferenceEquals(data, _costSummaryData))
-                SetStatus("Сводная: ошибка поиска — " + ex.Message, true);
+                SetStatus((explicitView ? "Сводная: ошибка подготовки вида — " : "Сводная: ошибка поиска — ") + ex.Message, true);
+        }
+        finally
+        {
+            if (request.IsCurrent)
+            {
+                request.Dispose();
+                if (!_detached) UpdateUndoButtons();
+            }
         }
     }
 

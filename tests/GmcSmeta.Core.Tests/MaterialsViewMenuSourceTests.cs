@@ -25,7 +25,7 @@ public sealed class MaterialsViewMenuSourceTests
             "orderVersion != _materialsOrderVersion",
             "revision != _materialsRevision", "serverRevision != _serverRevision",
             "options.Contract != _contractId", "!ReferenceEquals(data, _materialsData)",
-            "HasUnsettledCacheWrites || HasGridEdit(MaterialsGrid)" })
+            "CanPrepareCostViewInBackground(\"materials\", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))" })
             Assert.Contains(guard, projectionSource);
         Assert.Contains("orderVersion + 1, new MaterialsOrder()", projectionSource);
         Assert.Contains("CancelMaterialsViewProjection();", code);
