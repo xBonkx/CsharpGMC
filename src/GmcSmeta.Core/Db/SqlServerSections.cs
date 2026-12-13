@@ -240,7 +240,7 @@ public static partial class SqlServerDatabase
         }
         if (string.Equals(previous, next, StringComparison.Ordinal))
         {
-            var unchanged = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, currentRev, before);
+            var unchanged = UnchangedDocumentWriteReceipt((int)contractId, expectedRevision, currentRev, before);
             tx.Commit();
             return unchanged;
         }

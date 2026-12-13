@@ -84,32 +84,52 @@ public static partial class SqlServerDatabase
     }
 
     private static void WritePositionOrder(SqlConnection conn, SqlTransaction tx, long systemId,
-        IReadOnlyList<OrderedPosition> rows)
+        IReadOnlyList<OrderedPosition> rows, int gapAt = 0, int gapSize = 0) =>
+        WritePositionOrderIds(conn, tx, systemId, rows.Select(row => row.Id).ToArray(), gapAt, gapSize);
+
+    // One shared order writer for move, indent and both clipboard paths.
+    // The final desired order includes the insertion gap, avoiding a second
+    // UPDATE of the entire tail. Keep all membership/count checks and the
+    // caller's transaction. No per-row commands or new writer gate.
+    private static void WritePositionOrderIds(SqlConnection conn, SqlTransaction tx, long systemId,
+        IReadOnlyList<long> ids, int gapAt = 0, int gapSize = 0)
     {
+        if (gapAt < 0 || gapAt > ids.Count || gapSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(gapAt));
+        _ = checked(ids.Count + gapSize);
         using (var create = new SqlCommand(
             "CREATE TABLE #position_order (id BIGINT NOT NULL PRIMARY KEY, ord INT NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
-        // Only a small bounded number of SQL parameters per command even for 2500+ positions.
-        for (var offset = 0; offset < rows.Count; offset += 250)
+        // 750 rows = 1500 typed parameters, below both SQL Server limits.
+        for (var offset = 0; offset < ids.Count; offset += 750)
         {
-            var batch = rows.Skip(offset).Take(250).ToList();
+            var count = Math.Min(750, ids.Count - offset);
             using var fill = new SqlCommand { Connection = conn, Transaction = tx };
-            var values = new List<string>(batch.Count);
-            for (var i = 0; i < batch.Count; i++)
+            var values = new string[count];
+            for (var i = 0; i < count; i++)
             {
                 var suffix = i.ToString(CultureInfo.InvariantCulture);
-                values.Add($"(@id{suffix},@ord{suffix})");
-                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = batch[i].Id;
-                fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value = offset + i;
+                values[i] = $"(@id{suffix},@ord{suffix})";
+                var index = offset + i;
+                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = ids[index];
+                fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value =
+                    index >= gapAt ? checked(index + gapSize) : index;
             }
             fill.CommandText = "INSERT INTO #position_order(id,ord) VALUES " + string.Join(",", values);
             fill.ExecuteNonQuery();
         }
-        using var renumber = new SqlCommand(
-            "UPDATE p SET [order]=o.ord FROM dbo.positions AS p " +
-            "JOIN #position_order AS o ON o.id=p.id WHERE p.system_id=@system", conn, tx);
+        // Read exact count before dropping the temp table, including an empty
+        // source section. This permits two sequential calls in one transaction.
+        using var renumber = new SqlCommand("""
+            SET NOCOUNT ON;
+            UPDATE p SET [order]=o.ord FROM dbo.positions AS p
+            JOIN #position_order AS o ON o.id=p.id WHERE p.system_id=@system;
+            DECLARE @written int=@@ROWCOUNT;
+            DROP TABLE #position_order;
+            SELECT @written;
+            """, conn, tx);
         renumber.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-        if (renumber.ExecuteNonQuery() != rows.Count)
+        if (SqlInteger.RequireInt32(renumber.ExecuteScalar()) != ids.Count)
             throw new DBConcurrencyException("Состав строк изменился при перенумерации.");
     }
 
@@ -189,7 +209,7 @@ public static partial class SqlServerDatabase
             var target = index + direction;
             if (target < 0 || target >= siblings.Count)
             {
-                var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
+                var unchanged = UnchangedDocumentWriteReceipt(checked((int)contractId), expectedRevision, revision, before);
                 tx.Commit();
                 return unchanged;
             }
@@ -206,7 +226,7 @@ public static partial class SqlServerDatabase
             var target = index + direction;
             if (target < 0 || target >= roots.Count)
             {
-                var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
+                var unchanged = UnchangedDocumentWriteReceipt(checked((int)contractId), expectedRevision, revision, before);
                 tx.Commit();
                 return unchanged;
             }

@@ -227,8 +227,16 @@ internal static class ConcurrentCellChecks
             Require(!SqlServerDatabase.AddSection(cs, sectionDoc, "Stale", false, null, renameRev, renameBase).Saved,
                 "F61 stale section add rejected");
             var sectionNoopRev = Rev();
-            Saved(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Renamed", sectionNoopRev, Baseline(sectionDoc)));
-            Require(Rev() == sectionNoopRev && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={sectionId} AND name=N'Renamed'") == 1,
+            var noopBase = Baseline(sectionDoc);
+            Saved(Save(otherId, "note", "before unchanged rename", sectionNoopRev, contract: other));
+            var noopCurrentRev = Rev();
+            var noopReceipt = SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Renamed", sectionNoopRev, noopBase);
+            Saved(noopReceipt);
+            Require(noopReceipt.MergedConcurrentChanges && noopReceipt.CellBefore is not null &&
+                ReferenceEquals(noopReceipt.CellBefore, noopReceipt.CellAfter) &&
+                noopReceipt.CommittedDocumentBaseline is not null,
+                "S1 proven no-op reuses exact fenced snapshot and returns merge receipt");
+            Require(Rev() == noopCurrentRev && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={sectionId} AND name=N'Renamed'") == 1,
                 "F61 rename no-op leaves revision and name unchanged");
             Refused(SqlServerDatabase.RenameSection(cs, sectionDoc, sectionId, "Wrong", Rev(), Baseline(sectionOther)), "wrong section baseline");
 

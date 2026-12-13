@@ -646,6 +646,33 @@ internal static class PilotCases
         PilotRunner.Check(PilotRunner.Long(conn,
             "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@system",
             ("@system", system)) == 9, "Stale clipboard retry duplicated rows");
+
+        // Insert into the middle (not just append). Existing IDs and their
+        // display order must survive the fused repack + gap update.
+        var copied = SqlServerDatabase.InsertCopiedRows(cs, full, system, actualIds[3],
+            [new CopiedRow("QA gap root", "шт", 2m, 3m, null, "", "",
+                [new CopiedChild("QA gap child", "шт", 1m, "")])], p.Revision());
+        PilotRunner.Check(copied.Saved && copied.InsertedPositionIds.Count == 2, "Middle copy with component failed");
+        var middle = SqlServerDatabase.PastePositions(cs, full, system, copied.InsertedPositionIds[1],
+            PastedPositions.Parse("QA gap Excel"), copied.Revision);
+        PilotRunner.Check(middle.Saved && middle.InsertedPositionIds.Count == 1, "Excel insert after component failed");
+        var expectedIds = actualIds.Take(4).Concat(copied.InsertedPositionIds)
+            .Concat(middle.InsertedPositionIds).Concat(actualIds.Skip(4)).ToArray();
+        using (var read = new SqlCommand("SELECT id,[order] FROM dbo.positions WHERE system_id=@system ORDER BY [order],id", conn))
+        {
+            read.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+            using var reader = read.ExecuteReader();
+            var index = 0;
+            while (reader.Read())
+            {
+                PilotRunner.Check(index < expectedIds.Length && reader.GetInt64(0) == expectedIds[index] &&
+                    SqlInteger.ReadInt32(reader, 1) == index, "Fused insertion order or identity mismatch");
+                index++;
+            }
+            PilotRunner.Check(index == expectedIds.Length, "Fused insertion row count mismatch");
+        }
+        PilotRunner.Check(PilotRunner.Long(conn, "SELECT parent_id FROM dbo.positions WHERE id=@id",
+            ("@id", copied.InsertedPositionIds[1])) == copied.InsertedPositionIds[0], "Copied component lost parent");
     }
 
     private static void LargeParentDelete(PilotRunner p)

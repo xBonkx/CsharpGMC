@@ -106,6 +106,23 @@ public static partial class SqlServerDatabase
         };
     }
 
+    // Only call from a proven no-business-DML branch after RequireDocumentBaseline
+    // (or MoveDocumentBaseline). The transaction still owns its revision fence.
+    // Never use revision equality alone to infer that a general writer did nothing.
+    internal static SaveResult UnchangedDocumentWriteReceipt(int contractId, string expectedRevision,
+        string revision, CellWriteBaseline? before)
+    {
+        if (before is null) return new SaveResult(true, null, revision);
+        if (before.ContractId != contractId || !before.Snapshot.IsSqlReadback)
+            throw new DBConcurrencyException("Нет подтверждённого исходного снимка документа.");
+        return new SaveResult(true, null, revision)
+        {
+            CellBefore = before.Snapshot, CellAfter = before.Snapshot,
+            CellBaseline = before, CommittedDocumentBaseline = before,
+            MergedConcurrentChanges = expectedRevision != revision
+        };
+    }
+
     // The pre-write full snapshot is still required by the existing conflict
     // checks. For an audited single-row writer only, replace the second full
     // SQL read with the actual updated row and preserve that snapshot's context.

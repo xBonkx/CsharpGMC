@@ -168,34 +168,31 @@ public static partial class SqlServerDatabase
             if (check.ExecuteScalar() is not null)
                 return SaveResult.Fail("Нельзя удалить раздел с закреплённой ведомостью выдачи.", rev);
 
-        foreach (var table in new[] { "procurement", "movements", "shipment_lines" })
+        // Same FK-safe deletion order, now with exact closure cardinality
+        // and one provider command. A mismatch rolls back the outer transaction.
+        using (var delete = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @expected_rows bigint=(SELECT COUNT_BIG(*) FROM #doomed_rows);
+            DECLARE @expected_sections bigint=(SELECT COUNT_BIG(*) FROM #doomed_sections);
+            DELETE t FROM dbo.procurement t JOIN #doomed_rows r ON r.id=t.position_id;
+            DELETE t FROM dbo.movements t JOIN #doomed_rows r ON r.id=t.position_id;
+            DELETE t FROM dbo.shipment_lines t JOIN #doomed_rows r ON r.id=t.position_id;
+            DELETE p FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id WHERE p.parent_id IS NOT NULL;
+            DECLARE @deleted_rows bigint=@@ROWCOUNT;
+            DELETE p FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id WHERE p.parent_id IS NULL;
+            SET @deleted_rows=@deleted_rows+@@ROWCOUNT;
+            IF @deleted_rows<>@expected_rows THROW 51007,'Section position closure changed',1;
+            DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id
+                WHERE sy.parent_id IS NOT NULL AND sy.contract_id=@contract;
+            DECLARE @deleted_sections bigint=@@ROWCOUNT;
+            DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id
+                WHERE sy.parent_id IS NULL AND sy.contract_id=@contract;
+            SET @deleted_sections=@deleted_sections+@@ROWCOUNT;
+            IF @deleted_sections<>@expected_sections THROW 51007,'Section closure changed',1;
+            """, conn, tx))
         {
-            using var dep = new SqlCommand(
-                $"DELETE t FROM dbo.[{table}] t JOIN #doomed_rows r ON r.id=t.position_id", conn, tx);
-            dep.ExecuteNonQuery();
-        }
-        using (var children = new SqlCommand(
-            "DELETE p FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id " +
-            "WHERE p.parent_id IS NOT NULL", conn, tx))
-            children.ExecuteNonQuery();
-        using (var roots = new SqlCommand(
-            "DELETE p FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id " +
-            "WHERE p.parent_id IS NULL", conn, tx))
-            roots.ExecuteNonQuery();
-        // Remove subsections first (SQL Server parent FK is NO ACTION).
-        using (var subs = new SqlCommand(
-            "DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id " +
-            "WHERE sy.parent_id IS NOT NULL AND sy.contract_id=@contract", conn, tx))
-        {
-            subs.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            subs.ExecuteNonQuery();
-        }
-        using (var root = new SqlCommand(
-            "DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id " +
-            "WHERE sy.parent_id IS NULL AND sy.contract_id=@contract", conn, tx))
-        {
-            root.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            root.ExecuteNonQuery();
+            delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            delete.ExecuteNonQuery();
         }
         RenumberContractSections(conn, tx, contractId,
             FlattenSectionGroups(sections.Where(s => !removed.Any(d => d.Id == s.Id)).ToList()));
@@ -270,8 +267,6 @@ public static partial class SqlServerDatabase
                 throw new DBConcurrencyException("Состав комплектующих изменился во время переноса.");
         }
         WritePositionOrder(conn, tx, sourceSectionId, sourceRemaining);
-        // WritePositionOrder uses a session temp table; drop it before its next use in this transaction.
-        using (var drop = new SqlCommand("DROP TABLE #position_order", conn, tx)) drop.ExecuteNonQuery();
         WritePositionOrder(conn, tx, targetSectionId, destinationNew);
         LogPositionChange(conn, tx, rootPositionId, contractId, contract.Value.ObjectId,
             "move", $"{moving.Name[..Math.Min(60, moving.Name.Length)]}: {from.Name} → {to.Name}");

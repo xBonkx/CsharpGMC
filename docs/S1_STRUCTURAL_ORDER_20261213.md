@@ -1,0 +1,11 @@
+# S-1 — shared structural order, paste gap and no-op receipt
+
+13.12.2026 · S-1.29/.30/.34/.38/.40 PARTIAL.
+
+- Shared order writer for position move, cross-section move, indent/outdent, Excel paste, copied rows and count-mismatch replacement. Fill <=750 IDs with <=1500 parameters, single checked set-based UPDATE, cleanup in the same count-returning batch. Two consecutive calls no longer need separate temp drop. For 2500 rows, position-order block is 2500 ->6 commands for legacy indent, or 12 ->6 for previous shared repack (not counting other operation stages). Still updates all planned rows; no claim of measured lock or write-log reduction.
+- Indent dependency checks preserve exact old/new parent and selected ID closure, one query rather than up to three. Existing planner, parent mutation, audit and transaction unchanged.
+- Excel paste and copied rows reserve the gap directly when assigning final order, including component count; count-mismatch replacement uses same gap. Removes extra tail UPDATE, retains exact inserted ID mapping, catalog, stage semantics and final replacement renumbering. Does not change copy financial fields.
+- Section deletion preserves existing downstream guards and FK-safe order; 7 deletion statements in one provider command, exact expected vs deleted row/system counts, rollback on mismatch.
+- Explicit proven no-business-DML branches for rename, two move boundaries and two drag no-ops now reuse the transactionally verified before image instead of reading another full snapshot. Preserve receipt baseline and merged-concurrent flag. No generic inference from unchanged revision; actual mutations still read their required after-image.
+- Owned Pilot checks prepared: 753-row indent/outdent across chunk boundary, financial equality and denied operations; middle copied root+component and subsequent Excel insertion after component, exact sequence and parent ID; no-op rename after unrelated peer write returns same immutable before/after image and current revision. Existing checks retained. No build, SQL/WPF execution or performance measurements.
+- Transition only: legacy global revision and strict full document baseline remain in these write paths. No new protocol activation, no production DB, DDL or release. 32 PARTIAL/22 NOT STARTED.

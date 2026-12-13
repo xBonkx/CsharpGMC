@@ -24,6 +24,14 @@ internal static class PilotIndentCases
         var first = Position(null);
         var second = Position(first);
         var third = Position(second);
+        // Cross the shared order-writer's 750-row boundary without 750
+        // unrelated setup transactions. This is the nonce-owned Pilot fixture.
+        PilotRunner.Execute(conn, """
+            ;WITH n AS(SELECT TOP(750) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT dbo.positions(system_id,name,qty,price,[order])
+            SELECT @system,N'Indent tail',3,75,2+i FROM n;
+            """, ("@system", system));
         string Values() => PilotRunner.Text(conn, @"
             SELECT id,system_id,qty,price,purchase_price,formulas FROM dbo.positions
             WHERE system_id=@s ORDER BY id FOR JSON PATH, INCLUDE_NULL_VALUES", ("@s", system));

@@ -45,7 +45,7 @@ public static partial class SqlServerDatabase
             return SaveResult.Fail("КП связано с этапами: разрешена перестановка только внутри одной системы.", revision);
         if (!plan.Changed)
         {
-            var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
+            var unchanged = UnchangedDocumentWriteReceipt(checked((int)contractId), expectedRevision, revision, before);
             tx.Commit();
             return unchanged;
         }
@@ -168,7 +168,7 @@ public static partial class SqlServerDatabase
             return SaveResult.Fail("В КП с этапами подраздел можно переставлять только внутри своей системы.", revision);
         if (!plan.Changed)
         {
-            var unchanged = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, revision, before);
+            var unchanged = UnchangedDocumentWriteReceipt(checked((int)contractId), expectedRevision, revision, before);
             tx.Commit();
             return unchanged;
         }

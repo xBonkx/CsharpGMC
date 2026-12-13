@@ -70,22 +70,21 @@ public static partial class SqlServerDatabase
 
         // A change of hierarchy affects amounts and document grouping. Refuse
         // linked rows and their parents; all checks occur under the same transaction.
-        bool Protected(long id)
+        using (var check = new SqlCommand("""
+            SELECT TOP(1) p.id FROM dbo.positions p
+            WHERE (p.id IN (@id,@old,@next) OR p.parent_id IN (@id,@old,@next)) AND (
+                EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) OR
+                EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id) OR
+                EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
+                EXISTS(SELECT 1 FROM dbo.shipment_lines sh WHERE sh.position_id=p.id));
+            """, conn, tx))
         {
-            using var check = new SqlCommand(
-                "SELECT TOP(1) p.id FROM dbo.positions p WHERE (p.id=@id OR p.parent_id=@id) AND (" +
-                "EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) OR " +
-                "EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id) OR " +
-                "EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR " +
-                "EXISTS(SELECT 1 FROM dbo.shipment_lines sh WHERE sh.position_id=p.id))", conn, tx);
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            return check.ExecuteScalar() is not null;
+            check.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
+            check.Parameters.Add("@old", SqlDbType.BigInt).Value = (object?)plan.OldParentId ?? DBNull.Value;
+            check.Parameters.Add("@next", SqlDbType.BigInt).Value = (object?)plan.NewParentId ?? DBNull.Value;
+            if (check.ExecuteScalar() is not null)
+                return SaveResult.Fail("Вложенность затрагивает КС, закупки или выдачу. Данные не изменены.", revision);
         }
-
-        if (Protected(positionId) ||
-            (plan.OldParentId is long oldParent && Protected(oldParent)) ||
-            (plan.NewParentId is long newParent && Protected(newParent)))
-            return SaveResult.Fail("Вложенность затрагивает КС, закупки или выдачу. Данные не изменены.", revision);
 
         using (var cmd = new SqlCommand(
             "UPDATE dbo.positions SET parent_id=@parent WHERE id=@id AND system_id=@sys", conn, tx))
@@ -96,16 +95,7 @@ public static partial class SqlServerDatabase
             if (cmd.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Позиция изменилась. Вложенность не сохранена.");
         }
-        for (var i = 0; i < plan.OrderedIds.Count; i++)
-        {
-            using var cmd = new SqlCommand(
-                "UPDATE dbo.positions SET [order]=@ord WHERE id=@id AND system_id=@sys", conn, tx);
-            cmd.Parameters.Add("@ord", SqlDbType.BigInt).Value = i;
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = plan.OrderedIds[i];
-            cmd.Parameters.Add("@sys", SqlDbType.BigInt).Value = systemId;
-            if (cmd.ExecuteNonQuery() != 1)
-                throw new DBConcurrencyException("Состав системы изменился. Вложенность не сохранена.");
-        }
+        WritePositionOrderIds(conn, tx, systemId, plan.OrderedIds);
 
         LogPositionChange(conn, tx, positionId, contractId, contract.ObjectId, "update",
             makeSub ? "Позиция стала комплектующим" : "Позиция стала обычной строкой");

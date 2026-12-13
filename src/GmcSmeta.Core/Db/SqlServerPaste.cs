@@ -82,7 +82,7 @@ public static partial class SqlServerDatabase
             insertAt = ordered.FindLastIndex(p => p.Id == rootId || p.ParentId == rootId) + 1;
         }
 
-        WritePositionOrder(conn, tx, sectionId, ordered);
+        WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Sum(r => 1 + (r.Children?.Count ?? 0)));
         var insertedIds = InsertRowsAt(conn, tx, sectionId, insertAt, rows);
         var updated = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
@@ -95,21 +95,12 @@ public static partial class SqlServerDatabase
     /// Механика пакетной вставки (общая для буфера и замены): сдвиг хвоста под количество
     /// строк с комплектующими, bulk-copy во временную таблицу, каталог пакета одним
     /// запросом, верхние строки с OUTPUT id → комплектующие ссылаются на свои строки.
-    /// Вызывается после WritePositionOrder — нумерация последовательная от insertAt.
+    /// Вызывается после WritePositionOrder с подготовленным промежутком от insertAt.
     /// </summary>
     private static IReadOnlyList<long> InsertRowsAt(SqlConnection conn, SqlTransaction tx,
         long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
     {
         var total = rows.Sum(r => 1 + (r.Children?.Count ?? 0));
-        using (var shift = new SqlCommand(
-            "UPDATE dbo.positions SET [order]=[order]+@count " +
-            "WHERE system_id=@section AND [order]>=@at", conn, tx))
-        {
-            shift.Parameters.Add("@count", SqlDbType.Int).Value = total;
-            shift.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
-            shift.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-            shift.ExecuteNonQuery();
-        }
         using (var create = new SqlCommand(
             "CREATE TABLE #copy_rows (idx INT PRIMARY KEY, parent_idx INT NULL, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, " +
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL, " +
@@ -310,7 +301,7 @@ public static partial class SqlServerDatabase
         if (mismatch)
         {
             var sections = targetSections.Values.Distinct().ToArray();
-            WritePositionOrder(conn, tx, replaceSystemId, ordered);
+            WritePositionOrder(conn, tx, replaceSystemId, ordered, insertAt, insertRows.Sum(r => 1 + (r.Children?.Count ?? 0)));
             insertedIds = InsertRowsAt(conn, tx, replaceSystemId, insertAt, insertRows);
             DeleteReplaced(conn, tx, contractId, deleteIds);
             foreach (var section in sections)
@@ -648,17 +639,8 @@ public static partial class SqlServerDatabase
             insertAt = ordered.FindLastIndex(p => p.Id == rootId || p.ParentId == rootId) + 1;
         }
 
-        // Repack original ordering once to remove gaps, then shift only the tail.
-        WritePositionOrder(conn, tx, sectionId, ordered);
-        using (var shift = new SqlCommand(
-            "UPDATE dbo.positions SET [order]=[order]+@count " +
-            "WHERE system_id=@section AND [order]>=@at", conn, tx))
-        {
-            shift.Parameters.Add("@count", SqlDbType.Int).Value = rows.Count;
-            shift.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
-            shift.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
-            shift.ExecuteNonQuery();
-        }
+        // Repack and reserve the insertion gap in the same order update.
+        WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Count);
         using (var create = new SqlCommand(
             "CREATE TABLE #paste_rows (idx INT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, " +
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, " +
