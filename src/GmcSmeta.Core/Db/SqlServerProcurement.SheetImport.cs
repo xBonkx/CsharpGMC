@@ -76,8 +76,8 @@ public static partial class SqlServerProcurement
                 result.Add(Block("Цена закупки должна быть неотрицательной, с точностью до копейки."));
                 continue;
             }
-            if (row.Supplier.Length > 255 || row.OrderRef.Length > 255 ||
-                row.InvoiceRef.Length > 255 || row.Replacement.Length > 1000 ||
+            if (row.Supplier.Length > 255 || row.OrderRef.Length > 128 ||
+                row.InvoiceRef.Length > 128 || row.Replacement.Length > 1000 ||
                 row.Note.Length > 4000)
             {
                 result.Add(Block("Слишком длинное значение в импортируемой строке."));
@@ -266,24 +266,25 @@ public static partial class SqlServerProcurement
                 ? "shop" : "buy";
             var sql = supplierSql + @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
                 UPDATE dbo.procurement SET supplier_id=@sheet_supplier,stage=@stage,order_ref=@order,
-                    invoice_ref=@invoice,cost_price=@cost,due_date=@due,replacement=@replacement,
+                    invoice_ref=@invoice,cost_price=COALESCE(cost_price,(SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost),due_date=@due,replacement=@replacement,
                     note=@note,source=CASE WHEN @source=N'shop' THEN N'shop' ELSE source END,
                     updated_at=SYSDATETIME(),updated_by=@user WHERE position_id=@id
                 ELSE
                 INSERT dbo.procurement(position_id,supplier_id,stage,order_ref,invoice_ref,cost_price,
-                    due_date,replacement,note,direct_to_site,source,updated_at,updated_by)
-                VALUES(@id,@sheet_supplier,@stage,@order,@invoice,@cost,@due,@replacement,@note,0,
-                    @source,SYSDATETIME(),@user)";
+                    due_date,replacement,note,direct_to_site,source,responsible,buy_name,updated_at,updated_by)
+                VALUES(@id,@sheet_supplier,@stage,@order,@invoice,
+                    COALESCE((SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost),@due,@replacement,@note,0,
+                    @source,N'',(SELECT name FROM dbo.positions WHERE id=@id),SYSDATETIME(),@user)";
             var update = new SqlBatchCommand(sql);
             {
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = current.Id;
                 update.Parameters.Add("@supplier", SqlDbType.BigInt).Value = current.SupplierId is null ? DBNull.Value : current.SupplierId.Value;
                 if (resolveSupplier) update.Parameters.Add("@supplier_name", SqlDbType.NVarChar, 255).Value = row.Supplier.Trim();
                 update.Parameters.Add("@stage", SqlDbType.NVarChar, 40).Value = stage;
-                update.Parameters.Add("@order", SqlDbType.NVarChar, 255).Value = FillSheetText(current.OrderRef, row.OrderRef);
-                update.Parameters.Add("@invoice", SqlDbType.NVarChar, 255).Value = FillSheetText(current.InvoiceRef, row.InvoiceRef);
+                update.Parameters.Add("@order", SqlDbType.NVarChar, 128).Value = FillSheetText(current.OrderRef, row.OrderRef);
+                update.Parameters.Add("@invoice", SqlDbType.NVarChar, 128).Value = FillSheetText(current.InvoiceRef, row.InvoiceRef);
                 update.Parameters.Add("@cost", SqlDbType.Float).Value =
-                    (current.CostPrice ?? row.CostPrice) is decimal price ? (object)(double)price : DBNull.Value;
+                    row.CostPrice is decimal price ? (object)(double)price : DBNull.Value;
                 update.Parameters.Add("@due", SqlDbType.DateTime2).Value = (current.DueDate ?? row.DueDate) is DateTime value ? (object)value.Date : DBNull.Value;
                 update.Parameters.Add("@replacement", SqlDbType.NVarChar, -1).Value = FillSheetText(current.Replacement, row.Replacement);
                 update.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = FillSheetText(current.Note, row.Note);

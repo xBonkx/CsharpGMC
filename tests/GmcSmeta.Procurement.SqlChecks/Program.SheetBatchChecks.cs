@@ -6,6 +6,16 @@ internal static partial class Program
 {
     private static void SheetBatchChecks(string connection)
     {
+        // The reference schema requires these fields but provides no defaults. Do not let
+        // the broader shared Pilot fixture hide a missing column in the real INSERT.
+        Execute(connection, """
+            DECLARE @ddl nvarchar(max)=N'';
+            SELECT @ddl=@ddl+N'ALTER TABLE dbo.procurement DROP CONSTRAINT '+QUOTENAME(d.name)+N';'
+              FROM sys.default_constraints d JOIN sys.columns c ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
+              WHERE d.parent_object_id=OBJECT_ID(N'dbo.procurement') AND c.name IN(N'responsible',N'buy_name');
+            EXEC sys.sp_executesql @ddl;
+            ALTER TABLE dbo.procurement ADD CONSTRAINT ck_s1_sheet_late_failure CHECK(invoice_ref<>N'S1lateSQLfailure');
+            """);
         Execute(connection, """
             ;WITH n AS(SELECT TOP(257) ROW_NUMBER() OVER(ORDER BY a.object_id,b.object_id) n
               FROM sys.all_objects a CROSS JOIN sys.all_objects b)
@@ -32,13 +42,13 @@ internal static partial class Program
             "; blocked=" + preview.Blocked + "; " + string.Join("; ", preview.Decisions.Where(d => d.State == "BLOCKED").Take(2).Select(d => d.Reason)));
         var beforeCount = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.procurement");
         var beforeAudit = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log");
-        // A final-row SQL storage error occurs after four full provider batches have executed.
+        // A final-row SQL constraint error occurs after four full provider batches have executed.
         // All earlier rows, their audit, and the supplier created in the first batch must roll back.
         var lateFailure = rows.ToArray();
-        lateFailure[^1] = lateFailure[^1] with { InvoiceRef = new string('x', 129) };
+        lateFailure[^1] = lateFailure[^1] with { InvoiceRef = "S1lateSQLfailure" };
         var rejected = false;
         try { SqlServerProcurement.ApplySheet(connection, 1, lateFailure, preview.Revision); }
-        catch (SqlException error) when (error.Number is 2628 or 8152) { rejected = true; }
+        catch (SqlException error) when (error.Number == 547) { rejected = true; }
         Check(rejected && Revision(connection) == preview.Revision &&
             Count(connection, "SELECT COUNT_BIG(*) FROM dbo.procurement") == beforeCount &&
             Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == beforeAudit &&
@@ -80,5 +90,47 @@ internal static partial class Program
             Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE details LIKE N'Безопасный импорт контрольной ведомости: QA-sheet-%'") == 257,
             "Unchanged sheet import bumped revision or duplicated audit");
         AssertCannotSave(SqlServerProcurement.ApplySheet(connection, 1, rows, preview.Revision), "Stale sheet preview accepted");
+        SheetRawPriceChecks(connection);
+    }
+
+    private static void SheetRawPriceChecks(string connection)
+    {
+        Execute(connection, """
+            INSERT dbo.positions(system_id,name,unit,qty,purchase_price,[order]) VALUES
+              (1,N'QA-sheet-raw-existing',N'шт',1,90,30001),
+              (1,N'QA-sheet-raw-fallback',N'шт',1,0.12345678901234567,30002),
+              (1,N'QA-sheet-raw-new',N'шт',1,123.45678901234567,30003);
+            INSERT dbo.procurement(position_id,cost_price,responsible,buy_name)
+              SELECT id,CASE WHEN [order]=30001 THEN CONVERT(float,123.45678901234567) ELSE NULL END,N'',N'raw original'
+              FROM dbo.positions WHERE [order] IN(30001,30002) AND name LIKE N'QA-sheet-raw-%';
+            """);
+        var rows = new List<SqlServerProcurement.SheetRow>();
+        using (var conn = new SqlConnection(connection))
+        {
+            conn.Open();
+            using var query = new SqlCommand("SELECT id,name FROM dbo.positions WHERE name LIKE N'QA-sheet-raw-%' ORDER BY id", conn);
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) rows.Add(new(reader.GetInt64(0), "ОВ-1", reader.GetString(1), "шт", 1,
+                "", "", "", "", null, null, "", "only fill note"));
+        }
+        Check(rows.Count == 3 && SqlServerProcurement.ApplySheet(connection, 1, rows, Revision(connection)).Saved,
+            "Raw-price import failed without procurement field defaults");
+        Check(Count(connection, """
+            SELECT COUNT_BIG(*) FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id
+            WHERE p.name LIKE N'QA-sheet-raw-%' AND pr.note=N'only fill note' AND
+              ((p.[order]=30001 AND CONVERT(binary(8),pr.cost_price)=CONVERT(binary(8),CONVERT(float,123.45678901234567)))
+               OR (p.[order] IN(30002,30003) AND CONVERT(binary(8),pr.cost_price)=CONVERT(binary(8),p.purchase_price)))
+            """) == 3, "Unrelated note import rounded an existing/fallback SQL-native price");
+        Check(Count(connection, """
+            SELECT COUNT_BIG(*) FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id
+            WHERE p.name=N'QA-sheet-raw-new' AND pr.responsible=N'' AND pr.buy_name=p.name
+            """) == 1, "New procurement row omitted explicit required metadata");
+        var tooLong = rows.Select(r => r with { OrderRef = new string('x', 129) }).ToArray();
+        var revision = Revision(connection);
+        var audit = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log");
+        Check(SqlServerProcurement.PreviewSheet(connection, 1, tooLong).Blocked == 3 &&
+            !SqlServerProcurement.ApplySheet(connection, 1, tooLong, revision).Saved && Revision(connection) == revision &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == audit,
+            "129-character reference reached SQL mutation despite the128-character storage limit");
     }
 }

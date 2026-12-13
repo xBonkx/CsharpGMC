@@ -103,6 +103,16 @@ public sealed class ProcurementSheetImportTests
         Assert.Equal("READY", SqlServerProcurement.PlanSheet(new[] { row }, new[] { item }, false)[0].State);
     }
 
+    [Theory]
+    [InlineData(128, "READY")]
+    [InlineData(129, "BLOCKED")]
+    public void ReferenceLengthMatchesSqlStorage(int length, string state)
+    {
+        var value = new string('я', length);
+        Assert.Equal(state, SqlServerProcurement.PlanSheet([Row() with { OrderRef = value }], [Candidate()], false)[0].State);
+        Assert.Equal(state, SqlServerProcurement.PlanSheet([Row() with { InvoiceRef = value }], [Candidate()], false)[0].State);
+    }
+
     [Fact]
     public void WorkPosition_IsNotProcurementMaterial()
     {
