@@ -48,9 +48,7 @@ internal static class SqlWriteProtocolAdmission
                 throw new InvalidOperationException("Only the exact fixture32 note kind may enter this route.");
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
-            command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') " +
-                "OR NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1') " +
-                "THROW 51006,'Schema32 fixture manifest is not admitted',1; ";
+            AppendRequireFixture32Schema(command);
         }
         // A compound adapter cannot silently re-enable a disabled constituent.
         // This is executed only for missing journal evidence, in the same admission batch.
@@ -84,6 +82,16 @@ internal static class SqlWriteProtocolAdmission
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = intent.Kind;
     }
+
+    internal const string Fixture32SchemaPredicate =
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')";
+
+    // Called only for missing journal evidence, so previously recorded ACKs
+    // and fences can still be reconciled after a schema/admission change.
+    internal static void AppendRequireFixture32Schema(SqlCommand command) =>
+        command.CommandText += "IF NOT (" + Fixture32SchemaPredicate +
+            ") THROW 51006,'Schema32 fixture manifest is not admitted',1; ";
 
     // Shared admission predicates: a financial reader cannot advance its
     // authoritative cursor when business protection is no longer complete.
