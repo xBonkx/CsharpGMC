@@ -115,9 +115,20 @@ public static partial class SqlServerCostSummary
         var expected = ids.ToHashSet();
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        // The new scoped Snapshot reader also obeys the existing text budget.
+        // Leave the legacy single-row readback's accepted text domain unchanged.
+        var budget = tx is null ? null : new SqlFeedProjectionBudget();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (budget is not null)
+            {
+                budget.Charge(reader, 2);
+                budget.Charge(reader, 3);
+                budget.Charge(reader, 12);
+                budget.Charge(reader, 14);
+                budget.Charge(reader, 15);
+            }
             var row = MapSummaryPosition(reader);
             if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
         }
