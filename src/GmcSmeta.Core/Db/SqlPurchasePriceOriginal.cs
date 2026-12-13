@@ -41,10 +41,12 @@ public sealed class SqlPurchasePriceOriginal
     }
 
     private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field, bool includeMarkupCost = false,
+        bool schema32Fixture = false)
     {
         long bytes = 0;
-        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost);
+        var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture);
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
         {
@@ -55,7 +57,12 @@ public sealed class SqlPurchasePriceOriginal
                 length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
                 throw new SqlWriteDependencyException("Physical formula-map read budget exceeded.");
             bytes += length * 2;
-            return new(new SqlNoteWriteBaseline(reader, contractId, positionId),
+            if (budget is not null)
+            {
+                budget.ChargeIdentity(reader);
+                budget.Charge(length);
+            }
+            return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture),
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
                 SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)), field,
                 includeMarkupCost ? SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)) : null);
@@ -114,6 +121,24 @@ public sealed class SqlPurchasePriceOriginal
         IReadOnlyList<(long ContractId, long PositionId)> targets,
         SqlPositionNumericField field = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false) =>
         ReadBounded(conn, tx, targets, field, includeMarkupCost);
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> CaptureOwnedSchema32(string cs, string nonce,
+        IEnumerable<(long ContractId, long PositionId)> targets, SqlPositionNumericField field)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        _ = SqlPositionNumericPolicy.Column(field);
+        var ids = SqlNoteWriteBaseline.BoundedTargets(targets);
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        var result = ReadBounded(conn, tx, ids, field, schema32Fixture: true);
+        tx.Commit();
+        return result;
+    }
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSchema32(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPositionNumericField field) =>
+        ReadBounded(conn, tx, targets, field, schema32Fixture: true);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 

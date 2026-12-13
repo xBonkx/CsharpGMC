@@ -13,6 +13,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "position_purchase_price_key";
     public const string HistoryKind = "position_purchase_price_key_history";
+    internal const string FixtureKind = "fixture32_position_numeric";
+    internal string? FixtureNonce { get; }
     public string Kind => Intent.Kind;
     public SqlWriteIntent Intent { get; }
     public SqlPositionNumericField Field { get; }
@@ -26,8 +28,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly bool markup;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
-        SqlCostGroupOriginal? displayGroup = null)
+        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null)
     {
+        FixtureNonce = fixtureNonce;
         this.displayGroup = displayGroup;
         markup = originals[0].MarkupCost is not null;
         Field = field;
@@ -97,12 +100,33 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operationId, clientSessionId, null, atomicGroupId, displayGroup, percent);
     }
 
+    internal static SqlPurchasePriceKeyCommand CreateOwnedSchema32(string nonce, SqlPurchasePriceOriginal original,
+        Guid operation, Guid session, string input)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return CreateCore([original], operation, session,
+            new Dictionary<long, string> { [original.PositionId] = input }, null, fixtureNonce: nonce);
+    }
+
+    internal static SqlPurchasePriceKeyCommand CreateOwnedSchema32Group(string nonce,
+        IEnumerable<SqlPurchasePriceOriginal> originals, Guid operation, Guid session,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(originals);
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        return CreateCore(originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+            operation, session, inputs, atomicGroupId, fixtureNonce: nonce);
+    }
+
     private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
-        SqlCostGroupOriginal? displayGroup = null, decimal? markupPercent = null)
+        SqlCostGroupOriginal? displayGroup = null, decimal? markupPercent = null, string? fixtureNonce = null)
     {
+        if (fixtureNonce is not null && (!Guid.TryParseExact(fixtureNonce, "N", out _) ||
+            displayGroup is not null || markupPercent is not null))
+            throw new InvalidOperationException("Exact owned fixture and direct numeric selection required.");
         if (markupPercent is null) ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(o => o is null) ||
+        if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProtocolEpoch).Distinct().Count() != 1 ||
             rows.Select(o => o.Field).Distinct().Count() != 1 ||
@@ -115,12 +139,12 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var field = rows[0].Field;
         var originals = rows.Select(row => new Basis(row.Identity, row.Price, row.FormulaEvidence,
             markupPercent is null ? null : row.MarkupCost)).ToArray();
-        return Build(originals, field, operationId, session, inputs, group, displayGroup, markupPercent);
+        return Build(originals, field, operationId, session, inputs, group, displayGroup, markupPercent, fixtureNonce);
     }
 
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
-        SqlCostGroupOriginal? displayGroup, decimal? markupPercent)
+        SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null)
     {
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
@@ -141,9 +165,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
-        var intent = new SqlWriteIntent(operationId, session, markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
+        var intent = new SqlWriteIntent(operationId, session,
+            fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
             dependencies, group, originals[0].Identity.ProtocolEpoch);
-        return new(originals, intent, field, displayGroup);
+        return new(originals, intent, field, displayGroup, fixtureNonce);
     }
 
     /// <summary>
@@ -163,7 +188,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
         var advanced = AdvanceBasis(receipt);
         return Build(advanced, Field, operationId, ownerSession,
-            new Dictionary<long, string> { [advanced[0].Identity.PositionId] = input }, null, null, null);
+            new Dictionary<long, string> { [advanced[0].Identity.PositionId] = input }, null, null, null, FixtureNonce);
     }
 
     private (SqlWriteChange? Formula, SqlWriteChange Price) Changes(int index)
@@ -184,7 +209,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
         var advanced = AdvanceBasis(result.Receipt!);
-        return new(advanced, step.CreateInverse(operationId, markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)), Field, displayGroup);
+        return new(advanced, step.CreateInverse(operationId,
+            FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)),
+            Field, displayGroup, FixtureNonce);
     }
 
     private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
@@ -233,8 +260,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // All group-changing writers must acquire exclusive contract Membership;
         // the shared scope is already present in IdentityScopes for every target.
         displayGroup?.RequireCurrent(connection, transaction);
-        var current = SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
-            originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(), Field, includeMarkupCost: markup);
+        var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
+        var current = FixtureNonce is not null
+            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field)
+            : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
         long physicalBytes = 0;

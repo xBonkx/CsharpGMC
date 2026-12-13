@@ -57,7 +57,7 @@ public sealed class SqlPurchasePriceWriteCommand : ISqlWriteAdapter
         Guid clientSessionId, IReadOnlyDictionary<long, string> inputs, Guid? atomicGroupId)
     {
         ArgumentNullException.ThrowIfNull(inputs);
-        if (originals.Length is < 1 or > MaxPositions || originals.Any(o => o is null || o.Field != SqlPositionNumericField.PurchasePrice) ||
+        if (originals.Length is < 1 or > MaxPositions || originals.Any(o => o is null || o.Identity.Schema32Fixture || o.Field != SqlPositionNumericField.PurchasePrice) ||
             originals.Select(o => o.PositionId).Distinct().Count() != originals.Length ||
             originals.Select(o => o.ProtocolEpoch).Distinct().Count() != 1 ||
             inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))

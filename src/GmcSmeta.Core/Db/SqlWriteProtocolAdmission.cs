@@ -36,16 +36,16 @@ internal static class SqlWriteProtocolAdmission
         // is not permission to execute a new S-1 operation.
         if (schema32FixtureNonce is null)
         {
-            if (intent.Kind == SqlSchema32NoteCommand.CommandKind)
+            if (IsFixture32Kind(intent.Kind))
                 throw new InvalidOperationException("Schema32 fixture adapter requires owned admission.");
             command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28') " +
                 "THROW 51006,'Scoped business schema is not admitted',1; ";
         }
         else
         {
-            if (intent.Kind != SqlSchema32NoteCommand.CommandKind || requiredKinds is not null ||
+            if (!IsFixture32Kind(intent.Kind) || requiredKinds is not null ||
                 !Guid.TryParseExact(schema32FixtureNonce, "N", out _))
-                throw new InvalidOperationException("Only the exact fixture32 note kind may enter this route.");
+                throw new InvalidOperationException("Only an exact reviewed fixture32 kind may enter this route.");
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
             AppendRequireFixture32Schema(command);
@@ -83,6 +83,9 @@ internal static class SqlWriteProtocolAdmission
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = intent.Kind;
     }
+
+    internal static bool IsFixture32Kind(string kind) =>
+        kind is SqlSchema32NoteCommand.CommandKind or SqlPurchasePriceKeyCommand.FixtureKind;
 
     internal const string Fixture32SchemaPredicate =
         "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +

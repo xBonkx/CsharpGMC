@@ -73,7 +73,7 @@ internal static class SqlWriteProtocolFixtureInstaller
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');
             IF @@ROWCOUNT<>1 THROW 51006,'Missing exact journal generation',1;
             IF @schema32=1
-                INSERT dbo.gmc_write_adapters VALUES(N'fixture32_position_note',2,0);
+                INSERT dbo.gmc_write_adapters VALUES(N'fixture32_position_note',2,0),(N'fixture32_position_numeric',2,0);
             ELSE
                 INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,0),(N'purchase_probe',2,0);
             """, conn, tx))

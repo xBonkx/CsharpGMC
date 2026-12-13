@@ -111,8 +111,11 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<T> Read<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
-        SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false)
+        SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
+        bool schema32Fixture = false)
     {
+        if (schema32Fixture && (field != SqlPlainPositionField.Numeric || includeMarkupCost))
+            throw new ArgumentException("Only direct fixture32 numeric fields are admitted.");
         if (includeMarkupCost && (field != SqlPlainPositionField.Numeric || numericField != SqlPositionNumericField.WorkSell))
             throw new ArgumentException("Markup cost is only read with work sell.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
@@ -135,8 +138,14 @@ internal static class SqlPlainPositionRead
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
+        if (schema32Fixture)
+            template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets, template, project, null);
     }
+
+    private static string WithSchema32Eligibility(string template) => template.Replace(
+        "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
+        Schema32NoteEligibility);
 
     // The existing-procurement route shares the same narrow identity and
     // eligibility predicates. Only the exact selected field and (for order) stage

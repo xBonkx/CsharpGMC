@@ -46,6 +46,9 @@ public static class SqlWriteExecutor
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
         if (intent.Kind == SqlSchema32NoteCommand.CommandKind && adapter is not SqlSchema32NoteCommand)
             throw new ArgumentException("Schema32 fixture note kind requires its exact adapter.", nameof(adapter));
+        if (intent.Kind == SqlPurchasePriceKeyCommand.FixtureKind &&
+            adapter is not SqlPurchasePriceKeyCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 numeric kind requires its exact owned adapter.", nameof(adapter));
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -86,7 +89,8 @@ public static class SqlWriteExecutor
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
-            schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce);
+            schema32FixtureNonce: (adapter as SqlSchema32NoteCommand)?.Nonce ??
+                (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
@@ -98,7 +102,7 @@ public static class SqlWriteExecutor
     private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(intent);
-        if ((intent.Kind == SqlSchema32NoteCommand.CommandKind) != (schema32FixtureNonce is not null))
+        if (SqlWriteProtocolAdmission.IsFixture32Kind(intent.Kind) != (schema32FixtureNonce is not null))
             throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         var plan = new SqlWriteScopePlan([
