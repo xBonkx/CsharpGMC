@@ -67,7 +67,7 @@ public sealed class SqlFinancialArticleSnapshot
         token.ThrowIfCancellationRequested();
         var basis = capture?.Basis;
         if (basis is not null && (view.FinancialRows is null || !basis.MatchesRoots(view.FinancialRows) ||
-            !basis.MatchesDisplayed(summary.Rows))) basis = null;
+            !basis.MatchesDisplayed(summary.Rows) || !MatchesTerms(basis, articles.Original))) basis = null;
         return new(articles.Original, view, articles.Cursor, amounts, totals, basis);
     }
 
@@ -121,7 +121,8 @@ public sealed class SqlFinancialArticleSnapshot
         if (readback.ArticleFields != 0)
         {
             var observed = readback.ArticleOriginal;
-            if (observed is null || !Original.SameIdentity(observed))
+            if (observed is null || !Original.SameIdentity(observed) ||
+                !Original.Locked.Equals(observed.Locked) || !Original.SmrMode.Equals(observed.SmrMode))
                 return Resync("FinancialArticleIdentityChanged");
             foreach (var article in SqlTotalsArticlePolicy.Articles)
             {
@@ -161,10 +162,19 @@ public sealed class SqlFinancialArticleSnapshot
             if (!basis.MatchesChanges(rows, clientRows, token))
                 return Resync("UnexpectedClientNumericChange");
         }
-        if (rows.Values.Any(fields => (fields & SqlNoteFeedView.FinancialClientFields) != 0))
+        var clientArticlesChanged = (readback.ArticleFields & SqlPositionFeedFields.ClientTotalsArticles) != 0;
+        var clientRowsChanged = rows.Values.Any(fields => (fields & SqlNoteFeedView.FinancialClientFields) != 0);
+        if (clientArticlesChanged || clientRowsChanged)
         {
-            var nextBasis = basis is not null && clientRows is not null
-                ? basis.TryAdvance(rows, clientRows, token) : null;
+            if (basis is not null && !MatchesTerms(basis, Original))
+                return Resync("UnexpectedClientTerms");
+            var nextBasis = clientRowsChanged
+                ? basis is not null && clientRows is not null ? basis.TryAdvance(rows, clientRows, token) : null
+                : basis;
+            if (clientArticlesChanged && nextBasis is not null)
+                nextBasis = nextBasis.TryReprice(Mode(original), Amount(original, SqlTotalsArticle.PnrAmount),
+                    Amount(original, SqlTotalsArticle.TransportAmount), Amount(original, SqlTotalsArticle.SmrAmount),
+                    Amount(original, SqlTotalsArticle.SmrPercent));
             ContractTotals? observed;
             if (nextBasis is not null)
             {
@@ -184,9 +194,9 @@ public sealed class SqlFinancialArticleSnapshot
                     return Resync("FinancialClientContextChanged");
                 nextBasis = capture.Basis;
                 if (nextBasis is not null && (View.FinancialRows is null || !nextBasis.MatchesRoots(View.FinancialRows) ||
-                    !nextBasis.MatchesDisplayed(summary.Rows))) nextBasis = null;
+                    !nextBasis.MatchesDisplayed(summary.Rows) || !MatchesTerms(nextBasis, original))) nextBasis = null;
             }
-            if (observed is null || !SameClientContext(document, observed))
+            if (observed is null || !SameClientContext(document, observed, original))
                 return Resync("FinancialClientContextChanged");
             basis = nextBasis;
             if (observed != document)
@@ -197,7 +207,7 @@ public sealed class SqlFinancialArticleSnapshot
         }
         var amounts = CostSummaryAmounts.TryUpdateSnapshot(Amounts, summary, token) ??
             CostSummaryAmounts.PrepareSnapshot(summary, token);
-        if (rows.Count != 0)
+        if (rows.Count != 0 || clientArticlesChanged)
         {
             var noCost = checked(totals.NoCost + missingCostDelta);
             if (noCost < 0 || noCost > summary.Rows.Count) return Resync("InvalidMissingCostCount");
@@ -207,11 +217,22 @@ public sealed class SqlFinancialArticleSnapshot
         return new(readback, new(original, View, page.Cursor, amounts, totals, basis), clientCalculation);
     }
 
-    internal static bool SameClientContext(ContractTotals before, ContractTotals after) =>
+    internal static bool SameClientContext(ContractTotals before, ContractTotals after, SqlTotalsArticleOriginal? terms = null) =>
         before.Id == after.Id && before.Kind == after.Kind && before.Form == after.Form &&
         before.VatRate == after.VatRate && before.Positions == after.Positions &&
-        before.Transport == after.Transport && before.Pnr == after.Pnr &&
+        (terms is null ? before.Transport : Amount(terms, SqlTotalsArticle.TransportAmount)) == after.Transport &&
+        (terms is null ? before.Pnr : Amount(terms, SqlTotalsArticle.PnrAmount)) == after.Pnr &&
         before.DiscountPercent == after.DiscountPercent;
+
+    private static string Mode(SqlTotalsArticleOriginal original) => original.SmrMode.Value as string ?? "";
+    private static decimal? NullableAmount(SqlTotalsArticleOriginal original, SqlTotalsArticle article) =>
+        original.Value(article).Value is double value ? Money.FromDouble(value) : null;
+    private static decimal Amount(SqlTotalsArticleOriginal original, SqlTotalsArticle article) =>
+        NullableAmount(original, article) ?? 0m;
+    private static bool MatchesTerms(DomainTotals.ClientBasis basis, SqlTotalsArticleOriginal original) =>
+        basis.MatchesTerms(Mode(original), Amount(original, SqlTotalsArticle.PnrAmount),
+            Amount(original, SqlTotalsArticle.TransportAmount), Amount(original, SqlTotalsArticle.SmrAmount),
+            Amount(original, SqlTotalsArticle.SmrPercent));
 
     internal static bool IsCompleteArticleWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
         CancellationToken token = default) => TryPlanWindow(cursor, page, null, out _, token);
@@ -236,7 +257,13 @@ public sealed class SqlFinancialArticleSnapshot
             foreach (var target in notification.Targets)
             {
                 token.ThrowIfCancellationRequested();
-                if (target.Entity == SqlWriteEntity.Contract && SqlTotalsArticleFeed.GroupFor(target.Field) != 0) continue;
+                if (target.Entity == SqlWriteEntity.Contract)
+                {
+                    var group = SqlTotalsArticleFeed.GroupFor(target.Field);
+                    if (group != 0 && ((group & SqlPositionFeedFields.ClientTotalsArticles) == 0 || includeClientAmounts))
+                        continue;
+                    return false;
+                }
                 if ((target.Entity is SqlWriteEntity.Position or SqlWriteEntity.Procurement) && target.Field == "note") continue;
                 // Only known roots from this exact bootstrap, never infer that
                 // an unknown ID is unrelated (it may be a component/outside KP).
@@ -290,7 +317,7 @@ public sealed class SqlFinancialArticleSnapshot
         if (totals.Lines.Count != 7 ||
             !totals.Lines.Select(l => l.Key).SequenceEqual(new[] { "mat", "smr", "pnr", "trans", "consumables", "other", "reserve" }))
             return false;
-        decimal? Cost(SqlTotalsArticle article) => original.Value(article).Value is double value ? Money.FromDouble(value) : null;
+        decimal? Cost(SqlTotalsArticle article) => NullableAmount(original, article);
         var pnr = Cost(SqlTotalsArticle.PnrCost);
         var trans = Cost(SqlTotalsArticle.TransportCost);
         var consumables = Cost(SqlTotalsArticle.ConsumablesCost);
@@ -300,13 +327,20 @@ public sealed class SqlFinancialArticleSnapshot
         // subtotal, and the exact customer-side inputs from the full snapshot.
         var extra = before.Extra.Where(e => e.Kind is "works" or "mat").ToList();
         var notes = new List<string>();
-        CostArticleProjection.Append(extra, notes, pnr, totals.Lines[2].Sell ?? 0m,
-            trans, totals.Lines[3].Sell ?? 0m, consumables, other, reserve);
+        var pnrSell = Amount(original, SqlTotalsArticle.PnrAmount);
+        var transSell = Amount(original, SqlTotalsArticle.TransportAmount);
+        CostArticleProjection.Append(extra, notes, pnr, pnrSell,
+            trans, transSell, consumables, other, reserve);
         if (!before.Extra.SequenceEqual(extra) || !before.Notes.SequenceEqual(notes))
             next = before with { Extra = extra.AsReadOnly(), Notes = notes.AsReadOnly() };
         var costs = new[] { pnr, trans, consumables, other, reserve };
         var lines = totals.Lines.ToArray();
-        var changed = false;
+        var changed = lines[2].Sell != pnrSell || lines[3].Sell != transSell;
+        if (changed)
+        {
+            lines[2] = lines[2] with { Sell = pnrSell };
+            lines[3] = lines[3] with { Sell = transSell };
+        }
         for (var i = 0; i < costs.Length; i++)
         {
             var cost = CostArticleProjection.DisplayCost(costs[i]);
