@@ -77,7 +77,9 @@ public sealed class SqlSchema32NoteAdmissionTests
         var mixed = new SqlNoteFeedPublicationGate(new(7, [1L], SqlPositionFeedFields.All), cursor).TryBegin()!;
         Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed));
         var totals = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), cursor).TryBegin()!;
-        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,totals));
+        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,totals));
+        var financial = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForFinancialRows(7,[1L]), cursor).TryBegin()!;
+        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,financial));
         var note = new SqlNoteFeedPublicationGate(new(7, [1L]), cursor).TryBegin()!;
         Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,note));
         Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(ordinary,Nonce,7,[1L]));
@@ -99,6 +101,34 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ReconcileOwnedSchema32(cs,Nonce,intent));
         Assert.Throws<InvalidOperationException>(() => SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,Nonce,[(7L,1L)],SqlPositionNumericField.Quantity));
         Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(intent,new WrongAdapter(SqlPurchasePriceKeyCommand.FixtureKind)));
+    }
+
+    [Theory]
+    [InlineData(SqlProcurementFieldCommand.FixtureKind)]
+    [InlineData(SqlTotalsArticleCommand.FixtureKind)]
+    public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
+    {
+        var intent = Intent(kind);
+        using var ordinary = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(ordinary,intent));
+        Assert.DoesNotContain("sp_set_session_context",ordinary.CommandText);
+        using var owned = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(owned,intent,schema32FixtureNonce:Nonce);
+        Assert.Contains("AGR10-expand-1",owned.CommandText);
+        const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Reconcile(cs,intent));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.ReconcileOwnedSchema32(cs,Nonce,intent));
+        Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(intent,new WrongAdapter(kind)));
+    }
+
+    [Fact]
+    public void FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork()
+    {
+        const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        Assert.Throws<InvalidOperationException>(() => SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,Nonce,[(7L,1L)],SqlProcurementField.FactCost));
+        Assert.Throws<InvalidOperationException>(() => SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,Nonce,7,[1L],SqlPositionFeedFields.ProcurementAll));
+        Assert.Throws<InvalidOperationException>(() => SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,Nonce,7));
+        Assert.Throws<InvalidOperationException>(() => SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,Nonce,7));
     }
 
     private sealed class WrongAdapter(string kind = SqlSchema32NoteCommand.CommandKind) : ISqlWriteAdapter

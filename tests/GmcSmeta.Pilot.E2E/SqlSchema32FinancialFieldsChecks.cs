@@ -1,0 +1,214 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Owned synthetic direct financial fields only. Does not certify
+/// computed totals, linked agreements, creating procurement rows or WPF.</summary>
+internal static class SqlSchema32FinancialFieldsChecks
+{
+    internal sealed record RecoveryPair(SqlWriteIntent ConfirmedIntent, SqlWriteIntent DelayedIntent, ISqlWriteAdapter DelayedAdapter);
+    internal sealed record Result(string[] Outcomes, RecoveryPair[] Recovery);
+
+    internal static Result Run(string cs, string nonce, Guid epoch, Guid session, Guid peer,
+        int contract, long row, int linkedContract, long linkedRow, int signedContract, long signedRow, int percentContract)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes = new List<string>();
+        var day = new DateTime(2026,12,14);
+        var id = row+400;
+        void Check(bool condition,string message) { if (!condition) throw new InvalidOperationException(message); }
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
+        void Refuse<T>(Action action) where T:Exception
+        {
+            try { action(); } catch(T) { return; }
+            throw new Exception("Ineligible financial operation accepted.");
+        }
+        SqlProcurementFieldOriginal P(long position,SqlProcurementField field,int? doc=null) =>
+            SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,[((long)(doc??contract),position)],field)[0];
+        SqlTotalsArticleOriginal A(int? doc=null) =>
+            SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,nonce,doc??contract)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlProcurementFieldCommand Proc(SqlProcurementFieldOriginal original,string input,Guid? owner=null) =>
+            SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner??session,input,day);
+        SqlTotalsArticleCommand Article(SqlTotalsArticleOriginal original,SqlTotalsArticle field,decimal? value,Guid? owner=null) =>
+            SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner??session,
+                new Dictionary<SqlTotalsArticle,decimal?>{[field]=value});
+        SqlWriteExecutionResult Execute(SqlWriteIntent intent,ISqlWriteAdapter adapter) => SqlWriteExecutor.Execute(cs,intent,adapter);
+        SqlWriteExecutionResult Applied(SqlWriteIntent intent,ISqlWriteAdapter adapter)
+        {
+            var result=Execute(intent,adapter);
+            Check(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId,intent,result),
+                "Financial write failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        SqlWriteExecutionResult SaveP(SqlProcurementFieldCommand cmd) => Applied(cmd.Intent,cmd);
+        SqlWriteExecutionResult SaveA(SqlTotalsArticleCommand cmd) => Applied(cmd.Intent,cmd);
+        void SetP(SqlProcurementField field,string input) => SaveP(Proc(P(id,field),input,peer));
+        void SetA(SqlTotalsArticle field,decimal? amount) => SaveA(Article(A(),field,amount,peer));
+        void PV(SqlProcurementField field,object? value) => Check(P(id,field).Value.Equals(SqlWriteValue.From(value)),"Procurement mismatch: "+field);
+        void AV(SqlTotalsArticle field,object? value,int? doc=null) => Check(A(doc).Value(field).Equals(SqlWriteValue.From(value)),"Article mismatch: "+field);
+        var original=P(id,SqlProcurementField.FactCost);
+        var disabledP=Proc(original,"10");
+        var aOriginal=A();
+        var disabledA=Article(aOriginal,SqlTotalsArticle.TransportCost,10m);
+        Check(Execute(disabledP.Intent,disabledP).State==SqlWriteExecutionState.Rejected &&
+            Execute(disabledA.Intent,disabledA).State==SqlWriteExecutionState.Rejected,"Disabled financial kinds wrote data.");
+        Refuse<ArgumentException>(()=>SqlProcurementFieldCommand.Create(original,Guid.NewGuid(),session,"10",day));
+        Refuse<ArgumentException>(()=>SqlTotalsArticleCommand.Create(aOriginal,Guid.NewGuid(),session,new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrCost]=1m}));
+        Refuse<SqlWriteDependencyException>(()=>P(row+399,SqlProcurementField.Note));
+        Refuse<SqlWriteDependencyException>(()=>P(linkedRow+400,SqlProcurementField.FactCost,linkedContract));
+        Refuse<SqlWriteDependencyException>(()=>P(signedRow+400,SqlProcurementField.FactCost,signedContract));
+        Refuse<SqlWriteDependencyException>(()=>A(linkedContract));
+        Pass("s1_schema32_financial_disabled_legacy_linked_missing_and_signed_procurement_refused");
+
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE protocol_version=2 AND enabled=0
+                AND kind IN (N'fixture32_procurement_fields',N'fixture32_totals_articles');
+                """,conn,tx);
+            Check(enable.ExecuteNonQuery()==2,"Exact financial fixture enable failed.");
+            tx.Commit();
+        }
+        var cost=Proc(original,"123.5");
+        SetP(SqlProcurementField.Note,"foreign note");
+        SetP(SqlProcurementField.InvoiceRef,"INV-1");
+        var ack=SaveP(cost);
+        var costUndo=cost.CreateInverse(session,ack,Guid.NewGuid());
+        var undone=SaveP(costUndo);
+        PV(SqlProcurementField.FactCost,original.Value.Value);
+        PV(SqlProcurementField.Note,"foreign note");
+        PV(SqlProcurementField.InvoiceRef,"INV-1");
+        var costRedo=costUndo.CreateInverse(session,undone,Guid.NewGuid());
+        SaveP(costRedo);
+        PV(SqlProcurementField.FactCost,123.5d);
+        Pass("s1_schema32_procurement_cost_own_history_preserves_note_invoice");
+
+        var order=Proc(P(id,SqlProcurementField.OrderRef),"A-10");
+        var orderAck=SaveP(order);
+        Check(orderAck.Receipt?.Changes.Count==2 && Equals(P(id,SqlProcurementField.OrderRef).Stage?.Value,"ordered"),"Order lost stage companion.");
+        SetP(SqlProcurementField.DueDate,"+7");
+        SaveP(order.CreateInverse(session,orderAck,Guid.NewGuid()));
+        PV(SqlProcurementField.OrderRef,"");
+        PV(SqlProcurementField.Stage,"plan");
+        PV(SqlProcurementField.DueDate,day.AddDays(7));
+        SetP(SqlProcurementField.Stage,"shop_work");
+        Check(Equals(P(id,SqlProcurementField.Stage).Companion?.Value,"shop"),"Stage/source transition lost.");
+        Pass("s1_schema32_procurement_order_stage_source_date_atomic_history");
+
+        // Capture existing supplier choice under the same owned Snapshot.
+        var choice=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT id FROM dbo.suppliers WHERE name=N'S1 fixture supplier'",conn,tx);
+            var supplierId=Convert.ToInt64(cmd.ExecuteScalar());
+            return SqlSupplierChoice.Capture(conn,tx,supplierId);
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var supplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
+            Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var supplierAck=SaveP(supplier);
+        Check(supplierAck.Receipt?.Changes.Count==2 && Equals(P(id,SqlProcurementField.Supplier).Value.Value,choice.Id) &&
+            Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"buy"),"Supplier source not updated atomically.");
+        SaveP(supplier.CreateInverse(session,supplierAck,Guid.NewGuid()));
+        PV(SqlProcurementField.Supplier,null);
+        Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),"Supplier inverse did not restore source.");
+        Pass("s1_schema32_existing_supplier_and_source_exact_inverse");
+
+        var procBoot=SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,contract,[id],SqlPositionFeedFields.ProcurementAll)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(procBoot.Originals.Count==7 && procBoot.Originals.All(o=>o.Identity.Schema32Fixture && o.ProcurementId==original.ProcurementId),"Wrong procurement view identity.");
+        var procGate=new SqlNoteFeedPublicationGate(procBoot.View,procBoot.Cursor);
+        procGate.SetPending(id,SqlPositionFeedFields.FactCost,true);
+        SetP(SqlProcurementField.Note,"feed note");
+        SqlNoteFeedRefreshResult Poll(SqlNoteFeedPublicationGate gate)=>SqlNoteFeedReadback.ReadOwnedSchema32Async(cs,nonce,gate.TryBegin()!)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var procRefresh=Poll(procGate);
+        Check(procRefresh.State==SqlNoteFeedRefreshState.Ready && procRefresh.ProcurementOriginals.Count==1 &&
+            Equals(procRefresh.ProcurementOriginals[0].Value.Value,"feed note") && procGate.ConfirmPublished(procRefresh),"Independent procurement readback blocked.");
+        SetP(SqlProcurementField.FactCost,"125");
+        var cursor=procGate.Cursor;
+        var deferred=Poll(procGate);
+        Check(deferred.State==SqlNoteFeedRefreshState.DeferredPendingInput && procGate.Reject(deferred) &&
+            ReferenceEquals(cursor,procGate.Cursor),"Pending procurement input overwritten.");
+        procGate.SetPending(id,SqlPositionFeedFields.FactCost,false);
+        var resolved=Poll(procGate);
+        Check(resolved.State==SqlNoteFeedRefreshState.Ready && resolved.ProcurementOriginals.Count==1 &&
+            Equals(resolved.ProcurementOriginals[0].Value.Value,125d) && procGate.ConfirmPublished(resolved),"Procurement readback failed.");
+        procGate.Close();
+        Pass("s1_schema32_procurement_seven_field_bootstrap_and_pending_feed");
+
+        var targets=Enumerable.Range(400,32).Select(i=>((long)contract,row+i)).ToArray();
+        var originals=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlProcurementField.InvoiceRef);
+        var group=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,originals,Guid.NewGuid(),session,
+            originals.ToDictionary(o=>o.PositionId,o=>"batch invoice"),day,Guid.NewGuid());
+        var groupAck=SaveP(group);
+        Check(groupAck.Receipt?.Changes.Count==32 && Execute(group.Intent,group).AlreadyRecorded,"Procurement group receipt lost.");
+        var inverse=group.CreateInverse(session,groupAck,Guid.NewGuid());
+        SetP(SqlProcurementField.InvoiceRef,"peer invoice");
+        var failure=Execute(inverse.Intent,inverse);
+        var after=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,targets,SqlProcurementField.InvoiceRef);
+        Check(failure.State==SqlWriteExecutionState.Rejected && Equals(after[0].Value.Value,"peer invoice") &&
+            after.Skip(1).All(o=>Equals(o.Value.Value,"batch invoice")),"Procurement group inverse partially applied.");
+        Pass("s1_schema32_procurement_atomic32_whole_group_conflict");
+
+        // Nine direct articles across two valid SMR modes, not a mode change.
+        var articles=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,A(),Guid.NewGuid(),session,
+            new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrCost]=0m,[SqlTotalsArticle.TransportCost]=120m,
+                [SqlTotalsArticle.ConsumablesCost]=12m,[SqlTotalsArticle.OtherCost]=14m,[SqlTotalsArticle.ReserveCost]=16m,
+                [SqlTotalsArticle.PnrAmount]=100m,[SqlTotalsArticle.TransportAmount]=200m,[SqlTotalsArticle.SmrAmount]=300m},Guid.NewGuid());
+        var articleAck=SaveA(articles);
+        Check(articleAck.Receipt?.Changes.Count==8,"Article group incomplete.");
+        var percent=Article(A(percentContract),SqlTotalsArticle.SmrPercent,15m);
+        SaveA(percent);
+        AV(SqlTotalsArticle.SmrPercent,15d,percentContract);
+        Refuse<SqlWriteDependencyException>(()=>Article(A(),SqlTotalsArticle.SmrPercent,15m));
+        Refuse<SqlWriteDependencyException>(()=>Article(A(percentContract),SqlTotalsArticle.SmrAmount,300m));
+        Refuse<SqlWriteDependencyException>(()=>Article(A(signedContract),SqlTotalsArticle.PnrAmount,20m));
+        SaveA(Article(A(signedContract),SqlTotalsArticle.PnrCost,20m));
+        AV(SqlTotalsArticle.PnrCost,20d,signedContract);
+        AV(SqlTotalsArticle.SmrAmount,300d);
+        AV(SqlTotalsArticle.TransportCost,120d);
+        Pass("s1_schema32_nine_direct_articles_preserve_smr_mode_and_signature");
+
+        // Own article history leaves unrelated procurement and position edits alone.
+        SetP(SqlProcurementField.Note,"peer after articles");
+        var articleUndo=articles.CreateInverse(session,articleAck,Guid.NewGuid());
+        var articleUndone=SaveA(articleUndo);
+        AV(SqlTotalsArticle.TransportCost,aOriginal.Value(SqlTotalsArticle.TransportCost).Value);
+        PV(SqlProcurementField.Note,"peer after articles");
+        var articleRedo=articleUndo.CreateInverse(session,articleUndone,Guid.NewGuid());
+        SaveA(articleRedo);
+        AV(SqlTotalsArticle.TransportCost,120d);
+        Pass("s1_schema32_article_undo_redo_preserves_foreign_procurement");
+
+        var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var articleGate=new SqlNoteFeedPublicationGate(articleBoot.View,articleBoot.Cursor);
+        articleGate.SetPending(contract,SqlPositionFeedFields.PnrCost,true);
+        SetP(SqlProcurementField.Note,"unrelated procurement");
+        SetA(SqlTotalsArticle.ReserveCost,21m);
+        var articleRefresh=Poll(articleGate);
+        var merged=articleBoot.Original.MergeObserved(articleRefresh);
+        Check(articleRefresh.ArticleFields==SqlPositionFeedFields.ReserveCost &&
+            Equals(merged.Value(SqlTotalsArticle.ReserveCost).Value,21d) &&
+            merged.Value(SqlTotalsArticle.PnrCost).Equals(articleBoot.Original.Value(SqlTotalsArticle.PnrCost)) &&
+            articleGate.ConfirmPublished(articleRefresh),"Article feed replaced unrelated pending value.");
+        SetA(SqlTotalsArticle.PnrCost,23m);
+        var blocked=Poll(articleGate);
+        Check(blocked.State==SqlNoteFeedRefreshState.DeferredPendingInput && articleGate.Reject(blocked),"Article feed skipped pending change.");
+        articleGate.SetPending(contract,SqlPositionFeedFields.PnrCost,false);
+        var converged=Poll(articleGate);
+        Check(converged.State==SqlNoteFeedRefreshState.Ready &&
+            Equals(merged.MergeObserved(converged).Value(SqlTotalsArticle.PnrCost).Value,23d) &&
+            articleGate.ConfirmPublished(converged),"Article feed failed to converge.");
+        articleGate.Close();
+        Pass("s1_schema32_article_feed_pending_and_independent_procurement");
+
+        var delayedP=Proc(P(id,SqlProcurementField.FactCost),"126");
+        var delayedA=Article(A(),SqlTotalsArticle.ReserveCost,22m);
+        return new(outcomes.ToArray(),[new(costRedo.Intent,delayedP.Intent,delayedP),
+            new(articleRedo.Intent,delayedA.Intent,delayedA)]);
+    }
+}

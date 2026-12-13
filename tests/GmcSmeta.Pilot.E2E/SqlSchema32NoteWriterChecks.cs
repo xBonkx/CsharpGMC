@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
-        int signedContract, long signedRow)
+        int signedContract, long signedRow, int percentContract)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -67,6 +67,28 @@ internal static class SqlSchema32NoteWriterChecks
                 state.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedContract;
                 state.Parameters.Add("@excluded",SqlDbType.BigInt).Value=row+210;
                 state.ExecuteNonQuery();
+            }
+            // Existing procurement identity and directory entries only. Seed
+            // before guards on the owned synthetic catalog, never via new writers.
+            using (var finance = new SqlCommand("""
+                UPDATE dbo.contracts SET smr_mode=N'sum' WHERE id=@main;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
+                UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing percent fixture',1;
+                INSERT dbo.suppliers(name) VALUES(N'S1 fixture supplier'),(N'Цех S1 fixture');
+                INSERT dbo.procurement(position_id,stage)
+                  SELECT id,N'plan' FROM dbo.positions WHERE id BETWEEN @first AND @last
+                  OR id IN (@linked,@signed);
+                IF @@ROWCOUNT<>34 THROW 51007,'Missing procurement fixture rows',1;
+                """,conn,tx))
+            {
+                finance.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
+                finance.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
+                finance.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
+                finance.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
+                finance.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
+                finance.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
+                finance.ExecuteNonQuery();
             }
             // PilotSchema declares note NOT NULL. Exercise the explicitly
             // supported nullable note variant only on this fresh synthetic
@@ -384,6 +406,9 @@ internal static class SqlSchema32NoteWriterChecks
         var numeric = SqlSchema32NumericChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow);
         results.AddRange(numeric.Outcomes);
+        var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
+            otherContract,otherRow,signedContract,signedRow,percentContract);
+        results.AddRange(finance.Outcomes);
 
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
@@ -391,8 +416,19 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 2 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close both reviewed writers.");
+        Check(stopped.DisabledKinds == 4 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all four reviewed writers.");
+        foreach (var pair in finance.Recovery)
+        {
+            var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
+            Check(blocked.State==SqlWriteExecutionState.Rejected &&
+                SqlWriteReceipt.IsConfirmed(session,pair.ConfirmedIntent,
+                    SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pair.ConfirmedIntent)) &&
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pair.DelayedIntent).State==SqlWriteExecutionState.ConfirmedFenced &&
+                SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter).State==SqlWriteExecutionState.ConfirmedFenced,
+                "Frozen financial route lost receipt or admitted replay.");
+        }
+        Pass("s1_schema32_financial_fields_freeze_preserves_receipts_and_fences_delayed_writes");
         var numericBlocked = SqlWriteExecutor.Execute(cs,numeric.Delayed.Intent,numeric.Delayed);
         Check(numericBlocked.State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,numeric.Confirmed.Intent,
