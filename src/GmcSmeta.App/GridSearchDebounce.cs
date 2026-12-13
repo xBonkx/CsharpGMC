@@ -21,6 +21,15 @@ internal static class GridSearchDebounce
         return timer;
     }
 
+    internal static void Schedule(DispatcherTimer timer, string? query, Action apply, Func<bool> blocked)
+    {
+        timer.Stop();
+        if (string.IsNullOrWhiteSpace(query) && !blocked())
+            apply();
+        else
+            timer.Start();
+    }
+
     internal static void Restart(DispatcherTimer timer)
     {
         timer.Stop();

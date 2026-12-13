@@ -25,13 +25,12 @@ public sealed class CostSummarySearchIndexTests
         var rows = Enumerable.Range(1, 25000).Select(Row).ToArray();
         var labels = new Dictionary<long, string> { [1] = "Группа › П1", [2] = "П2", [3] = "Группа › П3" };
         var index = new CostSummarySearchIndex(rows, labels);
-        var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(w => w.ToLowerInvariant()).ToArray();
+        var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         // The text predicate is independent of system selection and missing
         // flags. Evaluate the original expression once per query, not 96 times.
         var textMatches = rows.Where(row => words.All(w =>
-            $"{row.Name} {labels.GetValueOrDefault(row.SystemId, "")} {row.Supplier}"
-                .ToLowerInvariant().Contains(w))).ToArray();
+            new[] { row.Name, labels.GetValueOrDefault(row.SystemId, ""), row.Supplier }
+                .Any(field => field.Contains(w, StringComparison.OrdinalIgnoreCase)))).ToArray();
         IReadOnlySet<long>?[] selections = { null, new HashSet<long> { 1, 3 }, new HashSet<long>() };
         foreach (var systems in selections)
         foreach (var missingOnly in new[] { false, true })

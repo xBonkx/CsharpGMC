@@ -708,7 +708,9 @@ public partial class EstimateView
             RequestSummarySearchProjection,
             () => !_detached && _visibleEstimateMode == "summary",
             () => _summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid));
-        GridSearchDebounce.Restart(_summarySearchDebounce);
+        GridSearchDebounce.Schedule(_summarySearchDebounce, SummarySearch.Text,
+            RequestSummarySearchProjection,
+            () => _summaryLoading || _summaryBusy || HasGridEdit(SummaryGrid));
     }
 
     internal void ClearSummarySearch_Click(object sender, RoutedEventArgs e)

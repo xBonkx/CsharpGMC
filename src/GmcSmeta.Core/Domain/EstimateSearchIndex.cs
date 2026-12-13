@@ -33,7 +33,7 @@ public sealed class EstimateSearchIndex
         if (string.IsNullOrWhiteSpace(query)) return Rows;
         if (_lastResult is not null && string.Equals(query, _lastQuery, StringComparison.Ordinal))
             return _lastResult;
-        var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(query);
         // Matching already ignores case and splits on whitespace. Reuse an
         // equivalent query without rebuilding the visibility map or rows.
         if (_lastResult is not null && _lastWords is not null &&
@@ -51,14 +51,7 @@ public sealed class EstimateSearchIndex
             if (matchedLevel is int level && row.Level <= level) matchedLevel = null;
             if (matchedLevel.HasValue) { visible[i] = true; continue; }
 
-            var matches = true;
-            foreach (var word in words)
-                if (!row.Name.Contains(word, StringComparison.OrdinalIgnoreCase))
-                {
-                    matches = false;
-                    break;
-                }
-            if (!matches) continue;
+            if (!GridSearchQuery.MatchesAll(words, row.Name)) continue;
             visible[i] = true;
             matchedLevel = row.Level;
             for (var parent = parents[i]; parent >= 0 && !visible[parent]; parent = parents[parent])

@@ -40,6 +40,7 @@ internal static class MaterialsVisibleRowsChecks
         replacement[1] = new Row { Name = original[1].Name };
         if (MaterialsVisibleRows.SameReferences(original, replacement))
             throw new Exception("Authoritative row replacement was skipped.");
+        CheckSharedSearch();
         CheckNested();
         CheckReuse();
         CheckSparseIndex();
@@ -49,6 +50,26 @@ internal static class MaterialsVisibleRowsChecks
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckSharedSearch()
+    {
+        var header = new Row { IsSystemHeader = true, Name = "П1", SystemId = 1 };
+        var row = new Row { Parent = header, Name = "Клапан ДУ", SystemLabel = "П1",
+            Supplier = "Север", SystemId = 1, PositionId = 1 };
+        var rows = new[] { header, row };
+        var index = new MaterialsVisibleRows(rows);
+        var query = "сЕвЕр\tКЛАПАН\nп1";
+        if (!index.FilterCurrent(query, false, false, null).SequenceEqual(rows) ||
+            index.Filter(query, false, false, 2).Count != 0)
+            throw new Exception("Shared material search must match all fields and preserve filters.");
+        row.ApplyPresentation(new Row { Parent = header, Name = "Клапан ДУ", SystemLabel = "П1",
+            Supplier = "Юг", SystemId = 1, PositionId = 1 });
+        var next = index.RefreshPatchedRows(rows, [row]);
+        if (next.FilterCurrent(query, false, false, null).Count != 0 ||
+            !next.FilterCurrent("юг клапан", false, false, null).SequenceEqual(rows) ||
+            !index.Filter(query, false, false, null).SequenceEqual(rows))
+            throw new Exception("Supplier update must invalidate only the new search index.");
     }
 
     private static void CheckDetachedInitialVisibility()
@@ -331,10 +352,10 @@ internal static class MaterialsVisibleRowsChecks
     // Previous two-pass implementation as an independent oracle for non-nested rows.
     private static List<Row> Legacy(List<Row> rows, string query, bool missing, bool noPrice, long? system)
     {
-        var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(w => w.ToLowerInvariant()).ToArray();
-        bool Match(string text) => words.All(w => text.ToLowerInvariant().Contains(w));
-        bool PositionOk(Row r) => (Match(r.Name) || Match(r.SystemLabel)) &&
+        var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        bool Match(string text) => words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+        bool PositionOk(Row r) => words.All(w => new[] { r.Name, r.SystemLabel, r.Supplier }
+            .Any(field => field.Contains(w, StringComparison.OrdinalIgnoreCase))) &&
             (!missing || r.NoCostFlag) && (!noPrice || r.NoPriceFlag) &&
             (system is null || r.SystemId == system);
         var counts = new Dictionary<Row, int>();

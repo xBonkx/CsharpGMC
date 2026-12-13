@@ -1,5 +1,7 @@
 using Row = GmcSmeta.App.EstimateView.MaterialsRow;
 
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.App;
 
 /// <summary>Preordered hierarchy of the authoritative material view.
@@ -18,8 +20,7 @@ internal sealed class MaterialsVisibleRows
     // MaterialsRow presentation is updated in place via reflection, including
     // init-only properties. Keep every search predicate in an immutable entry
     // so a cancelled worker cannot observe a partly updated WPF row.
-    private readonly record struct Entry(Row Row, string RawName, string RawSystemLabel,
-        string Name, string SystemLabel, int Parent, long SystemId,
+    private readonly record struct Entry(Row Row, string Name, string SystemLabel, string Supplier, int Parent, long SystemId,
         bool IsSystemHeader, bool IsGroup, bool NoCost, bool NoPrice);
     private sealed record FilterCache(string Query, bool Missing, bool NoPrice, long? System,
         bool[] Expansion, List<Row> Rows);
@@ -44,8 +45,7 @@ internal sealed class MaterialsVisibleRows
                 parents.Add(parent);
             }
             indexes.Add(row, entries.Count);
-            entries.Add(new Entry(row, row.Name, row.SystemLabel,
-                row.Name.ToLowerInvariant(), row.SystemLabel.ToLowerInvariant(), parent,
+            entries.Add(new Entry(row, row.Name, row.SystemLabel, row.Supplier, parent,
                 row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag));
         }
         _entries = entries.ToArray();
@@ -135,14 +135,13 @@ internal sealed class MaterialsVisibleRows
             r.SystemId != e.SystemId || r.IsSystemHeader != e.IsSystemHeader ||
             r.IsGroup != e.IsGroup)
             return false;
-        if (r.Name == e.RawName && r.SystemLabel == e.RawSystemLabel &&
+        if (r.Name == e.Name && r.SystemLabel == e.SystemLabel && r.Supplier == e.Supplier &&
             r.NoCostFlag == e.NoCost && r.NoPriceFlag == e.NoPrice) return true;
         var next = e with
         {
-            RawName = r.Name,
-            RawSystemLabel = r.SystemLabel,
-            Name = r.Name == e.RawName ? e.Name : r.Name.ToLowerInvariant(),
-            SystemLabel = r.SystemLabel == e.RawSystemLabel ? e.SystemLabel : r.SystemLabel.ToLowerInvariant(),
+            Name = r.Name,
+            SystemLabel = r.SystemLabel,
+            Supplier = r.Supplier,
             NoCost = r.NoCostFlag,
             NoPrice = r.NoPriceFlag,
         };
@@ -154,7 +153,7 @@ internal sealed class MaterialsVisibleRows
             ((cache.Missing && next.NoCost != e.NoCost) ||
              (cache.NoPrice && next.NoPrice != e.NoPrice) ||
              (!string.IsNullOrWhiteSpace(cache.Query) &&
-                (next.Name != e.Name || next.SystemLabel != e.SystemLabel))))
+                (next.Name != e.Name || next.SystemLabel != e.SystemLabel || next.Supplier != e.Supplier))))
             cache = null;
         return true;
     }
@@ -219,21 +218,14 @@ internal sealed class MaterialsVisibleRows
         token.ThrowIfCancellationRequested();
         if (expanded is not null && expanded.Length != _entries.Length)
             throw new ArgumentException("Disclosure snapshot does not match the row index.", nameof(expanded));
-        var words = (query ?? "").Split(' ',
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(w => w.ToLowerInvariant()).ToArray();
+        var words = GridSearchQuery.Words(query);
 
-        bool Matches(string text)
-        {
-            foreach (var word in words)
-                if (!text.Contains(word, StringComparison.Ordinal)) return false;
-            return true;
-        }
+        bool Matches(string text) => GridSearchQuery.MatchesAll(words, text);
 
         bool PositionOk(Entry e) =>
             (!onlyMissing || e.NoCost) && (!onlyNoPrice || e.NoPrice) &&
             (allowedId is null || e.SystemId == allowedId) &&
-            (Matches(e.Name) || Matches(e.SystemLabel));
+            GridSearchQuery.MatchesAll(words, e.Name, e.SystemLabel, e.Supplier);
 
         var eligible = _unfilteredEligible;
         if (words.Length != 0 || onlyMissing || onlyNoPrice || allowedId is not null)

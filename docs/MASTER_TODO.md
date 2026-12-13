@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.05 PARTIAL: общий GridSearchQuery КП/Материалов/Сводной, все слова/пробельные разделители, OrdinalIgnoreCase; Материалы ищут также по поставщику и смешанным полям. Очистка без typing debounce при свободном редакторе, фоновые worker/guards сохранены. Unit и App.Checks подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.06 PARTIAL (7 PARTIAL/5 NOT STARTED, 0 DONE): общее меню сортировки/сброс, guard активной вкладки и заголовка КП; сохранены доменные группировки, frozen keys и SQL. Source cases подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.04 PARTIAL (6 PARTIAL/6 NOT STARTED, 0 DONE): общий поиск уникальных целей восстановления КП/Сводной/GridSelectionScope; общий ScrollViewer/offsets КП/Материалов/Сводной, доменные anchors сохранены. 3 unit и WPF smoke подготовлены, не запускались. [Подробности](GRID_UNIFY_TODO_20261213.md).

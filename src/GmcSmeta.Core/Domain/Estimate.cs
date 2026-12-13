@@ -106,7 +106,7 @@ public static class EstimateFilter
 {
     public static IReadOnlyList<EstimateRow> Apply(IReadOnlyList<EstimateRow> rows, string query)
     {
-        var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(query);
         if (words.Length == 0) return rows;
         var visible = new bool[rows.Count];
         var ancestors = new List<int>();
@@ -123,7 +123,7 @@ public static class EstimateFilter
                 matchedLevel = null;
             if (matchedLevel.HasValue)
                 visible[i] = true;
-            else if (words.All(word => row.Name.Contains(word, StringComparison.OrdinalIgnoreCase)))
+            else if (GridSearchQuery.MatchesAll(words, row.Name))
             {
                 visible[i] = true;
                 matchedLevel = row.Level;

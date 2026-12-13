@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Domain;
 public sealed class CostSummarySearchIndex
 {
     private readonly Entry[] _entries;
-    private readonly record struct Entry(CostSummaryRow Row, string SystemLabel, string SearchText, CostMissingPrice Missing);
+    private readonly record struct Entry(CostSummaryRow Row, string SystemLabel, CostMissingPrice Missing);
 
     public CostSummarySearchIndex(IEnumerable<CostSummaryRow> rows, IReadOnlyDictionary<long, string> labels,
         System.Threading.CancellationToken token = default)
@@ -25,11 +25,10 @@ public sealed class CostSummarySearchIndex
     private CostSummarySearchIndex(Entry[] entries) => _entries = entries;
 
     private static Entry CreateEntry(CostSummaryRow row, string label) =>
-        new(row, label, $"{row.Name} {label} {row.Supplier}".ToLowerInvariant(),
-            CostMissingPriceIndex.FlagsOf(row));
+        new(row, label, CostMissingPriceIndex.FlagsOf(row));
 
     /// <summary>Rebase onto the exact next immutable snapshot, keeping normalized
-    /// search text for unchanged inputs. A true sameMissingFlags proves that
+    /// entries for unchanged inputs. A true sameMissingFlags proves that
     /// the previous histogram and per-ID unions are still correct, including
     /// duplicate IDs. The old index remains safe for an in-flight search.</summary>
     public CostSummarySearchIndex Refresh(IReadOnlyList<CostSummaryRow> rows,
@@ -52,10 +51,8 @@ public sealed class CostSummarySearchIndex
             var flags = CostMissingPriceIndex.FlagsOf(row);
             if (row.Id != prior.Row.Id || flags != prior.Missing)
                 sameMissingFlags = false;
-            var text = row.Name == prior.Row.Name && row.Supplier == prior.Row.Supplier && label == prior.SystemLabel
-                ? prior.SearchText : $"{row.Name} {label} {row.Supplier}".ToLowerInvariant();
             next ??= (Entry[])_entries.Clone();
-            next[i] = new(row, label, text, flags);
+            next[i] = new(row, label, flags);
         }
         return next is null ? this : new(next);
     }
@@ -68,23 +65,14 @@ public sealed class CostSummarySearchIndex
         if (systems is { Count: 0 } ||
             (missingOnly && missingMask == CostMissingPrice.None)) yield break;
 
-        // Preserve the original space-splitting and invariant casing exactly.
-        var words = (query ?? "").Split(' ',
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(word => word.ToLowerInvariant()).ToArray();
+        var words = GridSearchQuery.Words(query);
         foreach (var entry in _entries)
         {
             token.ThrowIfCancellationRequested();
             if (systems is not null && !systems.Contains(entry.Row.SystemId)) continue;
             if (missingOnly && (entry.Missing & missingMask) == 0) continue;
-            var matches = true;
-            foreach (var word in words)
-            {
-                if (entry.SearchText.Contains(word, StringComparison.Ordinal)) continue;
-                matches = false;
-                break;
-            }
-            if (matches) yield return entry.Row;
+            if (GridSearchQuery.MatchesAll(words, entry.Row.Name, entry.SystemLabel, entry.Row.Supplier))
+                yield return entry.Row;
         }
     }
 }

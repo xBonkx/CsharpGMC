@@ -925,7 +925,9 @@ public partial class EstimateView
             RequestMaterialsSearchProjection,
             () => !_detached && _visibleEstimateMode == "materials",
             () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
-        GridSearchDebounce.Restart(_materialsSearchDebounce);
+        GridSearchDebounce.Schedule(_materialsSearchDebounce, MaterialsSearch.Text,
+            RequestMaterialsSearchProjection,
+            () => _materialsLoading || _materialsBusy || _materialsViewProjection is not null || HasGridEdit(MaterialsGrid));
     }
 
     private void MaterialsSystemFilter_Changed(object sender, SelectionChangedEventArgs e) =>
