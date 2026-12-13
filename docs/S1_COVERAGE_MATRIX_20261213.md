@@ -96,3 +96,6 @@ python tools/sql-concurrency/build_coverage.py artifacts/sql-concurrency/invento
 `40faeea6` найден на origin/main; исходный SQL-отчёт и retained/stopped flags проверены. Матрица и генератор оставались незакоммиченными в другом worktree. Они скопированы без изменения оригиналов, реестр воспроизведён заново. Исправлены устаревшие числа после переноса SyncActWork к актам, недоказанная метка read-only заменена U; сравнение реестра проверяет все поля/evidence, generic sinks исключены на каждом шаге транзитивного анализа. Product source не менялся. .03 начата PARTIAL, целиком S-1 не завершён.
 
 Shared position copy snapshot704: [реализация/проверки](S1_SHARED_POSITION_COPY_20261213.md). Относительно706 исчезли дублирующие loaders/copiers, добавлен общий helper. Именованные family entry tables остаются в профильной карте; source inventory не является доказательством scope completeness.
+
+
+14.12.2026 — delta mapping in generator (full inventory not regenerated): SqlPositionOrderCommand.cs and SqlScopedOrderWrite.cs → .29/.30; SqlSectionOrderCommand.cs → .30/.29; SqlActChargeCommand.cs → .32/.26. These are narrow owned-fixture candidates, not ordinary writer coverage. Historic generated counts above and CSV remain a historical snapshot. [Evidence](S1_SCHEMA32_REVIEW_20261214.md).
