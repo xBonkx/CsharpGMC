@@ -20,15 +20,21 @@ public static class CostTabRevisionPolicy
     // substitution for pending edits; no projection publication here.
     public static ConfirmedSnapshot<T>? ReadConfirmedSnapshot<T>(int contractId, string expected,
         CellWriteBaseline? committed, UndoSnapshot? writtenSince, Func<string?> readRevision,
-        Func<T> readData, Func<CellWriteBaseline?> readBaseline)
+        Func<T> readData, Func<CellWriteBaseline?> readBaseline,
+        Func<CellWriteBaseline, string, (bool Success, T Data)>? projectCommitted = null)
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var head = readRevision();
             if (string.IsNullOrWhiteSpace(head) || (head != expected && committed is null)) break;
-            var data = readData();
-            var baseline = CanReuseCommittedBaseline(contractId, expected, head, committed)
-                ? committed : readBaseline();
+            var reuse = CanReuseCommittedBaseline(contractId, expected, head, committed);
+            // An audited pure projection may consume the actual SQL receipt
+            // only while its revision is still current. Never use a hybrid
+            // queue baseline or skip the second revision read.
+            var projected = reuse && committed is not null && committed.Snapshot.IsSqlReadback && projectCommitted is not null
+                ? projectCommitted(committed, head) : default;
+            var data = projected.Success ? projected.Data : readData();
+            var baseline = reuse ? committed : readBaseline();
             if (head != readRevision()) continue;
             var unchanged = head == expected || committed?.MatchesDocument(baseline) == true;
             if (baseline is null || baseline.ContractId != contractId || (!unchanged &&

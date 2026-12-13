@@ -35,8 +35,8 @@ public sealed class CostTabIndependentReadbackSourceTests
     public void SharedFenceReadsDataAndBaselineBeforeCheckingRevisionAndEvidence()
     {
         var policy = ReadApp("../GmcSmeta.Core/Db/CostTabRevisionPolicy.cs");
-        var read = policy.IndexOf("var data = readData();", StringComparison.Ordinal);
-        var baseline = policy.IndexOf("var baseline = CanReuseCommittedBaseline", StringComparison.Ordinal);
+        var read = policy.IndexOf("var data = projected.Success ? projected.Data : readData();", StringComparison.Ordinal);
+        var baseline = policy.IndexOf("var baseline = reuse ? committed : readBaseline();", StringComparison.Ordinal);
         var fence = policy.IndexOf("if (head != readRevision()) continue;", StringComparison.Ordinal);
         var unchanged = policy.IndexOf("var unchanged = head == expected || committed?.MatchesDocument(baseline) == true;", StringComparison.Ordinal);
         var evidence = policy.IndexOf("committed?.AcceptsIndependentReadback(writtenSince, baseline) != true)) break;", StringComparison.Ordinal);
@@ -44,6 +44,11 @@ public sealed class CostTabIndependentReadbackSourceTests
         Assert.True(read >= 0 && baseline > read && fence > baseline &&
             unchanged > fence && evidence > unchanged && publish > evidence);
         Assert.Contains("baseline.ContractId != contractId", policy);
+        Assert.Contains("committed.Snapshot.IsSqlReadback", policy);
+        var materials = ReadApp("EstimateView.CostTabQueue.cs");
+        Assert.Contains("projectCommitted:", materials);
+        Assert.Contains("SqlServerCostSummary.TryMaterialsFromPublishedBaseline(baseline, contract,", materials);
+        Assert.Contains("typeof(T) == typeof(CostMaterialsData)", materials);
     }
 
     [Fact]

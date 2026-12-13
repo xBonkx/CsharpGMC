@@ -98,6 +98,45 @@ public sealed class CostTabRevisionPolicyTests
         Assert.Equal(1, baselineReads);
     }
 
+    [Theory]
+    [InlineData(true, true, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 1)]
+    public void ProjectionRequiresSqlReceiptAndFallsBackOnUnsupportedShape(bool sqlReceipt, bool supported, int expectedReads)
+    {
+        var receipt = new CellWriteBaseline(new UndoSnapshot(1, new(), sqlReadback: sqlReceipt), "same");
+        int revisions = 0, reads = 0, projections = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", receipt, null,
+            () => { revisions++; return "r"; }, () => { reads++; return "sql"; },
+            () => throw new InvalidOperationException("Same revision reuses receipt."),
+            (image, head) => { projections++; Assert.Same(receipt, image); Assert.Equal("r", head); return (supported, "projected"); });
+        Assert.NotNull(accepted);
+        Assert.Equal(expectedReads, reads);
+        Assert.Equal(sqlReceipt ? 1 : 0, projections);
+        Assert.Equal(2, revisions);
+        Assert.Equal(expectedReads == 0 ? "projected" : "sql", accepted.Data);
+        Assert.Same(receipt, accepted.Baseline);
+    }
+
+    [Fact]
+    public void TornProjectedReadbackFallsBackWhenAnotherRevisionArrives()
+    {
+        var receipt = new CellWriteBaseline(new UndoSnapshot(1, new(), sqlReadback: true), "same");
+        var fresh = new CellWriteBaseline(new UndoSnapshot(1, new(), sqlReadback: true), "same");
+        var revisions = new Queue<string>(new[] { "r", "foreign", "foreign", "foreign" });
+        int reads = 0, baselines = 0, projections = 0;
+        var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(1, "r", receipt, null,
+            () => revisions.Dequeue(), () => { reads++; return "fresh SQL"; },
+            () => { baselines++; return fresh; },
+            (_, _) => { projections++; return (true, "old projection"); });
+        Assert.NotNull(accepted);
+        Assert.Equal("fresh SQL", accepted.Data);
+        Assert.Same(fresh, accepted.Baseline);
+        Assert.Equal("foreign", accepted.Revision);
+        Assert.Equal(1, reads); Assert.Equal(1, baselines); Assert.Equal(1, projections);
+        Assert.Empty(revisions);
+    }
+
     [Fact]
     public void ThreeTornReadsFailClosedAndNoBaselineAlsoFails()
     {

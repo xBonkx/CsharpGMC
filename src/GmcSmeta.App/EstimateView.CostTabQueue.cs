@@ -257,7 +257,15 @@ public partial class EstimateView
                     var accepted = CostTabRevisionPolicy.ReadConfirmedSnapshot(contract, revisionBeforeReadback,
                         receiptBaseline, writtenSince, () => SqlServerDatabase.Revision(conn),
                         () => read(conn, contract),
-                        () => SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract))
+                        () => SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract),
+                        projectCommitted: (baseline, head) =>
+                        {
+                            if (mode == "materials" && typeof(T) == typeof(CostMaterialsData) &&
+                                SqlServerCostSummary.TryMaterialsFromPublishedBaseline(baseline, contract,
+                                    revisionBeforeReadback, head) is { } projectedMaterials)
+                                return (true, (T)(object)projectedMaterials);
+                            return (false, default!);
+                        })
                         ?? throw new InvalidOperationException("Запись подтверждена SQL, но не удалось сверить документ.");
                     var snapshot = accepted.Data;
                     // The SQL read and all revision/baseline fences have already
