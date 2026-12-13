@@ -168,6 +168,7 @@ internal static class SqlProcurementFieldChecks
             }
             finally { Sign(true, false); }
             Pass("procurement_signed_document_remains_protected");
+            outcomes.AddRange(SqlProcurementSupplierChecks.Run(cs, epoch, session, document, a, b));
         }
         finally
         {

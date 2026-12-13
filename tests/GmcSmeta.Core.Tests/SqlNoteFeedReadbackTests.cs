@@ -97,6 +97,59 @@ public sealed class SqlNoteFeedReadbackTests
     }
 
     [Fact]
+    public void ProcurementProjectionMapsActualIdAndCoalescesIndependentFields()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.ProcurementAll,
+            [(91L, 1L), (92L, 2L)]), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.ProcurementNote, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget P(long id, string field) => new(SqlWriteEntity.Procurement, id, field);
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [P(91, "cost_price"), P(91, "invoice_ref"), P(999, "cost_price")], [P(91, "cost_price"), P(92, "note")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Empty(plan.Targets);
+        Assert.Equal(new[]
+        {
+            (91L, SqlPositionFeedFields.FactCost | SqlPositionFeedFields.InvoiceRef),
+            (92L, SqlPositionFeedFields.ProcurementNote)
+        }, plan.ProcurementTargets);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P(91, "note")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P(999, "position_id")])).State);
+    }
+
+    [Fact]
+    public void ProcurementCompanionChangesProtectPendingSourceAndOrder()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.ProcurementAll,
+            [(91L, 1L)]), Cursor());
+        gate.SetPending(1, SqlPositionFeedFields.OrderRef, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget P(string field) => new(SqlWriteEntity.Procurement, 91, field);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P("stage")])).State);
+        gate.Release(ticket);
+        gate.SetPending(1, SqlPositionFeedFields.OrderRef, false);
+        gate.SetPending(1, SqlPositionFeedFields.Supplier, true);
+        ticket = gate.TryBegin()!;
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P("source")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [P("cost_price")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Supplier, 5, "name")])).State);
+    }
+
+    [Fact]
+    public void ProcurementProjectionRequiresExactIdentityMapAndRejectsMixedPlainView()
+    {
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll, [(91L, 2L)]));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.Note, [(91L, 1L)]));
+    }
+
+    [Fact]
     public async Task CancelledBackgroundReadDoesNotOpenAnyConnection()
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());

@@ -37,6 +37,34 @@ public sealed class SqlProcurementFieldPolicyTests
     public void OrderKeepsExistingStagePolicy(string stage, string order, string expected) =>
         Assert.Equal(expected, SqlProcurementFieldPolicy.DesiredStage(SqlWriteValue.From(stage), SqlWriteValue.From(order)).Value);
 
+    [Theory]
+    [InlineData("none", "buy", "", "buy")]
+    [InlineData("shop_queued", "buy", "shop_queued", "shop")]
+    [InlineData("shop_work", "buy", "shop_work", "shop")]
+    [InlineData("paid", "shop", "paid", "shop")]
+    public void StageUsesLegacySourceTransition(string input, string source, string stage, string expectedSource)
+    {
+        var desired = SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Stage, input, Day);
+        Assert.Equal(stage, desired.Value);
+        Assert.Equal(expectedSource, SqlProcurementFieldPolicy.DesiredCompanion(SqlProcurementField.Stage,
+            SqlWriteValue.From(source), desired).Value);
+        Assert.True(SqlProcurementFieldPolicy.CompanionFirst(SqlProcurementField.Stage));
+    }
+
+    [Theory]
+    [InlineData("Цех 1", "shop")]
+    [InlineData(" цЕх ", "shop")]
+    [InlineData("Поставщик", "buy")]
+    public void SupplierSelectionOwnsDerivedSourceButClearPreservesIt(string name, string expected)
+    {
+        Assert.Equal(expected, SqlProcurementFieldPolicy.DesiredCompanion(SqlProcurementField.Supplier,
+            SqlWriteValue.From("buy"), SqlWriteValue.From(12L), name).Value);
+        Assert.Equal("shop", SqlProcurementFieldPolicy.DesiredCompanion(SqlProcurementField.Supplier,
+            SqlWriteValue.From("shop"), SqlWriteValue.From(null)).Value);
+        Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Supplier, name, Day));
+        Assert.Throws<ArgumentException>(() => SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Stage, "invented", Day));
+    }
+
     [Fact]
     public void TextLimitsRejectBeforeSqlAndEmptyIsNotNull()
     {

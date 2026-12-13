@@ -1,0 +1,179 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlProcurementSupplierChecks
+{
+    internal static string[] Run(string cs, Guid epoch, Guid session, int document, long a, long b)
+    {
+        using var conn = new SqlConnection(cs);
+        conn.Open();
+        using (var register = new SqlCommand("""
+            INSERT dbo.gmc_write_adapters VALUES (N'supplier_fixture',2,1),
+                (N'procurement_stage',2,1),(N'procurement_stage_history',2,1),
+                (N'procurement_supplier_id',2,1),(N'procurement_supplier_id_history',2,1)
+            """, conn)) register.ExecuteNonQuery();
+        var outcomes = new List<string>();
+        var peer = Guid.NewGuid();
+        var day = new DateTime(2026, 12, 13);
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS " + name); }
+        SqlProcurementFieldOriginal Read(long id, SqlProcurementField field) =>
+            SqlProcurementFieldOriginal.ReadOriginals(cs, [(document, id)], field).Single();
+        SqlProcurementFieldCommand Create(long id, SqlProcurementField field, string input, Guid? actor = null) =>
+            SqlProcurementFieldCommand.Create(Read(id, field), Guid.NewGuid(), actor ?? session, input, day);
+        SqlWriteExecutionResult Execute(SqlProcurementFieldCommand command) =>
+            SqlWriteExecutor.Execute(cs, command.Intent, command);
+        SqlWriteExecutionResult Applied(SqlWriteExecutionResult result)
+        {
+            if (result.State != SqlWriteExecutionState.ConfirmedApplied)
+                throw new Exception("Supplier/stage command failed: " + result.ErrorType + "/" + result.SqlErrorNumber);
+            return result;
+        }
+        var shopName = "Цех S1 " + Guid.NewGuid().ToString("N");
+        var buyName = "Поставщик S1 " + Guid.NewGuid().ToString("N");
+        long Seed(string name, long marker)
+        {
+            var intent = new SqlWriteIntent(Guid.NewGuid(), peer, "supplier_fixture",
+                [new(new(SqlWriteEntity.Position, marker, "supplier_fixture"), SqlWriteValue.From(null), SqlWriteValue.From(name))],
+                protocolEpoch: epoch);
+            Applied(SqlWriteExecutor.Execute(cs, intent, new DirectoryFixture()));
+            using var query = new SqlCommand("SELECT id FROM dbo.suppliers WHERE name=@name", conn);
+            query.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
+            return SqlInteger.RequireInt64(query.ExecuteScalar());
+        }
+        var shop = Seed(shopName, a);
+        var buy = Seed(buyName, b);
+        SqlProcurementFieldCommand Assign(long[] ids, long? supplier)
+        {
+            using var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var originals = SqlProcurementFieldOriginal.ReadOriginals(conn, snapshot, ids.Select(i => ((long)document, i)), SqlProcurementField.Supplier);
+            var choice = supplier is long id ? SqlSupplierChoice.Capture(conn, snapshot, id) : null;
+            snapshot.Commit();
+            return SqlProcurementFieldCommand.AssignSupplier(originals, Guid.NewGuid(), session, choice, Guid.NewGuid());
+        }
+        void ExpectSupplier(long id, long? supplier, string source)
+        {
+            var original = Read(id, SqlProcurementField.Supplier);
+            if (!original.Value.Equals(SqlWriteValue.From(supplier)) || !Equals(original.Companion?.Value, source))
+                throw new Exception("Unexpected supplier or source.");
+        }
+        var initial = Read(a, SqlProcurementField.Supplier);
+        var assignment = Assign([a, b], shop);
+        var ack = Applied(Execute(assignment));
+        ExpectSupplier(a, shop, "shop");
+        ExpectSupplier(b, shop, "shop");
+        if (ack.Receipt?.Changes.Count != 4) throw new Exception("Supplier group missing exact source evidence.");
+        Applied(Execute(Create(a, SqlProcurementField.Note, "peer supplier note", peer)));
+        Applied(Execute(assignment.CreateInverse(session, ack, Guid.NewGuid())));
+        ExpectSupplier(a, (long?)initial.Value.Value, (string)initial.Companion!.Value!);
+        if (!Equals(Read(a, SqlProcurementField.Note).Value.Value, "peer supplier note"))
+            throw new Exception("Supplier undo restored a peer note.");
+        Pass("procurement_supplier_group_and_inverse_own_only_supplier_and_source");
+
+        Applied(Execute(Assign([a], buy)));
+        var stage = Create(a, SqlProcurementField.Stage, "shop_queued");
+        var stageAck = Applied(Execute(stage));
+        ExpectSupplier(a, buy, "shop");
+        if (!Equals(Read(a, SqlProcurementField.Stage).Value.Value, "shop_queued") ||
+            stageAck.Receipt?.Changes.Count != 2)
+            throw new Exception("Stage transition lost source evidence.");
+        Applied(Execute(stage.CreateInverse(session, stageAck, Guid.NewGuid())));
+        ExpectSupplier(a, buy, "buy");
+        var staleStage = Create(a, SqlProcurementField.Stage, "paid");
+        Applied(Execute(Assign([a], shop)));
+        var refused = Execute(staleStage);
+        if (refused.State != SqlWriteExecutionState.Rejected || refused.Conflict is not null)
+            throw new Exception("Changed source did not stop stale stage.");
+        Applied(Execute(Assign([a], null)));
+        ExpectSupplier(a, null, "shop");
+        Pass("procurement_stage_source_and_supplier_clear_preserve_legacy_rules");
+
+        var staleChoice = Assign([a], buy);
+        var rename = new SqlWriteIntent(Guid.NewGuid(), peer, "supplier_fixture",
+            [new(new(SqlWriteEntity.Supplier, buy, "name"), SqlWriteValue.From(buyName), SqlWriteValue.From(buyName + " renamed"))],
+            protocolEpoch: epoch);
+        Applied(SqlWriteExecutor.Execute(cs, rename, new DirectoryFixture()));
+        if (Execute(staleChoice).State != SqlWriteExecutionState.Rejected)
+            throw new Exception("Renamed supplier choice accepted.");
+        ExpectSupplier(a, null, "shop");
+        Pass("procurement_supplier_renamed_after_selection_rejects_stale_assignment");
+
+        SqlWriteFeedCursor cursor;
+        long procurementId;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            cursor = SqlWriteNotificationFeed.CaptureCursor(conn, snapshot);
+            procurementId = SqlProcurementFieldOriginal.ReadOriginals(conn, snapshot, [(document, a)], SqlProcurementField.Note).Single().ProcurementId;
+            snapshot.Commit();
+        }
+        var gate = new SqlNoteFeedPublicationGate(new(document, [a], SqlPositionFeedFields.ProcurementAll,
+            [(procurementId, a)]), cursor);
+        gate.SetPending(a, SqlPositionFeedFields.ProcurementNote, true);
+        Applied(Execute(Create(a, SqlProcurementField.FactCost, "91,25", peer)));
+        Applied(Execute(Create(a, SqlProcurementField.InvoiceRef, "new invoice", peer)));
+        Applied(Execute(Create(b, SqlProcurementField.FactCost, "91,25", peer)));
+        SqlNoteFeedRefreshResult Refresh()
+        {
+            var ticket = gate.TryBegin() ?? throw new Exception("Missing procurement ticket.");
+            using var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot);
+            var result = SqlNoteFeedReadback.Read(conn, snapshot, ticket);
+            snapshot.Commit();
+            return result;
+        }
+        var result = Refresh();
+        if (result.State != SqlNoteFeedRefreshState.Ready || result.ProcurementOriginals.Count != 2 ||
+            result.ProcurementOriginals.Any(o => o.ProcurementId != procurementId) ||
+            !result.ProcurementOriginals.Any(o => o.Field == SqlProcurementField.FactCost && Equals(o.Value.Value, 91.25d)) ||
+            !result.ProcurementOriginals.Any(o => o.Field == SqlProcurementField.InvoiceRef && Equals(o.Value.Value, "new invoice")) ||
+            !gate.ConfirmPublished(result))
+            throw new Exception("Procurement scoped refresh did not coalesce independent fields.");
+        Applied(Execute(Create(a, SqlProcurementField.Note, "peer pending note", peer)));
+        var deferred = Refresh();
+        if (deferred.State != SqlNoteFeedRefreshState.DeferredPendingInput || !gate.Reject(deferred))
+            throw new Exception("Pending procurement note was not protected.");
+        gate.SetPending(a, SqlPositionFeedFields.ProcurementNote, false);
+        var retry = Refresh();
+        if (retry.State != SqlNoteFeedRefreshState.Ready || retry.ProcurementOriginals.Count != 1 ||
+            !Equals(retry.ProcurementOriginals[0].Value.Value, "peer pending note") || !gate.ConfirmPublished(retry))
+            throw new Exception("Deferred procurement read was lost.");
+        gate.Close();
+        Pass("procurement_feed_coalesces_actual_ids_and_replays_pending_note");
+        return outcomes.ToArray();
+    }
+
+    // Only the disposable owned Pilot fixture may create or rename suppliers here.
+    private sealed class DirectoryFixture : ISqlWriteAdapter
+    {
+        public string Kind => "supplier_fixture";
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            var target = intent.Changes.Single().Target;
+            return new([new(new(target.Entity, target.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Exclusive)]);
+        }
+        public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) { }
+        public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+        {
+            var change = intent.Changes.Single();
+            var insert = change.Target.Entity == SqlWriteEntity.Position;
+            using var command = new SqlCommand(insert ? """
+                SET NOCOUNT ON;
+                IF EXISTS(SELECT 1 FROM dbo.suppliers WHERE name=@after) THROW 51020,'Duplicate fixture supplier',1;
+                INSERT dbo.suppliers(name) VALUES(@after);
+                SELECT CAST(NULL AS nvarchar(255)),name FROM dbo.suppliers WHERE name=@after;
+                """ : """
+                SET NOCOUNT ON;
+                DECLARE @actual TABLE(b nvarchar(255),a nvarchar(255));
+                UPDATE dbo.suppliers SET name=@after OUTPUT deleted.name,inserted.name INTO @actual
+                WHERE id=@id AND name COLLATE Latin1_General_100_BIN2=@before COLLATE Latin1_General_100_BIN2
+                    AND DATALENGTH(name)=DATALENGTH(@before);
+                SELECT b,a FROM @actual;
+                """, connection, transaction);
+            command.Parameters.Add("@id", SqlDbType.BigInt).Value = change.Target.Id;
+            command.Parameters.Add("@before", SqlDbType.NVarChar, 255).Value = change.Expected.Value ?? DBNull.Value;
+            command.Parameters.Add("@after", SqlDbType.NVarChar, 255).Value = change.Desired.Value!;
+            using var reader = command.ExecuteReader();
+            if (!reader.Read()) throw new InvalidDataException("Missing supplier fixture evidence.");
+            return new(intent, [new(change.Target, SqlWriteValue.From(reader.IsDBNull(0) ? null : reader.GetString(0)), SqlWriteValue.From(reader.GetString(1)))]);
+        }
+    }
+}

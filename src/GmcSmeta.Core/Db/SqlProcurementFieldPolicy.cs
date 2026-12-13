@@ -5,8 +5,8 @@ namespace GmcSmeta.Core.Db;
 
 public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier }
 
-/// <summary>Existing-row procurement editing rules. Supplier, source/stage
-/// commands, creation, deletion and movements are separate domain operations.</summary>
+/// <summary>Existing-row procurement editing rules, including exact supplier and stage/source transitions.
+/// Creation, deletion, directory changes and movements remain separate domain operations.</summary>
 internal static class SqlProcurementFieldPolicy
 {
     internal static string Column(SqlProcurementField field) => field switch
