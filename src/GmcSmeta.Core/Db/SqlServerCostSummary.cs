@@ -182,6 +182,16 @@ public static partial class SqlServerCostSummary
         }
     }
 
+    // Planning amounts are not estimate quantity/selling-price fields.
+    // Preserve signed values, empty SQL NULL and expression evaluation without
+    // storing formula text. Both legacy and scoped writes use this parser.
+    internal static string? ValidatePlanningInput(string? input, out string trimmed, out decimal? value)
+    {
+        trimmed = (input ?? "").Trim();
+        value = trimmed.Length == 0 ? null : NumberText.Parse(trimmed);
+        return trimmed.Length > 0 && value is null ? "Недопустимое число: " + trimmed : null;
+    }
+
     /// <summary>All selected cost cells commit together, or none do.
     /// <paramref name="currentDocument"/> is the full document image the caller read at
     /// <paramref name="currentDocumentRevision"/> under the revision fence. While the locked
@@ -214,10 +224,8 @@ public static partial class SqlServerCostSummary
         {
             if (field is "work_cost" or "work_sell")
             {
-                var trimmed = (edit.Input ?? "").Trim();
-                var value = trimmed.Length == 0 ? null : NumberText.Parse(trimmed);
-                if (trimmed.Length > 0 && value is null)
-                    return SqlServerDatabase.SaveResult.Fail("Недопустимое число: " + trimmed, expectedRevision);
+                var error = ValidatePlanningInput(edit.Input, out var trimmed, out var value);
+                if (error is not null) return SqlServerDatabase.SaveResult.Fail(error, expectedRevision);
                 prepared.Add((edit.PositionId, edit.Input, true, trimmed, value));
             }
             else

@@ -126,8 +126,8 @@ public sealed class ContractCellSaveQueue
         // Restrict the generalized bridge to reviewed narrow domain adapters.
         // The compatibility position-only entry retains its original contract.
         if (!plainPositionOnly && command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or
-            SqlNoteWriteHistoryCommand or SqlPurchasePriceKeyCommand or SqlPurchasePriceWriteCommand or
-            SqlProcurementFieldCommand or SqlTotalsArticleCommand))
+            SqlNoteWriteHistoryCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or
+            SqlPurchasePriceWriteCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand))
             throw new InvalidOperationException("This domain has no protected projection admission.");
         var protection = plainPositionOnly ? publication.AcquirePositionIntentPending(command.Intent) :
             publication.AcquireIntentPending(command.Intent);

@@ -109,7 +109,8 @@ public sealed class SqlNoteWriteBaseline
     internal SqlWriteValue DesiredFromInput(string input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var trimmed = input.Trim();
+        var problem = SqlServerDatabase.ValidateCellInput("note", input, out _, out var trimmed, out _);
+        if (problem is not null) throw new ArgumentException(problem, nameof(input));
         // Preserve the existing no-op semantics of an empty edit over a SQL NULL note.
         return OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
     }

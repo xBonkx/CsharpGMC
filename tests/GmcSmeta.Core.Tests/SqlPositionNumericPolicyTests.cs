@@ -38,6 +38,22 @@ public sealed class SqlPositionNumericPolicyTests
         var input = SqlPositionNumericPolicy.Prepare(field, SqlWriteValue.From(1d), SqlWriteValue.From(null), "-2*3");
         Assert.Equal(-6d, input.Value.Value);
         Assert.Null(input.Formula.Value);
+        foreach (var raw in new[] { "  -2*3  ", "  ", "12,5", "1/0" })
+        {
+            var error = SqlServerCostSummary.ValidatePlanningInput(raw, out var trimmed, out var expected);
+            Assert.Equal(raw.Trim(), trimmed);
+            if (error is null)
+            {
+                var scoped = SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, raw);
+                Assert.Equal(expected is null ? null : (object)(double)expected.Value, scoped.Value.Value);
+                Assert.Null(scoped.Formula.Value);
+            }
+            else
+                Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, raw));
+        }
+        Assert.Null(SqlServerCostSummary.ValidatePlanningInput(null, out var empty, out var cleared));
+        Assert.Equal("", empty);
+        Assert.Null(cleared);
         Assert.Null(SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "").Value.Value);
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, input.Formula, "1/0"));
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, input.Value, SqlWriteValue.From("formula"), "1"));

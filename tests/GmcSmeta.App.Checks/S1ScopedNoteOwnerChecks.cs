@@ -199,10 +199,25 @@ internal static class S1ScopedNoteOwnerChecks
             }
             Wait(verification.StopAsync(), "verification drain");
 
+            var refusedLive = false;
+            try { left.AcknowledgeRecovery([recovery]); }
+            catch (InvalidOperationException) { refusedLive = true; }
+            Check(refusedLive && left.HasUnresolvedInput, "Live recovery acknowledgement dropped protected input.");
             Wait(left.StopAsync(), "left drain");
             Wait(right.StopAsync(), "right drain");
             Check(left.HasUnresolvedInput && left.Recovery().Single().Input.Input == recovery.Input.Input &&
                 !left.CanEdit(ids[0]) && !right.CanEdit(ids[1]), "Detach discarded recovery or reopened closed owner.");
+            var refusedIncomplete = false;
+            try { left.AcknowledgeRecovery([]); }
+            catch (InvalidOperationException) { refusedIncomplete = true; }
+            Check(refusedIncomplete && left.HasUnresolvedInput, "Incomplete recovery acknowledgement dropped input.");
+            left.AcknowledgeRecovery([recovery]);
+            Check(!left.HasUnresolvedInput && left.Recovery().Count == 0 && !left.CanEdit(ids[0]),
+                "Exact recovery handoff did not release input or reopened the old owner.");
+            var replacement = Await(Open(), "replacement after recovery handoff");
+            Check(Equals(replacement.DisplayedOriginals().Single(o=>o.PositionId==ids[0]).OriginalNote.Value,
+                "peer wins " + suffix) && replacement.CanEdit(ids[0]), "Recovery handoff replayed input or blocked the new owner.");
+            Wait(replacement.StopAsync(), "replacement drain");
             Console.WriteLine(schema == "32"
                 ? "PASS s1_schema32_wpf_note_owner_independent_conflict_pending_readback_and_detach"
                 : "PASS s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
@@ -257,6 +272,11 @@ internal static class S1ScopedNoteOwnerChecks
                 var redo=Await(groupOwner.ApplyNumericGroupInverseAsync(inverse,PublishGroup),"numeric group redo");
                 Check(redo.Published && calls==3 && ids.All(id=>shownNumbers[(id,field)].Input.Text=="2*13"),
                     "Numeric group redo failed.");
+                var next = groupOwner.BeginNumericEdit(ids[0],field);
+                var ownSingle = Await(groupOwner.SaveNumericAsync(next,"2*14",original=>
+                    shownNumbers[(original.PositionId,original.Field)].PublishObserved(original)), "numeric group member replaced");
+                Check(ownSingle.Published && groupOwner.CanApplyInverse(ownSingle) && !groupOwner.CanApplyInverse(redo) &&
+                    shownNumbers[(ids[1],field)].Input.Text=="2*13", "A member edit left an invalid group inverse or touched the other member.");
                 Console.WriteLine("PASS s1_schema32_wpf_numeric_atomic_group_history_preserves_foreign_formula");
 
                 var firstBefore=shownNotes[ids[0]].Input.Text;

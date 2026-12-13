@@ -492,6 +492,14 @@ public sealed class SqlScopedNoteOwner
             ? numeric.PositionIds.Select(id => new CellKey(id, numeric.Field)).ToArray()
             : previous.Intent.Changes.Select(c => new CellKey(c.Target.Id, null)).Distinct().ToArray();
 
+    private void InvalidateHistory(CellKey key)
+    {
+        if (!_history.Remove(key, out var previous)) return;
+        foreach (var member in HistoryKeys(previous))
+            if (_history.TryGetValue(member, out var latest) && ReferenceEquals(latest, previous))
+                _history.Remove(member);
+    }
+
     public bool CanApplyInverse(SaveOutcome previous)
     {
         RequireOwner();
@@ -653,16 +661,14 @@ public sealed class SqlScopedNoteOwner
         var key = keys[0];
         var input = _recovery.Begin(keys.Select(k => k.Id).ToArray(), key.Procurement is { } pf ? SqlProcurementFieldPolicy.Column(pf) :
             key.Field is { } field ? SqlPositionNumericPolicy.Column(field) : "note", rawInput, "");
-        var submission = _financialSnapshot is null && key.Procurement is null
-            ? _queue.EnqueueProtectedPosition(command, _order, _publication)
-            : _queue.EnqueueProtected(command, _order, _publication);
+        var submission = _queue.EnqueueProtected(command, _order, _publication);
         if (_financialSnapshot is not null) _financialDirty = true;
         var pending = new PendingWrite(edits, input, submission, command.Adapter);
         foreach (var edit in edits)
         {
             var k = Key(edit);
             _writes.Add(k, pending);
-            _history.Remove(k); // consumed on admission, never replay a previous inverse
+            InvalidateHistory(k); // consume the entire previous undo unit, never replay part of it
             _editors.Remove(k);
             edit.Protection.Dispose(); // queued protection was acquired first
         }
@@ -727,7 +733,7 @@ public sealed class SqlScopedNoteOwner
                     if (sibling == cell.Key || !_originals.ContainsKey(sibling) ||
                         (SqlProcurementFeedProjection.ProjectionGroup(field) & changed) == 0) continue;
                     _staleCompanions.Add(sibling);
-                    _history.Remove(sibling);
+                    InvalidateHistory(sibling);
                 }
             }
             _publishing = true;
@@ -757,7 +763,8 @@ public sealed class SqlScopedNoteOwner
 
     private SaveOutcome Retain(PendingWrite pending, bool unknown, string error, SqlWriteExecutionResult? result)
     {
-        _recovery.RecordFailure(pending.Input, unknown, error);
+        // The existing ledger allocates the input/sequence; _writes already
+        // retains the recovery evidence (including the exact SQL outcome).
         return pending.Outcome = new(false, unknown, error, pending.Submission.Intent, result, null);
     }
 
@@ -769,9 +776,43 @@ public sealed class SqlScopedNoteOwner
             .OrderBy(w => w.Input.Sequence).ToArray();
     }
 
+    // A closed owner cannot publish or accept more writes. It may still
+    // reconcile a retained operation, once every in-flight task has settled.
+    private bool IsDrained => _queue.PendingCount == 0 &&
+        _read is not { IsCompleted: false } && _reconciliation is not { IsCompleted: false } &&
+        _writes.Values.All(write => write.Task is { IsCompletedSuccessfully: true } && write.Outcome is not null);
+
+    /// <summary>After detach, acknowledge the exact recovery snapshot only
+    /// after its input has been copied/handed off or explicitly discarded.
+    /// No reopen, replay or history reconstruction. Unknown COMMIT must first
+    /// be reconciled, and the replacement editor must bootstrap from SQL.</summary>
+    public void AcknowledgeRecovery(IReadOnlyList<RecoveryItem> observed)
+    {
+        RequireOwner();
+        RequireNotPublishing();
+        ArgumentNullException.ThrowIfNull(observed);
+        if (!_stopping || !IsDrained || _editors.Count != 0)
+            throw new InvalidOperationException("Close and drain the old owner before acknowledging recovery.");
+        var pending = _writes.Values.Distinct().OrderBy(w => w.Input.Sequence).ToArray();
+        if (observed.Count != pending.Length || pending.Any(w => w.Outcome!.UnknownCommit))
+            throw new InvalidOperationException("Exact complete recovery and resolved SQL outcomes required.");
+        for (var index = 0; index < pending.Length; index++)
+        {
+            var item = observed[index];
+            var write = pending[index];
+            if (item is null || !ReferenceEquals(item.Input, write.Input) ||
+                !ReferenceEquals(item.Intent, write.Submission.Intent) ||
+                !ReferenceEquals(item.Outcome, write.Outcome))
+                throw new InvalidOperationException("Recovery changed since it was presented.");
+        }
+        foreach (var write in pending) write.Submission.ReleaseAfterOwnerResolution();
+        _writes.Clear();
+    }
+
     /// <summary>Resolve only the exact unknown operation after the accepted FIFO
-    /// prefix drains. Never execute/replay its adapter. A new bootstrap is still
-    /// required; this method deliberately does not clear raw input or protection.</summary>
+    /// prefix drains, including after a completed detach. Never execute/replay
+    /// its adapter. A new bootstrap is still required; reconciliation itself
+    /// does not clear raw input or protection.</summary>
     public Task<SqlWriteExecutionResult> ReconcileUnknownAsync(Guid operationId)
     {
         RequireOwner();
@@ -780,7 +821,8 @@ public sealed class SqlScopedNoteOwner
             throw new InvalidOperationException("Reconciliation is already in progress.");
         var pending = _writes.Values.Distinct().SingleOrDefault(w => w.Submission.Intent.OperationId == operationId &&
             w.Outcome is { UnknownCommit: true });
-        if (pending is null || _stopping) throw new InvalidOperationException("Unknown operation not retained by this owner.");
+        if (pending is null || (_stopping && !IsDrained))
+            throw new InvalidOperationException("Unknown operation not retained by a settled owner.");
         if (_editors.Count != 0) throw new InvalidOperationException("Resolve the active editor first.");
         _requiresBootstrap = true;
         _publication.Retire();
@@ -804,8 +846,15 @@ public sealed class SqlScopedNoteOwner
         RequireOwner();
         _requiresBootstrap = true;
         _publication.Retire();
-        if (result.State is SqlWriteExecutionState.ConfirmedApplied or SqlWriteExecutionState.ConfirmedFenced)
-            pending.Outcome = pending.Outcome! with { UnknownCommit = false, Result = result };
+        if (SqlWriteReceipt.IsConfirmed(_session, pending.Submission.Intent, result) ||
+            result.State == SqlWriteExecutionState.ConfirmedFenced)
+            pending.Outcome = pending.Outcome! with
+            {
+                UnknownCommit = false, Result = result,
+                Error = result.State == SqlWriteExecutionState.ConfirmedApplied
+                    ? "SQL подтвердил запись. Требуется новый снимок."
+                    : "SQL подтвердил, что запись не применена. Требуется новый снимок."
+            };
         return result;
     }
 
@@ -924,7 +973,7 @@ public sealed class SqlScopedNoteOwner
                 // actions. A callback failure still requires fresh bootstrap.
                 foreach (var cell in cells)
                     if (!_originals[cell.Key].SameEvidence(cell))
-                        _history.Remove(cell.Key);
+                        InvalidateHistory(cell.Key);
                 // Clear only the exact companion originals actually returned.
                 foreach (var cell in cells) _staleCompanions.Remove(cell.Key);
                 _publishing = true;
@@ -984,6 +1033,7 @@ public sealed class SqlScopedNoteOwner
         RequireNotPublishing();
         if (_editors.Count != 0) throw new InvalidOperationException("Finish the active editor before closing.");
         _stopping = true;
+        _history.Clear(); // a closed owner cannot execute its inverse
         _publication.Close();
         _readCancellation?.Cancel();
         var read = _read;

@@ -62,9 +62,8 @@ internal static class SqlPositionNumericPolicy
             // SaveSummaryCells accepts positive and negative planning amounts,
             // stores empty as SQL NULL, and does not persist formula text.
             if (originalFormula.Value is not null) throw new ArgumentException("Planning scalar has no formula.");
-            var trimmed = input.Trim();
-            var planning = trimmed.Length == 0 ? (decimal?)null : NumberText.Parse(trimmed)
-                ?? throw new ArgumentException("Недопустимое число: " + trimmed, nameof(input));
+            var problem = SqlServerCostSummary.ValidatePlanningInput(input, out _, out var planning);
+            if (problem is not null) throw new ArgumentException(problem, nameof(input));
             return (SqlWriteValue.From(planning is null ? null : (object)(double)planning.Value), SqlWriteValue.From(null));
         }
         var error = SqlServerDatabase.ValidateCellInput(column, input, out _, out _, out var value);
