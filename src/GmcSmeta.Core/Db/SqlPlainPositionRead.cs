@@ -56,9 +56,7 @@ internal static class SqlPlainPositionRead
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
-        var template = CandidateSql.Replace(
-            "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
-            Schema32NoteEligibility).Replace("{{value}}", "p.note").Replace("{{extra}}", "")
+        var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.note").Replace("{{extra}}", "")
             .Replace("{{lockPredicate}}", "AND c.locked=0");
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         return ReadCore(conn, tx, targets, template,
