@@ -45,7 +45,7 @@ public static class SqlWriteScopeLocks
         if (plan.Requests.Count > 1000) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         if (!ReferenceEquals(transaction.Connection, connection))
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
-        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connection.ConnectionString);
 
         BindAcquisition(command, plan, lockTimeoutMs);
     }
