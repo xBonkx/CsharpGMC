@@ -43,7 +43,8 @@ internal static class SqlWriteProtocolAdmission
         }
         else
         {
-            if (!IsFixture32Kind(intent.Kind) || requiredKinds is not null ||
+            if (!IsFixture32Kind(intent.Kind) ||
+                (intent.Kind == SqlMixedCellWriteCommand.FixtureKind) != (requiredKinds is not null) ||
                 !Guid.TryParseExact(schema32FixtureNonce, "N", out _))
                 throw new InvalidOperationException("Only an exact reviewed fixture32 kind may enter this route.");
             // The executor already checked actual fixture provenance before
@@ -54,7 +55,10 @@ internal static class SqlWriteProtocolAdmission
         // This is executed only for missing journal evidence, in the same admission batch.
         if (requiredKinds is not null)
         {
-            if (requiredKinds.Count is < 2 or > SqlMixedCellWriteCommand.MaxCells)
+            var fixtureMixed = intent.Kind == SqlMixedCellWriteCommand.FixtureKind;
+            if (requiredKinds.Count < (fixtureMixed ? 1 : 2) || requiredKinds.Count > SqlMixedCellWriteCommand.MaxCells ||
+                (fixtureMixed && requiredKinds.Any(k => k is not (SqlSchema32NoteCommand.CommandKind or
+                    SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind))))
                 throw new ArgumentException("Exact bounded constituent kinds required.", nameof(requiredKinds));
             for (var i = 0; i < requiredKinds.Count; i++)
             {
@@ -86,7 +90,7 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         kind is SqlSchema32NoteCommand.CommandKind or SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind or SqlTotalsArticleCommand.FixtureKind or SqlSmrModeCommand.FixtureKind
-            or SqlSystemSmrTransferCommand.FixtureKind or SqlSectionRenameCommand.FixtureKind;
+            or SqlSystemSmrTransferCommand.FixtureKind or SqlSectionRenameCommand.FixtureKind or SqlMixedCellWriteCommand.FixtureKind;
 
     internal const string Fixture32SchemaPredicate =
         "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +

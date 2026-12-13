@@ -63,14 +63,26 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
+    // A single note may be a constituent of a larger explicitly atomic
+    // mixed paste. Keep the public homogeneous group minimum unchanged.
+    internal static SqlSchema32NoteCommand CreateMixedPart(string nonce,
+        IEnumerable<SqlNoteWriteBaseline> originals, Guid operation, Guid session,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
+            throw new InvalidOperationException("Exact fixture nonce and atomic group required.");
+        var adapter = new SqlNoteWriteBatchAdapter(originals, CommandKind);
+        return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
+    }
+
     // Same dedicated fixture kind and admission, but exact before/after values
     // (including SQL NULL, empty text and whitespace) instead of input trimming.
     // The source command and own confirmed receipt, not a fresh SQL read,
     // supply every original and dependency. Reversing an inverse is Redo.
     internal SqlSchema32NoteCommand CreateInverse(Guid ownerSession,
-        SqlWriteExecutionResult confirmed, Guid operation)
+        SqlWriteExecutionResult confirmed, Guid operation, bool allowUnchanged = false)
     {
-        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed);
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed, allowUnchanged);
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
         var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));

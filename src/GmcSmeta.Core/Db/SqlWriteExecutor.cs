@@ -64,6 +64,9 @@ public static class SqlWriteExecutor
         if (intent.Kind == SqlSectionRenameCommand.FixtureKind &&
             adapter is not SqlSectionRenameCommand { FixtureNonce: not null })
             throw new ArgumentException("Schema32 section rename kind requires its exact owned adapter.", nameof(adapter));
+        if (intent.Kind == SqlMixedCellWriteCommand.FixtureKind &&
+            adapter is not SqlMixedCellWriteCommand { FixtureNonce: not null })
+            throw new ArgumentException("Schema32 mixed kind requires its exact owned adapter.", nameof(adapter));
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -110,7 +113,8 @@ public static class SqlWriteExecutor
                 (adapter as SqlTotalsArticleCommand)?.FixtureNonce ??
                 (adapter as SqlSmrModeCommand)?.FixtureNonce ??
                 (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce ??
-                (adapter as SqlSectionRenameCommand)?.FixtureNonce);
+                (adapter as SqlSectionRenameCommand)?.FixtureNonce ??
+                (adapter as SqlMixedCellWriteCommand)?.FixtureNonce);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
