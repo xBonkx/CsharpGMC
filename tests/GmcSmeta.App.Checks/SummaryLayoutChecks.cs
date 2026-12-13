@@ -74,6 +74,8 @@ internal static class SummaryLayoutChecks
 
         // 4. Wide viewport: one row, actions start at the left, filters end at the
         //    right, and every spare DIP belongs to the stretch gap.
+        Require(Math.Abs(fixture.View.ActualWidth - 1500) <= Tolerance,
+            $"SUM-VIS-01 A03: wide fixture viewport is {fixture.View.ActualWidth:0.#}, expected 1500.");
         var actionsLeft = Left(actions, toolbar);
         var actionsRight = Right(actions, toolbar);
         var filtersLeft = Left(filters, toolbar);
@@ -112,8 +114,7 @@ internal static class SummaryLayoutChecks
         var actionsWidth = actions.ActualWidth;
         var filtersWidth = filters.ActualWidth;
         var toolbarWidth = toolbar.ActualWidth;
-        fixture.Window.Width += 120;
-        fixture.Flush();
+        fixture.SetViewport(1620);
         Require(toolbar.ActualWidth > toolbarWidth + 60,
             $"SUM-VIS-01 A03: widening the window did not widen the bar " +
             $"({toolbarWidth:0.#} → {toolbar.ActualWidth:0.#}).");
@@ -126,11 +127,16 @@ internal static class SummaryLayoutChecks
             $"({wideGap:0.#} → {grownGap:0.#}).");
 
         // 7. Narrow viewport: the right group wraps under the actions, intact.
-        fixture.Window.Width = 1100;
-        fixture.Flush();
+        // As in A04, font metrics determine the wrap breakpoint. Use a viewport
+        // provably below the measured group width, at most 1100 DIP.
+        var narrowWidth = Math.Min(1100d,
+            Math.Floor(actions.DesiredSize.Width + Gap + filters.DesiredSize.Width - 1));
+        fixture.SetViewport(narrowWidth);
+        Require(Math.Abs(fixture.View.ActualWidth - narrowWidth) <= Tolerance,
+            $"SUM-VIS-01 A03: narrow fixture viewport is {fixture.View.ActualWidth:0.#}, expected {narrowWidth:0.#}.");
         var narrowFiltersTop = Top(filters, toolbar);
         Require(narrowFiltersTop >= actions.ActualHeight + Gap - Tolerance,
-            $"SUM-VIS-01 A03: at 1100 DIP the filters stayed on the first row (y={narrowFiltersTop:0.#}).");
+            $"SUM-VIS-01 A03: at {narrowWidth:0.#} DIP the filters stayed on the first row (y={narrowFiltersTop:0.#}).");
         Require(Math.Abs(Top(actions, toolbar)) <= Tolerance && actions.ActualHeight <= 34 + 1.0,
             "SUM-VIS-01 A03: the actions group broke into several rows before the filters wrapped.");
         Require(Math.Abs(Right(filters, toolbar) - toolbar.ActualWidth) <= 1.5,
@@ -252,7 +258,13 @@ internal static class SummaryLayoutChecks
             var doc = new DocRow(1, 1, "main", "Договор", "Смета A03", "Смета A03",
                 "1", "11.12.2026", false, 0m, 0m, 0m, 0);
             _connection = new SqlConnection(connection);
-            View = new EstimateView(_connection, doc, connection);
+            // Match the A04 fixture: a hosted monitor may cap the outer window
+            // below 1500 DIP. The synthetic content viewport must stay explicit.
+            View = new EstimateView(_connection, doc, connection)
+            {
+                Width = 1500,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
             var host = (Border)(View.FindName("SummaryPanel")
                 ?? throw new InvalidOperationException("SUM-VIS-01 A03: SummaryPanel is missing."));
             Panel = EstimateView.EnsureSummaryView(host, View);
@@ -272,6 +284,13 @@ internal static class SummaryLayoutChecks
         internal EstimateView View { get; }
         internal EstimateSummaryPanel Panel { get; }
         internal Window Window { get; }
+
+        internal void SetViewport(double width)
+        {
+            View.Width = width;
+            Window.Width = width;
+            Flush();
+        }
 
         internal void Flush()
         {
