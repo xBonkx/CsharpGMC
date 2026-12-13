@@ -45,7 +45,7 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
             throw new InvalidOperationException("Active original-read transaction required.");
-        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = field switch
         {
             SqlPlainPositionField.Note => CandidateSql.Replace("{{value}}", "p.note")
@@ -75,7 +75,7 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
             throw new InvalidOperationException("Active original-read transaction required.");
-        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
         var column = SqlProcurementFieldPolicy.Column(field);
         var template = ProcurementTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
@@ -101,7 +101,7 @@ internal static class SqlPlainPositionRead
             throw new ArgumentOutOfRangeException(nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
-        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = ProcurementTemplate.Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", """
                 ,pr.id,requested.mask
@@ -132,7 +132,7 @@ internal static class SqlPlainPositionRead
             throw new ArgumentOutOfRangeException(nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Projection read requires active Snapshot.");
-        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = CandidateSql.Replace("{{value}}", "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
             .Replace("{{extra}}", """
                 ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
