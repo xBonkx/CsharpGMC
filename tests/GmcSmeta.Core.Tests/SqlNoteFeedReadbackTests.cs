@@ -458,4 +458,59 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(64, second.Parameters["@mask"].Value);
     }
 
+    [Fact]
+    public void InternalArticlesCoalesceAndIgnoreKnownIndependentRowEvents()
+    {
+        var gate = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), Cursor());
+        gate.SetPending(7, SqlPositionFeedFields.PnrCost, true);
+        var ticket = gate.TryBegin()!;
+        SqlWriteTarget C(long id, string field) => new(SqlWriteEntity.Contract, id, field);
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket,
+            [C(7, "transport_cost"), C(99, "pnr_cost"), Note(7)],
+            [C(7, "transport_cost"), C(7, "reserve_cost"), new(SqlWriteEntity.Procurement, 7, "cost_price")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Equal(SqlPositionFeedFields.TransportCost | SqlPositionFeedFields.ReserveCost, plan.ArticleFields);
+        Assert.Empty(plan.Targets);
+        Assert.Empty(plan.ProcurementTargets);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [C(7, "pnr_cost")])).State);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [C(7, "smr_amount")])).State);
+    }
+
+    [Fact]
+    public void NarrowArticleViewCannotMixWithPositionFieldsOrAdvanceOnPendingInput()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlNoteFeedView.ForTotalsArticles(7, SqlPositionFeedFields.Note));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [1], SqlPositionFeedFields.PnrCost));
+        Assert.Throws<ArgumentException>(() => new SqlNoteFeedView(7, [7], SqlPositionFeedFields.PnrCost | SqlPositionFeedFields.Note));
+        var gate = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), Cursor());
+        var ticket = gate.TryBegin()!;
+        gate.SetPending(7, SqlPositionFeedFields.OtherCost, true);
+        Assert.Null(gate.TryBegin());
+        Assert.False(gate.ConfirmPublished(new(ticket, Page(ticket, []), SqlNoteFeedRefreshState.Ready, [])));
+        gate.Release(ticket);
+        Assert.NotNull(gate.TryBegin());
+    }
+
+    [Fact]
+    public void InternalContractArticleDoesNotInvalidateNarrowPositionProjection()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
+        var ticket = gate.TryBegin()!;
+        var plan = SqlNoteFeedReadback.Plan(ticket, Page(ticket, [new(SqlWriteEntity.Contract, 7, "transport_cost")]));
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Empty(plan.Targets);
+    }
+
+    [Fact]
+    public void InternalTotalsPolicyPreservesNullAndZeroAndRejectsNegative()
+    {
+        Assert.Null(SqlTotalsArticlePolicy.Prepare(null).Value);
+        Assert.Equal(0d, SqlTotalsArticlePolicy.Prepare(0m).Value);
+        Assert.Equal(123.456d, SqlTotalsArticlePolicy.Prepare(123.456m).Value);
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Prepare(-1m));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlTotalsArticlePolicy.Column((SqlTotalsArticle)99));
+    }
+
 }
