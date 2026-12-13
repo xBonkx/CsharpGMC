@@ -167,7 +167,8 @@ public static partial class SqlServerCostSummary
             cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
         }
         var selection = "(" + string.Join(",", parameters) + ")";
-        cmd.CommandText = SummaryPositionsSelectSql + " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
+        cmd.CommandText = (procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql) +
+            " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
             SummaryComponentsSelectSql + " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
         var rows = new Dictionary<long, CostSummaryRow>(ids.Length);
         var expected = ids.ToHashSet();
