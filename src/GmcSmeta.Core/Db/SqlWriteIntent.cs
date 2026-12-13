@@ -66,7 +66,7 @@ public sealed class SqlWriteIntent
         ProtocolEpoch = protocolEpoch;
         AtomicGroupId = atomicGroupId;
         Kind = SqlWriteTarget.Identifier(kind);
-        var submitted = changes.ToArray();
+        var submitted = changes.Take(SqlWriteBinaryCodec.MaxItems + 1).ToArray();
         if (submitted.Length == 0) throw new ArgumentException("At least one exact target required.", nameof(changes));
         if (submitted.Length > SqlWriteBinaryCodec.MaxItems) throw new ArgumentException("Command target budget exceeded.", nameof(changes));
         var originals = new Dictionary<SqlWriteTarget, SqlWriteValue>();

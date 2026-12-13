@@ -58,8 +58,20 @@ public sealed class SqlWriteScopePlan
     public bool ConflictsWith(SqlWriteScopePlan other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        var mine = Requests.ToDictionary(r => r.Key.Resource, r => r.Mode, StringComparer.Ordinal);
-        return other.Requests.Any(r => mine.TryGetValue(r.Key.Resource, out var mode) &&
-            (mode == SqlWriteLockMode.Exclusive || r.Mode == SqlWriteLockMode.Exclusive));
+        // Both immutable plans are already normalized and sorted by the same ordinal key.
+        var left = 0;
+        var right = 0;
+        while (left < Requests.Count && right < other.Requests.Count)
+        {
+            var a = Requests[left];
+            var b = other.Requests[right];
+            var order = StringComparer.Ordinal.Compare(a.Key.Resource, b.Key.Resource);
+            if (order < 0) { left++; continue; }
+            if (order > 0) { right++; continue; }
+            if (a.Mode == SqlWriteLockMode.Exclusive || b.Mode == SqlWriteLockMode.Exclusive) return true;
+            left++;
+            right++;
+        }
+        return false;
     }
 }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 
 namespace GmcSmeta.Core.Db;
@@ -17,22 +18,36 @@ internal static class SqlWriteBinaryCodec
     }
 
     internal static SqlWriteTarget Target(BinaryReader reader) =>
-        new((SqlWriteEntity)reader.ReadInt32(), reader.ReadInt64(), Text(reader));
+        new((SqlWriteEntity)reader.ReadInt32(), reader.ReadInt64(), Text(reader, 64));
 
     internal static void Text(BinaryWriter writer, string text)
     {
         if (text.Length > MaxTextLength) throw new ArgumentException("SQL scalar exceeds the bounded protocol text limit.");
         writer.Write(text.Length);
-        foreach (var character in text) writer.Write((ushort)character);
+        // Preserve exact UTF-16 code units, including unpaired surrogates.
+        // Chunking avoids a hash/stream call per character.
+        Span<byte> bytes = stackalloc byte[512];
+        for (var offset = 0; offset < text.Length;)
+        {
+            var count = Math.Min(bytes.Length / 2, text.Length - offset);
+            for (var index = 0; index < count; index++)
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(index * 2, 2), text[offset + index]);
+            writer.Write(bytes[..(count * 2)]);
+            offset += count;
+        }
     }
 
-    internal static string Text(BinaryReader reader)
+    internal static string Text(BinaryReader reader, int maxLength = MaxTextLength)
     {
         var count = reader.ReadInt32();
-        if (count is < 0 or > MaxTextLength) throw new InvalidDataException("Invalid scalar text length.");
-        var chars = new char[count];
-        for (var index = 0; index < count; index++) chars[index] = (char)reader.ReadUInt16();
-        return new string(chars);
+        if (count < 0 || count > maxLength) throw new InvalidDataException("Invalid scalar text length.");
+        var stream = reader.BaseStream;
+        if (stream.CanSeek && stream.Length - stream.Position < (long)count * 2)
+            throw new EndOfStreamException("Truncated scalar text.");
+        return string.Create(count, reader, static (chars, source) =>
+        {
+            for (var index = 0; index < chars.Length; index++) chars[index] = (char)source.ReadUInt16();
+        });
     }
 
     internal static void Scalar(BinaryWriter writer, SqlWriteValue value)

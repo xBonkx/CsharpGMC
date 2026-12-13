@@ -7,7 +7,7 @@ internal static class SqlWriteFingerprint
 {
     internal static string Compute(SqlWriteIntent intent)
     {
-        using var buffer = new MemoryStream();
+        using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
             // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
@@ -24,23 +24,52 @@ internal static class SqlWriteFingerprint
                 SqlWriteBinaryCodec.Target(writer, change.Target);
                 SqlWriteBinaryCodec.Scalar(writer, change.Expected);
                 SqlWriteBinaryCodec.Scalar(writer, change.Desired);
-                EnsureBudget(buffer);
             }
             writer.Write(intent.Expectations.Count);
             foreach (var expected in intent.Expectations)
             {
                 SqlWriteBinaryCodec.Target(writer, expected.Target);
                 SqlWriteBinaryCodec.Scalar(writer, expected.Expected);
-                EnsureBudget(buffer);
             }
         }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()));
+        return buffer.Finish();
     }
 
-    private static void EnsureBudget(MemoryStream buffer)
+    // BinaryWriter emits the same versioned little-endian bytes as before,
+    // but no complete serialized request is retained.
+    private sealed class BoundedHashStream : Stream
     {
-        if (buffer.Length > SqlWriteBinaryCodec.MaxPayloadBytes)
-            throw new ArgumentException("Submitted command payload budget exceeded; prepare a bounded operation before SQL.");
+        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private long _length;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _length;
+        public override long Position { get => _length; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length > SqlWriteBinaryCodec.MaxPayloadBytes - _length)
+                throw new ArgumentException("Submitted command payload budget exceeded; prepare a bounded operation before SQL.");
+            _hash.AppendData(bytes);
+            _length += bytes.Length;
+        }
+        public override void WriteByte(byte value)
+        {
+            Span<byte> one = stackalloc byte[1];
+            one[0] = value;
+            Write(one);
+        }
+        internal string Finish() => Convert.ToHexString(_hash.GetHashAndReset());
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _hash.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
 }
