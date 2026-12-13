@@ -49,7 +49,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
             "ReferenceEquals(published.Data, previousDisplay)",
             "ReferenceEquals(_summaryIndexedData, previousDisplay)" })
             Assert.Contains(guard, queue);
-        Assert.Contains("_summaryPublishedAmounts = (projection, published.Amounts);", queue);
+        Assert.Contains("CostSummaryAmounts.TryUpdateSnapshot(published, projection) is { } rebased", queue);
+        Assert.Contains("_summaryPublishedAmounts = rebased;", queue);
         Assert.Contains("_summaryIndexedData = projection;", queue);
         Assert.Contains("else ScheduleSummaryProjection();", queue);
     }
@@ -153,9 +154,10 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var projection = Source("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("ReferenceEquals(cached.Data, data)", projection);
         Assert.Contains("input.CachedAmounts ??", projection);
-        Assert.Contains("CostSummaryAmounts.TryReuseUnchanged(previous.Data, previous.Amounts, data, token)", projection);
+        Assert.Contains("CostSummaryAmounts.TryUpdateSnapshot(previous, data, token)", projection);
+        Assert.Contains("CostSummaryAmounts.PrepareSnapshot(data, token)", projection);
         var main = Source("EstimateView.CostSummary.cs");
-        Assert.Contains("_summaryPublishedAmounts = (input.Data, result.Amounts)", main);
+        Assert.Contains("_summaryPublishedAmounts = result.AmountSnapshot;", main);
         Assert.Contains("_summaryPublishedAmounts = null;", main);
     }
 

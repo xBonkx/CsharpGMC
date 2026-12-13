@@ -37,7 +37,7 @@ public static class MaterialsTileTotals
     {
         token.ThrowIfCancellationRequested();
         var total = new Accumulator();
-        var exact = positions.Count <= 100_000;
+        var exact = positions.Count <= ExactDecimalSum.MaxContributions;
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
@@ -94,7 +94,7 @@ public static class MaterialsTileTotals
         {
             token.ThrowIfCancellationRequested();
             var contribution = Contribution(p);
-            if (exact) exact = ++count <= 100_000 && contribution.CanSumExactly;
+            if (exact) exact = ++count <= ExactDecimalSum.MaxContributions && contribution.CanSumExactly;
             total.Add(contribution);
             systems.TryGetValue(p.SystemId, out var group);
             group.Add(contribution);
@@ -148,11 +148,8 @@ public static class MaterialsTileTotals
         public readonly (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Values =>
             (Rev, Cost, Cov, Missing, NoPrice);
 
-        private static bool FitsExactSum(decimal value) =>
-            value >= -1_000_000_000_000m && value <= 1_000_000_000_000m &&
-            decimal.Round(value, 8) == value;
-
-        public readonly bool CanSumExactly => FitsExactSum(Rev) && FitsExactSum(Cost) && FitsExactSum(Cov);
+        public readonly bool CanSumExactly => ExactDecimalSum.Fits(Rev) &&
+            ExactDecimalSum.Fits(Cost) && ExactDecimalSum.Fits(Cov);
 
         public static Accumulator FromValues((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) value) =>
             new() { Rev = value.Rev, Cost = value.Cost, Cov = value.Cov, Missing = value.Missing, NoPrice = value.NoPrice };

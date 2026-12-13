@@ -265,9 +265,10 @@ public partial class EstimateView
                     !_summaryProjection.IsPending && !_summarySearchDirty &&
                     _summaryDeferredRows is null && _summaryPendingView is null &&
                     _summaryPublishedAmounts is { } published && ReferenceEquals(published.Data, previousDisplay) &&
-                    ReferenceEquals(_summaryIndexedData, previousDisplay))
+                    ReferenceEquals(_summaryIndexedData, previousDisplay) &&
+                    CostSummaryAmounts.TryUpdateSnapshot(published, projection) is { } rebased)
                 {
-                    _summaryPublishedAmounts = (projection, published.Amounts);
+                    _summaryPublishedAmounts = rebased;
                     _summaryIndexedData = projection;
                 }
                 else ScheduleSummaryProjection();

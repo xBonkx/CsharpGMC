@@ -139,6 +139,69 @@ public sealed class CostSummaryAmountsTests
     }
 
     [Fact]
+    public void ExactSparseSnapshotUpdatesAllFourAmountsAndRetainsExtras()
+    {
+        var rows = SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 5000)
+            .Select(i => Raw("Позиция") with { Id = i }));
+        var data = new CostSummaryData([(1L, "П1", false)], rows,
+            [("Материалы", 2m, 3m, "mat"), ("Работы", 4m, 5m, "works"),
+             ("Транспорт", 6m, 7m, "trans")], [], 123m);
+        var first = SqlServerCostSummary.PreviewCell(data, [1L], "m_ucost", "101");
+        var snapshot = CostSummaryAmounts.PrepareSnapshot(first);
+        Assert.True(snapshot.Exact);
+        foreach (var (column, input) in new[] { ("m_ucost", "103.25"), ("m_uprice", "155"),
+                     ("w_ucost", "31.5"), ("w_usell", "51"), ("qty", "3.25"), ("supplier", "Север") })
+        {
+            var next = SqlServerCostSummary.PreviewCell(snapshot.Data, [4999L], column, input);
+            var updated = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, next));
+            Assert.Equal(next.Amounts, updated.Amounts);
+            Assert.True(updated.Exact);
+            Assert.Same(next, updated.Data);
+            if (column == "supplier") Assert.Same(snapshot.Amounts, updated.Amounts);
+            snapshot = updated;
+        }
+        Assert.Equal(123m, snapshot.Amounts.DocumentWorkSell);
+        Assert.Equal(6m, snapshot.Amounts.OtherCost);
+        Assert.Equal(7m, snapshot.Amounts.OtherSell);
+        Assert.Equal(first.Amounts, CostSummaryAmounts.PrepareSnapshot(first).Amounts);
+        var verified = snapshot.Data with { };
+        var rebased = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, verified));
+        Assert.Same(snapshot.Amounts, rebased.Amounts);
+        Assert.True(rebased.Exact);
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(snapshot,
+            SqlServerCostSummary.PreviewCell(snapshot.Data, [], "t_sell", "8")));
+    }
+
+    [Theory]
+    [InlineData("1000000000001")]
+    [InlineData("0.000000001")]
+    public void UnsafeDecimalAndUnprovenFinancialChangesRequireOrderedCalculation(string value)
+    {
+        var amount = decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+        var rows = SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 2500)
+            .Select(i => Raw("Позиция") with { Id = i }));
+        var data = new CostSummaryData([(1L, "П1", false)], rows, [], [], 123m);
+        var first = data with { Rows = CostRowPreview.MapSelected(data.Rows, new HashSet<long> { 1 },
+            r => r.Id, r => r with { Supplier = "Первый" }) };
+        var baseline = CostSummaryAmounts.PrepareSnapshot(first);
+        var unsafeNext = first with { Rows = CostRowPreview.MapSelected(first.Rows, new HashSet<long> { 2 },
+            r => r.Id, r => r with { MCost = amount }) };
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(baseline, unsafeNext));
+        var unsafeSnapshot = CostSummaryAmounts.PrepareSnapshot(unsafeNext);
+        Assert.False(unsafeSnapshot.Exact);
+        var edited = SqlServerCostSummary.PreviewCell(unsafeNext, [3L], "m_uprice", "151");
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(unsafeSnapshot, edited));
+        var copied = first with { Rows = first.Rows.ToArray() };
+        var unproven = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(baseline, copied));
+        Assert.False(unproven.Exact);
+        Assert.Equal(copied.Amounts, unproven.Amounts);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => CostSummaryAmounts.PrepareSnapshot(first, cancel.Token));
+        Assert.Throws<OperationCanceledException>(() => CostSummaryAmounts.TryUpdateSnapshot(baseline, unsafeNext, cancel.Token));
+    }
+
+    [Fact]
     public void ReportedInstallationRowKeepsBothColumns()
     {
         var raw = Raw("Монтаж вентиляционной системы", 3.75m) with

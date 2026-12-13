@@ -12,12 +12,15 @@ public partial class EstimateView
     internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
-        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts? CachedAmounts = null,
+        HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts.Snapshot? CachedAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
-        (CostSummaryData Data, CostSummaryAmounts Amounts)? PreviousAmounts = null);
+        CostSummaryAmounts.Snapshot? PreviousAmounts = null);
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
-        decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts Amounts,
-        IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null);
+        decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts.Snapshot AmountSnapshot,
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null)
+    {
+        internal CostSummaryAmounts Amounts => AmountSnapshot.Amounts;
+    }
 
     private sealed record SummaryProjectionOptions(string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
@@ -26,7 +29,7 @@ public partial class EstimateView
         SummaryProjection Result, CostMissingPriceIndex Missing);
 
     private PreparedSummaryProjection? _summaryPreparedProjection;
-    private (CostSummaryData Data, CostSummaryAmounts Amounts)? _summaryPublishedAmounts;
+    private CostSummaryAmounts.Snapshot? _summaryPublishedAmounts;
     private IReadOnlyDictionary<long, SummaryKpGroupProjection>? _summaryPublishedKpGroups;
     private long _summaryPublishedKpTemplateCount;
 
@@ -98,7 +101,7 @@ public partial class EstimateView
         return MakeSummaryProjectionInput(data, _summarySearchIndex!, _summaryLabels, CaptureSummaryProjectionOptions()) with
         {
             CachedAmounts = _summaryPublishedAmounts is { } cached && ReferenceEquals(cached.Data, data)
-                ? cached.Amounts : null,
+                ? cached : null,
             CachedKpGroups = _summaryPublishedKpGroups,
             PreviousAmounts = _summaryPublishedAmounts,
         };
@@ -106,13 +109,13 @@ public partial class EstimateView
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryIndices? previous = null,
-        (CostSummaryData Data, CostSummaryAmounts Amounts)? previousAmounts = null,
+        CostSummaryAmounts.Snapshot? previousAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? previousGroups = null)
     {
         var indices = RefreshSummaryIndices(data, previous, token);
         var input = MakeSummaryProjectionInput(data, indices.Search, indices.Labels, options) with
         {
-            CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached.Amounts : null,
+            CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached : null,
             CachedKpGroups = previousGroups,
             PreviousAmounts = previousAmounts,
         };
@@ -353,10 +356,11 @@ public partial class EstimateView
 
         // One financial breakdown belongs to this exact captured snapshot.
         // Reuse it for both the total row and the Dispatcher-side tiles.
-        var amounts = input.CachedAmounts ??
+        var amountSnapshot = input.CachedAmounts ??
             (input.PreviousAmounts is { } previous
-                ? CostSummaryAmounts.TryReuseUnchanged(previous.Data, previous.Amounts, data, token)
-                : null) ?? data.Amounts;
+                ? CostSummaryAmounts.TryUpdateSnapshot(previous, data, token)
+                : null) ?? CostSummaryAmounts.PrepareSnapshot(data, token);
+        var amounts = amountSnapshot.Amounts;
         // ИТОГО
         var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
         var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);
@@ -376,6 +380,6 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
-        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amounts, kpGroups);
+        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amountSnapshot, kpGroups);
     }
 }

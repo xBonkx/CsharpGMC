@@ -371,7 +371,7 @@ public partial class EstimateView
     {
         _summaryDeferredRows = null;
         _summarySearchDirty = false;
-        _summaryPublishedAmounts = (input.Data, result.Amounts);
+        _summaryPublishedAmounts = result.AmountSnapshot;
         _summaryPublishedKpGroups = result.KpGroups;
         _summaryPublishedKpTemplateCount = result.KpGroups?.Values.Sum(group => (long)group.TemplateCount) ?? 0;
         // Missing-kind choices can change while the missing-price filter is off.
