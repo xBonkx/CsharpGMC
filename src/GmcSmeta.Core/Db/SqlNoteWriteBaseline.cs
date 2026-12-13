@@ -73,7 +73,7 @@ public sealed class SqlNoteWriteBaseline
         ArgumentNullException.ThrowIfNull(targets);
         if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Displayed note originals require the caller's active Snapshot transaction.");
-        SqlWriteClientAdmission.RequireScopedPilot(connection.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connection);
         var requested = BoundedTargets(targets);
         return ReadCurrentMany(connection, transaction, requested);
     }
