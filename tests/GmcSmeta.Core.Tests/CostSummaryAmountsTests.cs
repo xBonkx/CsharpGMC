@@ -168,8 +168,10 @@ public sealed class CostSummaryAmountsTests
         var rebased = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, verified));
         Assert.Same(snapshot.Amounts, rebased.Amounts);
         Assert.True(rebased.Exact);
-        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(snapshot,
-            SqlServerCostSummary.PreviewCell(snapshot.Data, [], "t_sell", "8")));
+        var transport = SqlServerCostSummary.PreviewCell(snapshot.Data, [], "t_sell", "8");
+        var transportDelta = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, transport));
+        Assert.Equal(transport.Amounts, transportDelta.Amounts);
+        Assert.True(transportDelta.Exact);
     }
 
     [Theory]
@@ -214,4 +216,67 @@ public sealed class CostSummaryAmountsTests
         Assert.Equal(16045.65m, row.TotalSell);
         Assert.Equal(-446835.60m, row.TotalMargin);
     }
+    private sealed class CountingRows(IReadOnlyList<CostSummaryRow> rows) : IReadOnlyList<CostSummaryRow>
+    {
+        internal int Visits { get; set; }
+        public int Count => rows.Count;
+        public CostSummaryRow this[int index] { get { Visits++; return rows[index]; } }
+        public IEnumerator<CostSummaryRow> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void ExtraArticleAndDocumentTotalChangesDoNotVisitUnchanged5000Rows()
+    {
+        var rows = new CountingRows(SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 5000)
+            .Select(i => Raw("Позиция") with { Id = i })));
+        var original = new CostSummaryData([], rows,
+            [("Материалы", 2m, 3m, "mat"), ("Работы", 4m, 5m, "works"),
+             ("Транспорт", 6m, 7m, "trans"), ("Прочие", 10m, 0m, "other")], [], 123m);
+        var snapshot = CostSummaryAmounts.PrepareSnapshot(original);
+        rows.Visits = 0;
+        var next = original with { Extra = [("Работы", 8m, 9m, "works"), ("Транспорт", 0m, 7m, "trans"),
+            ("Непредвиденные", 15m, 0m, "reserve"), ("Материалы", 3m, 4m, "mat")], SmrContract = 456m };
+        var updated = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, next));
+        Assert.Equal(0, rows.Visits);
+        Assert.True(updated.Exact);
+        Assert.Equal(456m, updated.Amounts.DocumentWorkSell);
+        Assert.Equal(next.Amounts, updated.Amounts);
+        Assert.Equal(original.Amounts, snapshot.Amounts);
+    }
+
+    [Fact]
+    public void SparseRowAndExtraChangesShareExistingExactCalculation()
+    {
+        var data = new CostSummaryData([], SqlServerCostSummary.FinalizeRows(Enumerable.Range(1, 2500)
+            .Select(i => Raw("Позиция") with { Id = i })), [], [], 123m);
+        var first = SqlServerCostSummary.PreviewCell(data, [1L], "w_ucost", "42");
+        var snapshot = CostSummaryAmounts.PrepareSnapshot(first);
+        var next = SqlServerCostSummary.PreviewCell(first, [2500L], "m_ucost", "23.5") with
+            { Extra = [("Материалы", 1.25m, 1.5m, "mat"), ("Работы", 3.75m, 4.5m, "works"),
+                ("Транспорт", 12m, 15m, "trans")] };
+        var updated = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, next));
+        Assert.Equal(next.Amounts, updated.Amounts);
+        Assert.True(updated.Exact);
+        var cleared = next with { Extra = [] };
+        Assert.Equal(cleared.Amounts, CostSummaryAmounts.TryUpdateSnapshot(updated, cleared)!.Amounts);
+    }
+
+    [Fact]
+    public void ChangedExtrasOutsideBoundOrExactProofRequireFullCalculation()
+    {
+        var data = new CostSummaryData([], [Assert.Single(SqlServerCostSummary.FinalizeRows([Raw("Позиция")]))],
+            [], [], 123m);
+        var snapshot = CostSummaryAmounts.PrepareSnapshot(data);
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(snapshot,
+            data with { Extra = [("Непроверенный", 0.000000001m, 0m, "other")] }));
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(snapshot,
+            data with { Extra = Enumerable.Repeat(("Статья", 1m, 0m, "other"), 65).ToArray() }));
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(snapshot,
+            data with { Rows = data.Rows.ToArray(), Extra = [("Транспорт", 1m, 0m, "trans")] }));
+    }
+
 }
