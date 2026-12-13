@@ -155,6 +155,9 @@ public sealed class SqlNoteFeedPublicationGate
     private bool _retired;
     private readonly HashSet<(long Id, SqlPositionFeedFields Field)> _pending = [];
     private FrozenSet<(long Id, SqlPositionFeedFields Field)>? _pendingSnapshot;
+    private readonly Dictionary<(long Id, SqlPositionFeedFields Field), int> _pendingLeases = [];
+    private static readonly SqlPositionFeedFields[] PendingGroups = SqlPositionFeedProjection.FieldGroups
+        .Concat(SqlProcurementFeedProjection.FieldGroups).Concat(SqlTotalsArticleFeed.FieldGroups).ToArray();
     private bool _requiresResync;
     private bool _closed;
     public SqlWriteFeedCursor Cursor { get { RequireOwner(); return _cursor; } }
@@ -172,7 +175,7 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         if (_closed || _requiresResync || _active is not null) return null;
         _retired = false;
-        return _active = new(_view, _cursor, _pendingSnapshot ??= _pending.ToFrozenSet());
+        return _active = new(_view, _cursor, _pendingSnapshot ??= _pending.Concat(_pendingLeases.Keys).ToFrozenSet());
     }
 
     /// <summary>Protect a whole financial row while its editor/input is pending.
@@ -199,10 +202,67 @@ public sealed class SqlNoteFeedPublicationGate
         SetPendingCore(positionId, fields, pending);
     }
 
+    /// <summary>Acquire an independent editor or queued-write protection. Dispose on the owner
+    /// thread only after this input is resolved or explicitly discarded. A second input for
+    /// the same cell cannot be unprotected by completion of the first input.</summary>
+    public IDisposable AcquirePending(long positionId, SqlPositionFeedFields fields)
+    {
+        RequireOwner();
+        if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
+        if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
+        return AcquirePendingCore(positionId, fields);
+    }
+
+    public IDisposable AcquireFinancialRowPending(long positionId)
+    {
+        RequireOwner();
+        if (_view.FinancialRows?.Contains(positionId) != true) throw new ArgumentOutOfRangeException(nameof(positionId));
+        return AcquirePendingCore(positionId, SqlNoteFeedView.FinancialProjectionFields |
+            (_view.FinancialClientAmounts ? SqlNoteFeedView.FinancialClientFields : 0));
+    }
+
+    private IDisposable AcquirePendingCore(long id, SqlPositionFeedFields fields)
+    {
+        if (_closed) throw new InvalidOperationException("Closed feed owner cannot accept new pending input.");
+        foreach (var field in PendingGroups)
+            if ((fields & field) != 0 && _pendingLeases.GetValueOrDefault((id, field)) == int.MaxValue)
+                throw new InvalidOperationException("Pending input protection limit exceeded.");
+        foreach (var field in PendingGroups)
+            if ((fields & field) != 0)
+            {
+                var key = (id, field);
+                _pendingLeases[key] = _pendingLeases.GetValueOrDefault(key) + 1;
+            }
+        _pendingSnapshot = null;
+        Retire();
+        return new PendingLease(this, id, fields);
+    }
+
+    private sealed class PendingLease(SqlNoteFeedPublicationGate owner, long id, SqlPositionFeedFields fields) : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            owner.RequireOwner();
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var field in PendingGroups)
+                if ((fields & field) != 0)
+                {
+                    var key = (id, field);
+                    var count = owner._pendingLeases[key];
+                    if (count == 1) owner._pendingLeases.Remove(key);
+                    else owner._pendingLeases[key] = count - 1;
+                }
+            owner._pendingSnapshot = null;
+            owner.Retire();
+        }
+    }
+
     private void SetPendingCore(long positionId, SqlPositionFeedFields fields, bool pending)
     {
         var changed = false;
-        foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups).Concat(SqlTotalsArticleFeed.FieldGroups))
+        foreach (var field in PendingGroups)
             if ((fields & field) != 0)
                 changed |= pending ? _pending.Add((positionId, field)) : _pending.Remove((positionId, field));
         if (changed)
