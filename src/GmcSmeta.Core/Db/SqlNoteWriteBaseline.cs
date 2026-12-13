@@ -56,7 +56,7 @@ public sealed class SqlNoteWriteBaseline
     {
         ArgumentNullException.ThrowIfNull(targets);
         var requested = BoundedTargets(targets);
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         var baselines = ReadCurrentMany(conn, tx, requested);
@@ -73,7 +73,7 @@ public sealed class SqlNoteWriteBaseline
         ArgumentNullException.ThrowIfNull(targets);
         if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Displayed note originals require the caller's active Snapshot transaction.");
-        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connection.ConnectionString);
         var requested = BoundedTargets(targets);
         return ReadCurrentMany(connection, transaction, requested);
     }
