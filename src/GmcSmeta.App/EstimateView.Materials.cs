@@ -111,6 +111,7 @@ public partial class EstimateView
     private List<CostMaterialsPosition> _materialsTop = new();
     private IReadOnlyList<CostMaterialsPosition>? _materialsCachedPositions;
     private Dictionary<long, CostMaterialsPosition> _materialsById = new();
+    private Dictionary<long, int> _materialsTopIndices = new();
     private List<MaterialsRow> _materialsBuilt = new();
     private MaterialsVisibleRows _materialsVisibleRows = new(Array.Empty<MaterialsRow>());
     private bool _materialsUpdatingSystemFilter;
@@ -263,27 +264,21 @@ public partial class EstimateView
         {
             _materialsTop = prepared.Top;
             _materialsById = prepared.ById;
+            _materialsTopIndices = prepared.TopIndices;
             _materialsCachedPositions = data.Positions;
             return;
         }
         _materialsPreparedProjection = null;
         if (ReferenceEquals(_materialsCachedPositions, data.Positions)) return;
         if (_materialsCachedPositions is { } previous &&
-            MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById))
+            MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById,
+                topIndices: _materialsTopIndices))
         {
             _materialsCachedPositions = data.Positions;
             return;
         }
-        var top = new List<CostMaterialsPosition>();
-        // A reload replaces the snapshot; deleted rows must not remain rooted
-        // or be found by a stale material/group lookup.
-        _materialsById.Clear();
-        foreach (var p in data.Positions)
-        {
-            if (p.ParentId is null) top.Add(p);
-            _materialsById[p.Id] = p;
-        }
-        _materialsTop = top;
+        // Replace all three paired lookups on a structural or ambiguous change.
+        (_materialsTop, _materialsById, _materialsTopIndices) = MaterialsProjection.BuildLookup(data.Positions);
         _materialsCachedPositions = data.Positions;
     }
 

@@ -133,7 +133,10 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     {
         var main = Source("EstimateView.Materials.cs");
         Assert.Contains("ReferenceEquals(_materialsCachedPositions, data.Positions)", main);
-        Assert.Contains("MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById)", main);
+        Assert.Contains("MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById,", main);
+        Assert.Contains("topIndices: _materialsTopIndices", main);
+        Assert.Contains("_materialsTopIndices = prepared.TopIndices;", main);
+        Assert.Contains("MaterialsProjection.BuildLookup(data.Positions, token)", Source("EstimateView.Materials.Projection.cs"));
         Assert.Contains("_materialsCachedPositions = data.Positions;", main);
         Assert.Contains("MaterialsProjection.PreviewRows(data, selected, project)", Source("EstimateView.Materials.Queue.cs"));
         var index = Source("MaterialsVisibleRows.cs");

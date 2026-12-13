@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.05/.12 PARTIAL: sparse refresh индекса Сводной при точном immutable predecessor/labels, общий BuildLookup и ordinal map Материалов. Full fallback сохранён; 2 regression cases подготовлены, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.08/.12 PARTIAL: CostRowPreview owned snapshots + bounded sparse change evidence, weak predecessor; MaterialsKpPatchPlan и CostSummaryAmounts переиспользуют подтверждённые слоты с full fallback. 4 regression cases подготовлены, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.08/.12 PARTIAL: общий CostRowPreview для Materials/Summary/SMR markup, no-scan при transport-only и reuse totals при той же коллекции. Подготовлены unit cases, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

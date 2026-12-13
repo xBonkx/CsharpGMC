@@ -57,21 +57,54 @@ public static class MaterialsProjection
             ? data
             : data with { TransportCost = cost, TransportAmount = amount, TransportNoteJson = note };
 
+    /// <summary>One lookup preparation for detached workers and UI fallback.
+    /// TopIndices remain valid across verified non-structural refreshes.</summary>
+    public static (List<CostMaterialsPosition> Top, Dictionary<long, CostMaterialsPosition> ById,
+        Dictionary<long, int> TopIndices) BuildLookup(IReadOnlyList<CostMaterialsPosition> rows,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var top = new List<CostMaterialsPosition>();
+        var byId = new Dictionary<long, CostMaterialsPosition>();
+        var topIndices = new Dictionary<long, int>();
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.ParentId is null)
+            {
+                topIndices[row.Id] = top.Count;
+                top.Add(row);
+            }
+            byId[row.Id] = row;
+        }
+        return (top, byId, topIndices);
+    }
+
     /// <summary>Refresh Dispatcher-owned lookups for the exact previous snapshot.
     /// No mutation until the complete stable ID/parent/order proof succeeds.
     /// Large/ambiguous/structural changes use the caller's full rebuild.</summary>
     public static bool TryRefreshLookup(IReadOnlyList<CostMaterialsPosition> previous,
         IReadOnlyList<CostMaterialsPosition> next, List<CostMaterialsPosition> top,
-        Dictionary<long, CostMaterialsPosition> byId, int maxChanged = 128)
+        Dictionary<long, CostMaterialsPosition> byId, int maxChanged = 128,
+        IReadOnlyDictionary<long, int>? topIndices = null)
     {
         if (previous.Count != next.Count || byId.Count != previous.Count) return false;
+        // The optional ordinal map is created alongside Top and ById and
+        // remains paired with them. Without that proof retain the old scan.
+        var sparse = topIndices is not null && topIndices.Count == top.Count
+            ? CostRowPreview.TryGetChangedIndices(previous, next) : null;
         List<(CostMaterialsPosition Row, int TopIndex)>? changes = null;
         var topIndex = 0;
-        for (var i = 0; i < previous.Count; i++)
+        foreach (var i in (IEnumerable<int>?)sparse ?? Enumerable.Range(0, previous.Count))
         {
             var old = previous[i];
             var row = next[i];
-            var index = old.ParentId is null ? topIndex++ : -1;
+            var index = -1;
+            if (old.ParentId is null)
+            {
+                if (sparse is null) index = topIndex++;
+                else if (!topIndices!.TryGetValue(old.Id, out index) || index < 0) return false;
+            }
             if (ReferenceEquals(old, row)) continue;
             if (old.Id != row.Id || old.ParentId != row.ParentId || old.SystemId != row.SystemId ||
                 old.IsAreaSummary != row.IsAreaSummary ||
@@ -82,7 +115,7 @@ public static class MaterialsProjection
             if (changes.Count >= maxChanged) return false;
             changes.Add((row, index));
         }
-        if (topIndex != top.Count) return false;
+        if (sparse is null && topIndex != top.Count) return false;
         if (changes is not null)
             foreach (var (row, index) in changes)
             {

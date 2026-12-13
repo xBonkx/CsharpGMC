@@ -15,7 +15,7 @@ public partial class EstimateView
         new(_contractId, _materialsMode, _materialsSort, _materialsOrderVersion, _materialsOrder.Fork());
 
     private sealed record MaterialsPreparedProjection(CostMaterialsData Data, List<CostMaterialsPosition> Top,
-        Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, string> Labels,
+        Dictionary<long, CostMaterialsPosition> ById, Dictionary<long, int> TopIndices, Dictionary<long, string> Labels,
         (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Counts, List<MaterialsRow> Rows,
         MaterialsProjectionOptions Options, MaterialsTileTotals.GroupedCounts? KpCounts = null,
         MaterialsTileTotals.TotalCounts? OrderedCounts = null,
@@ -25,14 +25,7 @@ public partial class EstimateView
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null)
     {
         token.ThrowIfCancellationRequested();
-        var top = new List<CostMaterialsPosition>();
-        var byId = new Dictionary<long, CostMaterialsPosition>();
-        foreach (var p in data.Positions)
-        {
-            token.ThrowIfCancellationRequested();
-            if (p.ParentId is null) top.Add(p);
-            byId[p.Id] = p;
-        }
+        var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token);
         var labels = MaterialsProjection.SystemLabels(data.Systems);
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows) => initialFilter is { } filter
             ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token)
@@ -41,7 +34,7 @@ public partial class EstimateView
         {
             var grouped = MaterialsTileTotals.CountBySystem(data.Positions, token);
             var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
-            return new(data, top, byId, labels, grouped.Total, rows, options, grouped,
+            return new(data, top, byId, topIndices, labels, grouped.Total, rows, options, grouped,
                 InitialVisibility: PrepareVisibility(rows));
         }
 
@@ -49,7 +42,7 @@ public partial class EstimateView
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
         token.ThrowIfCancellationRequested();
-        return new(data, top, byId, labels, counts.Total, built, options, OrderedCounts: counts,
+        return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));
     }
 

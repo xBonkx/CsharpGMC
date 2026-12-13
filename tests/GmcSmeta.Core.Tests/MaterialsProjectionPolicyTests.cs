@@ -132,6 +132,30 @@ public sealed class MaterialsProjectionPolicyTests
     }
 
     [Fact]
+    public void SparseLookupRefreshPreservesComponentsTopOrderAndAtomicRejection()
+    {
+        var data = new CostMaterialsData([], Enumerable.Range(1, 2500)
+            .Select(i => P(i, parent: i % 2 == 0 ? i - 1 : null)).ToArray(), 0m, null, false);
+        var first = MaterialsProjection.PreviewRows(data, new HashSet<long> { 1 }, p => p with { Price = 11m });
+        var (top, byId, topIndices) = MaterialsProjection.BuildLookup(first.Positions);
+        var next = MaterialsProjection.PreviewRows(first, new HashSet<long> { 2, 2499 }, p => p with { Plan = 55m });
+        Assert.Equal(new[] { 1, 2498 }, CostRowPreview.TryGetChangedIndices(first.Positions, next.Positions));
+        Assert.True(MaterialsProjection.TryRefreshLookup(first.Positions, next.Positions, top, byId, topIndices: topIndices));
+        Assert.Same(next.Positions[1], byId[2]);
+        Assert.Same(next.Positions[2498], top[^1]);
+        Assert.Equal(next.Positions.Where(p => p.ParentId is null), top);
+        var invalid = MaterialsProjection.PreviewRows(next, new HashSet<long> { 1, 2500 },
+            p => p.Id == 1 ? p with { Plan = 88m } : p with { ParentId = null });
+        Assert.False(MaterialsProjection.TryRefreshLookup(next.Positions, invalid.Positions, top, byId, topIndices: topIndices));
+        Assert.Same(next.Positions[0], top[0]);
+        Assert.Same(next.Positions[2499], byId[2500]);
+        var badOrdinals = new Dictionary<long, int>(topIndices) { [2499] = 0 };
+        var changed = MaterialsProjection.PreviewRows(next, new HashSet<long> { 2499 }, p => p with { Price = 123m });
+        Assert.False(MaterialsProjection.TryRefreshLookup(next.Positions, changed.Positions, top, byId, topIndices: badOrdinals));
+        Assert.Same(next.Positions[2498], top[^1]);
+    }
+
+    [Fact]
     public void EffectiveFactAndRawMarkupUseOriginalRounding()
     {
         var values = MaterialsProjection.Position(P(1, fact: 40m));

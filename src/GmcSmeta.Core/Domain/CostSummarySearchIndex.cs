@@ -9,6 +9,11 @@ namespace GmcSmeta.Core.Domain;
 public sealed class CostSummarySearchIndex
 {
     private readonly Entry[] _entries;
+    // Keep provenance only for privately owned immutable preview lists.
+    // Labels are copied so a caller mutating a dictionary cannot invalidate
+    // the proof used to skip unchanged row slots.
+    private readonly IReadOnlyList<CostSummaryRow>? _ownedSource;
+    private readonly IReadOnlyDictionary<long, string>? _labelSnapshot;
     private readonly record struct Entry(CostSummaryRow Row, string SystemLabel, CostMissingPrice Missing);
 
     public CostSummarySearchIndex(IEnumerable<CostSummaryRow> rows, IReadOnlyDictionary<long, string> labels,
@@ -20,9 +25,23 @@ public sealed class CostSummarySearchIndex
             token.ThrowIfCancellationRequested();
             return CreateEntry(row, labels.GetValueOrDefault(row.SystemId, ""));
         }).ToArray();
+        if (rows is IReadOnlyList<CostSummaryRow> list && CostRowPreview.IsOwnedSnapshot(list))
+        {
+            _ownedSource = list;
+            _labelSnapshot = new Dictionary<long, string>(labels);
+        }
     }
 
-    private CostSummarySearchIndex(Entry[] entries) => _entries = entries;
+    private CostSummarySearchIndex(Entry[] entries, IReadOnlyList<CostSummaryRow> rows,
+        IReadOnlyDictionary<long, string> labels, IReadOnlyDictionary<long, string>? reusableLabels)
+    {
+        _entries = entries;
+        if (CostRowPreview.IsOwnedSnapshot(rows))
+        {
+            _ownedSource = rows;
+            _labelSnapshot = reusableLabels ?? new Dictionary<long, string>(labels);
+        }
+    }
 
     private static Entry CreateEntry(CostSummaryRow row, string label) =>
         new(row, label, CostMissingPriceIndex.FlagsOf(row));
@@ -39,8 +58,12 @@ public sealed class CostSummarySearchIndex
         sameMissingFlags = rows.Count == _entries.Length;
         if (!sameMissingFlags) return new(rows, labels, token);
 
+        var sameLabels = _labelSnapshot is not null &&
+            CostReadbackEquality.Mapping(_labelSnapshot, labels, token);
+        var changed = sameLabels && _ownedSource is not null
+            ? CostRowPreview.TryGetChangedIndices(_ownedSource, rows) : null;
         Entry[]? next = null;
-        for (var i = 0; i < rows.Count; i++)
+        foreach (var i in (IEnumerable<int>?)changed ?? Enumerable.Range(0, rows.Count))
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
@@ -54,7 +77,11 @@ public sealed class CostSummarySearchIndex
             next ??= (Entry[])_entries.Clone();
             next[i] = new(row, label, flags);
         }
-        return next is null ? this : new(next);
+        // A new owned list with identical entries can still be the exact
+        // predecessor of the next edit. Retain its identity without cloning entries.
+        if (next is null && (!CostRowPreview.IsOwnedSnapshot(rows) || ReferenceEquals(_ownedSource, rows)))
+            return this;
+        return new(next ?? _entries, rows, labels, sameLabels ? _labelSnapshot : null);
     }
 
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,

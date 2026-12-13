@@ -127,6 +127,32 @@ public sealed class CostSummarySearchIndexTests
     }
 
     [Fact]
+    public void OwnedSparseRefreshMatchesFullIndexAndMutableLabelsForceFullComparison()
+    {
+        var source = Enumerable.Range(1, 2500).Select(Row).ToArray();
+        var first = CostRowPreview.MapSelected(source, new HashSet<long> { 2 },
+            r => r.Id, r => r with { Supplier = "Первый" });
+        var labels = new Dictionary<long, string> { [1] = "Старая", [2] = "П2" };
+        var index = new CostSummarySearchIndex(first, labels);
+        var next = CostRowPreview.MapSelected(first, new HashSet<long> { 1000 },
+            r => r.Id, r => r with { NoCost = !r.NoCost, Name = "Новая позиция" });
+        var updated = index.Refresh(next, labels, out var same);
+        Assert.False(same);
+        var full = new CostSummarySearchIndex(next, labels);
+        foreach (var query in new[] { "", "новая", "первый", "старая" })
+        for (var mask = 0; mask < 16; mask++)
+            Assert.Equal(full.Filter(query, null, true, (CostMissingPrice)mask).ToArray(),
+                updated.Filter(query, null, true, (CostMissingPrice)mask).ToArray());
+        Assert.Empty(index.Filter("новая позиция", null, false, CostMissingPrice.None));
+        labels[1] = "Изменённая система";
+        var renamed = updated.Refresh(next, labels, out same);
+        Assert.True(same);
+        Assert.Empty(renamed.Filter("старая", null, false, CostMissingPrice.None));
+        Assert.NotEmpty(renamed.Filter("изменённая система", null, false, CostMissingPrice.None));
+        Assert.NotEmpty(updated.Filter("старая", null, false, CostMissingPrice.None));
+    }
+
+    [Fact]
     public void CancelledRefreshDoesNotReplacePreviousIndex()
     {
         var rows = new[] { Row(1) };

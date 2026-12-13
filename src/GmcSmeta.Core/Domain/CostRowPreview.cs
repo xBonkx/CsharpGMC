@@ -69,9 +69,14 @@ public static class CostRowPreview
     internal static IEnumerable<int> ChangedIndicesOrAll<T>(
         IReadOnlyList<T> previous, IReadOnlyList<T> next) where T : class
     {
-        if (ReferenceEquals(previous, next)) return Array.Empty<int>();
-        if (next is OwnedRows<T> owned && owned.ChangesFrom(previous) is { } changed)
-            return changed;
-        return Enumerable.Range(0, next.Count);
+        return (IEnumerable<int>?)TryGetChangedIndices(previous, next) ?? Enumerable.Range(0, next.Count);
     }
+
+    internal static IReadOnlyList<int>? TryGetChangedIndices<T>(
+        IReadOnlyList<T> previous, IReadOnlyList<T> next) where T : class =>
+        ReferenceEquals(previous, next) ? Array.Empty<int>() :
+        (next as OwnedRows<T>)?.ChangesFrom(previous);
+
+    internal static bool IsOwnedSnapshot<T>(IReadOnlyList<T> rows) where T : class =>
+        rows is OwnedRows<T>;
 }
