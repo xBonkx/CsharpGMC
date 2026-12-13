@@ -183,6 +183,59 @@ internal static class SqlPositionNumericChecks
             throw new Exception("Empty position bootstrap lost validated cursor.");
         Pass("position_bootstrap_empty_view_keeps_validated_cursor_without_original_query");
 
+        // A 2500-row synthetic fixture supplies enough ordinary positions for
+        // a real multi-batch projection; choose a region outside the small probes.
+        var largeIds = new List<long>();
+        using (var select = new SqlCommand("""
+            SELECT TOP(300) p.id FROM dbo.positions p
+            JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@document AND p.id>=@first AND p.parent_id IS NULL
+              AND p.stage_src IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
+            ORDER BY p.id;
+            """, conn))
+        {
+            select.Parameters.Add("@document", SqlDbType.Int).Value = document;
+            select.Parameters.Add("@first", SqlDbType.BigInt).Value = row + 100;
+            using var reader = select.ExecuteReader();
+            while (reader.Read()) largeIds.Add(SqlInteger.ReadInt64(reader, 0));
+        }
+        if (largeIds.Count != 300) throw new Exception("Large position fixture insufficient.");
+        var large = SqlPositionFeedBootstrap.CaptureLargeAsync(cs, document, largeIds,
+            SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice).GetAwaiter().GetResult();
+        if (!large.Notes.Select(o => o.PositionId).SequenceEqual(largeIds) ||
+            !large.NumericOriginals.Select(o => o.PositionId).SequenceEqual(largeIds) ||
+            large.NumericOriginals.Any(o => o.ProtocolEpoch != large.Cursor.ProtocolEpoch))
+            throw new Exception("Multi-batch bootstrap lost identity, order or epoch.");
+        var lastOriginal = large.NumericOriginals[^1];
+        var desired = Equals(lastOriginal.Price.Value, 4321d) ? "4322" : "4321";
+        Applied(Execute(Create(lastOriginal, desired, peer)));
+        var largeGate = new SqlNoteFeedPublicationGate(large.View, large.Cursor);
+        var largeTicket = largeGate.TryBegin() ?? throw new Exception("Missing large-view ticket.");
+        SqlNoteFeedRefreshResult largeRefresh;
+        using (var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            largeRefresh = SqlNoteFeedReadback.Read(conn, snapshot, largeTicket);
+            snapshot.Commit();
+        }
+        if (largeRefresh.State != SqlNoteFeedRefreshState.Ready ||
+            largeRefresh.Originals.Count != 0 || largeRefresh.NumericOriginals.Count != 1 ||
+            largeRefresh.NumericOriginals[0].PositionId != largeIds[^1] ||
+            largeRefresh.NumericOriginals[0].Price.Equals(lastOriginal.Price) ||
+            !largeGate.ConfirmPublished(largeRefresh))
+            throw new Exception("Large-view refresh did not stay scoped to the peer's changed field.");
+        largeGate.Close();
+        Pass("position_large_bootstrap_and_one_field_scoped_peer_refresh");
+
+        try
+        {
+            _ = SqlPositionFeedBootstrap.CaptureLargeAsync(cs, document,
+                largeIds.Take(128).Append(long.MaxValue),
+                SqlPositionFeedFields.Note | SqlPositionFeedFields.PurchasePrice).GetAwaiter().GetResult();
+            throw new Exception("Later missing row produced a partial bootstrap.");
+        }
+        catch (SqlWriteDependencyException) { }
+        Pass("position_large_bootstrap_missing_later_batch_rejects_entire_projection");
+
         var targets = Enumerable.Range(46, 8).Select(i => ((long)document, row + i)).ToArray();
         var originals = SqlPurchasePriceOriginal.ReadOriginals(cs, targets, SqlPositionNumericField.WorkPrice);
         var group = SqlPurchasePriceKeyCommand.CreateGroup(originals.Reverse(), Guid.NewGuid(), session,
