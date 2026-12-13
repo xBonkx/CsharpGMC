@@ -200,6 +200,15 @@ public sealed class SqlFinancialArticleSnapshotTests
     }
 
     [Fact]
+    public void Schema32FinancialCaptureRefusesNonOwnedTargetsBeforeNetwork()
+    {
+        const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        Assert.Throws<InvalidOperationException>(() => SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,7));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,0));
+    }
+
+    [Fact]
     public async Task ClientPendingUsesSameGateAndRejectsClientModeWithoutRoots()
     {
         await Assert.ThrowsAsync<ArgumentException>(() => SqlFinancialArticleSnapshot.CaptureAsync("must not connect", 7,

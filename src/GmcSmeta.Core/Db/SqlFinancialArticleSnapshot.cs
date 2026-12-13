@@ -6,7 +6,7 @@ using DomainTotals = GmcSmeta.Core.Domain.Totals;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Candidate coherent full financial bootstrap for the same narrow
-/// schema28 KP as the article writer. Explicit root/client projection modes
+/// plain KP as the article writer. Explicit root/client projection modes
 /// reuse canonical contract totals. No WPF admission or writer.</summary>
 public sealed class SqlFinancialArticleSnapshot
 {
@@ -17,12 +17,20 @@ public sealed class SqlFinancialArticleSnapshot
     public CostTotalsData Totals { get; }
     public CostSummaryAmounts.Snapshot Amounts { get; }
     private readonly DomainTotals.ClientBasis? clientBasis;
+    private readonly string? fixtureNonce;
+    private const SqlPositionFeedFields OwnedFinancialAdmission = SqlPositionFeedFields.Numeric |
+        SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.ContractTotalsArticles;
     internal bool HasExactClientBasis => clientBasis is not null;
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,
         SqlWriteFeedCursor cursor, CostSummaryAmounts.Snapshot amounts, CostTotalsData totals,
-        DomainTotals.ClientBasis? clientBasis = null)
-    { Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals; this.clientBasis = clientBasis; }
+        DomainTotals.ClientBasis? clientBasis = null, string? fixtureNonce = null)
+    {
+        if (original.Schema32Fixture != (fixtureNonce is not null))
+            throw new InvalidOperationException("Financial snapshot schema route mismatch.");
+        Original = original; View = view; Cursor = cursor; Amounts = amounts; Totals = totals;
+        this.clientBasis = clientBasis; this.fixtureNonce = fixtureNonce;
+    }
 
     public static Task<SqlFinancialArticleSnapshot> CaptureAsync(string connectionString, int contractId,
         CancellationToken token = default, bool includePlanningRows = false, bool includeClientAmounts = false)
@@ -34,18 +42,41 @@ public sealed class SqlFinancialArticleSnapshot
             Capture(conn, tx, contractId, ct, includePlanningRows, includeClientAmounts), token);
     }
 
+    // Only the owned synthetic schema32 path, with full financial roots and
+    // client terms. The ordinary route and restored database remain unchanged.
+    internal static Task<SqlFinancialArticleSnapshot> CaptureOwnedSchema32Async(string connectionString,
+        string nonce, int contractId, CancellationToken token = default)
+    {
+        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, OwnedFinancialAdmission, ct))
+                throw new InvalidOperationException("Schema32 financial projection admission changed.");
+            return CaptureCore(conn, tx, contractId, ct, includePlanningRows: true,
+                includeClientAmounts: true, fixtureNonce: nonce);
+        }, token);
+    }
+
     internal static SqlFinancialArticleSnapshot Capture(SqlConnection conn, SqlTransaction tx, int contractId,
-        CancellationToken token, bool includePlanningRows = false, bool includeClientAmounts = false)
+        CancellationToken token, bool includePlanningRows = false, bool includeClientAmounts = false) =>
+        CaptureCore(conn, tx, contractId, token, includePlanningRows, includeClientAmounts, null);
+
+    private static SqlFinancialArticleSnapshot CaptureCore(SqlConnection conn, SqlTransaction tx, int contractId,
+        CancellationToken token, bool includePlanningRows, bool includeClientAmounts, string? fixtureNonce)
     {
         if (includeClientAmounts && !includePlanningRows)
             throw new ArgumentException("Client amounts require financial root membership.", nameof(includeClientAmounts));
-        var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true);
-        // The narrow article original has already validated schema28 in this
-        // transaction. The exact existing financial readers own all formulas.
+        var articles = fixtureNonce is null
+            ? SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true)
+            : SqlTotalsArticleFeed.CaptureOwnedSchema32(conn, tx, contractId,
+                SqlPositionFeedFields.ContractTotalsArticles, token);
+        // The narrow article original has already validated the schema and
+        // agreement eligibility in this Snapshot. Use canonical financial readers.
         var procurements = includePlanningRows ? new Dictionary<long, long>() : null;
         var capture = includeClientAmounts ? new DomainTotals.ClientCapture() : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var documentTotals, out var rules,
-            token, transaction: tx, rehearsalSchema: 28, financialProcurements: procurements, clientCapture: capture);
+            token, transaction: tx, rehearsalSchema: fixtureNonce is null ? 28 : 32,
+            financialProcurements: procurements, clientCapture: capture);
         if (documentTotals is null || documentTotals.Id != contractId)
             throw new SqlWriteDependencyException("Financial document totals missing.");
         // The freshly built lists are local to this bootstrap. Wrap instead of
@@ -68,7 +99,7 @@ public sealed class SqlFinancialArticleSnapshot
         var basis = capture?.Basis;
         if (basis is not null && (view.FinancialRows is null || !basis.MatchesRoots(view.FinancialRows) ||
             !basis.MatchesDisplayed(summary.Rows) || !MatchesTerms(basis, articles.Original))) basis = null;
-        return new(articles.Original, view, articles.Cursor, amounts, totals, basis);
+        return new(articles.Original, view, articles.Cursor, amounts, totals, basis, fixtureNonce);
     }
 
     private static IReadOnlyList<T> Freeze<T>(IReadOnlyList<T> source) =>
@@ -81,17 +112,41 @@ public sealed class SqlFinancialArticleSnapshot
         CancellationToken token = default, int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
     {
         ArgumentNullException.ThrowIfNull(ticket);
+        if (fixtureNonce is not null)
+            throw new InvalidOperationException("Use the exact owned financial refresh route.");
         return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => ReadNext(conn, tx, ticket, ct, pageSize), token);
+    }
+
+    internal Task<SqlFinancialArticleRefresh> ReadNextOwnedSchema32Async(string connectionString, string nonce,
+        SqlNoteFeedReadTicket ticket, CancellationToken token = default, int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        if (fixtureNonce is null || !string.Equals(fixtureNonce, nonce, StringComparison.Ordinal))
+            throw new InvalidOperationException("Exact owned financial snapshot nonce required.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce,
+            (conn, tx, ct) => ReadNextCore(conn, tx, ticket, ct, pageSize, schema32Fixture: true), token);
     }
 
     internal SqlFinancialArticleRefresh ReadNext(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
         CancellationToken token, int pageSize = SqlWriteNotificationFeed.MaxCompleteOperations)
     {
+        if (fixtureNonce is not null)
+            throw new InvalidOperationException("Use the exact owned financial refresh route.");
+        return ReadNextCore(conn, tx, ticket, token, pageSize, schema32Fixture: false);
+    }
+
+    private SqlFinancialArticleRefresh ReadNextCore(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
+        CancellationToken token, int pageSize, bool schema32Fixture)
+    {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
             !CostSummaryOrigin.Matches(Summary, conn, checked((int)View.ContractId)))
             throw new InvalidOperationException("Financial ticket is not from the exact published source.");
-        var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, Cursor, pageSize, token);
+        if (pageSize is < 1 or > SqlWriteNotificationFeed.MaxCompleteOperations)
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+        var page = schema32Fixture && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, OwnedFinancialAdmission, token)
+            ? new SqlWriteFeedPage(Cursor, [], reason: "Schema32FinancialAdmissionChanged")
+            : SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, Cursor, pageSize, token);
         SqlFinancialArticleRefresh Resync(string reason) =>
             new(new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], reason), null);
 
@@ -109,11 +164,11 @@ public sealed class SqlFinancialArticleSnapshot
             ticket.Pending.Contains((id, SqlPositionFeedFields.SalePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkPrice))))
             return new(new(ticket, page, SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingFinancialRow"), null);
-        var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token);
+        var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token, schema32Fixture);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
         if (readback.ArticleFields == 0 && rows.Count == 0)
-            return new(readback, new(Original, View, page.Cursor, Amounts, Totals, clientBasis));
+            return new(readback, new(Original, View, page.Cursor, Amounts, Totals, clientBasis, fixtureNonce));
 
         var original = Original;
         var summary = Summary;
@@ -189,7 +244,7 @@ public sealed class SqlFinancialArticleSnapshot
                 var capture = new DomainTotals.ClientCapture();
                 observed = DomainTotals.ReadSqlBatch(conn,
                     new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
-                    rehearsalSchema: 28, token: token, transaction: tx, clientCapture: capture).SingleOrDefault();
+                    rehearsalSchema: schema32Fixture ? 32 : 28, token: token, transaction: tx, clientCapture: capture).SingleOrDefault();
                 if (observed is null || rules.Has(observed.Form, "vat_top") != totals.VatTop)
                     return Resync("FinancialClientContextChanged");
                 nextBasis = capture.Basis;
@@ -214,7 +269,7 @@ public sealed class SqlFinancialArticleSnapshot
             totals = SqlServerCostTotals.ApplyFinancialAmounts(totals, amounts.Amounts, document, noCost);
         }
         token.ThrowIfCancellationRequested();
-        return new(readback, new(original, View, page.Cursor, amounts, totals, basis), clientCalculation);
+        return new(readback, new(original, View, page.Cursor, amounts, totals, basis, fixtureNonce), clientCalculation);
     }
 
     internal static bool SameClientContext(ContractTotals before, ContractTotals after, SqlTotalsArticleOriginal? terms = null) =>

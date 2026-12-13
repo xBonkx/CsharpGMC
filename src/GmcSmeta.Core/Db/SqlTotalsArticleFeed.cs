@@ -62,12 +62,22 @@ public sealed class SqlTotalsArticleFeed
         {
             if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, ct))
                 throw new InvalidOperationException("Schema32 article fixture admission changed.");
-            var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true);
-            var original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true);
-            if (original.ProtocolEpoch != cursor.ProtocolEpoch)
-                throw new SqlWriteDependencyException("Schema32 article epoch changed.");
-            return new SqlTotalsArticleFeed(original, view, cursor);
+            return CaptureOwnedSchema32(conn, tx, contractId, view.Fields, ct);
         }, token);
+    }
+
+    // Internal callers have already proved exact owned provenance and
+    // required adapter admission in this active Snapshot.
+    internal static SqlTotalsArticleFeed CaptureOwnedSchema32(SqlConnection conn, SqlTransaction tx,
+        long contractId, SqlPositionFeedFields fields, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var view = SqlNoteFeedView.ForTotalsArticles(contractId, fields);
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token, requireCompleteGuardCoverage: true);
+        var original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, token, schema32Fixture: true);
+        if (original.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Schema32 article epoch changed.");
+        return new(original, view, cursor);
     }
 
     // Known narrow scalar events cannot alter these independent internal cost
