@@ -10,7 +10,8 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool MaterialsCellReady => MaterialsRevisionReady && CostTabCanQueue("materials");
-    private bool _materialsProjectionScheduled, _materialsFilterDeferred;
+    private bool _materialsFilterDeferred;
+    private readonly GridProjectionSlot _materialsProjection = new();
     private CellWriteBaseline? _materialsCellBaseline;
     private string _materialsCellBaselineRevision = "";
 
@@ -127,7 +128,7 @@ public partial class EstimateView
             // A search worker started before the SQL revision advanced may
             // reject its result. Restart only a still-dirty search; a queued
             // projection already takes care of it.
-            if (_materialsSearchDirty && !_materialsProjectionScheduled)
+            if (_materialsSearchDirty && !_materialsProjection.IsPending)
             {
                 CancelMaterialsSearchProjection();
                 _materialsSearchDebounce?.Start();
@@ -136,14 +137,11 @@ public partial class EstimateView
         }
         _materialsData = data;
         MaterialsPrepareCache();
-        if (_materialsProjectionScheduled) return;
-        _materialsProjectionScheduled = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+        _materialsProjection.Schedule(Dispatcher, () =>
         {
-            _materialsProjectionScheduled = false;
-            if (!_detached && _materialsData is { } current)
+            if (!_detached && _materialsData is not null)
                 MaterialsRebuild(preserveRows: true);
-        }));
+        });
     }
 
     private void FlushMaterialsCellFilter()

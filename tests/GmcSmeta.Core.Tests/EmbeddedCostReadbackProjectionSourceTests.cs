@@ -44,7 +44,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("_summaryConfirmedData = observed.Data;", queue);
         Assert.Contains("projection = pending.Preview.Apply(projection);", queue);
         foreach (var guard in new[] { "_summaryCellQueue.Count == 0 && observed.Prepared is null",
-            "previousDisplay == projection", "!_summaryProjectionScheduled && !_summarySearchDirty",
+            "previousDisplay == projection", "!_summaryProjection.IsPending && !_summarySearchDirty",
             "_summaryDeferredRows is null && _summaryPendingView is null",
             "ReferenceEquals(published.Data, previousDisplay)",
             "ReferenceEquals(_summaryIndexedData, previousDisplay)" })
@@ -124,7 +124,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var publish = Source("EstimateView.Materials.Queue.cs");
         Assert.Contains("_materialsPreparedProjection is null && _materialsData == data", publish);
         Assert.Contains("_materialsData = data;", publish);
-        Assert.Contains("_materialsSearchDirty && !_materialsProjectionScheduled", publish);
+        Assert.Contains("_materialsSearchDirty && !_materialsProjection.IsPending", publish);
         Assert.Contains("_materialsSearchDebounce?.Start();", publish);
     }
 

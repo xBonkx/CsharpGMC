@@ -2,12 +2,13 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Windows.Threading;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private bool _totalsProjectionScheduled;
+    private readonly GridProjectionSlot _totalsProjection = new();
     private CellWriteBaseline? _totalsCellBaseline;
     private string _totalsCellBaselineRevision = "";
 
@@ -29,31 +30,23 @@ public partial class EstimateView
     {
         _costTotalsData = data;
         _totalsSourceSummary = null;
-        if (_totalsProjectionScheduled) return;
-        _totalsProjectionScheduled = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+        _totalsProjection.Schedule(Dispatcher, () =>
         {
-            _totalsProjectionScheduled = false;
             if (!_detached) TotalsShow(preserveRows: true);
-        }));
+        });
     }
 
     public sealed partial class TotalsRow
     {
         private static readonly PropertyInfo[] PresentationProperties =
-            typeof(TotalsRow).GetProperties().Where(property => property.SetMethod is not null).ToArray();
+            typeof(TotalsRow).GetProperties();
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
         internal void ApplyPresentation(TotalsRow next)
         {
-            foreach (var property in PresentationProperties)
-            {
-                var value = property.GetValue(next);
-                if (Equals(property.GetValue(this), value)) continue;
-                property.SetValue(this, value);
-                PropertyChanged?.Invoke(this, new(property.Name));
-            }
+            GridPresentationPatch.Apply(this, next, PresentationProperties,
+                property => PropertyChanged?.Invoke(this, new(property)));
         }
     }
 }

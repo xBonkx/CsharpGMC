@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.11/.12 PARTIAL: общий GridProjectionSlot Материалов/Сводной/Итогов (DataBind, отдельные slots, coalescing), Итоги используют общий GridPresentationPatch. 4 unit и 3 source cases подготовлены, не запускались; SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.04/.12 PARTIAL: общий presentation patch Материалов/Сводной, уникальный reuse обеих проекций, общая exact-reference no-op проверка КП/Материалов. Unit/WPF cases подготовлены, не запускались. 12 PARTIAL/0 NOT STARTED/0 DONE. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.09/.10 PARTIAL: общий DocumentNameDisplay КП/Материалов/Сводной, единый cost name editor, общий пакетный show-all/reset столбцов с синхронизацией галочек. Доменные профили и правила сохранены. Source/WPF checks подготовлены, не запускались. 11 PARTIAL/1 NOT STARTED/0 DONE. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

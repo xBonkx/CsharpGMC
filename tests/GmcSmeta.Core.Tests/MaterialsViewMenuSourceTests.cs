@@ -18,7 +18,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsOrder.Reset();", method);
         Assert.Contains("MaterialsRebuild(preserveRows: true);", method);
         Assert.Contains("RequestMaterialsViewProjectionAsync(mode, sort)", method);
-        Assert.Contains("_costTabSavingMode == \"materials\" || _materialsProjectionScheduled", method);
+        Assert.Contains("_costTabSavingMode == \"materials\" || _materialsProjection.IsPending", method);
         var projectionSource = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Projection.cs"));
         Assert.Contains("await Task.Run(() => PrepareMaterialsProjection(data, options, token), token)", projectionSource);
         foreach (var guard in new[] { "!ReferenceEquals(_materialsViewProjection, cancellation)",

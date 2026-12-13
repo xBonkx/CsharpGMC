@@ -957,7 +957,7 @@ public partial class EstimateView
         }
         // A view change is allowed during a FIFO save (existing behavior).
         // Keep that path synchronous until it can safely follow newer previews.
-        if (_costTabSavingMode == "materials" || _materialsProjectionScheduled)
+        if (_costTabSavingMode == "materials" || _materialsProjection.IsPending)
         {
             CancelMaterialsViewProjection();
             _materialsOrder.Reset();
@@ -1442,7 +1442,7 @@ public partial class EstimateView
     private async void MaterialsExport_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        if (_costTabSavingMode == "materials" || _materialsProjectionScheduled ||
+        if (_costTabSavingMode == "materials" || _materialsProjection.IsPending ||
             _materialsViewProjection is not null ||
             MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>)
         {

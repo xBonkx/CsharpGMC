@@ -12,7 +12,8 @@ public partial class EstimateView
         TaskCompletionSource<bool> Completion, CellEditRecoveryLedger.Attempt Recovery,
         Func<string, CellWriteBaseline, Task<CostTabScopedReceipt>>? ContinueAfterConflict);
     private readonly Queue<SummaryCellEdit> _summaryCellQueue = new();
-    private bool _summaryCellWorkerActive, _summaryProjectionScheduled, _summaryDocumentReadbackPending;
+    private bool _summaryCellWorkerActive, _summaryDocumentReadbackPending;
+    private readonly GridProjectionSlot _summaryProjection = new();
     private string? _summaryAfterSaveMode;
     private CostSummaryData? _summaryConfirmedData;
     private CellWriteBaseline? _summaryCellBaseline;
@@ -82,11 +83,8 @@ public partial class EstimateView
 
     private void ScheduleSummaryProjection()
     {
-        if (_summaryProjectionScheduled) return;
-        _summaryProjectionScheduled = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+        _summaryProjection.Schedule(Dispatcher, () =>
         {
-            _summaryProjectionScheduled = false;
             if (_detached || _costSummaryData is null) return;
             _summaryDeferredRows = null;
             if (ReferenceEquals(_summaryPreparedProjection?.Input.Data, _costSummaryData))
@@ -98,7 +96,7 @@ public partial class EstimateView
             // CaptureSummaryProjection refreshes both indices for the latest
             // queued snapshot, without discarding unchanged search text.
             SummaryRebuild();
-        }));
+        });
     }
 
     private void FlushDeferredSummaryRows()
@@ -264,7 +262,7 @@ public partial class EstimateView
                 // display may advance its snapshot identity without rebuilding.
                 if (_summaryCellQueue.Count == 0 && observed.Prepared is null &&
                     previousDisplay is not null && previousDisplay == projection &&
-                    !_summaryProjectionScheduled && !_summarySearchDirty &&
+                    !_summaryProjection.IsPending && !_summarySearchDirty &&
                     _summaryDeferredRows is null && _summaryPendingView is null &&
                     _summaryPublishedAmounts is { } published && ReferenceEquals(published.Data, previousDisplay) &&
                     ReferenceEquals(_summaryIndexedData, previousDisplay))
