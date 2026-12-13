@@ -63,4 +63,47 @@ public sealed class CostSummaryDeltaTests
             "must not connect", 1, [1L], cts.Token));
     }
 
+    [Fact]
+    public void MixedPlanningChangesPreserveClientInputsAndExactPredecessor()
+    {
+        var rows = SqlServerCostSummary.OwnFinancialRows(Enumerable.Range(1, 2500)
+            .Select(i => Row() with { Id = i }).ToArray(), default);
+        var before = new CostSummaryData([], rows, [], [], 123m);
+        var snapshot = CostSummaryAmounts.PrepareSnapshot(before);
+        var fields = new Dictionary<long, SqlPositionFeedFields> {
+            [1] = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost,
+            [2500] = SqlPositionFeedFields.WorkSell
+        };
+        var first = rows[0] with { Plan = null, UCost = null, MCost = 2m, NoCost = true,
+            UWcost = 8m, WCost = 16m };
+        var last = rows[2499] with { UWsell = 15m, WSell = 30m };
+        var next = Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(
+            before, fields, [last, first], out var missing));
+        Assert.Equal(1, missing);
+        Assert.Same(rows[10], next.Rows[10]);
+        Assert.Same(first, next.Rows[0]);
+        Assert.Same(last, next.Rows[2499]);
+        Assert.Equal(before.Rows[0], rows[0]);
+        var delta = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, next));
+        Assert.Equal(next.Amounts, delta.Amounts);
+        Assert.True(delta.Exact);
+        Assert.Equal(snapshot.Amounts.DocumentWorkSell, delta.Amounts.DocumentWorkSell);
+        Assert.Equal(snapshot.Amounts.DocumentMaterialSell, delta.Amounts.DocumentMaterialSell);
+    }
+
+    [Fact]
+    public void PlanningPatchRejectsForeignFieldsAndMissingOrRepeatedRows()
+    {
+        var row = Row();
+        var before = new CostSummaryData([], [row], [], [], 0m);
+        var fields = new Dictionary<long, SqlPositionFeedFields> { [1] = SqlPositionFeedFields.PurchasePrice };
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, fields, [row with { Qty = 99 }], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, fields, [row with { ComponentCost = 99 }], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, fields, [], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before, fields, [row with { Id = 2 }], out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(before with { Rows = [row, row] }, fields, [row], out _));
+        Assert.Same(before, SqlServerCostSummary.TryPatchPlanningRows(before, fields, [row], out var unchanged));
+        Assert.Equal(0, unchanged);
+    }
+
 }
