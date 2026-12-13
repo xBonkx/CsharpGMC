@@ -158,6 +158,8 @@ internal static class SqlWriteFeedChecks
         gate.Retire();
         if (gate.ConfirmPublished(retired) || !ReferenceEquals(gate.Cursor, heldCursor))
             throw new Exception("Retired editor generation advanced the cursor.");
+        if (gate.TryBegin() is not null) throw new Exception("Retired physical slot was reused early.");
+        gate.Release(retired.Ticket);
         var retry = Refresh(gate.TryBegin() ?? throw new Exception("Missing current retry ticket."));
         if (retry.State != SqlNoteFeedRefreshState.Ready || retry.Originals.Count != 2 ||
             !retry.Originals.Select(o => o.PositionId).SequenceEqual(new[] { row + 160, row + 161 }) ||

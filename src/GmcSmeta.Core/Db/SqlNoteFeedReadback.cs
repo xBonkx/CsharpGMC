@@ -27,12 +27,39 @@ internal sealed record SqlNoteFeedPlan(SqlNoteFeedRefreshState State, long[] Pos
 /// </summary>
 public static class SqlNoteFeedReadback
 {
-    public static SqlNoteFeedRefreshResult Read(SqlConnection connection, SqlTransaction transaction,
-        SqlNoteFeedReadTicket ticket, int pageSize = 64)
+    /// <summary>
+    /// Worker entry point with guarded async open and cooperative cancellation.
+    /// The current synchronous provider read stages run off UI; cancellation does
+    /// not promise interruption of an already executing SQL command. The owner
+    /// retains the physical slot until the returned task has completed.
+    /// </summary>
+    public static Task<SqlNoteFeedRefreshResult> ReadAsync(string connectionString,
+        SqlNoteFeedReadTicket ticket, CancellationToken token, int pageSize = 64)
     {
         ArgumentNullException.ThrowIfNull(ticket);
+        return Task.Run(async () =>
+        {
+            token.ThrowIfCancellationRequested();
+            SqlServerWorkspace.RequirePilotDatabase(connectionString);
+            using var connection = await SqlServerDatabase.OpenAsync(connectionString, token).ConfigureAwait(false);
+            using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Snapshot, token).ConfigureAwait(false);
+            var result = Read(connection, transaction, ticket, pageSize, token);
+            token.ThrowIfCancellationRequested();
+            // Read-only Snapshot; do not hand a result to the UI before it has completed.
+            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return result;
+        }, token);
+    }
+
+    public static SqlNoteFeedRefreshResult Read(SqlConnection connection, SqlTransaction transaction,
+        SqlNoteFeedReadTicket ticket, int pageSize = 64, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        token.ThrowIfCancellationRequested();
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
         var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize);
+        token.ThrowIfCancellationRequested();
         var plan = Plan(ticket, page);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
             return new(ticket, page, plan.State, [], plan.Reason);
@@ -41,6 +68,7 @@ public static class SqlNoteFeedReadback
         {
             var originals = SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction,
                 plan.Positions.Select(id => (ticket.View.ContractId, id)).ToArray());
+            token.ThrowIfCancellationRequested();
             if (originals.Any(o => o.ProtocolEpoch != ticket.Cursor.ProtocolEpoch))
                 return new(ticket, page, SqlNoteFeedRefreshState.RequiresResync, [], "OriginalEpochChanged");
             return new(ticket, page, SqlNoteFeedRefreshState.Ready, originals);

@@ -48,6 +48,8 @@ public sealed class SqlNoteFeedReadbackTests
         var stale = gate.TryBegin()!;
         Assert.Null(gate.TryBegin());
         gate.SetPending(1, true);
+        Assert.Null(gate.TryBegin()); // Retired worker still owns the physical slot.
+        gate.Release(stale);
         var current = gate.TryBegin()!;
         gate.Release(stale);
         Assert.Null(gate.TryBegin());
@@ -79,6 +81,17 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.True(gate.Reject(new(next, unknown, plan.State, [])));
         Assert.Same(page.Cursor, gate.Cursor);
         Assert.Null(gate.TryBegin());
+    }
+
+    [Fact]
+    public async Task CancelledBackgroundReadDoesNotOpenAnyConnection()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
+        var ticket = gate.TryBegin()!;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SqlNoteFeedReadback.ReadAsync("invalid connection must not be opened", ticket, cts.Token));
     }
 
     [Fact]

@@ -44,6 +44,7 @@ public sealed class SqlNoteFeedPublicationGate
     private readonly SqlNoteFeedView _view;
     private SqlWriteFeedCursor _cursor;
     private SqlNoteFeedReadTicket? _active;
+    private bool _retired;
     private readonly HashSet<long> _pending = [];
     private bool _requiresResync;
     private bool _closed;
@@ -61,6 +62,7 @@ public sealed class SqlNoteFeedPublicationGate
     {
         RequireOwner();
         if (_closed || _requiresResync || _active is not null) return null;
+        _retired = false;
         return _active = new(_view, _cursor, _pending.ToFrozenSet());
     }
 
@@ -75,7 +77,9 @@ public sealed class SqlNoteFeedPublicationGate
     public void Retire()
     {
         RequireOwner();
-        _active = null;
+        // Keep the worker slot occupied until its finally/release. Repeated typing
+        // must not launch more physical SQL reads while a retired read is still draining.
+        _retired = true;
     }
 
     // View/connection disposal is terminal for this instance.
@@ -91,7 +95,7 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         ArgumentNullException.ThrowIfNull(result);
         return result.State == SqlNoteFeedRefreshState.Ready &&
-            ReferenceEquals(_active, result.Ticket) && !_closed && !_requiresResync;
+            ReferenceEquals(_active, result.Ticket) && !_retired && !_closed && !_requiresResync;
     }
 
     /// <summary>
@@ -107,6 +111,7 @@ public sealed class SqlNoteFeedPublicationGate
         return true;
     }
 
+    // Call from the owner's finally after a physical read completes, fails or is cancelled.
     // A failed/stale worker cannot release another ticket or advance the watermark.
     public void Release(SqlNoteFeedReadTicket ticket)
     {
@@ -118,7 +123,7 @@ public sealed class SqlNoteFeedPublicationGate
     {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(result);
-        if (!ReferenceEquals(_active, result.Ticket) || result.State == SqlNoteFeedRefreshState.Ready) return false;
+        if (!ReferenceEquals(_active, result.Ticket) || _retired || result.State == SqlNoteFeedRefreshState.Ready) return false;
         if (result.State == SqlNoteFeedRefreshState.RequiresResync) _requiresResync = true;
         _active = null;
         return true;
