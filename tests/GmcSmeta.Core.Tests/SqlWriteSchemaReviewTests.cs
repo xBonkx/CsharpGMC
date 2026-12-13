@@ -128,4 +128,17 @@ public sealed class SqlWriteSchemaReviewTests
             "abcdef0123456789abcdef0123456789",cts.Token));
     }
 
+    [Fact]
+    public void SyntheticInstallerChecksStructureWithoutTrustingDiagnosticText()
+    {
+        var header = Healthy() with { ProtocolFootprint = true };
+        var shape = new Report(header, Columns(), Composite(), Keys(), [],
+            ["arbitrary report text"]);
+        RequireSyntheticInstallShape(shape); // structural check only, no database admission
+        Assert.Throws<InvalidOperationException>(() =>
+            RequireSyntheticInstallShape(shape with { ForeignKeys = [] }));
+        Assert.Throws<InvalidOperationException>(() =>
+            RequireSyntheticInstallShape(shape with { Environment = header with { MetadataVisible = false } }));
+    }
+
 }
