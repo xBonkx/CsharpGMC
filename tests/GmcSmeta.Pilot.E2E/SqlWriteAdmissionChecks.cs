@@ -146,6 +146,13 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlNoteBatchChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlWriteBurstChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlNoteHistoryChecks.Run(cs, epoch, session, document, row));
+        // Optional Windows dispatcher check on two untouched synthetic rows,
+        // before any tracking reset. Never start the normal legacy MainWindow.
+        if (Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE") is { Length: > 0 } wpfExe)
+        {
+            SqlScopedWpfChildCheck.Run(wpfExe, cs, session, document, row + 2000, row + 2001);
+            Pass("s1_wpf_note_owner_independent_conflict_pending_readback_and_detach");
+        }
         results.AddRange(SqlPurchasePriceChecks.Run(cs, epoch, session, document, row, setPhase));
         results.AddRange(SqlProcurementFieldChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlTotalsArticleChecks.Run(cs, epoch, session, document, row));
