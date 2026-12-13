@@ -166,7 +166,7 @@ public static class SqlWriteNotificationFeed
         ArgumentNullException.ThrowIfNull(transaction);
         if (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Feed reads require the caller's active Snapshot transaction.");
-        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connection.ConnectionString);
         var guardPredicate = requireCompleteGuardCoverage
             ? " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate : "";
         using var command = new SqlCommand($$"""
