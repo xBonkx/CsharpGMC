@@ -78,8 +78,14 @@ public sealed class SqlWriteIntent
             if (!originals.TryAdd(change.Target, change.Expected))
                 throw new ArgumentException("Duplicate write target; preserve sequential commands separately.", nameof(changes));
         }
+        var suppliedDependencies = 0;
         foreach (var dependency in dependencies ?? [])
         {
+            // Unique-target count alone cannot bound an enumerable that repeats
+            // the same dependency indefinitely. Keep the existing canonical
+            // deduplication but also bound the amount of supplied evidence.
+            if (++suppliedDependencies > SqlWriteBinaryCodec.MaxItems)
+                throw new ArgumentException("Supplied dependency budget exceeded.", nameof(dependencies));
             if (dependency is null || dependency.Target is null || dependency.Expected is null)
                 throw new ArgumentException("Incomplete dependency.", nameof(dependencies));
             if (originals.TryGetValue(dependency.Target, out var original) && !original.Equals(dependency.Expected))
