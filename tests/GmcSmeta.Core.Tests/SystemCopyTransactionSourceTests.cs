@@ -40,6 +40,22 @@ public sealed class SystemCopyTransactionSourceTests
     }
 
     [Fact]
+    public void CopyProjectionReusesSystemBindingsAndDoesNotRegroupEntireContract()
+    {
+        var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        Assert.Contains("ORDER BY sy.[order],sy.id,p.[order],p.id", physical);
+        Assert.Contains("rows[end].System == rows[start].System", physical);
+        Assert.DoesNotContain("rows.GroupBy", physical);
+        Assert.Contains("root.System != row.System", physical);
+        Assert.Contains("systemParameters.TryGetValue(row.System, out var bound)", physical);
+        Assert.Contains("Value = row.System", physical);
+        Assert.Contains("Value = systems[row.System]", physical);
+        Assert.Contains("var (sourceSystem, targetSystem) = bound", physical);
+        Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
+        Assert.Contains("foreach (var child in children[root.Id]) yield return child", physical);
+    }
+
+    [Fact]
     public void CopyDialogCapturesSelectionAndRechecksDestinationBeforeWrite()
     {
         var code = Source("GmcSmeta.App", "EstimateView.SystemCopy.cs");
