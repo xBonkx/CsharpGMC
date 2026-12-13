@@ -48,6 +48,7 @@ public sealed class ContractCellSaveQueue
     private TaskCompletionSource<bool>? _idle;
     private bool _running;
     private bool _blocked;
+    private bool _sealed;
     private int _outstanding;
     private Receipt? _firstFailure;
 
@@ -75,7 +76,7 @@ public sealed class ContractCellSaveQueue
     }
 
     public int PendingCount { get { lock (_sync) return _outstanding; } }
-    public bool Blocked { get { lock (_sync) return _blocked; } }
+    public bool Blocked { get { lock (_sync) return _blocked || _sealed; } }
     public string? LastError { get { lock (_sync) return _firstFailure?.Error; } }
     // Preserve the first failure, except a later hard stop takes precedence
     // over an isolated conflict (especially an unknown COMMIT).
@@ -116,11 +117,12 @@ public sealed class ContractCellSaveQueue
                     return Task.FromResult(RefuseScoped(command, "Повтор резерва очереди SQL."));
                 if (!ticket.AvailableForScopedDispatch)
                     return Task.FromResult(RefuseScoped(command, "Резерв очереди SQL недоступен."));
-                if (_blocked)
+                if (_blocked || _sealed)
                 {
                     ticket.Dispose();
                     return Task.FromResult(Receipt.Reject(
-                        "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
+                        _sealed ? "Правка не отправлена: контекст очереди закрывается."
+                            : "Правка не отправлена: предыдущая операция не подтверждена SQL Server.",
                         _firstFailure?.Revision ?? "") with { ScopedIntent = command.Intent });
                 }
                 if (!_scoped!.Owns(command.Intent) ||
@@ -191,6 +193,22 @@ public sealed class ContractCellSaveQueue
     }
 
     /// <summary>
+    /// Permanently close scoped admissions and wait for the accepted prefix.
+    /// Closing a document is not cancellation of a potential SQL COMMIT.
+    /// The owner must retain receipts/recovery and reconcile unknown outcomes.
+    /// </summary>
+    internal Task SealScopedAndDrainAsync()
+    {
+        lock (_sync)
+        {
+            if (_scoped is null)
+                throw new InvalidOperationException("Only a scoped queue has this lifecycle.");
+            _sealed = true;
+            return _outstanding == 0 ? Task.CompletedTask : _idle!.Task;
+        }
+    }
+
+    /// <summary>
     /// Call ONLY after an authoritative SQL reload has replaced optimistic
     /// rows. Discarded edits are never replayed by this method.
     /// </summary>
@@ -200,6 +218,8 @@ public sealed class ContractCellSaveQueue
         {
             if (_outstanding != 0 || _running)
                 throw new InvalidOperationException("Нельзя возобновлять очередь до завершения записи.");
+            if (_sealed)
+                throw new InvalidOperationException("Closed scoped queue cannot be resumed; create a new context.");
             if (_scoped is not null && _firstFailure is { UnknownCommit: true })
                 throw new InvalidOperationException("Scoped unknown COMMIT requires exact journal reconciliation and a new queue context.");
             _blocked = false;
