@@ -476,6 +476,12 @@ public sealed class EstimateViewProjectionTests
         Assert.Equal(EstimateFilter.Apply(rows, "КОМПЛЕКТ"), result);
         Assert.Same(rows, index.Match(" "));
         Assert.Same(result, index.Match("комплект"));
+        Assert.True(index.HasCachedMatch("КОМПЛЕКТ комплект"));
+        Assert.Same(result, index.Match("КОМПЛЕКТ комплект"));
+        var twoWords = index.Match("Комплект В2");
+        Assert.True(index.HasCachedMatch("в2 КОМПЛЕКТ"));
+        Assert.Same(twoWords, index.Match("в2 КОМПЛЕКТ в2"));
+        Assert.Equal(EstimateFilter.Apply(rows, "Комплект В2"), twoWords);
         var changed = index.Match("В2");
         Assert.NotSame(result, changed);
         Assert.Equal(EstimateFilter.Apply(rows, "В2"), changed);

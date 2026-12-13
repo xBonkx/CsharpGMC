@@ -122,11 +122,13 @@ internal static class MaterialsVisibleRowsChecks
         if (!initial.SequenceEqual(new[] { header, group }) || !header.HasChildren || !group.HasChildren ||
             !ReferenceEquals(initial, prepared.FilterCurrent("клапан", true, false, 1)))
             throw new Exception("Detached initial index must preserve hierarchy and memo.");
+        if (!ReferenceEquals(initial, prepared.FilterCurrent("КЛАПАН\tклапан", true, false, 1)))
+            throw new Exception("Equivalent terms must reuse the material memo.");
         // UI options can change before publication: never reuse a mismatched memo.
         if (prepared.FilterCurrent("нет совпадений", true, false, 1).Count != 0)
             throw new Exception("Detached initial filter was reused for changed options.");
         group.IsExpanded = true;
-        var expanded = prepared.FilterCurrent("клапан", true, false, 1);
+        var expanded = prepared.FilterCurrent("клапан клапан", true, false, 1);
         if (expanded.Count != 1252 || !MaterialsVisibleRows.SameReferences(expanded,
             prepared.Filter("клапан", true, false, 1)))
             throw new Exception("Detached index failed current disclosure parity.");

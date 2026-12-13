@@ -61,6 +61,20 @@ public sealed class GridSearchQueryTests
         Assert.True(GridSearchQuery.MatchesAll(Array.Empty<string>(), ""));
     }
 
+    [Theory]
+    [InlineData("П1 клапан", "КЛАПАН\tп1", true)]
+    [InlineData("П1 клапан", "клапан П1 клапан", true)]
+    [InlineData("П1 клапан", "клапан клапан", false)]
+    [InlineData("П1", "П10", false)]
+    [InlineData(null, " \t\n", true)]
+    [InlineData("", "П1", false)]
+    public void EquivalentQueriesCompareSetsOfWholeTerms(string? left, string? right, bool expected)
+    {
+        Assert.Equal(expected, GridSearchQuery.EquivalentQueries(left, right));
+        Assert.Equal(expected, GridSearchQuery.EquivalentWords(GridSearchQuery.Words(left), GridSearchQuery.Words(right)));
+        Assert.Equal(expected, GridSearchQuery.EquivalentQueries(right, left));
+    }
+
     [Fact]
     public void EstimateDoesNotRequireExtraFields()
     {

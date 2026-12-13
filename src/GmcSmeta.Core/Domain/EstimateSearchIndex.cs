@@ -20,8 +20,7 @@ public sealed class EstimateSearchIndex
     public bool HasCachedMatch(string? query) =>
         string.IsNullOrWhiteSpace(query) || (_lastResult is not null &&
             (string.Equals(query, _lastQuery, StringComparison.Ordinal) ||
-             (_lastWords is not null && GridSearchQuery.Words(query)
-                 .SequenceEqual(_lastWords, StringComparer.OrdinalIgnoreCase))));
+             (_lastWords is not null && GridSearchQuery.EquivalentWords(GridSearchQuery.Words(query), _lastWords))));
 
     private int[] BuildParents(CancellationToken token)
     {
@@ -45,10 +44,10 @@ public sealed class EstimateSearchIndex
         if (_lastResult is not null && string.Equals(query, _lastQuery, StringComparison.Ordinal))
             return _lastResult;
         var words = GridSearchQuery.Words(query);
-        // Matching already ignores case and splits on whitespace. Reuse an
-        // equivalent query without rebuilding the visibility map or rows.
+        // Reuse an equivalent all-word query without rebuilding the
+        // visibility map or rows, including reordered or repeated terms.
         if (_lastResult is not null && _lastWords is not null &&
-            words.SequenceEqual(_lastWords, StringComparer.OrdinalIgnoreCase))
+            GridSearchQuery.EquivalentWords(words, _lastWords))
         {
             _lastQuery = query;
             return _lastResult;

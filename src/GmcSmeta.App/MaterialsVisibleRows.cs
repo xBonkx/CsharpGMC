@@ -165,10 +165,16 @@ internal sealed class MaterialsVisibleRows
         IReadOnlySet<Row>? searchCollapsed = null)
     {
         query ??= "";
-        if (_lastUiFilter is { } cached && cached.Query == query &&
+        if (_lastUiFilter is { } cached &&
             cached.Missing == missing && cached.NoPrice == noPrice && cached.System == system &&
+            GridSearchQuery.EquivalentQueries(cached.Query, query) &&
             MatchesExpansion(cached.Expansion, query, searchCollapsed))
+        {
+            // Remember the exact spelling for repeated calls; disclosure still
+            // belongs to the current query, not the cached query's old state.
+            if (cached.Query != query) _lastUiFilter = cached with { Query = query };
             return cached.Rows;
+        }
         var expansion = CaptureExpansion(query, searchCollapsed);
         var rows = Filter(query, missing, noPrice, system, expanded: expansion);
         _lastUiFilter = new(query, missing, noPrice, system, expansion, rows);
