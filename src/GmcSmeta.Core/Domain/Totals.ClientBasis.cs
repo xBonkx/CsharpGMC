@@ -11,25 +11,38 @@ public static partial class Totals
     // No second query or raw position snapshot; bounded to the financial view.
     internal sealed class ClientCapture
     {
-        private readonly Dictionary<long, ClientRow> rows = new();
-        private bool valid = true;
+        private readonly ImmutableDictionary<long, ClientRow>.Builder rows =
+            ImmutableDictionary.CreateBuilder<long, ClientRow>();
+        private bool valid = true, finished;
+        private decimal materials, work;
         internal ClientBasis? Basis { get; private set; }
 
-        internal void Add(ClientRow row)
+        internal void Add(ClientRow row, decimal material, decimal workContribution)
         {
+            if (finished) throw new InvalidOperationException("Client capture is already finished.");
             if (!valid) return;
-            if (rows.Count >= SqlFeedSnapshot.MaxLargeRows || row.Id <= 0 || !rows.TryAdd(row.Id, row))
+            if (rows.Count >= SqlFeedSnapshot.MaxLargeRows || row.Id <= 0 || rows.ContainsKey(row.Id) ||
+                !ExactDecimalSum.Fits(material) || !ExactDecimalSum.Fits(workContribution))
             {
                 valid = false;
                 rows.Clear();
+                return;
             }
+            rows.Add(row.Id, row);
+            materials += material;
+            work += workContribution;
         }
 
         internal void Finish(TotalsContract contract, bool roundRows, bool vatTop, decimal systemsSmr,
             int count, ContractTotals canonical)
         {
-            Basis = valid ? ClientBasis.TryCreate(contract, roundRows, vatTop, systemsSmr, count,
-                rows.Values, canonical) : null;
+            if (finished) throw new InvalidOperationException("Client capture is already finished.");
+            finished = true;
+            // Contributions were already calculated by the canonical SQL
+            // scan. Do not retain a second mutable map or multiply every row
+            // again just to establish exactness.
+            Basis = valid ? ClientBasis.FromCaptured(contract, roundRows, vatTop, systemsSmr, count,
+                materials, work, rows.ToImmutable(), canonical) : null;
             rows.Clear();
         }
     }
@@ -75,24 +88,31 @@ public static partial class Totals
         }, vatTop, materials, work, systemsSmr, count);
 
         internal static ClientBasis? TryCreate(TotalsContract contract, bool roundRows, bool vatTop,
-            decimal systemsSmr, int count, IEnumerable<ClientRow> source, ContractTotals canonical)
+            decimal systemsSmr, int count, IEnumerable<ClientRow> source, ContractTotals canonical,
+            CancellationToken token = default)
         {
-            var rows = ImmutableDictionary.CreateBuilder<long, ClientRow>();
-            decimal materials = 0m, work = 0m;
-            foreach (var row in source)
+            var capture = new ClientCapture();
+            foreach (var row in source.Take(SqlFeedSnapshot.MaxLargeRows + 1))
             {
-                if (rows.Count >= SqlFeedSnapshot.MaxLargeRows || row.Id <= 0 ||
-                    rows.ContainsKey(row.Id) || !TryContribution(row, roundRows, out var m, out var w))
-                    return null;
-                rows.Add(row.Id, row);
-                materials += m; work += w;
+                token.ThrowIfCancellationRequested();
+                if (!TryContribution(row, roundRows, out var m, out var w)) return null;
+                capture.Add(row, m, w);
             }
+            token.ThrowIfCancellationRequested();
+            capture.Finish(contract, roundRows, vatTop, systemsSmr, count, canonical);
+            return capture.Basis;
+        }
+
+        internal static ClientBasis? FromCaptured(TotalsContract contract, bool roundRows, bool vatTop,
+            decimal systemsSmr, int count, decimal materials, decimal work,
+            ImmutableDictionary<long, ClientRow> rows, ContractTotals canonical)
+        {
             if (count < rows.Count) return null;
             try
             {
                 if (Finish(contract, vatTop, materials, work, systemsSmr, count) != canonical)
                     return null;
-                return new(contract, roundRows, vatTop, systemsSmr, materials, work, rows.ToImmutable(), canonical);
+                return new(contract, roundRows, vatTop, systemsSmr, materials, work, rows, canonical);
             }
             catch (OverflowException) { return null; }
         }
