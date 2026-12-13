@@ -20,7 +20,7 @@ internal static class SqlWriteProtocolFixtureInstaller
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         using (var preflight = new SqlCommand("""
             SELECT CASE WHEN
-            """ + SqlWriteClientAdmission.OwnedFixturePredicate + """
+            """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " " + """
               AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28')
               AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
               AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
@@ -30,7 +30,7 @@ internal static class SqlWriteProtocolFixtureInstaller
                     OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
               AND NOT EXISTS(SELECT 1 FROM sys.triggers tr JOIN sys.tables t ON t.object_id=tr.parent_id
                   WHERE tr.is_ms_shipped=0 AND tr.is_disabled=0 AND
-            """ + SqlWriteProtocolSchema.ProtectedTablePredicate + """
+            """ + " " + SqlWriteProtocolSchema.ProtectedTablePredicate + " " + """
               ) THEN 1 ELSE 0 END;
             """, conn, tx) { CommandTimeout = 5 })
         {
