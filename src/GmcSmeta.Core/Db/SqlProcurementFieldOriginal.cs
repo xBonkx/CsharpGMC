@@ -40,7 +40,7 @@ public sealed class SqlProcurementFieldOriginal
         IEnumerable<(long ContractId, long PositionId)> targets, SqlProcurementField field)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         var result = ReadOriginals(conn, tx, targets, field);
