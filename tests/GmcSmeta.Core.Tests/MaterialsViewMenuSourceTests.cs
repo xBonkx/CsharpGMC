@@ -20,7 +20,11 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("RequestMaterialsViewProjectionAsync(mode, sort)", method);
         Assert.Contains("_costTabSavingMode == \"materials\" || _materialsProjection.IsPending", method);
         var projectionSource = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Projection.cs"));
-        Assert.Contains("await Task.Run(() => PrepareMaterialsProjection(data, options, token), token)", projectionSource);
+        Assert.Contains("await Task.Run(() => PrepareMaterialsProjection(data, options, token,", projectionSource);
+        Assert.Contains("previousCounts: previousCounts), token)", projectionSource);
+        Assert.Contains("var previousCounts = CaptureMaterialsPreparationCounts();", projectionSource);
+        Assert.Contains("MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token)", projectionSource);
+        Assert.Contains("MaterialsTileTotals.TryReuseTotal(data.Positions, previousCounts?.Total, previousCounts?.Grouped, token)", projectionSource);
         foreach (var guard in new[] { "!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection)",
             "orderVersion != _materialsOrderVersion",
             "revision != _materialsRevision", "serverRevision != _serverRevision",

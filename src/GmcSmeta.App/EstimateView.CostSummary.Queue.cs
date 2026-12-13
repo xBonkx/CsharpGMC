@@ -208,6 +208,7 @@ public partial class EstimateView
                 var expected = revision;
                 var committedBaseline = result.CommittedDocumentBaseline;
                 var options = CaptureSummaryProjectionOptions();
+                var cache = CaptureSummaryPreparationCache();
                 var summaryPreview = _costSummaryData;
                 var observed = await Task.Run(() =>
                 {
@@ -223,7 +224,7 @@ public partial class EstimateView
                         return (Data: equivalent, Baseline: accepted.Baseline, Revision: accepted.Revision,
                             Prepared: (PreparedSummaryProjection?)null, Independent: accepted.Independent);
                     return (Data: data, Baseline: accepted.Baseline, Revision: accepted.Revision,
-                        Prepared: PrepareSummaryProjection(data, options, CancellationToken.None), Independent: accepted.Independent);
+                        Prepared: PrepareSummaryProjection(data, options, CancellationToken.None, cache), Independent: accepted.Independent);
                 });
                 if (_serverConflict || _serverRevision != revision ||
                     !AcceptedCostWriteCurrent(contract, connection, undo))

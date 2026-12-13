@@ -16,7 +16,10 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     {
         var queue = Source("EstimateView.CostSummary.Queue.cs");
         Assert.Contains("var options = CaptureSummaryProjectionOptions();", queue);
-        Assert.Contains("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None)", queue);
+        Assert.Contains("var cache = CaptureSummaryPreparationCache();", queue);
+        Assert.Contains("var cache = CaptureSummaryPreparationCache();", Source("EstimateView.CostSummary.cs"));
+        Assert.Contains("PrepareSummaryProjection(data, options, token, cache)", Source("EstimateView.CostSummary.cs"));
+        Assert.Contains("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None, cache)", queue);
         Assert.Contains("_summaryCellQueue.Count == 0 ? observed.Prepared : null", queue);
         var projection = Source("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("!ReferenceEquals(prepared.Input.Data, data)", projection);
@@ -39,7 +42,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var read = queue.IndexOf("() => SqlServerCostSummary.Summary(conn, contract)", StringComparison.Ordinal);
         var baseline = queue.IndexOf("var data = accepted.Data;", StringComparison.Ordinal);
         var reuse = queue.IndexOf("SqlServerCostSummary.TryReuseEqualReadback(summaryPreview, data)", StringComparison.Ordinal);
-        var full = queue.IndexOf("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None)", StringComparison.Ordinal);
+        var full = queue.IndexOf("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None, cache)", StringComparison.Ordinal);
         Assert.True(fence >= 0 && read > fence && baseline > read && reuse > baseline && full > reuse);
         Assert.Contains("_summaryConfirmedData = observed.Data;", queue);
         Assert.Contains("CostEditPreview<CostSummaryData>.ApplyPending(observed.Data,", queue);

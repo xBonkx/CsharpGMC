@@ -173,6 +173,40 @@ public sealed class MaterialsTileTotalsTests
     }
 
     [Fact]
+    public void ViewChangesReuseOnlyExactPositionSourceAndKeepDeltaProof()
+    {
+        var data = Snapshot(new[] { Row(1, 2m, 100m, 15m), Row(2, 1m, 0m, 5m, parent: 1) });
+        var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+        Assert.Same(grouped, MaterialsTileTotals.TryReuseGrouped(data.Positions, grouped));
+        var total = Assert.IsType<MaterialsTileTotals.TotalCounts>(
+            MaterialsTileTotals.TryReuseTotal(data.Positions, null, grouped));
+        Assert.Equal(MaterialsTileTotals.CountSnapshot(data.Positions).Total, total.Total);
+        Assert.Same(total, MaterialsTileTotals.TryReuseTotal(data.Positions, total, grouped));
+        var different = data.Positions.ToArray();
+        Assert.Null(MaterialsTileTotals.TryReuseGrouped(different, grouped));
+        Assert.Null(MaterialsTileTotals.TryReuseTotal(different, total, grouped));
+        var next = data with { Positions = new[] { data.Positions[0] with { Plan = 20m }, data.Positions[1] } };
+        var plan = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data, next));
+        var updated = Assert.IsType<MaterialsTileTotals.TotalCounts>(MaterialsTileTotals.TryApplyExactTotalDelta(total, plan));
+        Assert.Equal(MaterialsTileTotals.Count(next.Positions), updated.Total);
+    }
+
+    [Fact]
+    public void GroupedReuseDoesNotPromoteUnsafeProofAndObservesCancellation()
+    {
+        var data = Snapshot(new[] { Row(1, 1m, 100m, 0.000000001m) });
+        var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+        var total = Assert.IsType<MaterialsTileTotals.TotalCounts>(
+            MaterialsTileTotals.TryReuseTotal(data.Positions, null, grouped));
+        var next = data with { Positions = new[] { data.Positions[0] with { Plan = 20m } } };
+        Assert.Null(MaterialsTileTotals.TryApplyExactTotalDelta(total, MaterialsKpPatchPlan.TryCreate(data, next)!));
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => MaterialsTileTotals.TryReuseGrouped(data.Positions, grouped, cancel.Token));
+        Assert.Throws<OperationCanceledException>(() => MaterialsTileTotals.TryReuseTotal(data.Positions, total, grouped, cancel.Token));
+    }
+
+    [Fact]
     public void TransportAddsRevenueAndOnlyKnownCostAddsCoverage()
     {
         var counts = (100m,30m,80m,1,0);

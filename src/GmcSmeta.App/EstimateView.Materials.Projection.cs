@@ -21,8 +21,16 @@ public partial class EstimateView
         MaterialsTileTotals.TotalCounts? OrderedCounts = null,
         MaterialsVisibleRows? InitialVisibility = null);
 
+    private sealed record MaterialsPreparationCounts(MaterialsTileTotals.GroupedCounts? Grouped,
+        MaterialsTileTotals.TotalCounts? Total);
+
+    private MaterialsPreparationCounts CaptureMaterialsPreparationCounts() =>
+        new(_materialsKpContract == _contractId ? _materialsKpCounts : null,
+            _materialsOrderedPublished is { } ordered && ordered.Contract == _contractId ? ordered.Counts : null);
+
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
-        MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null)
+        MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
+        MaterialsPreparationCounts? previousCounts = null)
     {
         token.ThrowIfCancellationRequested();
         var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token);
@@ -32,13 +40,15 @@ public partial class EstimateView
             : null;
         if (options.Mode == "kp" && options.Sort == "kp")
         {
-            var grouped = MaterialsTileTotals.CountBySystem(data.Positions, token);
+            var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token) ??
+                MaterialsTileTotals.CountBySystem(data.Positions, token);
             var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
             return new(data, top, byId, topIndices, labels, grouped.Total, rows, options, grouped,
                 InitialVisibility: PrepareVisibility(rows));
         }
 
-        var counts = MaterialsTileTotals.CountSnapshot(data.Positions, token);
+        var counts = MaterialsTileTotals.TryReuseTotal(data.Positions, previousCounts?.Total, previousCounts?.Grouped, token) ??
+            MaterialsTileTotals.CountSnapshot(data.Positions, token);
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
         token.ThrowIfCancellationRequested();
@@ -71,6 +81,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var options = new MaterialsProjectionOptions(contract, mode, sort,
             orderVersion + 1, new MaterialsOrder());
+        var previousCounts = CaptureMaterialsPreparationCounts();
         using var request = _materialsViewProjection.Begin();
         var token = request.Token;
         try
@@ -78,7 +89,8 @@ public partial class EstimateView
             UpdateUndoButtons();
             SetStatus("Материалы: подготовка вида…", false);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
-            var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token), token);
+            var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token,
+                previousCounts: previousCounts), token);
             if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 orderVersion != _materialsOrderVersion ||
                 revision != _materialsRevision || serverRevision != _serverRevision ||

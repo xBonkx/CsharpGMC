@@ -243,6 +243,7 @@ public partial class EstimateView
         try
         {
             var options = CaptureSummaryProjectionOptions();
+            var cache = CaptureSummaryPreparationCache();
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
@@ -260,7 +261,7 @@ public partial class EstimateView
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
                 token.ThrowIfCancellationRequested();
                 using var prepare = StartupTrace.Measure("embedded_summary_prepare");
-                var prepared = PrepareSummaryProjection(data, options, token);
+                var prepared = PrepareSummaryProjection(data, options, token, cache);
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: baseline, Prepared: (PreparedSummaryProjection?)prepared);

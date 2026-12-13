@@ -111,16 +111,24 @@ public partial class EstimateView
         };
     }
 
+    // These are detached financial indices/sums/templates, not live grid rows.
+    // All worker routes capture the same immutable cache bundle on Dispatcher.
+    private sealed record SummaryPreparationCache(SummaryIndices? Indices,
+        CostSummaryAmounts.Snapshot? Amounts,
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? Groups);
+
+    private SummaryPreparationCache CaptureSummaryPreparationCache() =>
+        new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups);
+
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
-        SummaryProjectionOptions options, CancellationToken token, SummaryIndices? previous = null,
-        CostSummaryAmounts.Snapshot? previousAmounts = null,
-        IReadOnlyDictionary<long, SummaryKpGroupProjection>? previousGroups = null)
+        SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null)
     {
-        var indices = RefreshSummaryIndices(data, previous, token);
+        var indices = RefreshSummaryIndices(data, cache?.Indices, token);
+        var previousAmounts = cache?.Amounts;
         var input = MakeSummaryProjectionInput(data, indices.Search, indices.Labels, options) with
         {
             CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached : null,
-            CachedKpGroups = previousGroups,
+            CachedKpGroups = cache?.Groups,
             PreviousAmounts = previousAmounts,
         };
         return new(options, input, BuildSummaryProjection(input, token), indices.Missing);
@@ -177,12 +185,9 @@ public partial class EstimateView
             if (explicitView) SetStatus("Сводная: подготовка вида…", false);
             // Capture immutable data/caches and detached view options on UI.
             var options = CaptureSummaryProjectionOptions();
-            var previous = CaptureSummaryIndices();
-            var previousAmounts = _summaryPublishedAmounts;
-            var previousGroups = _summaryPublishedKpGroups;
+            var cache = CaptureSummaryPreparationCache();
             using var timing = StartupTrace.MeasureElapsed("embedded_summary_search_projection");
-            var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token,
-                previous, previousAmounts, previousGroups), token);
+            var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
             if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 revision != _summaryRevision ||

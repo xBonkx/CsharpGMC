@@ -32,6 +32,25 @@ public static class MaterialsTileTotals
         }
     }
 
+    // Only the identical immutable position list proves reuse across views.
+    // Grouped totals were accumulated in the same original row order, so
+    // conversion retains the total and decimal proof without another scan.
+    public static TotalCounts? TryReuseTotal(IReadOnlyList<CostMaterialsPosition> positions,
+        TotalCounts? previous, GroupedCounts? grouped, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (previous is not null && ReferenceEquals(previous.Source, positions)) return previous;
+        return grouped is not null && ReferenceEquals(grouped.Source, positions)
+            ? new TotalCounts(grouped.Total, positions, grouped.ExactDeltaSafe) : null;
+    }
+
+    public static GroupedCounts? TryReuseGrouped(IReadOnlyList<CostMaterialsPosition> positions,
+        GroupedCounts? previous, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        return previous is not null && ReferenceEquals(previous.Source, positions) ? previous : null;
+    }
+
     public static TotalCounts CountSnapshot(IReadOnlyList<CostMaterialsPosition> positions,
         CancellationToken token = default)
     {
