@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
-        int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow)
+        int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -97,6 +97,21 @@ internal static class SqlSchema32NoteWriterChecks
             // supported nullable note variant only on this fresh synthetic
             // fixture; do not claim this is the restored actual schema32.
             Exec("ALTER TABLE dbo.positions ALTER COLUMN note nvarchar(max) NULL;",tx);
+            // Separate document for the order rehearsal: the original SMR
+            // fixture must retain one system and its existing expectations.
+            using (var order = new SqlCommand("""
+                DECLARE @root bigint=(SELECT MIN(id) FROM dbo.systems WHERE contract_id=@doc);
+                UPDATE dbo.systems SET [order]=10 WHERE id=@root AND contract_id=@doc;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing reorder root',1;
+                INSERT dbo.systems(contract_id,name,[order],parent_id,heading,source_num)
+                VALUES(@doc,N'Order child A',20,@root,N'',N''),(@doc,N'Order child B',30,@root,N'',N''),
+                      (@doc,N'Order root B',40,NULL,N'',N'');
+                IF @@ROWCOUNT<>3 THROW 51007,'Incomplete reorder seed',1;
+                """,conn,tx))
+            {
+                order.Parameters.Add("@doc",SqlDbType.BigInt).Value=reorderContract;
+                order.ExecuteNonQuery();
+            }
             // Exact text originals for the owned history rehearsal, before guards.
             using (var notes = new SqlCommand("""
                 UPDATE dbo.positions SET note=CASE id
@@ -419,6 +434,8 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(structural.Outcomes);
         var mixed = SqlSchema32MixedCellChecks.Run(cs,nonce,session,peer,contract,row,row+400);
         results.AddRange(mixed.Outcomes);
+        var sectionOrder = SqlSchema32SectionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow,contract,row,signedContract,otherContract);
+        results.AddRange(sectionOrder.Outcomes);
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {
@@ -444,8 +461,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 8 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all eight reviewed writers.");
+        Check(stopped.DisabledKinds == 9 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all nine reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -468,6 +485,13 @@ internal static class SqlSchema32NoteWriterChecks
                 "Frozen structural route lost receipt or admitted replay.");
         }
         Pass("s1_schema32_structural_and_smr_freeze_preserves_receipts");
+        Check(SqlWriteExecutor.Execute(cs,sectionOrder.Delayed.Intent,sectionOrder.Delayed).State==SqlWriteExecutionState.Rejected &&
+            SqlWriteReceipt.IsConfirmed(session,sectionOrder.Confirmed.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,sectionOrder.Confirmed.Intent)) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,sectionOrder.Delayed.Intent).State==SqlWriteExecutionState.ConfirmedFenced &&
+            SqlWriteExecutor.Execute(cs,sectionOrder.Delayed.Intent,sectionOrder.Delayed).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Frozen reorder lost receipt or admitted replay.");
+        Pass("s1_schema32_section_order_freeze_and_terminal_evidence");
         Check(SqlWriteExecutor.Execute(cs,mixed.Delayed.Intent,mixed.Delayed).State==SqlWriteExecutionState.Rejected &&
             SqlWriteReceipt.IsConfirmed(session,mixed.Confirmed.Intent,
                 SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,mixed.Confirmed.Intent)) &&
