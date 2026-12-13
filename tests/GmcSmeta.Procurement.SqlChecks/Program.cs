@@ -494,6 +494,38 @@ SELECT 1,N'Bulk '+CONVERT(NVARCHAR(20),n),N'шт',1,1000+n,0 FROM nums;");
             Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={sid} AND qty=2 AND kind=N'out'") == 257 &&
             Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE id={lastMovement} AND qty=2 AND [user]=N'QA-original'") == 1,
             "Bulk repeated issue lost quantities, original movement identity or author");
+        // A separate 257-row shipment exercises the actual shipment-pane writers.
+        var shipmentRows = bulk.Skip(257).Take(257).Select(row => (row.PositionId, Qty: 1m)).ToArray();
+        var paneShipment = SqlServerShipments.Create(connection, 1, Revision(connection));
+        var invalidRows = shipmentRows.Select((row, i) => (row.PositionId, Qty: i == 256 ? 2m : 1m)).ToArray();
+        var paneRevision = Revision(connection);
+        AssertCannotSave(SqlServerShipments.AddRowsBatch(connection, paneShipment, invalidRows, paneRevision),
+            "Late overrun accepted by shipment add");
+        Check(Revision(connection) == paneRevision &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={paneShipment}") == 0,
+            "Late overrun partially added lines");
+        Check(SqlServerShipments.AddRowsBatch(connection, paneShipment, shipmentRows, Revision(connection)).Saved,
+            "257 draft lines not added");
+        Check(SqlServerShipments.Fix(connection, paneShipment, Revision(connection)).Saved &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={paneShipment} AND kind=N'out' AND qty=1") == 257,
+            "257 draft lines not fixed");
+        var removeIds = shipmentRows.Select(row => row.PositionId).ToArray();
+        Check(SqlServerShipments.RemoveRowsBatch(connection, paneShipment, removeIds.Take(256).ToArray(),
+            Revision(connection), expectedFixed: true).Saved &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={paneShipment}") == 1 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={paneShipment}") == 1,
+            "Fixed removal did not preserve unselected row and its movement");
+        Check(SqlServerShipments.AddRowsBatch(connection, paneShipment, shipmentRows.Take(256).ToArray(),
+            Revision(connection), expectedFixed: true).Saved &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={paneShipment}") == 257,
+            "Fixed add did not restore exact selected movements");
+        Check(SqlServerShipments.Unfix(connection, paneShipment, Revision(connection)).Saved &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id={paneShipment}") == 0 &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={paneShipment}") == 257,
+            "Unfix changed line membership or left movements");
+        Check(SqlServerShipments.RemoveRowsBatch(connection, paneShipment, removeIds, Revision(connection)).Saved &&
+            Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={paneShipment}") == 0,
+            "Draft removal left rows");
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }
 

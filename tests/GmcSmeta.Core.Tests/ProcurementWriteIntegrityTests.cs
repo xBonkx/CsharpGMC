@@ -174,6 +174,30 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void ShipmentBulkWritersUseBoundedEvidenceAndExactStatementCounts()
+    {
+        var source = Source("SqlServerShipments.cs");
+        var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddRowsBatch(", StringComparison.Ordinal);
+        var remove = source.IndexOf("public static SqlServerDatabase.SaveResult RemoveRowsBatch(", StringComparison.Ordinal);
+        var fix = source.IndexOf("public static SqlServerDatabase.SaveResult Fix(", StringComparison.Ordinal);
+        var unfix = source.IndexOf("public static SqlServerDatabase.SaveResult Unfix(", StringComparison.Ordinal);
+        Assert.True(add >= 0 && remove > add && fix > remove && unfix > fix);
+        foreach (var method in new[] { source[add..remove], source[remove..fix], source[fix..unfix] })
+        {
+            Assert.Contains(".Chunk(64)", method);
+            Assert.Contains("ExecuteShipmentWriteBatch(batch)", method);
+            Assert.DoesNotContain("SyncFixedLine(conn, tx", method);
+            Assert.True(method.IndexOf("ExecuteShipmentWriteBatch(batch)", StringComparison.Ordinal) <
+                method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        }
+        Assert.Contains("ReadIssuableEvidence(conn, tx", source[add..remove]);
+        Assert.Contains("ShipmentQuantityPolicy.Remaining(item.Qty, item.Issued)", source[add..remove]);
+        Assert.Contains("ReadIssuableEvidence(conn, tx", source[fix..unfix]);
+        Assert.Contains("command.RecordsAffected == 1", source);
+        Assert.Contains("IssuableHierarchy + PositionFilter(chunk)", source);
+    }
+
+    [Fact]
     public void ExistingBulkWritesUseOnlyExplicitChangedFieldsAndExactCost()
     {
         var source = Source("SqlServerProcurement.cs");

@@ -315,6 +315,68 @@ public static partial class SqlServerShipments
     private const string IssuableHierarchy =
         "(p.parent_id IS NULL OR (parent.id IS NOT NULL AND parent.parent_id IS NULL))";
 
+    // Narrow transactional writer projection. Use the same two independent SUMs
+    // and decimal conversion as IssuedOf/QtyByKp; do not sum rounded row values.
+    private static Dictionary<long, (decimal Qty, decimal Issued)> ReadIssuableEvidence(
+        SqlConnection conn, SqlTransaction tx, long objectId, IReadOnlyList<long> positionIds,
+        bool includeQuantities)
+    {
+        var result = new Dictionary<long, (decimal Qty, decimal Issued)>(positionIds.Count);
+        foreach (var chunk in positionIds.Chunk(MaxIncrementalRows))
+        {
+            using var cmd = new SqlCommand(
+                "SELECT p.id,p.name" + (includeQuantities
+                    ? ",p.qty,ISNULL((SELECT SUM(m.qty) FROM dbo.movements m WHERE m.position_id=p.id AND m.kind=N'out'),0)" +
+                      "-ISNULL((SELECT SUM(m.qty) FROM dbo.movements m WHERE m.position_id=p.id AND m.kind=N'back'),0)"
+                    : "") +
+                " FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
+                "JOIN dbo.contracts c ON c.id=s.contract_id " +
+                "LEFT JOIN dbo.positions parent ON parent.id=p.parent_id AND parent.system_id=p.system_id " +
+                "WHERE c.object_id=@obj AND c.kind IN (N'main',N'dop') AND " +
+                IssuableHierarchy + PositionFilter(chunk), conn, tx);
+            cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
+            AddPositionParameters(cmd, chunk);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.IsDBNull(1) || EstimateStatistics.IsWorkName(reader.GetString(1))) continue;
+                var id = SqlInteger.ReadInt64(reader, 0);
+                decimal ReadQty(int ordinal) => reader.IsDBNull(ordinal) ? 0m :
+                    Money.FromDouble(Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture));
+                if (!result.TryAdd(id, includeQuantities ? (ReadQty(2), ReadQty(3)) : (0m, 0m)))
+                    throw new DBConcurrencyException("Повторные позиции выдачи.");
+            }
+        }
+        return result;
+    }
+
+    // Every command is a separate original DML statement, preserving trigger
+    // boundaries and input order. The transaction owner alone may commit.
+    private static bool ExecuteShipmentWriteBatch(SqlBatch batch)
+    {
+        batch.ExecuteNonQuery();
+        return batch.BatchCommands.Cast<SqlBatchCommand>().All(command => command.RecordsAffected == 1);
+    }
+
+    private static SqlBatchCommand ShipmentTargetCommand(string sql, long shipmentId, long positionId)
+    {
+        var command = new SqlBatchCommand(sql);
+        command.Parameters.Add(new SqlParameter("@sid", SqlDbType.BigInt) { Value = shipmentId });
+        command.Parameters.Add(new SqlParameter("@pid", SqlDbType.BigInt) { Value = positionId });
+        return command;
+    }
+
+    private static SqlBatchCommand InsertLinkedMovementCommand(long shipmentId, long positionId, decimal qty)
+    {
+        var command = ShipmentTargetCommand(
+            "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
+            "SELECT @pid,N'out',@qty,sh.[date],N'Ведомость № '+sh.number,ISNULL(sh.recipient,N'')," +
+            "@user,sh.id FROM dbo.shipments sh WHERE sh.id=@sid", shipmentId, positionId);
+        command.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)qty });
+        command.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+        return command;
+    }
+
     private static bool IsIssuablePosition(SqlConnection conn, SqlTransaction tx, long objectId, long positionId)
     {
         using var cmd = new SqlCommand(
@@ -546,33 +608,36 @@ public static partial class SqlServerShipments
                 return SqlServerDatabase.SaveResult.Fail("Состояние ведомости изменилось. Перечитайте данные.", rev);
         }
 
-        var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId,
-            rows.Select(row => row.PositionId).ToArray(), fixedList);
+        var ids = rows.Select(row => row.PositionId).ToArray();
+        var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList);
+        var evidence = ReadIssuableEvidence(conn, tx, objectId, ids, includeQuantities: true);
         foreach (var (positionId, qty) in rows)
         {
-            if (!IsIssuablePosition(conn, tx, objectId, positionId))
+            if (!evidence.TryGetValue(positionId, out var item))
                 return SqlServerDatabase.SaveResult.Fail("Одна из позиций не относится к выдаваемым материалам объекта.", rev);
-
-            var existingQty = originalLines.GetValueOrDefault(positionId);
-            if (existingQty > Eps) return SqlServerDatabase.SaveResult.Fail($"Позиция {positionId} уже есть в ведомости.", rev);
-            var remaining = ShipmentQuantityPolicy.Remaining(QtyByKp(conn, tx, positionId),
-                IssuedOf(conn, positionId, tx));
+            if (originalLines.ContainsKey(positionId))
+                return SqlServerDatabase.SaveResult.Fail($"Позиция {positionId} уже есть в ведомости.", rev);
+            var remaining = ShipmentQuantityPolicy.Remaining(item.Qty, item.Issued);
             if (qty > remaining + Eps)
                 return SqlServerDatabase.SaveResult.Fail(
                     $"По позиции {positionId} осталось выдать {remaining:0.######}, запрошено {qty:0.######}.", rev);
-
-            using var insert = new SqlCommand(
-                "INSERT dbo.shipment_lines (shipment_id,position_id,qty) " +
-                "SELECT @sid,@pid,@qty WHERE NOT EXISTS " +
-                "(SELECT 1 FROM dbo.shipment_lines WITH (UPDLOCK,HOLDLOCK) " +
-                "WHERE shipment_id=@sid AND position_id=@pid)", conn, tx);
-            insert.Parameters.AddWithValue("@sid", shipmentId);
-            insert.Parameters.AddWithValue("@pid", positionId);
-            insert.Parameters.AddWithValue("@qty", (double)qty);
-            if (insert.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail(
-                    $"Позиция {positionId} уже есть в ведомости.", rev);
-            if (fixedList) SyncFixedLine(conn, tx, shipmentId, positionId, qty);
+        }
+        foreach (var chunk in rows.Chunk(64))
+        {
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var (positionId, qty) in chunk)
+            {
+                var insert = ShipmentTargetCommand(
+                    "INSERT dbo.shipment_lines (shipment_id,position_id,qty) " +
+                    "SELECT @sid,@pid,@qty WHERE NOT EXISTS " +
+                    "(SELECT 1 FROM dbo.shipment_lines WITH (UPDLOCK,HOLDLOCK) " +
+                    "WHERE shipment_id=@sid AND position_id=@pid)", shipmentId, positionId);
+                insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)qty });
+                batch.BatchCommands.Add(insert);
+                if (fixedList) batch.BatchCommands.Add(InsertLinkedMovementCommand(shipmentId, positionId, qty));
+            }
+            if (!ExecuteShipmentWriteBatch(batch))
+                return SqlServerDatabase.SaveResult.Fail("Не удалось добавить все строки ведомости.", rev);
         }
 
         using (var log = new SqlCommand(
@@ -635,23 +700,29 @@ public static partial class SqlServerShipments
                 return SqlServerDatabase.SaveResult.Fail("У черновика есть движения. Требуется проверка ведомости.", rev);
         }
         var originalLines = ReadLinkedLineQuantities(conn, tx, shipmentId, positionIds, fixedList);
-        foreach (var positionId in positionIds)
+        if (positionIds.Any(id => !originalLines.ContainsKey(id)))
+            return SqlServerDatabase.SaveResult.Fail("Одна из строк отсутствует или не принадлежит объекту.", rev);
+        foreach (var chunk in positionIds.Chunk(64))
         {
-            if (!originalLines.ContainsKey(positionId))
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var positionId in chunk)
+            {
+                var delete = ShipmentTargetCommand(
+                    "DELETE sl FROM dbo.shipment_lines sl " +
+                    "JOIN dbo.positions p ON p.id=sl.position_id " +
+                    "JOIN dbo.systems s ON s.id=p.system_id " +
+                    "JOIN dbo.contracts c ON c.id=s.contract_id " +
+                    "WHERE sl.shipment_id=@sid AND sl.position_id=@pid AND c.object_id=@obj " +
+                    "AND c.kind IN (N'main',N'dop')", shipmentId, positionId);
+                delete.Parameters.Add(new SqlParameter("@obj", SqlDbType.BigInt) { Value = objectId });
+                batch.BatchCommands.Add(delete);
+                if (fixedList)
+                    batch.BatchCommands.Add(ShipmentTargetCommand(
+                        "DELETE FROM dbo.movements WHERE shipment_id=@sid AND position_id=@pid AND kind=N'out'",
+                        shipmentId, positionId));
+            }
+            if (!ExecuteShipmentWriteBatch(batch))
                 return SqlServerDatabase.SaveResult.Fail("Одна из строк отсутствует или не принадлежит объекту.", rev);
-            using var delete = new SqlCommand(
-                "DELETE sl FROM dbo.shipment_lines sl " +
-                "JOIN dbo.positions p ON p.id=sl.position_id " +
-                "JOIN dbo.systems s ON s.id=p.system_id " +
-                "JOIN dbo.contracts c ON c.id=s.contract_id " +
-                "WHERE sl.shipment_id=@sid AND sl.position_id=@pid AND c.object_id=@obj " +
-                "AND c.kind IN (N'main',N'dop')", conn, tx);
-            delete.Parameters.AddWithValue("@sid", shipmentId);
-            delete.Parameters.AddWithValue("@pid", positionId);
-            delete.Parameters.AddWithValue("@obj", objectId);
-            if (delete.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail("Одна из строк отсутствует или не принадлежит объекту.", rev);
-            if (fixedList) SyncFixedLine(conn, tx, shipmentId, positionId, 0m);
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
@@ -742,24 +813,32 @@ public static partial class SqlServerShipments
             if (SqlInteger.RequireInt64(check.ExecuteScalar()) != lines.Count)
                 return SqlServerDatabase.SaveResult.Fail("В ведомости есть позиции другого объекта или недоступного документа.", rev);
         }
-        // Preserve the existing object check and reject work rows or malformed parent links.
-        // All checks happen before creating any movements.
-        foreach (var (positionId, _) in lines)
-            if (!IsIssuablePosition(conn, tx, objectId, positionId))
-                return SqlServerDatabase.SaveResult.Fail("В ведомости есть невыдаваемые позиции.", rev);
-        foreach (var (positionId, qty) in lines)
+        // Validate all selected identities and the same hierarchy/work rule before any DML.
+        var evidence = ReadIssuableEvidence(conn, tx, objectId,
+            lines.Select(line => line.PositionId).ToArray(), includeQuantities: false);
+        if (evidence.Count != lines.Count)
+            return SqlServerDatabase.SaveResult.Fail("В ведомости есть невыдаваемые позиции.", rev);
+        foreach (var chunk in lines.Chunk(64))
         {
-            using var insert = new SqlCommand(
-                "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
-                "VALUES (@id,N'out',@qty,@date,@doc,@note,@user,@shipment)", conn, tx);
-            insert.Parameters.AddWithValue("@id", positionId);
-            insert.Parameters.AddWithValue("@qty", (double)qty);
-            insert.Parameters.AddWithValue("@date", date);
-            insert.Parameters.AddWithValue("@doc", doc);
-            insert.Parameters.AddWithValue("@note", recipient);
-            insert.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            insert.Parameters.AddWithValue("@shipment", shipmentId);
-            insert.ExecuteNonQuery();
+            using var batch = new SqlBatch(conn, tx);
+            foreach (var (positionId, qty) in chunk)
+            {
+                // Fix historically uses TitleOf(number) and the captured date (including
+                // its NULL fallback), not the metadata of the direct-issue insert.
+                var insert = new SqlBatchCommand(
+                    "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
+                    "VALUES (@id,N'out',@qty,@date,@doc,@note,@user,@shipment)");
+                insert.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = positionId });
+                insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)qty });
+                insert.Parameters.Add(new SqlParameter("@date", SqlDbType.DateTime2) { Value = date });
+                insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc });
+                insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = recipient });
+                insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+                insert.Parameters.Add(new SqlParameter("@shipment", SqlDbType.BigInt) { Value = shipmentId });
+                batch.BatchCommands.Add(insert);
+            }
+            if (!ExecuteShipmentWriteBatch(batch))
+                throw new DBConcurrencyException("Не удалось провести все строки ведомости.");
         }
         using (var mark = new SqlCommand(
             "UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user WHERE id=@id", conn, tx))
