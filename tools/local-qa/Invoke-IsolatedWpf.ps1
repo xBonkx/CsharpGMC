@@ -47,7 +47,10 @@ try {
  [uint32]$resultCode = 0
  [void][IsolatedWpf]::GetExitCodeProcess($pi.process,[ref]$resultCode)
  Get-Content $logPath -Tail 10
- exit $resultCode
+ # A crashed .NET process exits with 0xE0434352. PowerShell 5.1 `exit` of such a [uint32]
+ # returns 0, which reported the crash as success. Any crashed code is a failure.
+ if ($resultCode -gt [int]::MaxValue) { exit 1 }
+ exit ([int]$resultCode)
 } finally {
  if ($pi.process -ne [IntPtr]::Zero) { [void][IsolatedWpf]::CloseHandle($pi.process); [void][IsolatedWpf]::CloseHandle($pi.thread) }
  [void][IsolatedWpf]::CloseDesktop($desktopHandle)

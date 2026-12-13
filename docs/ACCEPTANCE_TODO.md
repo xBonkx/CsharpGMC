@@ -1,3 +1,5 @@
+13.12.2026 — PERF-027/028 → DONE (+2). Выдача: живой WPF на одноразовой `GmcSmetaPilot_E2E_*`. 247 SQL-команд за прогон, 0 на UI-потоке; при удержанном на сервере SQL (647–700 мс) столл UI 12–21 мс; переключение ведомости — 5 команд (только её строки), возврат на вкладку без перечитывания и перепривязки, запись второго клиента — новый снимок; отменено чтение, ожидавшее на сервере (2 старта, 1 публикация); историческая строка, over-issue, возвраты, ошибка недоступного сервера; 2500 строк. E2E 5/5 ×3, xUnit 115/115. Исправлен ложный PASS `Invoke-IsolatedWpf.ps1` при падении проверки. Наблюдение вне критерия: на 2500 строк переключение занимает UI p50 ≈0,18–0,20 с. [Приёмка](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md).
+
 11.12.2026 — BUG-F61 PARTIAL: домашняя приёмка BLOCKED (TCP GMCF61 14333, недоверенная TLS-цепочка на TCP 1433). Portable собран, 36 адресных offline-проверок PASS. Домашних SQL/WPF-прогонов нет. [Результаты](F61_HOME_LAB_20261211.md).
 
 09.12.2026 — PRC-VIS-04/05 → DONE (+2). История движений: свёрнутая строка 22 DIP (inset 2/4, chevron 12, SemiBold), раскрытая сетка 155 DIP read-only/recycling, количество по правому краю (`12,5`), кнопки 32×32 с GlyphEdit/GlyphTrash и защищённым tooltip, placeholder замены, при раскрытии без строки SQL не открывается. Цех: GlyphSettings 14 `#A21CAF` только у shop с tooltip «Изготовление в нашем цеху», счётчик `#1E40AF`/SemiBold с Ctrl/Shift и возвратом в muted, пустой footer `Collapsed` без высоты, OneWay-правка поставщика сохранена. PNG 96/120/144 DPI, смежные 24/24, `--procurement-history-check` и `--procurement-shop-check` PASS. [04](PRC_VIS_04_HISTORY_COMPACT_ACCEPTANCE_20261209.md), [05](PRC_VIS_05_SHOP_SELECTION_ACCEPTANCE_20261209.md)
@@ -103,16 +105,11 @@
 
 | Область | Всего | CODE READY | IN PROGRESS | DONE | PARTIAL | BLOCKED | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Дизайн | 244 | 62 | 0 | 180 | 0 | 0 | 2 |
-| Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
+| Дизайн | 247 | 26 | 0 | 219 | 0 | 0 | 2 |
+| Производительность | 48 | 26 | 0 | 22 | 0 | 0 | 0 |
 | Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 127 | 0 | 243 | 1 | 0 | 2 |
-| Дизайн | 244 | 62 | 0 | 180 | 0 | 0 | 2 |
-| Производительность | 48 | 28 | 0 | 20 | 0 | 0 | 0 |
-| Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
-| Функциональные дефекты | 51 | 8 | 0 | 43 | 0 | 0 | 0 |
-| **Всего** | 373 | 127 | 0 | 243 | 1 | 0 | 2 |
+| **Всего** | 375 | 88 | 0 | 284 | 1 | 0 | 2 |
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -402,8 +399,8 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [PERF-024](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L338) | P0 | CostSummaryPane.Reload (185+), Bind/RefreshFromSqlServer: синхронный SqlServerCostSummary.Summary и преобразование строк на UI. | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
 | [PERF-025](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L339) | P1 | Раздельные замеры SQL, material/SMR/transport/totals projection, grouping, formatting, binding. | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
 | [PERF-026](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L340) | P1 | ApplyFilter (CostSummaryPane.xaml.cs:165–181) пересоздаёт коллекции; кэш индексов отсутствующих цен, изменение фильтра без полного rebuild, быстрые переключения. | Windows/SQL Pilot: Golden financial and filter/selection/latency acceptance, not run | CODE READY | — |
-| [PERF-027](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L341) | P0 | ShipmentsPane.Reload/LoadShipment (164–293): синхронно Revision, ShipmentsOf, DocumentsOf, IssuableRows всего объекта, LinesOf выбранной ведомости, создание ObservableCollection и группировка. | живое открытие ShipmentsPane (SQL-чтения/планы выдач закрыты диагностикой) | CODE READY | 29.11.2026 perfacc-A: частичная приёмка на c8392843 — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
-| [PERF-028](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L342) | P1 | Разделить список ведомостей, строки выбранной ведомости, общие доступные остатки/документы объекта. | живое переключение ведомостей и остатков в WPF | CODE READY | 29.11.2026 perfacc-A: частичная приёмка на c8392843 — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |
+| [PERF-027](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L341) | P0 | ShipmentsPane.Reload/LoadShipment (164–293): синхронно Revision, ShipmentsOf, DocumentsOf, IssuableRows всего объекта, LinesOf выбранной ведомости, создание ObservableCollection и группировка. | — | DONE | 13.12.2026: живой WPF (SQL вне UI-потока, отмена, ошибка, 2500 строк); наблюдение вне критерия — UI при переключении на 2500 строк p50 ≈0,18–0,20 с — [приёмка](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md) |
+| [PERF-028](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L342) | P1 | Разделить список ведомостей, строки выбранной ведомости, общие доступные остатки/документы объекта. | — | DONE | 13.12.2026: живой WPF (профиль SQL, кэш по ревизии, второй клиент, исторические строки, over-issue, возвраты) — [приёмка](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md) |
 | [PERF-029](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L343) | P1 | Проверить SQL агрегации IssuableRows/LinesOf, индексирование связей, объём данных на объектах с несколькими договорами. | Actual SQL Pilot on representative multi-DS data, index/plan and WPF acceptance; not run | CODE READY | — |
 | [PERF-030](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L344) | P1 | ProcurementPane.ReloadAsync (197+ на исходном SHA): внешний conn для ревизий, BuyRows и SystemChoices принимают строку подключения и самостоятельно читают SQL. | Windows/xUnit/WPF, SQL Pilot as applicable, p50/p95; not run | CODE READY | — |
 | [PERF-031](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L345) | P1 | Проверить серверный план контрактного агрегата BuyRows (вместо старых 5 коррелированных SUM); сравнить каждую колонку/статус с эталоном (нет движений, partial in, out, back, back_supplier, сверх КП, несколько/пустые системы). | — | DONE | 29.11.2026 perfacc-A: живая приёмка (SQL/замеры/WPF/E2E на c8392843) — [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md) |

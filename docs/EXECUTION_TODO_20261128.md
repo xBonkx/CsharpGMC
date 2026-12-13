@@ -1,3 +1,5 @@
+13.12.2026 — PERF-027/028 → DONE (+2). Выдача: живой WPF на одноразовой `GmcSmetaPilot_E2E_*`. 247 SQL-команд за прогон, 0 на UI-потоке; при удержанном на сервере SQL (647–700 мс) столл UI 12–21 мс; переключение ведомости — 5 команд (только её строки), возврат на вкладку без перечитывания и перепривязки, запись второго клиента — новый снимок; отменено чтение, ожидавшее на сервере (2 старта, 1 публикация); историческая строка, over-issue, возвраты, ошибка недоступного сервера; 2500 строк. E2E 5/5 ×3, xUnit 115/115. Исправлен ложный PASS `Invoke-IsolatedWpf.ps1` при падении проверки. Наблюдение вне критерия: на 2500 строк переключение занимает UI p50 ≈0,18–0,20 с. [Приёмка](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.03 PARTIAL: общий выбор ячейки отклоняет старую строку из другого снимка и повторно проверяет видимость после завершения редактирования. Изолированная WPF-компиляция прошла, живой запуск не выполнен. [Подробности](GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.02 PARTIAL: общий расчёт целей вставки и проверка всего диапазона до записи. 15/15 xUnit в изолированном проекте; адаптер предпросмотра компилируется отдельно, Windows-прогон не выполнен. [Подробности](GRID_UNIFY_TODO_20261213.md).
@@ -852,7 +854,7 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 
 Pilot: ведомости, остатки и движения; отдельно до/после и объём запросов.
 
-- Пакет 11.01: [PERF-027](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L657), [PERF-028](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L658).
+- Пакет 11.01: [PERF-027](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L657), [PERF-028](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L658) — DONE 13.12.2026, [приёмка](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md).
 - Пакет 11.02: [SHIP-VIS-01](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L621), [SHIP-VIS-02](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L622), [SHIP-VIS-03](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L623).
 - Пакет 11.03: [SHIP-VIS-04](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L624), [SHIP-VIS-05](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L625).
 - Пакет 11.04: [PERF-029](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L659), [PERF-036](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L666).

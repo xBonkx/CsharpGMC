@@ -388,6 +388,15 @@ internal static class Program
                 finally { shipmentDesignApp.Shutdown(); }
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--shipment-live-check")
+            {
+                // PERF-027/028: the production pane against a disposable pilot database.
+                var shipmentLiveApp = CreateApplication();
+                VisualRenderingPolicy.Install();
+                try { ShipmentLiveChecks.Run(args[1]); }
+                finally { shipmentLiveApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length is 1 or 2 && args[0] == "--toolbar-gap-check")
             {
                 var gapApp = CreateApplication();
