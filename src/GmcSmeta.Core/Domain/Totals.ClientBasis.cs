@@ -14,7 +14,6 @@ public static partial class Totals
         private readonly ImmutableDictionary<long, ClientRow>.Builder rows =
             ImmutableDictionary.CreateBuilder<long, ClientRow>();
         private bool valid = true, finished;
-        private decimal materials, work;
         internal ClientBasis? Basis { get; private set; }
 
         internal void Add(ClientRow row, decimal material, decimal workContribution)
@@ -29,12 +28,10 @@ public static partial class Totals
                 return;
             }
             rows.Add(row.Id, row);
-            materials += material;
-            work += workContribution;
         }
 
         internal void Finish(TotalsContract contract, bool roundRows, bool vatTop, decimal systemsSmr,
-            int count, ContractTotals canonical)
+            int count, decimal materials, decimal work, ContractTotals canonical)
         {
             if (finished) throw new InvalidOperationException("Client capture is already finished.");
             finished = true;
@@ -92,14 +89,16 @@ public static partial class Totals
             CancellationToken token = default)
         {
             var capture = new ClientCapture();
+            decimal materials = 0m, work = 0m;
             foreach (var row in source.Take(SqlFeedSnapshot.MaxLargeRows + 1))
             {
                 token.ThrowIfCancellationRequested();
                 if (!TryContribution(row, roundRows, out var m, out var w)) return null;
                 capture.Add(row, m, w);
+                materials += m; work += w;
             }
             token.ThrowIfCancellationRequested();
-            capture.Finish(contract, roundRows, vatTop, systemsSmr, count, canonical);
+            capture.Finish(contract, roundRows, vatTop, systemsSmr, count, materials, work, canonical);
             return capture.Basis;
         }
 
