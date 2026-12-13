@@ -83,11 +83,13 @@ public static partial class SqlServerCostSummary
         Summary(conn, contractId, out _, out _, token);
 
     internal static CostSummaryData Summary(SqlConnection conn, int contractId,
-        out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default)
+        out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default,
+        SqlTransaction? transaction = null, int? rehearsalSchema = null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
         using var command = new SqlCommand(CostSummaryReadBatchSql, conn);
+        if (transaction is not null) command.Transaction = transaction;
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
@@ -172,31 +174,24 @@ public static partial class SqlServerCostSummary
 
         smrTiming?.Dispose();
         using var transportTiming = StartupTrace.Measure("cost_transport_projection");
-        decimal transportSell = 0m, transportCost = 0m;
-        bool transportCostMissing = true;
         var notes = new List<string>();
         Next();
+        decimal? pnrCost = null, transportCost = null, consumables = null, otherCost = null, reserve = null;
+        decimal pnrSell = 0m, transportSell = 0m;
+        if (r.Read())
         {
-            if (r.Read())
-            {
-                transportSell = r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture));
-                transportCostMissing = r.IsDBNull(1);
-                transportCost = transportCostMissing ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-                decimal Article(int i) => r.IsDBNull(i) ? 0m :
-                    Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
-                var pnrCost = Article(2);
-                var pnrSell = Article(3);
-                if (pnrCost != 0m || pnrSell != 0m) extra.Add(("ПНР", pnrCost, pnrSell, "pnr"));
-                foreach (var article in new[] {
-                    ("Расходные материалы", Article(4), "consumables"),
-                    ("Прочие расходы", Article(5), "other"),
-                    ("Непредвиденные", Article(6), "reserve") })
-                    if (article.Item2 != 0m) extra.Add((article.Item1, article.Item2, 0m, article.Item3));
-            }
+            decimal? Article(int i) => r.IsDBNull(i) ? null :
+                Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+            transportSell = Article(0) ?? 0m;
+            transportCost = Article(1);
+            pnrCost = Article(2);
+            pnrSell = Article(3) ?? 0m;
+            consumables = Article(4);
+            otherCost = Article(5);
+            reserve = Article(6);
         }
-        extra.Add(("Транспорт", transportCost, transportSell, "trans"));
-        if (transportSell != 0m && transportCostMissing)
-            notes.Add("наш расход на транспорт не вписан");
+        CostArticleProjection.Append(extra, notes, pnrCost, pnrSell, transportCost, transportSell,
+            consumables, otherCost, reserve);
 
         transportTiming?.Dispose();
         // СМР документа — из проверенного Totals (Contract.stats()["smr"] эталона).
@@ -208,7 +203,7 @@ public static partial class SqlServerCostSummary
         rules = new TagRules();
         using var totalsTiming = StartupTrace.Measure("cost_summary_contract_totals");
         documentTotals = contractId > 0
-            ? Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules, token: token).SingleOrDefault()
+            ? Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules, rehearsalSchema: rehearsalSchema, token: token, transaction: transaction).SingleOrDefault()
             : null;
         token.ThrowIfCancellationRequested();
         return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
