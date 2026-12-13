@@ -76,6 +76,7 @@ internal static class SqlWriteProtocolAdmission
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@operation;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=@session;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=@epoch;
+            EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Kind',@value=@kind;
             """;
         if (!command.Parameters.Contains("@operation"))
             command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
@@ -119,6 +120,7 @@ internal static class SqlWriteProtocolAdmission
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=NULL;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=NULL;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=NULL;
+            EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Kind',@value=NULL;
             """, conn) { CommandTimeout = 5 };
         command.ExecuteNonQuery();
     }

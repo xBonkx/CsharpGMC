@@ -62,6 +62,22 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void BusinessGuardRequiresTheSharedProtocolBarrierAndEnabledKind()
+    {
+        var guard = SqlWriteProtocolSchema.GuardDdl("positions", 123);
+        Assert.Contains("SESSION_CONTEXT(N'GMC.SqlWrite.Kind')", guard);
+        Assert.Contains("APPLOCK_MODE(N'public',N'" + SqlWriteScopeKey.ForProtocol().Resource + "',N'Transaction'),N'NoLock')<>N'Shared'", guard);
+        Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1", guard);
+        Assert.Contains("Missing operation ownership or terminal operation", guard);
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "position_note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+            protocolEpoch: Guid.NewGuid());
+        using var cmd = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(cmd, intent);
+        Assert.Contains("@key=N'GMC.SqlWrite.Kind',@value=@kind", cmd.CommandText);
+    }
+
+    [Fact]
     public void InstallerAndFreezeRejectUnownedTargetBeforeAnySql()
     {
         const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";

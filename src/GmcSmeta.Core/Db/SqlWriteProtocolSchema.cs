@@ -53,17 +53,22 @@ public static class SqlWriteProtocolSchema
         if (string.IsNullOrEmpty(tableName) || tableName.Length > 128) throw new ArgumentException("Invalid table name.", nameof(tableName));
         var trigger = TriggerName(tableObjectId);
         return "CREATE TRIGGER dbo.[" + trigger + "] ON dbo.[" + tableName.Replace("]", "]]") + "] AFTER INSERT,UPDATE,DELETE AS\n" +
-            """
+            $"""
             BEGIN
               SET NOCOUNT ON;
               -- GMC_SQL_WRITE_GUARD_V2: no permission claim is inferred from this client protocol context.
               DECLARE @op uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Operation')),
                 @epoch uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Epoch')),
-                @session uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Session'));
+                @session uniqueidentifier=TRY_CONVERT(uniqueidentifier,SESSION_CONTEXT(N'GMC.SqlWrite.Session')),
+                @kind nvarchar(64)=TRY_CONVERT(nvarchar(64),SESSION_CONTEXT(N'GMC.SqlWrite.Kind'));
               IF ISNULL(TRY_CONVERT(int,SESSION_CONTEXT(N'GMC.SqlWrite.Protocol')),0)<>2
-                OR @op IS NULL OR @session IS NULL
+                OR @op IS NULL OR @session IS NULL OR @kind IS NULL
                 OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch)
                 THROW 51005,'SQL write protocol upgrade required',1;
+              -- The exclusive freeze barrier must cover every business DML, not merely executor entry.
+              IF ISNULL(APPLOCK_MODE(N'public',N'{{SqlWriteScopeKey.ForProtocol().Resource}}',N'Transaction'),N'NoLock')<>N'Shared'
+                OR NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
+                THROW 51005,'Missing shared protocol admission or disabled adapter',1;
               DECLARE @resource nvarchar(255)=N'GMC.SqlWrite.v2/00Operation/'+LOWER(REPLACE(CONVERT(nvarchar(36),@op),N'-',N''));
               IF ISNULL(APPLOCK_MODE(N'public',@resource,N'Transaction'),N'NoLock')<>N'Exclusive'
                 OR EXISTS(SELECT 1 FROM dbo.gmc_write_operations WHERE operation_id=@op)

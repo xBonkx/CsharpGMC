@@ -245,16 +245,13 @@ internal static class SqlWriteFeedChecks
             using var tx = writer.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteScopeLocks.Acquire(writer, tx, new(intents.SelectMany(i => new SqlWriteScopeRequest[] {
                 new(SqlWriteScopeKey.ForOperation(i.OperationId), SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.Position, i.Changes[0].Target.Id, SqlWriteScopeRole.Field, "note"), SqlWriteLockMode.Exclusive) })));
+                new(new(SqlWriteEntity.Position, i.Changes[0].Target.Id, SqlWriteScopeRole.Field, "note"), SqlWriteLockMode.Exclusive) })
+                .Append(new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared))));
             foreach (var intent in intents)
             {
                 if (SqlWriteReceiptStore.Lookup(writer, tx, intent).State != SqlWriteJournalState.NotRecorded) throw new Exception("Fresh fixture operation exists.");
-                using var context = new SqlCommand("EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Protocol',@value=2; " +
-                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@op; " +
-                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Session',@value=@session; " +
-                    "EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Epoch',@value=@epoch", writer, tx);
-                context.Parameters.AddWithValue("@op", intent.OperationId); context.Parameters.AddWithValue("@session", session); context.Parameters.AddWithValue("@epoch", epoch);
-                context.ExecuteNonQuery();
+                // Use the common admission (including adapter identity); never handcraft a bypass.
+                SqlWriteProtocolAdmission.Enter(writer, tx, intent);
                 var actual = new SqlWriteAdmissionChecks.NoteProbeAdapter(document).Apply(writer, tx, intent);
                 SqlWriteReceiptStore.Record(writer, tx, intent, actual);
             }
