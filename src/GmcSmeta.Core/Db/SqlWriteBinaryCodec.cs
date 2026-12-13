@@ -10,6 +10,36 @@ internal static class SqlWriteBinaryCodec
     internal const int MaxItems = 100_000;
     internal const int MaxPayloadBytes = 16 * 1024 * 1024;
 
+    // Exact v1 byte counts, used to allocate only the final journal payload.
+    // These mirror the explicit little-endian wire encoding below.
+    internal static int TextSize(string text)
+    {
+        if (text.Length > MaxTextLength) throw new ArgumentException("SQL scalar exceeds the bounded protocol text limit.");
+        return 4 + text.Length * 2;
+    }
+
+    internal static int TargetSize(SqlWriteTarget target) => 12 + TextSize(target.Field);
+
+    internal static int ScalarSize(SqlWriteValue value) => 1 + (value.Value switch
+    {
+        null => 0,
+        string text => TextSize(text),
+        bool or byte => 1,
+        short => 2,
+        int or float => 4,
+        long or double or DateTime => 8,
+        decimal number => TextSize(number.ToString("G29", CultureInfo.InvariantCulture)),
+        DateTimeOffset or Guid => 16,
+        _ => throw new InvalidOperationException("Unsupported request scalar.")
+    });
+
+    internal static int AddPayloadSize(int total, int additional)
+    {
+        if (total < 0 || additional < 0 || additional > MaxPayloadBytes - total)
+            throw new InvalidOperationException("Journal payload budget exceeded.");
+        return total + additional;
+    }
+
     internal static void Target(BinaryWriter writer, SqlWriteTarget target)
     {
         writer.Write((int)target.Entity);
