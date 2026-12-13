@@ -1,0 +1,196 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>One deliberately atomic paste of independent, narrow existing-cell
+/// edits. Uses the existing domain adapters, one executor/journal/Undo step.
+/// Does not merge separate FIFO reservations or split a requested atomic group.
+/// No supplier creation, grouped financial operation or linked domain support.</summary>
+public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
+{
+    public const string CommandKind = "mixed_existing_cells";
+    public const string HistoryKind = "mixed_existing_cells_history";
+    public const int MaxCells = SqlNoteWriteBatchAdapter.MaxPositions;
+
+    public sealed record NoteEdit(SqlNoteWriteBaseline Original, string Input);
+    public sealed record NumericEdit(SqlPurchasePriceOriginal Original, string Input);
+    public sealed record ProcurementEdit(SqlProcurementFieldOriginal Original, string Input);
+
+    private sealed record Part(SqlWriteIntent Intent, ISqlWriteAdapter Adapter,
+        IReadOnlyList<SqlNoteWriteBaseline>? NoteOriginals = null);
+
+    private readonly Part[] parts;
+    private readonly SqlWriteScopePlan scope;
+    public SqlWriteIntent Intent { get; }
+    public string Kind => Intent.Kind;
+    internal IReadOnlyList<string> RequiredKinds { get; }
+
+    private SqlMixedCellWriteCommand(Part[] parts, Guid operationId, Guid session,
+        Guid epoch, Guid groupId, bool history)
+    {
+        if (parts.Length < 2)
+            throw new ArgumentException("Use the existing single-field group for a homogeneous operation.");
+        this.parts = parts;
+        var plans = parts.Select(p => p.Adapter.PrepareScope(p.Intent)).ToArray();
+        // Physical formula-map locks and companion-field dependencies count as
+        // overlap here. Do not treat them as independent inside one transaction.
+        for (var i = 0; i < plans.Length; i++)
+            for (var j = 0; j < i; j++)
+                if (plans[i].ConflictsWith(plans[j]))
+                    throw new ArgumentException("Mixed cell groups must have disjoint write/dependency scopes.");
+        scope = new(plans.SelectMany(p => p.Requests));
+        RequiredKinds = Array.AsReadOnly(parts.Select(p => p.Intent.Kind).Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Intent = new(operationId, session, history ? HistoryKind : CommandKind,
+            parts.SelectMany(p => p.Intent.Changes), parts.SelectMany(p => p.Intent.Expectations), groupId, epoch);
+    }
+
+    /// <summary>Freeze exact originals from the displayed selection before input.
+    /// At most 32 logical cells, one contract, one explicit group identity.
+    /// Repeated targets or overlapping physical/dependency scopes are rejected.</summary>
+    public static SqlMixedCellWriteCommand Create(Guid operationId, Guid session, Guid atomicGroupId,
+        IEnumerable<NoteEdit>? notes = null, IEnumerable<NumericEdit>? numbers = null,
+        IEnumerable<ProcurementEdit>? procurements = null, DateTime inputDay = default)
+    {
+        if (operationId == Guid.Empty || session == Guid.Empty || atomicGroupId == Guid.Empty)
+            throw new ArgumentException("Operation, owner and explicit atomic group required.");
+        var remaining = MaxCells;
+        var noteRows = Take(notes, ref remaining);
+        var numericRows = Take(numbers, ref remaining);
+        var procurementRows = Take(procurements, ref remaining);
+        if (noteRows.Any(e => e?.Original is null || e.Input is null) ||
+            numericRows.Any(e => e?.Original is null || e.Input is null) ||
+            procurementRows.Any(e => e?.Original is null || e.Input is null))
+            throw new ArgumentException("Every edit needs an exact displayed original and input.");
+        if (procurementRows.Any(e => e.Original.Field == SqlProcurementField.Supplier))
+            throw new ArgumentException("Use the dedicated captured-supplier group.");
+        var identities = noteRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch))
+            .Concat(numericRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch)))
+            .Concat(procurementRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch)))
+            .Distinct().ToArray();
+        if (identities.Length != 1)
+            throw new ArgumentException("Mixed group requires one exact contract and epoch.");
+
+        var parts = new List<Part>();
+        if (noteRows.Length != 0)
+        {
+            var originals = noteRows.Select(e => e.Original).ToArray();
+            var adapter = new SqlNoteWriteBatchAdapter(originals);
+            var intent = adapter.CreateIntent(operationId, session,
+                noteRows.ToDictionary(e => e.Original.PositionId, e => e.Input), atomicGroupId);
+            parts.Add(new(intent, adapter, Array.AsReadOnly(originals)));
+        }
+        foreach (var group in numericRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
+        {
+            var command = SqlPurchasePriceKeyCommand.CreateGroup(group.Select(e => e.Original),
+                operationId, session, group.ToDictionary(e => e.Original.PositionId, e => e.Input), atomicGroupId);
+            parts.Add(new(command.Intent, command));
+        }
+        foreach (var group in procurementRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
+        {
+            var command = SqlProcurementFieldCommand.CreateGroup(group.Select(e => e.Original),
+                operationId, session, group.ToDictionary(e => e.Original.PositionId, e => e.Input), inputDay, atomicGroupId);
+            parts.Add(new(command.Intent, command));
+        }
+        return new(parts.ToArray(), operationId, session, identities[0].ProtocolEpoch, atomicGroupId, history: false);
+    }
+
+    private static T[] Take<T>(IEnumerable<T>? source, ref int remaining)
+    {
+        var items = source?.Take(remaining + 1).ToArray() ?? [];
+        if (items.Length > remaining)
+            throw new ArgumentException("Mixed group exceeds the explicit 32-cell budget.");
+        remaining -= items.Length;
+        return items;
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (intent.RequestFingerprint != Intent.RequestFingerprint)
+            throw new ArgumentException("Only the exact prepared mixed group may be dispatched.", nameof(intent));
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        return scope;
+    }
+
+    public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        try
+        {
+            foreach (var part in parts) part.Adapter.Validate(connection, transaction, part.Intent);
+        }
+        catch (SqlWriteConflictException conflict)
+        {
+            // Other parts may not yet have proved all dependencies. Keep exact
+            // conflict evidence but never authorize isolated FIFO continuation.
+            throw new SqlWriteConflictException(conflict.Conflict with { Isolated = false });
+        }
+    }
+
+    public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var actual = new List<SqlWriteAppliedChange>(intent.Changes.Count);
+        try
+        {
+            foreach (var part in parts)
+            {
+                var receipt = part.Adapter.Apply(connection, transaction, part.Intent);
+                if (receipt.OperationId != part.Intent.OperationId ||
+                    receipt.ClientSessionId != part.Intent.ClientSessionId ||
+                    receipt.RequestFingerprint != part.Intent.RequestFingerprint)
+                    throw new InvalidOperationException("Mixed group sub-receipt identity mismatch.");
+                actual.AddRange(receipt.Changes);
+            }
+        }
+        catch (SqlWriteConflictException conflict)
+        {
+            throw new SqlWriteConflictException(conflict.Conflict with { Isolated = false });
+        }
+        // Only the executor records this outer receipt. A failure anywhere
+        // rolls back every earlier part and its business audit in the same tx.
+        return new(intent, actual);
+    }
+
+    public SqlMixedCellWriteCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
+    {
+        var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);
+        var expected = step.CreateInverse(operationId, HistoryKind);
+        var byTarget = result.Receipt!.Changes.ToDictionary(c => c.Target);
+        var inverse = new Part[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            // Exact sub-evidence is derived ONLY from the confirmed outer receipt.
+            // No child was independently submitted or acknowledged by SQL.
+            var sub = new SqlWriteReceipt(part.Intent, part.Intent.Changes.Select(c => byTarget[c.Target]));
+            var confirmation = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, sub);
+            if (part.Adapter is SqlPurchasePriceKeyCommand numeric)
+            {
+                var command = numeric.CreateInverse(ownerSession, confirmation, operationId, allowUnchanged: true);
+                inverse[i] = new(command.Intent, command);
+            }
+            else if (part.Adapter is SqlProcurementFieldCommand procurement)
+            {
+                var command = procurement.CreateInverse(ownerSession, confirmation, operationId, allowUnchanged: true);
+                inverse[i] = new(command.Intent, command);
+            }
+            else
+            {
+                var command = SqlNoteWriteHistoryCommand.CreateInverse(ownerSession, part.NoteOriginals!,
+                    part.Intent, confirmation, operationId, allowUnchanged: true);
+                inverse[i] = new(command.Intent, command, command.Originals);
+            }
+        }
+        var group = new SqlMixedCellWriteCommand(inverse, operationId, ownerSession,
+            Intent.ProtocolEpoch!.Value, Intent.AtomicGroupId!.Value, history: true);
+        if (group.Intent.RequestFingerprint != expected.RequestFingerprint)
+            throw new InvalidOperationException("Mixed inverse lost exact targets or dependencies.");
+        return group;
+    }
+}
