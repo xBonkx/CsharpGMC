@@ -15,24 +15,29 @@ public static partial class SqlServerCostSummary
 
     public static bool CanPatchCostRow(CostSummaryRow previous, CostSummaryRow observed, string field)
     {
-        if (field == "supplier") return observed with { Supplier = previous.Supplier } == previous;
+        if (field == "supplier") return CanPatchPlanningRow(previous, observed, SqlPositionFeedFields.Supplier);
         return SupportsCostRowDelta(field) && CanPatchPlanningRow(previous, observed, SqlPositionFeedProjection.GroupFor(field));
     }
 
     internal static IReadOnlyList<CostSummaryRow> OwnFinancialRows(IReadOnlyList<CostSummaryRow> rows,
         CancellationToken token) => CostRowPreview.OwnIndexedSnapshot(rows, PreviewRowId, token);
 
-    // Only the three independent planning columns are allowed in the
+    // Only independent planning and existing procurement columns are allowed in the
     // complete financial view. Normalize their display effects together,
     // preserving every other observed field (including component subtotal).
     internal static bool CanPatchPlanningRow(CostSummaryRow previous, CostSummaryRow observed,
         SqlPositionFeedFields fields)
     {
-        if (fields == 0 || (fields & ~SqlNoteFeedView.FinancialRowFields) != 0) return false;
+        if (fields == 0 || (fields & ~SqlNoteFeedView.FinancialProjectionFields) != 0) return false;
         var normalized = observed;
         if ((fields & SqlPositionFeedFields.PurchasePrice) != 0)
             normalized = normalized with { Plan = previous.Plan, UCost = previous.UCost,
                 MCost = previous.MCost, NoCost = previous.NoCost };
+        if ((fields & SqlPositionFeedFields.FactCost) != 0)
+            normalized = normalized with { FactPrice = previous.FactPrice, Fact = previous.Fact,
+                UCost = previous.UCost, MCost = previous.MCost, NoCost = previous.NoCost };
+        if ((fields & SqlPositionFeedFields.Supplier) != 0)
+            normalized = normalized with { Supplier = previous.Supplier };
         if ((fields & SqlPositionFeedFields.WorkCost) != 0)
             normalized = normalized with { UWcost = previous.UWcost, WCost = previous.WCost,
                 NowCost = previous.NowCost };
@@ -134,11 +139,23 @@ public static partial class SqlServerCostSummary
         return ids;
     }
 
+    internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
+        SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var ids = ValidateCostRowSelection(view.ContractId, positionIds);
+        if (view.FinancialRows is null || ids.Any(id => !view.FinancialRows.Contains(id)))
+            throw new SqlWriteDependencyException("Financial root membership changed.");
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow) ??
+            throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
+    }
+
     // Same root mapper, component rounding and finalizer as the full Summary.
     // Both result sets are scoped by the same typed IDs; no per-row SQL loop.
     // Legacy caller keeps its pre/post revision fence; new caller owns Snapshot.
     private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
-        long contractId, long[] ids, CancellationToken token)
+        long contractId, long[] ids, CancellationToken token,
+        IReadOnlyDictionary<long, long>? procurementsByRow = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -172,6 +189,13 @@ public static partial class SqlServerCostSummary
             }
             var row = MapSummaryPosition(reader);
             if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
+            if (procurementsByRow is not null)
+            {
+                var hasExpected = procurementsByRow.TryGetValue(row.Id, out var procurementId);
+                if (hasExpected != !reader.IsDBNull(16) ||
+                    hasExpected && SqlInteger.ReadInt64(reader, 16) != procurementId)
+                    return null;
+            }
         }
         if (rows.Count != ids.Length || !reader.NextResult()) return null;
         var components = 0;
