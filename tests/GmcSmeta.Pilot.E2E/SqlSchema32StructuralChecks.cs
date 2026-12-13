@@ -1,0 +1,175 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+/// <summary>Owned synthetic structural and SAFE SMR rehearsals. No ordinary
+/// application activation, no actual migrated database, no legacy fallback.</summary>
+internal static class SqlSchema32StructuralChecks
+{
+    internal sealed record RecoveryPair(SqlWriteIntent ConfirmedIntent, SqlWriteIntent DelayedIntent, ISqlWriteAdapter DelayedAdapter);
+    internal sealed record Result(string[] Outcomes, RecoveryPair[] Recovery);
+
+    internal static Result Run(string cs,string nonce,Guid epoch,Guid session,Guid peer,
+        int contract,long row,int foreignContract,long foreignRow,int signedContract,long signedRow)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var outcomes=new List<string>();
+        void Check(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }
+        void Pass(string name) { outcomes.Add(name); Console.WriteLine("PASS "+name); }
+        T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlSmrModeOriginal Mode()=>Await(SqlSmrModeOriginal.CaptureOwnedSchema32Async(cs,nonce,contract));
+        SqlSystemSmrTransferOriginal Transfer()=>Await(SqlSystemSmrTransferOriginal.CaptureOwnedSchema32Async(cs,nonce,contract));
+        SqlSectionRenameOriginal Section(long doc,long position)
+        {
+            var system=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                using var cmd=new SqlCommand("SELECT system_id FROM dbo.positions WHERE id=@position",conn,tx);
+                cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            },default));
+            return Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,doc,system));
+        }
+        SqlSectionRenameOriginal RenameOriginal()=>Section(contract,row);
+        SqlSmrModeCommand SetMode(SqlSmrModeOriginal original,string mode)=>
+            SqlSmrModeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,mode);
+        SqlSystemSmrTransferCommand Move(SqlSystemSmrTransferOriginal original)=>
+            SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
+        SqlSectionRenameCommand Rename(SqlSectionRenameOriginal original,string name)=>
+            SqlSectionRenameCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,name);
+        SqlWriteExecutionResult Execute(SqlWriteIntent i,ISqlWriteAdapter a)=>SqlWriteExecutor.Execute(cs,i,a);
+        SqlWriteExecutionResult Applied(SqlWriteIntent i,ISqlWriteAdapter a)
+        {
+            var result=Execute(i,a);
+            Check(SqlWriteReceipt.IsConfirmed(i.ClientSessionId,i,result),"Structural write failed: "+result.ErrorType+"/"+result.SqlErrorNumber);
+            return result;
+        }
+        void Numeric(string input)
+        {
+            var o=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,row)],SqlPositionNumericField.WorkSell)[0];
+            var cmd=SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,o,Guid.NewGuid(),peer,input);
+            Applied(cmd.Intent,cmd);
+        }
+        void Article(decimal value)
+        {
+            var o=Await(SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,nonce,contract));
+            var cmd=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,o,Guid.NewGuid(),peer,
+                new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.SmrAmount]=value});
+            Applied(cmd.Intent,cmd);
+        }
+
+        var basis=Mode();
+        Check(basis.ProtocolEpoch==epoch && basis.Snapshot.CurrentMode=="sum" && basis.Preview("pos").Allowed,
+            "Expected zero-money SAFE fixture.");
+        var mode=SetMode(basis,"pos");
+        var renameBasis=RenameOriginal();
+        var rename=Rename(renameBasis,"S1 renamed");
+        Check(Execute(mode.Intent,mode).State==SqlWriteExecutionState.Rejected &&
+            Execute(rename.Intent,rename).State==SqlWriteExecutionState.Rejected,"Disabled structural kind executed.");
+        Numeric("12.5");
+        var transfer=Move(Transfer());
+        Check(Execute(transfer.Intent,transfer).State==SqlWriteExecutionState.Rejected,"Disabled system transfer executed.");
+        Numeric("");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var enable=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE protocol_version=2 AND enabled=0
+                AND kind IN (N'fixture32_smr_mode_safe',N'fixture32_smr_system_transfer',N'fixture32_section_rename');
+                """,conn,tx);
+            Check(enable.ExecuteNonQuery()==3,"Missing structural fixture registrations.");
+            tx.Commit();
+        }
+        // Recreate from the exact current original; no implicit retry of a rejected intent.
+        basis=Mode();
+        mode=SetMode(basis,"pos");
+        var same=SqlSchema32NoteCommand.Create(nonce,SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row)])[0],
+            Guid.NewGuid(),peer,"structural scope same");
+        var foreign=SqlSchema32NoteCommand.Create(nonce,SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)foreignContract,foreignRow)])[0],
+            Guid.NewGuid(),peer,"structural scope foreign");
+        var scope=mode.PrepareScope(mode.Intent);
+        Check(scope.ConflictsWith(same.PrepareScope(same.Intent)) && !scope.ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "SMR mode scope not contract-local.");
+        Applied(same.Intent,same);
+        var snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        var gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
+        var ack=Applied(mode.Intent,mode);
+        Check(Mode().Snapshot.CurrentMode=="pos" && ack.Receipt?.Changes.Count==1,"SAFE mode did not persist.");
+        var refresh=Await(snap.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!));
+        Check(refresh.Next is null && refresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync && gate.Reject(refresh.Readback),
+            "Mode switch must invalidate old financial context.");
+        gate.Close();
+        var undo=mode.CreateInverse(session,ack,Guid.NewGuid());
+        var undone=Applied(undo.Intent,undo);
+        var redo=undo.CreateInverse(session,undone,Guid.NewGuid());
+        Applied(redo.Intent,redo);
+        Check(Mode().Snapshot.CurrentMode=="pos","SAFE mode redo failed.");
+        var restore=SetMode(Mode(),"sum");
+        Applied(restore.Intent,restore);
+        var stale=SetMode(Mode(),"pos");
+        Article(99m);
+        Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale mode evidence accepted.");
+        Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,stale.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Stale mode evidence was not fenced.");
+        Article(0m);
+        Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.ConfirmedFenced,"Fenced mode replayed.");
+        Pass("s1_schema32_safe_mode_exact_history_scope_and_financial_resync");
+
+        Numeric("12.5");
+        var transferBasis=Transfer();
+        transfer=Move(transferBasis);
+        Check(transferBasis.Systems==1 && transferBasis.Total==25m,"Unexpected transfer source.");
+        snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
+        var transferAck=Applied(transfer.Intent,transfer);
+        Check(transferAck.Receipt?.Changes.Count==2 && Transfer().Identity.SmrMode.Value as string=="systems",
+            "System transfer lost mode or system amount.");
+        var current=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        Check(current.Summary.DocumentTotals?.Smr==25m,"System transfer not in canonical totals.");
+        refresh=Await(snap.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!));
+        Check(refresh.Next is null && refresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync && gate.Reject(refresh.Readback),
+            "Transfer must invalidate financial context.");
+        gate.Close();
+        var transferUndo=transfer.CreateInverse(session,transferAck,Guid.NewGuid());
+        var transferUndone=Applied(transferUndo.Intent,transferUndo);
+        var transferRedo=transferUndo.CreateInverse(session,transferUndone,Guid.NewGuid());
+        var transferRedone=Applied(transferRedo.Intent,transferRedo);
+        var transferRestore=transferRedo.CreateInverse(session,transferRedone,Guid.NewGuid());
+        Applied(transferRestore.Intent,transferRestore);
+        Check(Transfer().Identity.SmrMode.Value as string=="sum" && Transfer().Entries[0].Original.Equals(transferBasis.Entries[0].Original),
+            "Transfer inverse did not restore exact system amount.");
+        var staleTransfer=Move(Transfer());
+        Numeric("13");
+        Check(Execute(staleTransfer.Intent,staleTransfer).State==SqlWriteExecutionState.Rejected,
+            "Changed transfer source accepted.");
+        Numeric("12.5");
+        Pass("s1_schema32_system_smr_transfer_exact_atomic_history_source_guard_and_resync");
+
+        renameBasis=RenameOriginal();
+        rename=Rename(renameBasis,"S1 renamed");
+        var renameAck=Applied(rename.Intent,rename);
+        Check(RenameOriginal().Name=="S1 renamed" && renameAck.Receipt?.Changes.Count==1,"Rename did not persist exact name.");
+        var renameUndo=rename.CreateInverse(session,renameAck,Guid.NewGuid());
+        var renameUndone=Applied(renameUndo.Intent,renameUndo);
+        Check(RenameOriginal().Name==renameBasis.Name,"Rename undo lost original name.");
+        var renameRedo=renameUndo.CreateInverse(session,renameUndone,Guid.NewGuid());
+        Applied(renameRedo.Intent,renameRedo);
+        var staleRename=Rename(RenameOriginal(),"stale name");
+        var peerRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,RenameOriginal(),Guid.NewGuid(),peer,"peer name");
+        Applied(peerRename.Intent,peerRename);
+        Check(Execute(staleRename.Intent,staleRename).State==SqlWriteExecutionState.Rejected && RenameOriginal().Name=="peer name",
+            "Stale rename overwrote peer name.");
+        try { _=Section(signedContract,signedRow); throw new Exception("Signed section rename admitted."); }
+        catch(SqlWriteDependencyException) { }
+        Pass("s1_schema32_section_rename_exact_history_peer_conflict_signed_guard");
+        var delayedMode=SetMode(Mode(),"pos");
+        var delayedTransfer=Move(Transfer());
+        var delayedRename=Rename(RenameOriginal(),"delayed name");
+        return new(outcomes.ToArray(),[
+            new(restore.Intent,delayedMode.Intent,delayedMode),
+            new(transferRestore.Intent,delayedTransfer.Intent,delayedTransfer),
+            new(renameRedo.Intent,delayedRename.Intent,delayedRename)
+        ]);
+    }
+}

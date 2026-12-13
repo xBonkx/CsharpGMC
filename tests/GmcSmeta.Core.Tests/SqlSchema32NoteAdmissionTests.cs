@@ -106,6 +106,9 @@ public sealed class SqlSchema32NoteAdmissionTests
     [Theory]
     [InlineData(SqlProcurementFieldCommand.FixtureKind)]
     [InlineData(SqlTotalsArticleCommand.FixtureKind)]
+    [InlineData(SqlSmrModeCommand.FixtureKind)]
+    [InlineData(SqlSystemSmrTransferCommand.FixtureKind)]
+    [InlineData(SqlSectionRenameCommand.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);

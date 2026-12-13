@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
-        int signedContract, long signedRow, int percentContract)
+        int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -75,6 +75,8 @@ internal static class SqlSchema32NoteWriterChecks
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
                 UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing percent fixture',1;
+                UPDATE dbo.contracts SET smr_mode=N'sum',smr_amount=0 WHERE id=@structural;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing structural fixture',1;
                 INSERT dbo.suppliers(name) VALUES(N'S1 fixture supplier'),(N'Цех S1 fixture');
                 INSERT dbo.procurement(position_id,stage)
                   SELECT id,N'plan' FROM dbo.positions WHERE id BETWEEN @first AND @last
@@ -84,6 +86,7 @@ internal static class SqlSchema32NoteWriterChecks
             {
                 finance.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
                 finance.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
+                finance.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
                 finance.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
                 finance.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
                 finance.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
@@ -411,6 +414,9 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(finance.Outcomes);
         var aggregates = SqlSchema32FinancialSnapshotChecks.Run(cs,nonce,session,peer,contract,row,otherContract,percentContract);
         results.AddRange(aggregates.Outcomes);
+        var structural = SqlSchema32StructuralChecks.Run(cs,nonce,epoch,session,peer,structuralContract,
+            structuralRow,contract,row,signedContract,signedRow);
+        results.AddRange(structural.Outcomes);
 
         // Seal both existing FIFO owners before the server-side freeze. Do
         // not restore adapter admission or remove guards on this fixture.
@@ -418,8 +424,8 @@ internal static class SqlSchema32NoteWriterChecks
             .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
         var afterStop = Make(Capture(row),session,"must not save after stop");
         var stopped = SqlWriteProtocolFreeze.FreezeOwnedSchema32Fixture(cs,nonce,epoch);
-        Check(stopped.DisabledKinds == 4 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
-            "Schema32 freeze did not close all four reviewed writers.");
+        Check(stopped.DisabledKinds == 7 && Equals(Scalar("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1"),0),
+            "Schema32 freeze did not close all seven reviewed writers.");
         foreach (var pair in finance.Recovery)
         {
             var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
@@ -431,6 +437,17 @@ internal static class SqlSchema32NoteWriterChecks
                 "Frozen financial route lost receipt or admitted replay.");
         }
         Pass("s1_schema32_financial_fields_freeze_preserves_receipts_and_fences_delayed_writes");
+        foreach (var pair in structural.Recovery)
+        {
+            var blocked = SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter);
+            Check(blocked.State==SqlWriteExecutionState.Rejected &&
+                SqlWriteReceipt.IsConfirmed(session,pair.ConfirmedIntent,
+                    SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pair.ConfirmedIntent)) &&
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pair.DelayedIntent).State==SqlWriteExecutionState.ConfirmedFenced &&
+                SqlWriteExecutor.Execute(cs,pair.DelayedIntent,pair.DelayedAdapter).State==SqlWriteExecutionState.ConfirmedFenced,
+                "Frozen structural route lost receipt or admitted replay.");
+        }
+        Pass("s1_schema32_structural_and_smr_freeze_preserves_receipts");
         var frozenAggregate = aggregates.Snapshot.ReadNextOwnedSchema32Async(cs,nonce,aggregates.Gate.TryBegin()!)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(frozenAggregate.Next is null && frozenAggregate.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
