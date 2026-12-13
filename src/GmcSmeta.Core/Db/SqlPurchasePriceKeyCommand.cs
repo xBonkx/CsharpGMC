@@ -151,6 +151,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var current = SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction,
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray());
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
+        long physicalBytes = 0;
         SqlWriteConflict? firstConflict = null;
         var conflicts = 0;
         for (var i = 0; i < originals.Length; i++)
@@ -171,6 +172,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             Check(price, now.Price);
             if (conflicts != 0) continue;
             var patched = SqlFormulaKeyEvidence.Patch(now.Formulas, "purchase_price", actualFormula, formula.Desired);
+            physicalBytes += 2L * (((string?)now.Formulas.Value)?.Length ?? 0);
+            physicalBytes += 2L * (((string?)patched.Value)?.Length ?? 0);
+            if (physicalBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
+                throw new SqlWriteDependencyException("Physical formula-map write budget exceeded.");
             edits[i] = new(now, price, new(now.Target("formulas"), now.Formulas, patched), details[i]);
         }
         if (firstConflict is not null)

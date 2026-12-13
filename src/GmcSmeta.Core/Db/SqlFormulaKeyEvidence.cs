@@ -13,6 +13,7 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlFormulaKeyEvidence
 {
     internal const string PurchaseTarget = "formula_purchase_price";
+    private static readonly HashSet<string> KnownKeys = new(["qty", "price", "purchase_price", "work_price"], StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     internal static SqlWriteValue Read(SqlWriteValue map, string field)
@@ -78,7 +79,7 @@ internal static class SqlFormulaKeyEvidence
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException("Ambiguous duplicate formula key.");
                 if (property.Name is not ("qty" or "price" or "purchase_price" or "work_price") &&
-                    new[] { "qty", "price", "purchase_price", "work_price" }.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+                    KnownKeys.Contains(property.Name))
                     throw new InvalidDataException("Ambiguous case-variant formula key.");
             }
             return JsonNode.Parse(text)!.AsObject();

@@ -26,10 +26,26 @@ public sealed class SqlPurchasePriceOriginal
         Formulas = formulas;
     }
 
-    private static SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId) =>
-        new(new SqlNoteWriteBaseline(reader, contractId, positionId),
-            SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
-            SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)));
+    private static IReadOnlyList<SqlPurchasePriceOriginal> ReadBounded(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets)
+    {
+        long bytes = 0;
+        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project);
+
+        SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
+        {
+            // Check the LOB length before materializing its string; logical-key
+            // intents are small, but a group can still read large physical maps.
+            var length = reader.IsDBNull(12) ? 0 : reader.GetChars(12, 0, null, 0, 0);
+            if (length > SqlWriteBinaryCodec.MaxTextLength ||
+                length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
+                throw new SqlWriteDependencyException("Physical formula-map read budget exceeded.");
+            bytes += length * 2;
+            return new(new SqlNoteWriteBaseline(reader, contractId, positionId),
+                SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
+                SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)));
+        }
+    }
 
     public static SqlPurchasePriceOriginal ReadOriginal(string connectionString, long contractId, long positionId) =>
         ReadOriginals(connectionString, [(contractId, positionId)])[0];
@@ -42,7 +58,7 @@ public sealed class SqlPurchasePriceOriginal
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-        var original = SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project);
+        var original = ReadBounded(conn, tx, targets);
         tx.Commit();
         return original;
     }
@@ -56,8 +72,7 @@ public sealed class SqlPurchasePriceOriginal
         ArgumentNullException.ThrowIfNull(targets);
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Displayed purchase prices require an active Snapshot.");
-        return SqlPlainPositionRead.Read(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets),
-            SqlPlainPositionField.PurchasePrice, Project);
+        return ReadBounded(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets));
     }
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
@@ -66,7 +81,7 @@ public sealed class SqlPurchasePriceOriginal
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentTargets(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets) =>
-        SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project);
+        ReadBounded(conn, tx, targets);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 
