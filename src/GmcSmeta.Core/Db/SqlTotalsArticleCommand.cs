@@ -171,7 +171,7 @@ public sealed class SqlTotalsArticleOriginal
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot))
             throw new InvalidOperationException("Active original-read transaction required.");
-        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
         token.ThrowIfCancellationRequested();
     }
 
