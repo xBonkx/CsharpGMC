@@ -392,21 +392,11 @@ public partial class ActsEditorView
         var cells = GridSelectionScope.CaptureCells<KsRowVm>(ActGrid, Identity);
         var current = ActGrid.CurrentCell;
         var id = current.Item is KsRowVm active ? Identity(active) : 0L;
-        var scroll = ActScroll();
-        var vertical = scroll?.VerticalOffset ?? 0;
-        var horizontal = scroll?.HorizontalOffset ?? 0;
+        var viewport = GridViewportOffsets.Capture(ActGrid);
         refresh();
-        var visible = ActGrid.Items.OfType<KsRowVm>().ToArray();
-        if (id != 0 && current.Column is { Visibility: Visibility.Visible } column &&
-            ActGrid.Columns.Contains(column))
-        {
-            var match = visible.Where(row => Identity(row) == id).Take(2).ToArray();
-            if (match.Length == 1)
-                ActGrid.CurrentCell = new DataGridCellInfo(match[0], column);
-        }
-        GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity);
-        scroll?.ScrollToHorizontalOffset(horizontal);
-        scroll?.ScrollToVerticalOffset(vertical);
+        GridSelectionScope.RestoreCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),
+            cells, Identity, id != 0 ? id : null, current.Column, currentFirst: true);
+        viewport?.Restore(ActGrid);
     }
 
     private void ShowQuantityRecovery(QuantitySession session, string failure, bool unknown)

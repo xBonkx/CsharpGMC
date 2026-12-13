@@ -54,10 +54,10 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("if (_connectionString != connectionString) ClearActViewports();", editor);
         Assert.Contains("RestoreActViewport(generation);", load);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
-        Assert.Contains("foreach (var row in duplicates) candidates.Remove(row);", view);
+        Assert.Contains("GridRestoreIdentity.FindUnique(", view);
         Assert.Contains("ActGrid.Columns.Contains(cell.Column)", view);
-        Assert.Contains("generation != _actLoadGeneration", view);
-        Assert.Contains("!ReferenceEquals(ActGrid.ItemsSource, source)", view);
+        Assert.Contains("generation == _actLoadGeneration", view);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", view);
         Assert.Contains("ActGrid.SelectedCells.Count <= SelectionCapacity", view);
         Assert.Contains("ViewportCapacity = 8", view);
         Assert.Contains("if (!SameFilter()) return;", view);

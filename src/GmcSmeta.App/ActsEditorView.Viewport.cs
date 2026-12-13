@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Domain;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -22,7 +23,7 @@ public partial class ActsEditorView
         _ => null
     };
 
-    private ScrollViewer? ActScroll() => ActGrid.Template?.FindName("DG_ScrollViewer", ActGrid) as ScrollViewer;
+    private ScrollViewer? ActScroll() => GridViewportOffsets.FindScrollViewer(ActGrid);
 
     private void ClearActViewports() => _actViewports.Clear();
 
@@ -56,16 +57,11 @@ public partial class ActsEditorView
         if (!SameFilter()) return;
         // Restore only unique, still-visible identities. No selection is
         // inherited by a different act or a different position after deletion.
-        var candidates = new Dictionary<RowKey, object>();
-        var duplicates = new HashSet<RowKey>();
         var requested = saved.Selected.Select(c => c.Row).ToHashSet();
         if (saved.Current is { } current) requested.Add(current.Row);
-        foreach (var item in ActGrid.Items)
-        {
-            if (ViewRowKey(item) is not { } row || !requested.Contains(row)) continue;
-            if (!candidates.TryAdd(row, item)) duplicates.Add(row);
-        }
-        foreach (var row in duplicates) candidates.Remove(row);
+        var candidates = GridRestoreIdentity.FindUnique(
+            ActGrid.Items.Cast<object>().Where(item => ViewRowKey(item).HasValue),
+            requested, item => ViewRowKey(item)!.Value);
         DataGridCellInfo? Resolve(CellKey cell) => candidates.TryGetValue(cell.Row, out var item) &&
             ActGrid.Columns.Contains(cell.Column) && cell.Column.Visibility == Visibility.Visible
             ? new DataGridCellInfo(item, cell.Column) : null;
@@ -76,13 +72,9 @@ public partial class ActsEditorView
             if (Resolve(cell) is { } selected && !ActGrid.SelectedCells.Contains(selected))
                 ActGrid.SelectedCells.Add(selected);
 
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            if (generation != _actLoadGeneration || !IsLoaded || !ActGrid.IsVisible || !SameFilter() ||
-                _connectionString != key.Connection || _contractId != key.Document || _actId != key.Act ||
-                !ReferenceEquals(ActGrid.ItemsSource, source) || ActScroll() is not { } scroll) return;
-            scroll.ScrollToHorizontalOffset(saved.Horizontal);
-            scroll.ScrollToVerticalOffset(saved.Vertical);
-        }));
+        new GridViewportOffsets(saved.Vertical, saved.Horizontal).RestoreDeferred(ActGrid,
+            () => generation == _actLoadGeneration && IsLoaded && ActGrid.IsVisible && SameFilter() &&
+                _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
+                ReferenceEquals(ActGrid.ItemsSource, source));
     }
 }

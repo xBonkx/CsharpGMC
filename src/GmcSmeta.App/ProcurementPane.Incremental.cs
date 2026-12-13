@@ -120,9 +120,7 @@ public partial class ProcurementPane
         var selected = GridSelectionScope.CaptureCells<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
         var currentId = (BuyGrid.CurrentCell.Item as ProcurementPreviewRow)?.PositionId;
         var column = BuyGrid.CurrentCell.Column;
-        var scroll = FindVisualChild<ScrollViewer>(BuyGrid);
-        var vertical = scroll?.VerticalOffset ?? 0;
-        var horizontal = scroll?.HorizontalOffset ?? 0;
+        var viewport = GridViewportOffsets.Capture(BuyGrid) ?? new GridViewportOffsets(0, 0);
         _restoringBuySelection = true;
         try
         {
@@ -143,21 +141,15 @@ public partial class ProcurementPane
             }
             _buyDisplayKeys = keys;
             if (!canReplace) _buyVisibleIds = keys.Select(key => key.Id).ToHashSet();
-            GridSelectionScope.RestoreCells(BuyGrid, display, selected, row => row.PositionId);
-            if (column is not null && BuyGrid.Columns.Contains(column) &&
-                display.FirstOrDefault(r => r.PositionId == currentId) is { } current)
-                BuyGrid.CurrentCell = new DataGridCellInfo(current, column);
+            GridSelectionScope.RestoreCellsAndCurrent(BuyGrid, display, selected, row => row.PositionId,
+                currentId, column);
         }
         finally { _restoringBuySelection = false; }
-        PublishBuySelection();
         var generation = ++_buyViewportGeneration;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            if (!IsLoaded || generation != _buyViewportGeneration ||
-                FindVisualChild<ScrollViewer>(BuyGrid) is not { } viewer) return;
-            viewer.ScrollToVerticalOffset(vertical);
-            viewer.ScrollToHorizontalOffset(horizontal);
-        }));
+        var source = BuyGrid.ItemsSource;
+        PublishBuySelection();
+        if (generation == _buyViewportGeneration && ReferenceEquals(BuyGrid.ItemsSource, source))
+            viewport.RestoreDeferred(BuyGrid, () => IsLoaded && generation == _buyViewportGeneration);
     }
 
 

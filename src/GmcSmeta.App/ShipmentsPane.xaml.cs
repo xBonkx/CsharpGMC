@@ -96,14 +96,12 @@ public partial class ShipmentsPane : UserControl
         return null;
     }
 
-    private ScrollViewer? GridScrollViewer() => FindVisual<ScrollViewer>(LinesGrid);
-
     private GridState CaptureGridState()
     {
-        var scroll = GridScrollViewer();
+        var viewport = GridViewportOffsets.Capture(LinesGrid);
         return new GridState(GridSelectionScope.CaptureCells<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
             (LinesGrid.CurrentCell.Item as ShipmentPreviewRow)?.PositionId,
-            LinesGrid.CurrentCell.Column, scroll?.VerticalOffset ?? 0, scroll?.HorizontalOffset ?? 0);
+            LinesGrid.CurrentCell.Column, viewport?.Vertical ?? 0, viewport?.Horizontal ?? 0);
     }
 
     private void RestoreGridState(GridState state)
@@ -114,25 +112,15 @@ public partial class ShipmentsPane : UserControl
         // Enumerate the visible view once, not the backing list.
         if (state.Cells.Length > 0 || restoreCurrent)
         {
-            var visible = view.OfType<ShipmentPreviewRow>().ToArray();
-            GridSelectionScope.RestoreCells(LinesGrid, visible, state.Cells, row => row.PositionId);
-            if (restoreCurrent)
-            {
-                var current = visible.Where(row => row.PositionId == state.CurrentId).Take(2).ToArray();
-                if (current.Length == 1)
-                    LinesGrid.CurrentCell = new DataGridCellInfo(current[0], state.Column!);
-            }
+            GridSelectionScope.RestoreCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
+                state.Cells, row => row.PositionId, state.CurrentId, state.Column);
         }
         else LinesGrid.UnselectAllCells();
         var generation = ++_viewportGeneration;
         var shipmentId = _shipmentId;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            if (!IsLoaded || generation != _viewportGeneration || shipmentId != _shipmentId ||
-                GridScrollViewer() is not { } scroll) return;
-            scroll.ScrollToVerticalOffset(state.VerticalOffset);
-            scroll.ScrollToHorizontalOffset(state.HorizontalOffset);
-        }));
+        new GridViewportOffsets(state.VerticalOffset, state.HorizontalOffset)
+            .RestoreDeferred(LinesGrid, () => IsLoaded && generation == _viewportGeneration &&
+                shipmentId == _shipmentId);
     }
 
     private void ApplyGroupState(Expander expander)

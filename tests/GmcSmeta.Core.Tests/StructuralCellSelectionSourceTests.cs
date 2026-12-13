@@ -60,7 +60,7 @@ public sealed class StructuralCellSelectionSourceTests
         Assert.Contains("GridSelectionScope.HasSelection(LinesGrid) && !CurrentShipmentSelection(selected)", shipment);
         Assert.Contains("!GridSelectionScope.HasSelection(LinesGrid) && CurrentShipmentFilterEntries", shipment);
         var acts = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
-        Assert.Contains("GridSelectionScope.RestoreCells(ActGrid, visible, selectedCells, Identity)", acts);
+        Assert.Contains("GridSelectionScope.RestoreCellsAndCurrent(ActGrid,", acts);
         Assert.Contains("ContextMenuTarget.SelectCellRow<KsRowVm>", acts);
         var stages = File.ReadAllText(Path.Combine(app, "StagesDialog.xaml.cs"));
         Assert.Contains("ContextMenuTarget.SelectCellRow<DataRowView>", stages);

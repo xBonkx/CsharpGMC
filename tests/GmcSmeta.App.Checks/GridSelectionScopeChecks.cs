@@ -105,7 +105,19 @@ internal static class GridSelectionScopeChecks
         grid.ItemsSource = new[] { replacement, duplicate, c };
         GridSelectionScope.RestoreCells(grid, new[] { replacement, duplicate, c }, captured, _ => 2L);
         Require(grid.SelectedCells.Count == 0, "Ambiguous identity must not restore any cell.");
+        Require(GridSelectionScope.RestoreCellsAndCurrent(grid, new[] { replacement, duplicate, c },
+            captured, _ => 2L, 2L, first) is null,
+            "Ambiguous identity must not restore the keyboard anchor.");
         grid.ItemsSource = new[] { a, b, c };
+        var scans = 0;
+        var restoredAnchor = GridSelectionScope.RestoreCellsAndCurrent(grid,
+            new[] { a, b, c }.Select(row => { scans++; return row; }),
+            captured, row => ReferenceEquals(row, b) ? 2L : 1L, 2L, second);
+        Require(ReferenceEquals(restoredAnchor, b) && scans == 3 &&
+            ReferenceEquals(grid.CurrentCell.Item, b) && grid.CurrentCell.Column == second &&
+            grid.SelectedCells.Count == 1 && grid.SelectedCells[0].Column == first,
+            "Selection and current anchor must share one identity scan and retain independent columns.");
+        grid.UnselectAllCells();
         grid.SelectedCells.Add(new DataGridCellInfo(a, first));
         var mustNotEnumerate = Enumerable.Range(0, 1).Select<int, Row>(_ =>
             throw new InvalidOperationException("Empty capture must not scan visible rows."));

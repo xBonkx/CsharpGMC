@@ -1389,15 +1389,10 @@ public partial class ActsEditorView : UserControl
             _loadFailed || string.IsNullOrEmpty(_revision)) return;
         if (selectedCells.Length > 0 && _rows is not null)
         {
-            var visible = ActGrid.Items.OfType<KsRowVm>().ToArray();
-            GridSelectionScope.RestoreCells(ActGrid, visible, selectedCells, Identity);
-            var restore = visible.Where(row => currentId != 0 && Identity(row) == currentId).Take(2).ToArray();
-            if (restore.Length == 1 && currentCell.Column is { Visibility: Visibility.Visible } column &&
-                ActGrid.Columns.Contains(column))
-            {
-                ActGrid.CurrentCell = new DataGridCellInfo(restore[0], column);
-                ActGrid.ScrollIntoView(restore[0]);
-            }
+            var restored = GridSelectionScope.RestoreCellsAndCurrent(ActGrid,
+                ActGrid.Items.OfType<KsRowVm>(), selectedCells, Identity,
+                currentId != 0 ? currentId : null, currentCell.Column);
+            if (restored is not null) ActGrid.ScrollIntoView(restored);
         }
     }
 

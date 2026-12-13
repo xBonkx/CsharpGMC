@@ -90,7 +90,7 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("var filter = BuildActRowFilter();", queue);
         Assert.Contains("KsActSheetProjection.IncludeSectionAncestors(", editor);
         Assert.Contains("r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r)", editor);
-        Assert.Contains("GridSelectionScope.RestoreCells(ActGrid, visible, cells, Identity)", queue);
+        Assert.Contains("GridSelectionScope.RestoreCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>()", queue);
         Assert.Contains("if (beginPublish is not null && !beginPublish()) return true;", editor);
         Assert.Contains("RefreshQuantityFilterIfNeeded();", editor);
         var preview = queue[queue.IndexOf("private void PublishQuantityPreview", StringComparison.Ordinal)..

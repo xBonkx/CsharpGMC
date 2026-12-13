@@ -219,3 +219,7 @@
 ## 13.12 — общий guarded restore выделения (.03/.04)
 - 13.12.2026 — GRID-UNIFY-01.03/.04 PARTIAL: Материалы и Сводная используют общий GridSelectionScope.RestoreResolvedCells для восстановления выделения; повторная проверка владельца/снимка и редактора перед каждой ячейкой и перед viewport. Сохранены exact row guards, отдельные identity adapters и FullRow КП. Source/WPF cases подготовлены, не запускались; SQL/FIFO/Undo и релиз без изменений; 12 PARTIAL/0 DONE.
 - Приёмка: повторный bind/смена договора из SelectionChanged, начало редактирования, пустое/частичное выделение, повторный restore и старые равные строки; живой WPF и замер большого диапазона остаются.
+
+## 13.12 — общий restore для закупок, выдачи и КС-2 (.03/.04)
+- 13.12.2026 — GRID-UNIFY-01.03/.04 / UNIFY-01.03/.04 PARTIAL: общий RestoreCellsAndCurrent объединяет поиск уникальных ID выделения и CurrentCell в один проход для закупок/выдачи/КС-2; общий GridViewportOffsets.RestoreDeferred проверяет контекст, ItemsSource и активный редактор, используется этими тремя экранами. Кэш вида КС-2 использует GridRestoreIdentity. Отдельные правила выбора/порядка и SQL/FIFO/Undo сохранены. WPF/source cases подготовлены, не запускались; 12 PARTIAL/0 DONE, релиз не выполнялся.
+- Приёмка: unique/duplicate/hidden targets, anchor-only, filter/rebind, смена акта/ведомости до Loaded callback, активный редактор, large selection и grouped viewport. Фактических замеров не было.

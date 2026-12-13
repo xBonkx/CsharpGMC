@@ -127,17 +127,28 @@ internal static class GridSelectionScope
     internal static void RestoreCells<T>(DataGrid grid, IEnumerable<T> visible,
         (long Id, DataGridColumn Column)[] cells, Func<T, long> identity) where T : class
     {
-        // Empty capture needs no identity lookup in the refreshed table.
-        if (cells.Length == 0)
-        {
-            ReplaceCells(grid, Array.Empty<DataGridCellInfo>());
-            return;
-        }
-        var wanted = cells.Select(cell => cell.Id).ToHashSet();
-        var rows = GridRestoreIdentity.FindUnique(visible, wanted, identity);
+        RestoreCellsAndCurrent(grid, visible, cells, identity, null, null);
+    }
+
+    // One identity scan for both the selected cells and the keyboard anchor.
+    // The adapter retains its existing current-before/after-selection order.
+    internal static T? RestoreCellsAndCurrent<T>(DataGrid grid, IEnumerable<T> visible,
+        (long Id, DataGridColumn Column)[] cells, Func<T, long> identity,
+        long? currentId, DataGridColumn? currentColumn, bool currentFirst = false) where T : class
+    {
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
+        var restoreCurrent = currentId.HasValue && currentColumn is not null && columns.Contains(currentColumn);
+        var wanted = cells.Where(cell => columns.Contains(cell.Column)).Select(cell => cell.Id).ToHashSet();
+        if (restoreCurrent) wanted.Add(currentId!.Value);
+        // FindUnique does not enumerate visible when no identities are requested.
+        var rows = GridRestoreIdentity.FindUnique(visible, wanted, identity);
+        T? RestoreAnchor() =>
+            restoreCurrent && rows.TryGetValue(currentId!.Value, out var row) &&
+            RestoreCurrentCell(grid, row, currentColumn) ? row : null;
+        var anchor = currentFirst ? RestoreAnchor() : null;
         ReplaceCells(grid, cells.Where(cell => rows.ContainsKey(cell.Id) && columns.Contains(cell.Column))
             .Select(cell => new DataGridCellInfo(rows[cell.Id], cell.Column)));
+        return currentFirst ? anchor : RestoreAnchor();
     }
 
     internal static bool SelectRows<T>(DataGrid grid, IEnumerable<T> selection) where T : class

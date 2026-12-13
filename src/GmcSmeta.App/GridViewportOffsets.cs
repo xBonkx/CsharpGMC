@@ -1,4 +1,5 @@
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -12,6 +13,19 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     internal static GridViewportOffsets? Capture(DataGrid grid) =>
         FindScrollViewer(grid) is { } scroll
             ? new(scroll.VerticalOffset, scroll.HorizontalOffset) : null;
+
+    // Only the owning view may publish a deferred offset. A newly active
+    // editor must not be scrolled away by an older queued layout callback.
+    internal void RestoreDeferred(DataGrid grid, Func<bool> isCurrent)
+    {
+        var source = grid.ItemsSource;
+        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (!isCurrent() || !ReferenceEquals(grid.ItemsSource, source) ||
+                GridEditInteraction.HasActiveCellEditor(grid)) return;
+            Restore(grid);
+        }));
+    }
 
     internal void Restore(DataGrid grid)
     {
