@@ -14,7 +14,10 @@ public enum SqlPositionFeedFields
     DueDate = 2048, ProcurementStage = 4096, Supplier = 8192,
     ProcurementAll = FactCost | ProcurementNote | OrderRef | InvoiceRef | DueDate | ProcurementStage | Supplier,
     PnrCost = 16384, TransportCost = 32768, ConsumablesCost = 65536, OtherCost = 131072, ReserveCost = 262144,
-    TotalsArticles = PnrCost | TransportCost | ConsumablesCost | OtherCost | ReserveCost
+    TotalsArticles = PnrCost | TransportCost | ConsumablesCost | OtherCost | ReserveCost,
+    PnrAmount = 524288, TransportAmount = 1048576, SmrAmount = 2097152, SmrPercent = 4194304,
+    ClientTotalsArticles = PnrAmount | TransportAmount | SmrAmount | SmrPercent,
+    ContractTotalsArticles = TotalsArticles | ClientTotalsArticles
 }
 
 /// <summary>
@@ -27,7 +30,7 @@ public sealed class SqlNoteFeedView
     public long ContractId { get; }
     internal FrozenSet<long> Positions { get; }
     public SqlPositionFeedFields Fields { get; }
-    internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.TotalsArticles) != 0;
+    internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
     internal FrozenSet<long>? FinancialRows { get; }
     internal bool FinancialClientAmounts { get; }
     internal FrozenDictionary<long, long>? FinancialProcurements { get; }
@@ -46,7 +49,7 @@ public sealed class SqlNoteFeedView
 
     private SqlNoteFeedView(long contractId, IEnumerable<long> rows, bool financial,
         IReadOnlyDictionary<long, long>? financialProcurements, bool includeClientAmounts)
-        : this(contractId, [contractId], SqlPositionFeedFields.TotalsArticles)
+        : this(contractId, [contractId], includeClientAmounts ? SqlPositionFeedFields.ContractTotalsArticles : SqlPositionFeedFields.TotalsArticles)
     {
         if (!financial) throw new ArgumentException("Explicit financial view required.", nameof(financial));
         var ids = rows.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
@@ -70,7 +73,7 @@ public sealed class SqlNoteFeedView
     public static SqlNoteFeedView ForTotalsArticles(long contractId,
         SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles)
     {
-        if (fields == 0 || (fields & ~SqlPositionFeedFields.TotalsArticles) != 0)
+        if (fields == 0 || (fields & ~SqlPositionFeedFields.ContractTotalsArticles) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         return new(contractId, [contractId], fields);
     }
@@ -82,13 +85,13 @@ public sealed class SqlNoteFeedView
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         ArgumentNullException.ThrowIfNull(positions);
-        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.TotalsArticles)) != 0)
+        if (fields == 0 || (fields & ~(SqlPositionFeedFields.All | SqlPositionFeedFields.ProcurementAll | SqlPositionFeedFields.ContractTotalsArticles)) != 0)
             throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
         Fields = fields;
         if (IsTotalsArticles)
         {
-            if ((fields & ~SqlPositionFeedFields.TotalsArticles) != 0 || procurements is not null ||
+            if ((fields & ~SqlPositionFeedFields.ContractTotalsArticles) != 0 || procurements is not null ||
                 !positions.Take(2).SequenceEqual(new[] { contractId }))
                 throw new ArgumentException("Totals article view has exactly one contract identity, not position membership.");
             Positions = new[] { contractId }.ToFrozenSet();
