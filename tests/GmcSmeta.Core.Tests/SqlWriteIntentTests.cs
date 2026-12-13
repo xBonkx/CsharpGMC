@@ -99,4 +99,23 @@ public sealed class SqlWriteIntentTests
     [InlineData(double.NegativeInfinity)]
     public void NonFiniteValuesCannotBecomeComparisonEvidence(double value) =>
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteValue.From(value));
+
+    [Fact]
+    public void RepeatedDependencyEnumerationIsBoundedEvenWhenUniqueTargetCountIsOne()
+    {
+        var count = 0;
+        var dependency = new SqlWriteExpectation(Target(), SqlWriteValue.From("old"));
+        IEnumerable<SqlWriteExpectation> Repeated()
+        {
+            for (var i = 0; i < SqlWriteBinaryCodec.MaxItems + 2; i++)
+            {
+                count++;
+                yield return dependency;
+            }
+        }
+        Assert.Throws<ArgumentException>(() => new SqlWriteIntent(Guid.NewGuid(), Session, "cell",
+            [Change()], Repeated()));
+        Assert.Equal(SqlWriteBinaryCodec.MaxItems + 1, count);
+    }
+
 }
