@@ -7,12 +7,14 @@ public sealed class OrderedWriteGate
 {
     private readonly object _sync = new();
     private Task _tail = Task.CompletedTask;
+    private readonly object _identity = new();
+    private long _sequence;
 
     public Ticket Reserve()
     {
         lock (_sync)
         {
-            var ticket = new Ticket(_tail);
+            var ticket = new Ticket(_tail, _identity, checked(++_sequence));
             _tail = ticket.Completion;
             return ticket;
         }
@@ -25,8 +27,21 @@ public sealed class OrderedWriteGate
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _claimed;
         private int _released;
+        private int _scopedAdmission;
 
-        internal Ticket(Task predecessor) => _predecessor = predecessor;
+        internal Ticket(Task predecessor, object gateIdentity, long sequence)
+        {
+            _predecessor = predecessor;
+            GateIdentity = gateIdentity;
+            Sequence = sequence;
+        }
+        internal object GateIdentity { get; }
+        internal long Sequence { get; }
+        // Transfer once, independently of physical WaitAsync. A duplicate
+        // submitter must never dispose a ticket already owned by a consumer.
+        internal bool TryAdmitScoped() => Interlocked.CompareExchange(ref _scopedAdmission, 1, 0) == 0;
+        internal bool HasScopedAdmission => Volatile.Read(ref _scopedAdmission) != 0;
+        internal bool AvailableForScopedDispatch => Volatile.Read(ref _claimed) == 0 && Volatile.Read(ref _released) == 0;
         internal Task Completion => _done.Task;
         internal bool ImmediatelyFollows(Ticket previous) => ReferenceEquals(_predecessor, previous.Completion);
 
