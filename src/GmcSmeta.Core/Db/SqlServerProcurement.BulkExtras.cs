@@ -31,11 +31,15 @@ public static partial class SqlServerProcurement
         return null;
     }
 
-    private static ExtraDeleteDecision InspectExtra(
-        SqlConnection conn, SqlTransaction? tx, int contractId, long positionId)
+    private sealed record ExtraInspection(ExtraDeleteDecision Decision, long SystemId);
+
+    // Keep every original dependency predicate and lock hint; project the system
+    // identity in the same read and preserve input order for preview and audit.
+    private static IReadOnlyList<ExtraInspection> InspectExtras(
+        SqlConnection conn, SqlTransaction? tx, int contractId, IReadOnlyList<long> ids)
     {
         const string failed = "BLOCKED";
-        var sql = @"SELECT p.name,c.locked,
+        const string sql = @"SELECT p.id,p.system_id,p.name,c.locked,
             CASE WHEN p.out_of_kp=1 AND p.parent_id IS NULL THEN 1 ELSE 0 END,
             CASE WHEN EXISTS(SELECT 1 FROM dbo.positions ch WITH(UPDLOCK,HOLDLOCK)
                              WHERE ch.parent_id=p.id) THEN 1 ELSE 0 END,
@@ -57,25 +61,35 @@ public static partial class SqlServerProcurement
             JOIN dbo.systems sy ON sy.id=p.system_id
             JOIN dbo.contracts c WITH(UPDLOCK,HOLDLOCK) ON c.id=sy.contract_id
             JOIN dbo.objects o WITH(HOLDLOCK) ON o.id=c.object_id
-            WHERE p.id=@id AND sy.contract_id=@contract AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0";
-        using var cmd = new SqlCommand(sql, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        using var r = cmd.ExecuteReader();
-        if (!r.Read())
-            return new ExtraDeleteDecision(positionId, "", failed,
-                ExtraDeletionBlocker(false, false, false, false, false, false, false, false, false)!);
-        bool IsTrue(int i) => SqlFlag.Read(r, i);
-        var reason = ExtraDeletionBlocker(true, IsTrue(1), IsTrue(2), IsTrue(3),
-            IsTrue(4), IsTrue(5), IsTrue(6), IsTrue(7), IsTrue(8));
-        return new ExtraDeleteDecision(positionId, r.GetString(0),
-            reason is null ? "READY" : failed, reason ?? "Можно безопасно удалить.");
-    }
-
-    private static IReadOnlyList<ExtraDeleteDecision> InspectExtras(
-        SqlConnection conn, SqlTransaction? tx, int contractId, IReadOnlyList<long> ids)
-    {
-        return ids.Select(id => InspectExtra(conn, tx, contractId, id)).ToArray();
+            WHERE sy.contract_id=@contract AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND p.id IN (";
+        var found = new Dictionary<long, ExtraInspection>(ids.Count);
+        foreach (var chunk in ids.Chunk(256))
+        {
+            using var cmd = new SqlCommand(sql +
+                string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}")) + ")", conn, tx);
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            for (var i = 0; i < chunk.Length; i++)
+                cmd.Parameters.Add($"@p{i}", SqlDbType.BigInt).Value = chunk[i];
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                var systemId = SqlInteger.ReadInt64(reader, 1);
+                bool IsTrue(int ordinal) => SqlFlag.Read(reader, ordinal);
+                var reason = ExtraDeletionBlocker(true, IsTrue(3), IsTrue(4), IsTrue(5),
+                    IsTrue(6), IsTrue(7), IsTrue(8), IsTrue(9), IsTrue(10));
+                var decision = new ExtraDeleteDecision(id, reader.GetString(2),
+                    reason is null ? "READY" : failed, reason ?? "Можно безопасно удалить.");
+                if (!found.TryAdd(id, new ExtraInspection(decision, systemId)))
+                    throw new DBConcurrencyException("Повторные данные доппозиции.");
+            }
+        }
+        var result = new ExtraInspection[ids.Count];
+        for (var i = 0; i < ids.Count; i++)
+            result[i] = found.TryGetValue(ids[i], out var item) ? item :
+                new ExtraInspection(new ExtraDeleteDecision(ids[i], "", failed,
+                    ExtraDeletionBlocker(false, false, false, false, false, false, false, false, false)!), 0);
+        return result;
     }
 
     public static ExtraDeletePreview PreviewDeleteExtras(string connectionString,
@@ -86,7 +100,7 @@ public static partial class SqlServerProcurement
             throw new ArgumentException("Нужны уникальные положительные ID (1–2500).", nameof(positionIds));
         using var conn = SqlServerDatabase.Open(connectionString);
         var revision = SqlServerDatabase.Revision(conn);
-        var decisions = InspectExtras(conn, null, contractId, positionIds);
+        var decisions = InspectExtras(conn, null, contractId, positionIds).Select(item => item.Decision).ToArray();
         if (string.IsNullOrEmpty(revision) || SqlServerDatabase.Revision(conn) != revision)
             throw new InvalidOperationException("Данные изменились при подготовке удаления. Повторите предпросмотр.");
         return new ExtraDeletePreview(revision, decisions);
@@ -116,49 +130,47 @@ public static partial class SqlServerProcurement
                     "В SQL-схеме есть каскадные FK на позиции. Удаление заблокировано до отдельной миграции.", rev);
         }
         var plan = InspectExtras(conn, tx, contractId, positionIds);
-        var problems = plan.Where(x => x.State == "BLOCKED").Take(4).ToArray();
+        var problems = plan.Select(item => item.Decision).Where(x => x.State == "BLOCKED").Take(4).ToArray();
         if (problems.Length > 0)
             return SqlServerDatabase.SaveResult.Fail(
                 "Удаление всей группы отменено: " +
                 string.Join("; ", problems.Select(x => $"#{x.PositionId}: {x.Reason}")), rev);
-        var systems = new HashSet<long>();
-        foreach (var positionId in positionIds)
+        var systems = plan.Select(item => item.SystemId).Distinct().ToArray();
+        // Keep individual DML and audit order. Each group has at most 192
+        // statements; any unexpected position delete rolls back the transaction.
+        foreach (var chunk in plan.Chunk(64))
         {
-            long systemId;
-            using (var get = new SqlCommand(
-                "SELECT p.system_id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE p.id=@id AND sy.contract_id=@contract AND p.out_of_kp=1 AND p.parent_id IS NULL", conn, tx))
+            using var batch = new SqlBatch(conn, tx);
+            var positionDeletes = new List<SqlBatchCommand>(chunk.Length);
+            foreach (var item in chunk)
             {
-                get.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-                get.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                var id = get.ExecuteScalar();
-                if (id is null or DBNull)
-                    throw new DBConcurrencyException("Доппозиция изменилась после проверки.");
-                systemId = Convert.ToInt64(id, CultureInfo.InvariantCulture);
+                var id = item.Decision.PositionId;
+                var procurement = new SqlBatchCommand("DELETE FROM dbo.procurement WHERE position_id=@id");
+                procurement.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
+                batch.BatchCommands.Add(procurement);
+
+                var remove = new SqlBatchCommand(
+                    "DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+                    "WHERE p.id=@id AND p.system_id=@sys AND sy.contract_id=@contract " +
+                    "AND p.out_of_kp=1 AND p.parent_id IS NULL");
+                remove.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
+                remove.Parameters.Add(new SqlParameter("@sys", SqlDbType.BigInt) { Value = item.SystemId });
+                remove.Parameters.Add(new SqlParameter("@contract", SqlDbType.BigInt) { Value = contractId });
+                batch.BatchCommands.Add(remove);
+                positionDeletes.Add(remove);
+
+                var log = new SqlBatchCommand(
+                    "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id) " +
+                    "VALUES(SYSDATETIME(),@user,N'position',@id,N'delete',@details,@contract)");
+                log.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+                log.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
+                log.Parameters.Add(new SqlParameter("@details", SqlDbType.NVarChar, -1) { Value = "Пакетное удаление вне КП без движений и связей" });
+                log.Parameters.Add(new SqlParameter("@contract", SqlDbType.BigInt) { Value = contractId });
+                batch.BatchCommands.Add(log);
             }
-            systems.Add(systemId);
-            using (var procurement = new SqlCommand(
-                "DELETE FROM dbo.procurement WHERE position_id=@id", conn, tx))
-            {
-                procurement.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-                procurement.ExecuteNonQuery();
-            }
-            using (var remove = new SqlCommand(
-                "DELETE FROM dbo.positions WHERE id=@id AND out_of_kp=1 AND parent_id IS NULL", conn, tx))
-            {
-                remove.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-                if (remove.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Строка изменилась при удалении.");
-            }
-            using var log = new SqlCommand(
-                "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id) " +
-                "VALUES(SYSDATETIME(),@user,N'position',@id,N'delete',@details,@contract)", conn, tx);
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-            log.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = "Пакетное удаление вне КП без движений и связей";
-            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            batch.ExecuteNonQuery();
+            if (positionDeletes.Any(command => command.RecordsAffected != 1))
+                throw new DBConcurrencyException("Строка изменилась при удалении.");
         }
         foreach (var systemId in systems)
         {

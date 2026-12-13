@@ -526,6 +526,39 @@ SELECT 1,N'Bulk '+CONVERT(NVARCHAR(20),n),N'шт',1,1000+n,0 FROM nums;");
         Check(SqlServerShipments.RemoveRowsBatch(connection, paneShipment, removeIds, Revision(connection)).Saved &&
             Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id={paneShipment}") == 0,
             "Draft removal left rows");
+        // Extra deletion: preserve the entire group on a blocked row in a later read chunk.
+        Execute(connection, @"
+;WITH nums AS (SELECT TOP(257) ROW_NUMBER() OVER(ORDER BY a.object_id,b.object_id) AS n
+ FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+INSERT dbo.positions(system_id,name,qty,out_of_kp,[order])
+SELECT 1,N'QA-delete-'+CONVERT(nvarchar(20),n),1,1,10000+n FROM nums;");
+        var extraIds = new List<long>();
+        using (var cn = new SqlConnection(connection))
+        {
+            cn.Open();
+            using var cmd = new SqlCommand("SELECT id FROM dbo.positions WHERE name LIKE N'QA-delete-%' ORDER BY id", cn);
+            using var rd = cmd.ExecuteReader();
+            while (rd.Read()) extraIds.Add(rd.GetInt64(0));
+        }
+        Check(extraIds.Count == 257, "Extra deletion fixture count");
+        Execute(connection, $"UPDATE dbo.positions SET purchase_price=1 WHERE id={extraIds[^1]}");
+        var extraPreview = SqlServerProcurement.PreviewDeleteExtras(connection, 1, extraIds);
+        Check(extraPreview.Allowed == 256 && extraPreview.Blocked == 1 &&
+            extraPreview.Decisions[^1].PositionId == extraIds[^1],
+            "Extra preview lost order or late blocker");
+        AssertCannotSave(SqlServerProcurement.DeleteExtras(connection, 1, extraIds, extraPreview.Revision),
+            "Priced extra in late chunk deleted");
+        Check(Revision(connection) == extraPreview.Revision &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.positions WHERE name LIKE N'QA-delete-%'") == 257,
+            "Blocked extra deletion partially applied");
+        Execute(connection, $"UPDATE dbo.positions SET purchase_price=NULL WHERE id={extraIds[^1]}");
+        var cleanExtras = SqlServerProcurement.PreviewDeleteExtras(connection, 1, extraIds);
+        var auditBefore = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'position' AND action=N'delete' AND details=N'Пакетное удаление вне КП без движений и связей'");
+        Check(cleanExtras.Allowed == 257 &&
+            SqlServerProcurement.DeleteExtras(connection, 1, extraIds, cleanExtras.Revision).Saved &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.positions WHERE name LIKE N'QA-delete-%'") == 0 &&
+            Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'position' AND action=N'delete' AND details=N'Пакетное удаление вне КП без движений и связей'") == auditBefore + 257,
+            "Extra deletion or audit incomplete");
         Console.WriteLine($"PROCUREMENT REAL SQL CHECKS PASSED {checks}/{checks}");
     }
 

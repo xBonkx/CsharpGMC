@@ -198,6 +198,26 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void ExtraDeleteUsesBoundedDependencyReadAndExactTargetWrites()
+    {
+        var source = Source("SqlServerProcurement.BulkExtras.cs");
+        Assert.Contains("ids.Chunk(256)", source);
+        Assert.Contains("SELECT p.id,p.system_id,p.name,c.locked", source);
+        Assert.Contains("found.TryGetValue(ids[i]", source);
+        Assert.Contains("plan.Chunk(64)", source);
+        Assert.Contains("positionDeletes.Any(command => command.RecordsAffected != 1)", source);
+        Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
+        Assert.Contains("delete_referential_action<>0", source);
+        Assert.Contains("WHERE ch.parent_id=p.id", source);
+        Assert.Contains("WHERE a.position_id=p.id", source);
+        Assert.Contains("WHERE m.position_id=p.id", source);
+        Assert.Contains("WHERE sl.position_id=p.id", source);
+        Assert.True(source.IndexOf("if (problems.Length > 0)", StringComparison.Ordinal) <
+            source.IndexOf("batch.ExecuteNonQuery()", StringComparison.Ordinal));
+        Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
+    }
+
+    [Fact]
     public void ExistingBulkWritesUseOnlyExplicitChangedFieldsAndExactCost()
     {
         var source = Source("SqlServerProcurement.cs");
