@@ -30,9 +30,7 @@ public sealed class SqlFinancialArticleSnapshot
     internal static SqlFinancialArticleSnapshot Capture(SqlConnection conn, SqlTransaction tx, int contractId,
         CancellationToken token)
     {
-        var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token);
-        if (!SqlWriteProtocolAdmission.HasCompleteGuardCoverage(conn, tx, token))
-            throw new SqlWriteDependencyException("Complete financial guard coverage required.");
+        var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true);
         // The narrow article original has already validated schema28 in this
         // transaction. The exact existing financial readers own all formulas.
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var documentTotals, out var rules,
@@ -77,7 +75,7 @@ public sealed class SqlFinancialArticleSnapshot
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
             !CostSummaryOrigin.Matches(Summary, conn, checked((int)View.ContractId)))
             throw new InvalidOperationException("Financial ticket is not from the exact published source.");
-        var readback = SqlNoteFeedReadback.Read(conn, tx, ticket, pageSize, token);
+        var readback = SqlNoteFeedReadback.Read(conn, tx, ticket, pageSize, token, requireCompleteGuardCoverage: true);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
         SqlFinancialArticleRefresh Resync(string reason) =>
@@ -88,8 +86,6 @@ public sealed class SqlFinancialArticleSnapshot
         // current article values could otherwise jump ahead of unseen events.
         if (!IsCompleteArticleWindow(Cursor, readback.Page))
             return Resync("FinancialDependenciesChanged");
-        if (!SqlWriteProtocolAdmission.HasCompleteGuardCoverage(conn, tx, token))
-            return Resync("FinancialGuardCoverageChanged");
         if (readback.ArticleFields == 0)
             return new(readback, new(Original, View, readback.Page.Cursor, Amounts, Totals));
 
