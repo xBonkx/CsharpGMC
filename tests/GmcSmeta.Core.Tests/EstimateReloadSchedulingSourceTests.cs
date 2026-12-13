@@ -80,6 +80,9 @@ public sealed class EstimateReloadSchedulingSourceTests
     {
         Assert.Contains("RequestRefresh();\n        RunRequestedRefreshNow();", ReadEditor());
         Assert.Contains("RunRequestedRefreshNow();", ReadApp("EstimateView.QueueSave.cs"));
+        var queue = ReadApp("../GmcSmeta.Core/Db/ContractCellSaveQueue.cs");
+        Assert.Contains("_debounce = debounce ?? TimeSpan.Zero;", queue);
+        Assert.Contains("if (_debounce > TimeSpan.Zero)", queue);
         var stages = ReadApp("EstimateView.InlineStages.Queue.cs");
         Assert.Contains("RunRequestedRefreshNow();", stages);
         Assert.DoesNotContain("Task.Delay(60)", stages);
