@@ -49,18 +49,8 @@ internal static class SqlWriteProtocolAdmission
               THROW 51006,'Write adapter is not admitted',1;
             """ +
             "IF NOT " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " THROW 51006,'Journal tracking admission changed',1; " +
-            "IF EXISTS(SELECT 1 FROM sys.tables t LEFT JOIN dbo.gmc_write_guard_manifest m ON m.table_object_id=t.object_id " +
-            "LEFT JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id AND tr.parent_id=t.object_id " +
-            "AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
-            "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
-            " AND (tr.object_id IS NULL OR tr.is_disabled=1 OR " +
-            "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash)) " +
-            "THROW 51006,'Write guard coverage changed',1; " +
-            "IF EXISTS(SELECT 1 FROM sys.triggers extra JOIN sys.tables t ON t.object_id=extra.parent_id " +
-            "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
-            " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
-            "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id)) " +
-            "THROW 51006,'Unadmitted business trigger',1; " +
+            "IF " + GuardCoverageFailure + " THROW 51006,'Write guard coverage changed',1; " +
+            "IF " + ExtraTriggerExists + " THROW 51006,'Unadmitted business trigger',1; " +
             """
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Protocol',@value=2;
             EXEC sys.sp_set_session_context @key=N'GMC.SqlWrite.Operation',@value=@operation;
@@ -71,6 +61,34 @@ internal static class SqlWriteProtocolAdmission
             command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = intent.Kind;
+    }
+
+    // Shared admission predicates: a financial reader cannot advance its
+    // authoritative cursor when business protection is no longer complete.
+    private const string GuardCoverageFailure =
+        "EXISTS(SELECT 1 FROM sys.tables t LEFT JOIN dbo.gmc_write_guard_manifest m ON m.table_object_id=t.object_id " +
+        "LEFT JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id AND tr.parent_id=t.object_id " +
+        "AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
+        "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
+        " AND (tr.object_id IS NULL OR tr.is_disabled=1 OR " +
+        "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash))";
+
+    private const string ExtraTriggerExists =
+        "EXISTS(SELECT 1 FROM sys.triggers extra JOIN sys.tables t ON t.object_id=extra.parent_id " +
+        "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
+        " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
+        "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id))";
+
+    internal static bool HasCompleteGuardCoverage(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        token.ThrowIfCancellationRequested();
+        using var command = new SqlCommand("SELECT CASE WHEN " + GuardCoverageFailure +
+            " OR " + ExtraTriggerExists + " THEN 0 ELSE 1 END;", conn, tx);
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        var result = command.ExecuteScalar();
+        token.ThrowIfCancellationRequested();
+        return result is 1;
     }
 
     internal static void Clear(SqlConnection conn)
