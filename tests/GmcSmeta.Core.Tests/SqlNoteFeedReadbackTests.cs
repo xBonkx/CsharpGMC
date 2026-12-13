@@ -277,4 +277,84 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
             SqlNoteFeedReadback.Plan(ticket, Page(ticket, Enumerable.Range(1, 300).Select(i => Note(i)).ToArray())).State);
     }
+    [Fact]
+    public void PositionBootstrapBoundsAllFieldGroupsAndRejectsDuplicateOrForeignFields()
+    {
+        Assert.Equal(36, SqlPositionFeedBootstrap.ValidateSelection(7,
+            Enumerable.Range(1, 36).Select(i => (long)i), SqlPositionFeedFields.All).Length);
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateSelection(7,
+            Enumerable.Range(1, 37).Select(i => (long)i), SqlPositionFeedFields.All));
+        Assert.Equal(256, SqlPositionFeedBootstrap.ValidateSelection(7,
+            Enumerable.Range(1, 256).Select(i => (long)i), SqlPositionFeedFields.Note).Length);
+        Assert.Empty(SqlPositionFeedBootstrap.ValidateSelection(7, [], SqlPositionFeedFields.All));
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateSelection(7, [1, 1], SqlPositionFeedFields.Note));
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateSelection(7, [0], SqlPositionFeedFields.Note));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionFeedBootstrap.ValidateSelection(7, [1], SqlPositionFeedFields.FactCost));
+    }
+
+    [Fact]
+    public void BootstrapStopsEnumeratingAtBudgetPlusOne()
+    {
+        int visited = 0;
+        IEnumerable<long> Infinite()
+        {
+            while (true) yield return ++visited;
+        }
+        Assert.Throws<ArgumentException>(() => SqlPositionFeedBootstrap.ValidateSelection(7, Infinite(), SqlPositionFeedFields.All));
+        Assert.Equal(37, visited);
+    }
+
+    [Fact]
+    public async Task CancelledPositionBootstrapNeverOpensSql()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlPositionFeedBootstrap.CaptureAsync(
+            "must not connect", 7, [1], SqlPositionFeedFields.Note, cts.Token));
+    }
+
+    [Fact]
+    public void CancelledPlannerCannotProducePublishableResult()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
+        var ticket = gate.TryBegin()!;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlNoteFeedReadback.Plan(ticket, Page(ticket, [Note(1)]), cts.Token));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+        gate.Release(ticket);
+        Assert.NotNull(gate.TryBegin());
+    }
+
+    [Fact]
+    public void SameContractProjectionUsesStableParameterizedMasks()
+    {
+        using var first = new Microsoft.Data.SqlClient.SqlCommand();
+        using var second = new Microsoft.Data.SqlClient.SqlCommand();
+        var rows = new[] { (7L, 10L), (7L, 11L) };
+        var shape = SqlPlainPositionRead.BindTargets(first, rows, [1, 2]);
+        Assert.Equal(shape, SqlPlainPositionRead.BindTargets(second, rows, [32, 64]));
+        Assert.Equal(5, first.Parameters.Count);
+        Assert.Equal(7L, first.Parameters["@contract"].Value);
+        Assert.Equal(10L, first.Parameters["@position0"].Value);
+        Assert.Equal(1, first.Parameters["@mask0"].Value);
+        Assert.Equal(64, second.Parameters["@mask1"].Value);
+        Assert.Equal("(@contract,@position0,0,@mask0),(@contract,@position1,1,@mask1)", shape);
+    }
+
+    [Fact]
+    public void TargetBindingRetainsMixedContractIdsAndBoundedParameterCount()
+    {
+        using var mixed = new Microsoft.Data.SqlClient.SqlCommand();
+        var shape = SqlPlainPositionRead.BindTargets(mixed, [(7L, 10L), (8L, 11L)], null);
+        Assert.Equal("(@contract0,@position0,0),(@contract1,@position1,1)", shape);
+        Assert.Equal(7L, mixed.Parameters["@contract0"].Value);
+        Assert.Equal(8L, mixed.Parameters["@contract1"].Value);
+        using var max = new Microsoft.Data.SqlClient.SqlCommand();
+        var rows = Enumerable.Range(1, 256).Select(i => (7L, (long)i)).ToArray();
+        _ = SqlPlainPositionRead.BindTargets(max, rows, Enumerable.Repeat(1, 256).ToArray());
+        Assert.Equal(513, max.Parameters.Count);
+    }
+
 }
