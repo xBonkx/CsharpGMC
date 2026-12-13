@@ -76,6 +76,26 @@ internal static class PilotSmrAcceptance
         var largeState = State(p);
         PilotRunner.Check(!SqlServerCostSummary.TransferSmrToSystemsWithOutcome(cs, id, p.Revision()).Changed &&
             State(p) == largeState, "Multi-chunk transfer repeat is a true no-op");
+
+        // A missing exact original in the second chunk must not leave the
+        // preceding chunk committed. Exercise the common SQL writer in an
+        // explicitly caller-owned legacy transaction, not a new writer route.
+        using (var c = p.Conn())
+        using (var tx = c.BeginTransaction(IsolationLevel.Serializable))
+        {
+            var entries = SqlSystemSmrTransfer.Read(c, tx, id)
+                .Take(SqlSystemSmrTransfer.BatchSize + 1).ToArray();
+            PilotRunner.Check(entries.Length == SqlSystemSmrTransfer.BatchSize + 1, "Two-chunk rollback fixture");
+            var changes = entries.Select((entry, index) => new SqlSystemSmrTransfer.Change(entry.Id,
+                index == entries.Length - 1 ? SqlWriteValue.From(-999d) : entry.Original,
+                SqlWriteValue.From(123d))).ToArray();
+            var rejected = false;
+            try { _ = SqlSystemSmrTransfer.Apply(c, tx, id, changes); }
+            catch (DBConcurrencyException) { rejected = true; }
+            finally { tx.Rollback(); }
+            PilotRunner.Check(rejected, "Late exact-original mismatch rejected");
+        }
+        PilotRunner.Check(State(p) == largeState, "Late chunk mismatch rolls back every earlier system update");
     }
 
     internal static void Batches(PilotRunner p)
