@@ -15,7 +15,9 @@ internal static class SqlProcurementFieldSql
         var field = originals[0].Field;
         var column = SqlProcurementFieldPolicy.Column(field);
         var storage = SqlProcurementFieldPolicy.Storage(field);
-        var stage = SqlProcurementFieldPolicy.HasStage(field);
+        var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
+        var stage = companion is not null;
+        var companionSize = SqlProcurementFieldPolicy.CompanionSize(field);
         if (originals.Any(o => o.Field != field) || intent.Changes.Count != originals.Count * (stage ? 2 : 1))
             throw new ArgumentException("Exact procurement evidence required.");
         string Exact(string left, string right, bool text) => text
@@ -23,7 +25,7 @@ internal static class SqlProcurementFieldSql
             : $"(({left}={right}) OR ({left} IS NULL AND {right} IS NULL))";
         var guard = "p.position_id=r.position_id AND " +
             Exact("p.[" + column + "]", "r.b", storage.Type == SqlDbType.NVarChar) +
-            (stage ? " AND " + Exact("p.stage", "r.bs", true) : "");
+            (stage ? " AND " + Exact("p.[" + companion + "]", "r.bs", true) : "");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @requested TABLE(id bigint PRIMARY KEY,position_id bigint NOT NULL,b ")
             .Append(storage.SqlType).Append(",a ").Append(storage.SqlType)
@@ -49,8 +51,8 @@ internal static class SqlProcurementFieldSql
             if (stageChange is not null)
             {
                 sql.Append(",@bs").Append(suffix).Append(",@as").Append(suffix);
-                cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, 16).Value = stageChange.Expected.Value ?? DBNull.Value;
-                cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, 16).Value = stageChange.Desired.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Expected.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Desired.Value ?? DBNull.Value;
             }
             else sql.Append(",NULL,NULL");
             if (changed)
@@ -59,7 +61,7 @@ internal static class SqlProcurementFieldSql
                 sql.Append(",1,@details").Append(suffix).Append(')');
                 cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
                     $"{column}: {change.Desired.Value}" + (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
-                        ? $"; stage → {stageChange.Desired.Value}" : "");
+                        ? $"; {companion} → {stageChange.Desired.Value}" : "");
             }
             else sql.Append(",0,NULL)");
         }
@@ -70,9 +72,9 @@ internal static class SqlProcurementFieldSql
             cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
             cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.a")
-                .Append(stage ? ",stage=r.as_" : "").Append(",updated_at=SYSDATETIME(),updated_by=@user ")
+                .Append(stage ? ",[" + companion + "]=r.as_" : "").Append(",updated_at=SYSDATETIME(),updated_by=@user ")
                 .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
-                .Append(stage ? "],deleted.stage,inserted.stage" : "],NULL,NULL")
+                .Append(stage ? "],deleted.[" + companion + "],inserted.[" + companion + "]" : "],NULL,NULL")
                 .Append(" INTO @actual FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(guard).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded procurement changed',1;");
@@ -80,7 +82,7 @@ internal static class SqlProcurementFieldSql
         if (changedCount < originals.Count)
         {
             sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
-                .Append(stage ? "],p.stage,p.stage" : "],NULL,NULL")
+                .Append(stage ? "],p.[" + companion + "],p.[" + companion + "]" : "],NULL,NULL")
                 .Append(" FROM dbo.procurement p JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ")
                 .Append(guard).AppendLine(";");
         }
@@ -105,7 +107,7 @@ internal static class SqlProcurementFieldSql
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
                 yield return new(new(SqlWriteEntity.Procurement, id, column), Value(1), Value(2));
-                if (stage) yield return new(new(SqlWriteEntity.Procurement, id, "stage"), Value(3), Value(4));
+                if (stage) yield return new(new(SqlWriteEntity.Procurement, id, companion!), Value(3), Value(4));
             }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected procurement evidence.");
         }

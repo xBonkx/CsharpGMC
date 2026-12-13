@@ -14,21 +14,25 @@ public sealed class SqlProcurementFieldOriginal
     public long ProcurementId { get; }
     public SqlProcurementField Field { get; }
     public SqlWriteValue Value { get; }
-    public SqlWriteValue? Stage { get; }
+    public SqlWriteValue? Companion { get; }
+    public SqlWriteValue? Stage => Field == SqlProcurementField.OrderRef ? Companion : null;
+    public string? SupplierName { get; }
 
     private SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
-        SqlProcurementField field, SqlWriteValue value, SqlWriteValue? stage)
+        SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null)
     {
         if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");
-        Identity = identity; ProcurementId = procurementId; Field = field; Value = value; Stage = stage;
+        Identity = identity; ProcurementId = procurementId; Field = field; Value = value; Companion = companion; SupplierName = supplierName;
         var valid = field switch
         {
             SqlProcurementField.FactCost => value.Value is null or double,
             SqlProcurementField.DueDate => value.Value is null or DateTime,
-            SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note => value.Value is string,
+            SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note or SqlProcurementField.Stage => value.Value is string,
+            SqlProcurementField.Supplier => value.Value is null or long,
             _ => false
         };
-        if (!valid || (SqlProcurementFieldPolicy.HasStage(field) ? stage?.Value is not string : stage is not null))
+        if (!valid || (SqlProcurementFieldPolicy.HasCompanion(field) ? companion?.Value is not string : companion is not null) ||
+            (field == SqlProcurementField.Supplier && (value.Value is null) != (supplierName is null)))
             throw new InvalidDataException("Unexpected procurement field storage.");
     }
 
@@ -68,7 +72,8 @@ public sealed class SqlProcurementFieldOriginal
             }
             return new(new SqlNoteWriteBaseline(reader, contract, position), SqlInteger.ReadInt64(reader, 11),
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
-                SqlProcurementFieldPolicy.HasStage(field) ? SqlWriteValue.From(reader.GetString(13)) : null);
+                SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
+                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null);
         });
     }
 
@@ -82,6 +87,6 @@ public sealed class SqlProcurementFieldOriginal
         yield return new(Target("position_id"), SqlWriteValue.From(PositionId));
     }
 
-    internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? stage) =>
-        new(Identity, ProcurementId, Field, value, stage);
+    internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null) =>
+        new(Identity, ProcurementId, Field, value, companion, supplierName);
 }

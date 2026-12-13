@@ -3,7 +3,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate }
+public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier }
 
 /// <summary>Existing-row procurement editing rules. Supplier, source/stage
 /// commands, creation, deletion and movements are separate domain operations.</summary>
@@ -16,6 +16,8 @@ internal static class SqlProcurementFieldPolicy
         SqlProcurementField.OrderRef => "order_ref",
         SqlProcurementField.InvoiceRef => "invoice_ref",
         SqlProcurementField.DueDate => "due_date",
+        SqlProcurementField.Stage => "stage",
+        SqlProcurementField.Supplier => "supplier_id",
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
@@ -25,10 +27,36 @@ internal static class SqlProcurementFieldPolicy
         SqlProcurementField.Note => (SqlDbType.NVarChar, -1, "nvarchar(max)"),
         SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef => (SqlDbType.NVarChar, 128, "nvarchar(128)"),
         SqlProcurementField.DueDate => (SqlDbType.Date, 0, "date"),
+        SqlProcurementField.Stage => (SqlDbType.NVarChar, 16, "nvarchar(16)"),
+        SqlProcurementField.Supplier => (SqlDbType.BigInt, 0, "bigint"),
         _ => throw new ArgumentOutOfRangeException(nameof(field))
     };
 
-    internal static bool HasStage(SqlProcurementField field) => field == SqlProcurementField.OrderRef;
+    internal static string? CompanionColumn(SqlProcurementField field) => field switch
+    {
+        SqlProcurementField.OrderRef => "stage",
+        SqlProcurementField.Stage or SqlProcurementField.Supplier => "source",
+        _ => null
+    };
+    internal static bool HasCompanion(SqlProcurementField field) => CompanionColumn(field) is not null;
+    // Canonical intent sorts by column name: source precedes stage and supplier_id.
+    internal static bool CompanionFirst(SqlProcurementField field) => field is SqlProcurementField.Stage or SqlProcurementField.Supplier;
+    internal static int CompanionSize(SqlProcurementField field) => field == SqlProcurementField.OrderRef ? 16 : 8;
+
+    internal static SqlWriteValue DesiredCompanion(SqlProcurementField field, SqlWriteValue before,
+        SqlWriteValue desired, string? supplierName = null)
+    {
+        if (field == SqlProcurementField.OrderRef) return DesiredStage(before, desired);
+        if (before.Value is not string source) throw new InvalidDataException("SQL-native procurement source required.");
+        return field switch
+        {
+            SqlProcurementField.Stage => SqlWriteValue.From(desired.Value is "shop_queued" or "shop_work" ? "shop" : source),
+            SqlProcurementField.Supplier => SqlWriteValue.From(desired.Value is null ? source :
+                (supplierName ?? throw new ArgumentNullException(nameof(supplierName))).Trim()
+                    .StartsWith("цех", StringComparison.OrdinalIgnoreCase) ? "shop" : "buy"),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+    }
     internal static string Kind(SqlProcurementField field, bool history = false) =>
         "procurement_" + Column(field) + (history ? "_history" : "");
 
@@ -53,6 +81,13 @@ internal static class SqlProcurementFieldPolicy
             case SqlProcurementField.InvoiceRef:
                 if (input.Length > 128) throw new ArgumentException("Номер не должен превышать 128 символов.", nameof(input));
                 return SqlWriteValue.From(input);
+            case SqlProcurementField.Stage:
+                if (input == "none") input = "";
+                if (input is not ("" or "plan" or "ordered" or "shop_queued" or "shop_work" or "invoice" or "paid" or "fact" or "skip"))
+                    throw new ArgumentException("Неизвестный этап закупки.", nameof(input));
+                return SqlWriteValue.From(input);
+            case SqlProcurementField.Supplier:
+                throw new ArgumentException("Select an exact existing supplier identity, not free text.", nameof(field));
             case SqlProcurementField.Note:
                 if (input.Length > SqlWriteBinaryCodec.MaxTextLength)
                     throw new ArgumentException("Примечание превышает допустимый размер.", nameof(input));

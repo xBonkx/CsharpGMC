@@ -1,0 +1,58 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Exact ID and name captured from the existing supplier directory.
+/// Selection is not authorization to create a supplier or modify its name.</summary>
+public sealed class SqlSupplierChoice
+{
+    public long Id { get; }
+    public string Name { get; }
+    public Guid ProtocolEpoch { get; }
+
+    internal SqlSupplierChoice(long id, string name, Guid epoch)
+    {
+        if (id <= 0 || epoch == Guid.Empty || string.IsNullOrWhiteSpace(name) || name.Length > 255)
+            throw new ArgumentException("Invalid supplier identity.");
+        Id = id; Name = name; ProtocolEpoch = epoch;
+    }
+
+    public static SqlSupplierChoice Capture(SqlConnection conn, SqlTransaction tx, long id)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot || id <= 0)
+            throw new InvalidOperationException("Supplier capture requires active Snapshot and exact ID.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        using var cmd = new SqlCommand("""
+            SELECT s.name,p.epoch FROM dbo.suppliers s CROSS JOIN dbo.gmc_write_protocol p
+            WHERE s.id=@id AND p.id=1 AND p.protocol_version=2
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) throw new SqlWriteDependencyException("Supplier not found.");
+        var choice = new SqlSupplierChoice(id, reader.GetString(0), reader.GetGuid(1));
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous supplier identity.");
+        return choice;
+    }
+
+    internal static void RequireCurrent(SqlConnection conn, SqlTransaction tx, IReadOnlyList<SqlSupplierChoice> choices)
+    {
+        if (choices.Count == 0) return;
+        if (choices.Count > SqlProcurementFieldCommand.MaxPositions + 1)
+            throw new ArgumentException("Supplier choice budget exceeded.");
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        var parameters = new string[choices.Count];
+        for (var i = 0; i < choices.Count; i++)
+        {
+            parameters[i] = "@s" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = choices[i].Id;
+        }
+        cmd.CommandText = "SELECT id,name FROM dbo.suppliers WHERE id IN (" + string.Join(",", parameters) + ") ORDER BY id";
+        using var reader = cmd.ExecuteReader();
+        foreach (var choice in choices)
+            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != choice.Id ||
+                !string.Equals(reader.GetString(1), choice.Name, StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Supplier identity/name changed after selection.");
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected supplier evidence.");
+    }
+}

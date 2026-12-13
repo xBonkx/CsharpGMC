@@ -13,13 +13,19 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     public SqlProcurementField Field { get; }
     private readonly SqlProcurementFieldOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
+    private readonly SqlSupplierChoice[] supplierChoices;
 
-    private SqlProcurementFieldCommand(SqlProcurementFieldOriginal[] originals, SqlWriteIntent intent)
+    private SqlProcurementFieldCommand(SqlProcurementFieldOriginal[] originals, SqlWriteIntent intent, SqlSupplierChoice[]? choices = null)
     {
         this.originals = originals; Intent = intent; Field = originals[0].Field;
+        supplierChoices = choices ?? [];
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
             .Concat(originals.Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Procurement, o.ProcurementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
+            .Concat(Field == SqlProcurementField.Supplier ? originals.Select(o => new SqlWriteScopeRequest(
+                new(SqlWriteEntity.Contract, o.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)) : [])
+            .Concat(supplierChoices.Select(o => new SqlWriteScopeRequest(
+                new(SqlWriteEntity.Supplier, o.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
@@ -40,8 +46,23 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return CreateCore(originals.Take(MaxPositions + 1).ToArray(), operationId, clientSessionId, inputs, inputDay, atomicGroupId);
     }
 
+    /// <summary>Assign a captured existing supplier (or clear with null).
+    /// Creation of directory entries is intentionally not implicit.</summary>
+    public static SqlProcurementFieldCommand AssignSupplier(IEnumerable<SqlProcurementFieldOriginal> originals,
+        Guid operationId, Guid clientSessionId, SqlSupplierChoice? desired, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(originals);
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
+        var rows = originals.Take(MaxPositions + 1).ToArray();
+        if (rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
+            throw new ArgumentException("Exact supplier originals required.");
+        return CreateCore(rows, operationId, clientSessionId, rows.ToDictionary(o => o.PositionId, _ => ""),
+            default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired);
+    }
+
     private static SqlProcurementFieldCommand CreateCore(SqlProcurementFieldOriginal[] rows,
-        Guid operationId, Guid clientSessionId, IReadOnlyDictionary<long, string> inputs, DateTime day, Guid? group)
+        Guid operationId, Guid clientSessionId, IReadOnlyDictionary<long, string> inputs, DateTime day, Guid? group,
+        bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null) ||
@@ -54,31 +75,48 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact bounded group of existing procurement originals required.");
         Array.Sort(rows, (a, b) => a.ProcurementId.CompareTo(b.ProcurementId));
         var field = rows[0].Field;
-        var hasStage = SqlProcurementFieldPolicy.HasStage(field);
+        if (supplierAssignment != (field == SqlProcurementField.Supplier) ||
+            desiredSupplier is not null && desiredSupplier.ProtocolEpoch != rows[0].ProtocolEpoch)
+            throw new ArgumentException("Supplier choice does not match the captured protocol.");
+        var choices = new Dictionary<long, SqlSupplierChoice>();
+        void AddChoice(SqlSupplierChoice choice)
+        {
+            if (choices.TryGetValue(choice.Id, out var before) && before.Name != choice.Name)
+                throw new ArgumentException("Conflicting supplier originals.");
+            choices[choice.Id] = choice;
+        }
+        if (desiredSupplier is not null) AddChoice(desiredSupplier);
+        var hasStage = SqlProcurementFieldPolicy.HasCompanion(field);
         var stride = hasStage ? 2 : 1;
         var changes = new SqlWriteChange[rows.Length * stride];
         for (var i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            var desired = SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day);
+            if (supplierAssignment && row.Value.Value is long oldId)
+                AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
+            var desired = supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
+                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day);
             changes[i * stride] = new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
             if (hasStage)
-                changes[i * stride + 1] = new(row.Target("stage"), row.Stage!,
-                    SqlProcurementFieldPolicy.DesiredStage(row.Stage!, desired));
+                changes[i * stride + 1] = new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
+                    SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
         }
         var intent = new SqlWriteIntent(operationId, clientSessionId, SqlProcurementFieldPolicy.Kind(field), changes,
-            rows.SelectMany(o => o.Dependencies()), group, rows[0].ProtocolEpoch);
-        return new(rows, intent);
+            rows.SelectMany(o => o.Dependencies()).Concat(choices.Values.Select(c =>
+                new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name)))),
+            group, rows[0].ProtocolEpoch);
+        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray());
     }
 
     internal static (SqlWriteChange Value, SqlWriteChange? Stage) Changes(SqlWriteIntent intent,
         SqlProcurementFieldOriginal original, int index)
     {
-        var hasStage = SqlProcurementFieldPolicy.HasStage(original.Field);
-        var value = intent.Changes[index * (hasStage ? 2 : 1)];
-        var stage = hasStage ? intent.Changes[index * 2 + 1] : null;
+        var hasStage = SqlProcurementFieldPolicy.HasCompanion(original.Field);
+        var first = SqlProcurementFieldPolicy.CompanionFirst(original.Field);
+        var value = intent.Changes[index * (hasStage ? 2 : 1) + (first ? 1 : 0)];
+        var stage = hasStage ? intent.Changes[index * 2 + (first ? 0 : 1)] : null;
         if (value.Target != original.Target(SqlProcurementFieldPolicy.Column(original.Field)) ||
-            stage is not null && stage.Target != original.Target("stage"))
+            stage is not null && stage.Target != original.Target(SqlProcurementFieldPolicy.CompanionColumn(original.Field)!))
             throw new InvalidOperationException("Procurement target order mismatch.");
         return (value, stage);
     }
@@ -87,19 +125,21 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);
         var advanced = new SqlProcurementFieldOriginal[originals.Length];
-        var hasStage = SqlProcurementFieldPolicy.HasStage(Field);
+        var hasStage = SqlProcurementFieldPolicy.HasCompanion(Field);
+        var first = SqlProcurementFieldPolicy.CompanionFirst(Field);
         for (var i = 0; i < advanced.Length; i++)
         {
             var (value, stage) = Changes(Intent, originals[i], i);
-            var actual = result.Receipt!.Changes[i * (hasStage ? 2 : 1)];
-            var actualStage = hasStage ? result.Receipt.Changes[i * 2 + 1] : null;
+            var actual = result.Receipt!.Changes[i * (hasStage ? 2 : 1) + (first ? 1 : 0)];
+            var actualStage = hasStage ? result.Receipt.Changes[i * 2 + (first ? 0 : 1)] : null;
             if (actual.Target != value.Target || !actual.Before.Equals(value.Expected) || !actual.After.Equals(value.Desired) ||
                 stage is not null && (actualStage!.Target != stage.Target ||
                     !actualStage.Before.Equals(stage.Expected) || !actualStage.After.Equals(stage.Desired)))
                 throw new InvalidOperationException("Procurement receipt original mismatch.");
-            advanced[i] = originals[i].WithConfirmed(actual.After, actualStage?.After);
+            advanced[i] = originals[i].WithConfirmed(actual.After, actualStage?.After,
+                Field == SqlProcurementField.Supplier && actual.After.Value is long id ? supplierChoices.Single(c => c.Id == id).Name : null);
         }
-        return new(advanced, step.CreateInverse(operationId, SqlProcurementFieldPolicy.Kind(Field, history: true)));
+        return new(advanced, step.CreateInverse(operationId, SqlProcurementFieldPolicy.Kind(Field, history: true)), supplierChoices);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -115,6 +155,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field);
+        SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
         // All dependencies must be proved before any isolated scalar conflict.
         for (var i = 0; i < originals.Length; i++)
         {
@@ -123,8 +164,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             if (before.ProcurementId != now.ProcurementId ||
                 !SqlPlainPositionRead.SameIdentity(before.Identity, now.Identity))
                 throw new SqlWriteDependencyException("Procurement identity or ownership changed.");
-            if (before.Stage is not null && !before.Stage.Equals(now.Stage))
-                throw new SqlWriteDependencyException("Order stage changed after display.");
+            if (before.Companion is not null && !before.Companion.Equals(now.Companion))
+                throw new SqlWriteDependencyException("Procurement dependent stage/source changed after display.");
         }
         SqlWriteConflict? first = null;
         var conflicts = 0;

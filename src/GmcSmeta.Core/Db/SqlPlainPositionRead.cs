@@ -83,7 +83,8 @@ internal static class SqlPlainPositionRead
             .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "")
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
-                (SqlProcurementFieldPolicy.HasStage(field) ? "pr.stage" : "CAST(NULL AS nvarchar(16))"))
+                (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
+                (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
     }
