@@ -129,6 +129,9 @@ public static class SqlNoteFeedReadback
                 long positionId;
                 Dictionary<long, SqlPositionFeedFields> destination;
                 IReadOnlyList<SqlPositionFeedFields> groups;
+                // Internal direct contract costs do not change these narrow row originals.
+                if (target.Entity == SqlWriteEntity.Contract && SqlTotalsArticleFeed.GroupFor(target.Field) != 0)
+                    continue;
                 if (target.Entity == SqlWriteEntity.Procurement && ticket.View.ProcurementPositions is { } map)
                 {
                     fields = SqlProcurementFeedProjection.GroupFor(target.Field);
