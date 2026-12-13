@@ -80,14 +80,17 @@ public static partial class Totals
 
     internal static IReadOnlyList<ContractTotals> ReadSqlBatch(DbConnection conn,
         ContractReadScope? scope, out TagRules rules, int? rehearsalSchema = null,
-        CancellationToken token = default)
+        CancellationToken token = default, DbTransaction? transaction = null)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
+            throw new InvalidOperationException("Transaction-bound totals require an explicitly validated schema.");
         var schema31 = rehearsalSchema is int version ? version >= 29 : SqlSchemaCompatibility.HasPreviewColumns(conn);
         string Where(string column) => scope is null ? "" : " WHERE " + scope.Predicate(column);
         string And(string column) => scope is null ? "" : " AND " + scope.Predicate(column);
 
         using var cmd = conn.CreateCommand();
+        if (transaction is not null) cmd.Transaction = transaction;
         cmd.CommandText = "SELECT [key], rules FROM tags;" +
             "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
             (schema31 ? ", discount_percent " : " ") +
