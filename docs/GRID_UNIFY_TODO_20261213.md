@@ -300,3 +300,6 @@
 
 ## 13.12 — общий viewport lookup и lifetime scrollbar strip (.04/.09/.10/.12)
 - 13.12.2026 — GRID-UNIFY-01.04/.09/.10/.12 PARTIAL: общий GridViewportOffsets.FindScrollViewer для КП, Сводной и Итогов, стандартный template part + fallback исключает nested grid/row/cell. Итоги отсоединяют DependencyPropertyDescriptor handler на Unloaded/смене viewer, повторный Loaded не накапливает подписки. Сохранены 11 DIP scrollbar reserve и все sizing policies. Исправлены generic test tuple type и ленивость retired enumeration. Source checks prepared, not run; SQL/FIFO/Undo unchanged; 12 PARTIAL/0 DONE.
+
+## 13.12 — общая память раскрытия групп закупок/выдачи (.06/.07/.12)
+- 13.12.2026 — GRID-UNIFY-01.06/.07/.12 PARTIAL: GridGroupExpansion shares stable-key collapse/expand in procurement and shipments; string domain identities vs composite contract/system remain separate. Nest-safe restore depth suppresses programmatic/routed events during recycled container binding, preserves default expanded and explicit user changes. No SQL, sort or filter rule changes. Pure/source tests prepared, not run; 12 PARTIAL/0 DONE.

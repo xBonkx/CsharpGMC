@@ -9,7 +9,7 @@ namespace GmcSmeta.App;
 
 public partial class ProcurementPane
 {
-    private readonly HashSet<string> _collapsedProcurementGroups = new(StringComparer.Ordinal);
+    private readonly GridGroupExpansion<string> _procurementGroups = new(StringComparer.Ordinal);
 
     private static string? ProcurementGroupKey(ToggleButton toggle) =>
         (toggle.DataContext as CollectionViewGroup)?.Items.OfType<ProcurementPreviewRow>().FirstOrDefault()?.GroupIdentity;
@@ -17,7 +17,8 @@ public partial class ProcurementPane
     private void RestoreProcurementGroup(ToggleButton toggle)
     {
         var key = ProcurementGroupKey(toggle);
-        toggle.IsChecked = key is null || !_collapsedProcurementGroups.Contains(key);
+        if (key is null) toggle.IsChecked = true;
+        else _procurementGroups.Restore(key, expanded => toggle.IsChecked = expanded);
     }
 
     private void ProcurementGroupToggle_Loaded(object sender, RoutedEventArgs e)
@@ -33,8 +34,7 @@ public partial class ProcurementPane
     private void ProcurementGroupToggle_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton toggle || ProcurementGroupKey(toggle) is not string key) return;
-        if (toggle.IsChecked == true) _collapsedProcurementGroups.Remove(key);
-        else _collapsedProcurementGroups.Add(key);
+        _procurementGroups.Record(key, toggle.IsChecked == true);
     }
 
     private void ClearProcurementSearch_Click(object sender, RoutedEventArgs e)

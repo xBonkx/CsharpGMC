@@ -79,8 +79,7 @@ public partial class ShipmentsPane : UserControl
     private bool IsEditable => _snapshotCanWrite && (Current is { Fixed: false } || IsEditingFixed);
     private ObservableCollection<ShipmentPreviewRow> _rows = new();
     private Dictionary<long, int>? _shipmentRowIndex;
-    private readonly HashSet<(long Contract, long System)> _collapsedGroups = new();
-    private bool _restoringGroup;
+    private readonly GridGroupExpansion<(long Contract, long System)> _shipmentGroups = new();
     private int _viewportGeneration;
     private sealed record GridState(GridSelectionScope.CellState Selection, GridViewportOffsets Viewport);
 
@@ -115,9 +114,7 @@ public partial class ShipmentsPane : UserControl
     private void ApplyGroupState(Expander expander)
     {
         if (expander.DataContext is not CollectionViewGroup { Name: ShipmentSystemGroup group }) return;
-        _restoringGroup = true;
-        try { expander.IsExpanded = !_collapsedGroups.Contains((group.ContractId, group.SystemId)); }
-        finally { _restoringGroup = false; }
+        _shipmentGroups.Restore((group.ContractId, group.SystemId), expanded => expander.IsExpanded = expanded);
     }
 
     private void SystemGroup_Loaded(object sender, RoutedEventArgs e)
@@ -132,12 +129,10 @@ public partial class ShipmentsPane : UserControl
 
     private void SystemGroup_ExpansionChanged(object sender, RoutedEventArgs e)
     {
-        if (_restoringGroup || !ReferenceEquals(sender, e.OriginalSource) ||
+        if (!ReferenceEquals(sender, e.OriginalSource) ||
             sender is not Expander { IsLoaded: true, DataContext: CollectionViewGroup { Name: ShipmentSystemGroup group } } expander)
             return;
-        var key = (group.ContractId, group.SystemId);
-        if (expander.IsExpanded) _collapsedGroups.Remove(key);
-        else _collapsedGroups.Add(key);
+        _shipmentGroups.Record((group.ContractId, group.SystemId), expander.IsExpanded);
     }
 
     public ShipmentsPane(string connectionString, int objectId, string objectName)

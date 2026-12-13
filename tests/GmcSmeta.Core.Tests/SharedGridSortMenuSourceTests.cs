@@ -85,6 +85,20 @@ public sealed class SharedGridSortMenuSourceTests
     }
 
     [Fact]
+    public void GroupDisclosureSharesStateWithoutMixingDocumentKeys()
+    {
+        var buy = Read("ProcurementPane.Navigation.cs");
+        Assert.Contains("GridGroupExpansion<string> _procurementGroups", buy);
+        Assert.Contains("_procurementGroups.Restore(key,", buy);
+        Assert.Contains("_procurementGroups.Record(key,", buy);
+        var shipment = Read("ShipmentsPane.xaml.cs");
+        Assert.Contains("GridGroupExpansion<(long Contract, long System)> _shipmentGroups", shipment);
+        Assert.Contains("_shipmentGroups.Restore((group.ContractId, group.SystemId)", shipment);
+        Assert.Contains("_shipmentGroups.Record((group.ContractId, group.SystemId)", shipment);
+        Assert.Contains("!ReferenceEquals(sender, e.OriginalSource)", shipment);
+    }
+
+    [Fact]
     public void ViewportLookupUsesOneOuterViewerPolicy()
     {
         Assert.Contains("GridViewportOffsets.FindScrollViewer(EstimateGrid)", Read("EstimateView.ColumnLayout.cs"));
