@@ -9,9 +9,27 @@ internal static class SqlWriteAdmissionChecks
     {
         using var conn = new SqlConnection(cs);
         conn.Open();
-        var epoch = InstallFixtureGuards(conn);
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
+        var nonce = session.ToString("N");
+        // The journal exists from the preceding probe; this partial footprint
+        // must already refuse the ordinary workspace.
+        var refusedPartial = false;
+        try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); }
+        catch (InvalidOperationException) { refusedPartial = true; }
+        if (!refusedPartial) throw new Exception("Legacy workspace admitted partial protocol footprint.");
+        Pass("s1_legacy_workspace_refuses_partial_journal_footprint");
+
+        var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce, enableFixtureProbes: true);
+        try
+        {
+            SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce);
+            throw new Exception("Repeated installation did not refuse.");
+        }
+        catch (InvalidOperationException) { }
+        using (var verify = new SqlCommand("SELECT epoch FROM dbo.gmc_write_protocol WHERE id=1", conn))
+            if (!Equals(verify.ExecuteScalar(), epoch)) throw new Exception("Repeat installer changed the epoch.");
+        Pass("s1_additive_fixture_install_repeated_install_refused_without_epoch_change");
         SqlWriteIntent Intent(string before, string after, Guid? requestEpoch = null, string kind = "note_probe") =>
             new(Guid.NewGuid(), session, kind, [new(new(SqlWriteEntity.Position, row, "note"),
                 SqlWriteValue.From(before), SqlWriteValue.From(after))], protocolEpoch: requestEpoch ?? epoch);
@@ -212,35 +230,6 @@ internal static class SqlWriteAdmissionChecks
                 throw new InvalidOperationException("Independent SQL values were not preserved.");
             Pass(name);
         }
-    }
-
-    private static Guid InstallFixtureGuards(SqlConnection conn)
-    {
-        var epoch = Guid.NewGuid();
-        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-        SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
-        using (var ddl = new SqlCommand(SqlWriteProtocolSchema.MetadataDdl, conn, tx)) ddl.ExecuteNonQuery();
-        using (var marker = new SqlCommand("INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations'); " +
-                   "INSERT dbo.gmc_write_adapters VALUES(N'note_probe',2,1),(N'purchase_probe',2,1)", conn, tx))
-        {
-            marker.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
-            marker.ExecuteNonQuery();
-        }
-        var tables = new List<(int Id, string Name)>();
-        using (var query = new SqlCommand("SELECT t.object_id,t.name FROM sys.tables t WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate, conn, tx))
-        using (var reader = query.ExecuteReader())
-            while (reader.Read()) tables.Add((reader.GetInt32(0), reader.GetString(1)));
-        foreach (var table in tables)
-        {
-            using (var trigger = new SqlCommand(table.Name == "gmc_write_operations" ? SqlWriteProtocolSchema.JournalGuardDdl(table.Id) : SqlWriteProtocolSchema.GuardDdl(table.Name, table.Id), conn, tx)) trigger.ExecuteNonQuery();
-            using var manifest = new SqlCommand("INSERT dbo.gmc_write_guard_manifest " +
-                "SELECT @table,OBJECT_ID(@trigger),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(OBJECT_ID(@trigger))))", conn, tx);
-            manifest.Parameters.Add("@table", SqlDbType.Int).Value = table.Id;
-            manifest.Parameters.Add("@trigger", SqlDbType.NVarChar, 128).Value = "dbo." + SqlWriteProtocolSchema.TriggerName(table.Id);
-            manifest.ExecuteNonQuery();
-        }
-        tx.Commit();
-        return epoch;
     }
 
     internal sealed class HeldProbeAdapter(ISqlWriteAdapter inner, ManualResetEventSlim entered, ManualResetEventSlim release) : ISqlWriteAdapter
