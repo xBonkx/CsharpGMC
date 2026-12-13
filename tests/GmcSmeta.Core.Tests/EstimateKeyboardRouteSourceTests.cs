@@ -156,11 +156,42 @@ public sealed class EstimateKeyboardRouteSourceTests
     public void EstimateShortcutsRejectHiddenOrStaleAnchorBeforeDispatch()
     {
         var source = Source("EstimateView.Undo.cs");
-        var guard = source.IndexOf("!EstimateGrid.CurrentCell.IsValid", StringComparison.Ordinal);
+        var guard = source.IndexOf("!ContextMenuTarget.KeyboardCell(EstimateGrid).IsValid", StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < source.IndexOf("DeletePosition_Click(sender, e)", StringComparison.Ordinal));
         Assert.Contains("EstimateGrid.Items.Count > 0", source);
-        Assert.Contains("EstimateGrid.CurrentCell.Column is not { Visibility: Visibility.Visible }", source);
-        Assert.Contains("!EstimateGrid.SelectedItems.Contains(EstimateGrid.CurrentItem)", source);
+        var shared = Source("ContextMenuTarget.cs");
+        Assert.Contains("cell.Column is { Visibility: Visibility.Visible }", shared);
+        Assert.Contains("grid.SelectedItems.Contains(cell.Item)", shared);
+    }
+
+    [Fact]
+    public void ThreeGridSearchShortcutUsesOnlyVisibleTargetBeforeContractRouting()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        Assert.Contains("\"estimate\" => EstimateSearch", source);
+        Assert.Contains("\"materials\" => MaterialsSearch", source);
+        Assert.Contains("\"summary\" => SummarySearch", source);
+        Assert.Contains("search is not { IsVisible: true, IsEnabled: true }", source);
+        Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", source);
+        Assert.Contains("search.SelectAll();", source);
+        var handler = source.IndexOf("private void EstimateView_PreviewKeyDown", StringComparison.Ordinal);
+        var focus = source.IndexOf("TryFocusVisibleGridSearch()", handler, StringComparison.Ordinal);
+        var guard = source.IndexOf("if (_isContract && _activeContractWorkspace != \"estimate\") return;", handler, StringComparison.Ordinal);
+        Assert.True(handler >= 0 && focus > handler && guard > focus);
+    }
+
+    [Fact]
+    public void MaterialsClearUsesSharedFocusedAnchorAndIgnoresRepeat()
+    {
+        var source = Source("EstimateView.Materials.cs");
+        var start = source.IndexOf("private async void MaterialsGrid_PreviewKeyDown", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task ClearMaterialsAsync", start, StringComparison.Ordinal);
+        var route = source[start..end];
+        Assert.Contains("GridEditInteraction.IsEditorInput(e.OriginalSource as DependencyObject)", route);
+        Assert.Contains("ContextMenuTarget.KeyboardCell(grid)", route);
+        Assert.Contains("if (!cell.IsValid || cell.Column is not { } column) return;", route);
+        Assert.True(route.IndexOf("if (e.IsRepeat) return;", StringComparison.Ordinal) <
+            route.IndexOf("await ClearMaterialsAsync(", StringComparison.Ordinal));
     }
 
     [Fact]

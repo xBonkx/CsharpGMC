@@ -1153,15 +1153,19 @@ public partial class EstimateView
 
     private async void MaterialsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key is not (Key.Back or Key.Delete) || Keyboard.Modifiers != ModifierKeys.None ||
-            e.OriginalSource is TextBox || e.OriginalSource is ComboBox) return;
-        var field = MaterialsClearField(MaterialsGrid.CurrentColumn?.Header?.ToString());
+        if (e.Handled || e.Key is not (Key.Back or Key.Delete) || Keyboard.Modifiers != ModifierKeys.None ||
+            sender is not DataGrid grid || !ReferenceEquals(grid, MaterialsGrid) ||
+            GridEditInteraction.IsEditorInput(e.OriginalSource as DependencyObject)) return;
+        // Same exact focused/selected target as KP shortcuts and the three context menus.
+        // Never clear a previously selected value from a header or active editor.
+        var cell = ContextMenuTarget.KeyboardCell(grid);
+        if (!cell.IsValid || cell.Column is not { } column) return;
+        var field = MaterialsClearField(column.Header?.ToString());
         if (field is null) return;
         e.Handled = true;
-        if (MaterialsGrid.CurrentColumn is { } column &&
-            GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell))
-            await ClearMaterialsAsync(field.Value.Field, field.Value.Label,
-                MaterialsClearIds(field.Value.Field, column), _materialsRevision, column);
+        if (e.IsRepeat) return;
+        await ClearMaterialsAsync(field.Value.Field, field.Value.Label,
+            MaterialsClearIds(field.Value.Field, column), _materialsRevision, column);
     }
 
     private async Task ClearMaterialsAsync(string field, string label, long[] ids, string revision,

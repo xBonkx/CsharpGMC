@@ -161,8 +161,40 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
+    private bool TryFocusVisibleGridSearch()
+    {
+        // Only the three visible estimate/cost grids own this shortcut.
+        if (_isContract && _activeContractWorkspace is not ("estimate" or "costs")) return false;
+        TextBox? search = _visibleEstimateMode switch
+        {
+            "estimate" => EstimateSearch,
+            "materials" => MaterialsSearch,
+            "summary" => SummarySearch,
+            _ => null
+        };
+        DataGrid? grid = _visibleEstimateMode switch
+        {
+            "estimate" => EstimateGrid,
+            "materials" => MaterialsGrid,
+            "summary" => SummaryGrid,
+            _ => null
+        };
+        if (search is not { IsVisible: true, IsEnabled: true } ||
+            grid is null || GridEditInteraction.HasActiveCellEditor(grid) ||
+            !search.Focus()) return false;
+        search.SelectAll();
+        return true;
+    }
+
     private void EstimateView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F &&
+            !GridEditInteraction.IsEditorInput(Keyboard.FocusedElement as DependencyObject) &&
+            TryFocusVisibleGridSearch())
+        {
+            e.Handled = true;
+            return;
+        }
         // PreviewKeyDown tunnels through the entire visual tree. Once the
         // active page is a live SQL Server procurement/cost/shipments editor,
         // its own keyboard commands must not trigger estimate Ctrl+Z/F/etc.
@@ -206,12 +238,7 @@ public partial class EstimateView
         if (inTable && (IsOneShotEstimateShortcut(key, modifiers, inTable) &&
                 key != Key.F1 && key != Key.Z && key != Key.Y || ctrl && key == Key.C) &&
             EstimateGrid.Items.Count > 0 &&
-            (!EstimateGrid.CurrentCell.IsValid ||
-             EstimateGrid.CurrentCell.Column is not { Visibility: Visibility.Visible } ||
-             !EstimateGrid.Columns.Contains(EstimateGrid.CurrentCell.Column) ||
-             !ReferenceEquals(EstimateGrid.CurrentCell.Item, EstimateGrid.CurrentItem) ||
-             !EstimateGrid.Items.Contains(EstimateGrid.CurrentItem) ||
-             !EstimateGrid.SelectedItems.Contains(EstimateGrid.CurrentItem)))
+            !ContextMenuTarget.KeyboardCell(EstimateGrid).IsValid)
         {
             e.Handled = true;
             SetStatus("Выберите актуальную ячейку или строку.", true);
@@ -231,13 +258,6 @@ public partial class EstimateView
 
         // Python editor shortcuts: safe navigation and explicit delete
         // confirmation (CanUserDeleteRows remains disabled).
-        if (ctrl && e.Key == Key.F)
-        {
-            EstimateSearch.Focus();
-            EstimateSearch.SelectAll();
-            e.Handled = true;
-            return;
-        }
         if (inTable && modifiers == ModifierKeys.None && e.Key == Key.F2 &&
             EstimateGrid.SelectedItem is EditableEstimateRow { IsSystem: true } section)
         {

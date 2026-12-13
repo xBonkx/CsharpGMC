@@ -300,11 +300,15 @@ public partial class ActsEditorView
                     RememberActWriteReceipt(saved);
                     continue;
                 }
-                // Do not publish a readback over a live editor or modal confirmation.
-                await Task.Delay(180);
-                if (session.Confirmed < session.Edits.Count || session.Planning || _qtyEditor is not null || ChargeEditorActive() ||
+                // An idle queue may reconcile immediately. Wait only while an
+                // actual editor or modal confirmation prevents publication.
+                if (session.Confirmed < session.Edits.Count) continue;
+                if (session.Planning || _qtyEditor is not null || ChargeEditorActive() ||
                     System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource) is IEditableCollectionView { IsEditingItem: true })
+                {
+                    await Task.Delay(180); // blocked editor; no busy-spin
                     continue;
+                }
                 if (session.PresentationFailure is { } finalPresentationFailure)
                     throw new InvalidOperationException(finalPresentationFailure);
                 if (!QuantityTargetCurrent(session))

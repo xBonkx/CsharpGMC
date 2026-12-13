@@ -92,6 +92,24 @@ public sealed class EstimateReloadSchedulingSourceTests
     }
 
     [Fact]
+    public void ActReadbackWaitsOnlyForActualEditorAndRetainsQuantityBatching()
+    {
+        var act = ReadApp("ActsEditorView.QuantityQueue.cs");
+        var drain = act.IndexOf("private async Task DrainQuantityQueueAsync", StringComparison.Ordinal);
+        var readback = act.IndexOf("var confirmedCount = session.Confirmed;", drain, StringComparison.Ordinal);
+        Assert.True(drain >= 0 && readback > drain);
+        var body = act[drain..readback];
+        Assert.Contains("Take(SqlServerActs.QuantityWriteBatchLimit - 1)", body);
+        Assert.Contains("if (session.Confirmed < session.Edits.Count) continue;", body);
+        Assert.Contains("await Task.Delay(180); // blocked editor; no busy-spin", body);
+        var guard = body.IndexOf("if (session.Planning || _qtyEditor is not null", StringComparison.Ordinal);
+        var wait = body.IndexOf("await Task.Delay(180)", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && wait > guard);
+        Assert.Equal(1, body.Split("Task.Delay(180)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("session.Edits.Count != confirmedCount", act);
+    }
+
+    [Fact]
     public void AllThreeSearchEditorsShareOneDebounce()
     {
         Assert.Contains("GridSearchDebounce.Create(ApplyPendingSearch)", ReadEditor());
