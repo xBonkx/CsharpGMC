@@ -34,8 +34,7 @@ public sealed class ProcurementFilterVisualSourceTests
             && (string?)e.Attribute("Value") == "filtered");
         Assert.Contains(style.Descendants(p + "Path"), e => (string?)e.Attribute("Data") == "{StaticResource GlyphChevronDown}");
         var nav = File.ReadAllText(Path.Combine(app, "ProcurementPane.Navigation.cs"));
-        Assert.Contains("ProcurementSearchBox.Clear();", nav);
-        Assert.Contains("ProcurementSearchBox.Focus();", nav);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(ProcurementSearchBox);", nav);
         var code = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
         Assert.Contains("ProcurementSystemToggle.Tag = selected.Count > 0 ? \"filtered\" : null;", code);
     }
@@ -85,7 +84,15 @@ public sealed class ProcurementFilterVisualSourceTests
         Assert.Contains("await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems, token), token)", filtering);
         Assert.Contains("token.ThrowIfCancellationRequested();", filtering);
         Assert.Contains("if (_categoryRefreshPending) RequestBuyFilter();", loading);
-        Assert.Contains("generation != _buyFilterGeneration || attachment != _attachmentGeneration", filtering);
+        Assert.Contains("!request.IsCurrent || attachment != _attachmentGeneration", filtering);
+        Assert.Contains("using var request = _buyFilterRequest.Begin();", filtering);
+        Assert.Contains("_buyFilterPending => _buyFilterRequest.IsPending", filtering);
+        Assert.Contains("_buyFilterRequest.Cancel();", filtering);
+        Assert.Contains("_buySearchDebounce?.Stop();", filtering);
+        Assert.Contains("_buySearchDebounce.Schedule(ProcurementSearchBox.Text);", filtering);
+        Assert.Contains("if (ReferenceEquals(sender, ProcurementSearchBox)) QueueBuySearch();", pane);
+        Assert.DoesNotContain("Task.Delay(170)", pane);
+        Assert.Contains("if (request.IsCurrent && attachment == _attachmentGeneration", filtering);
         Assert.Contains("reload != _reloadGeneration || revision != _revision", filtering);
         Assert.Contains("!ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter()", filtering);
         Assert.Contains("!_batchBusy && !_buyFilterPending", pane);

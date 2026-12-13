@@ -7,17 +7,28 @@ namespace GmcSmeta.App;
 
 public partial class ProcurementPane
 {
-    private int _buyFilterGeneration;
-    private bool _buyFilterPending;
-    private CancellationTokenSource? _buyFilterCancellation;
+    private readonly GridSearchRequestSlot _buyFilterRequest = new();
+    private GridSearchDebounce? _buySearchDebounce;
+    private bool _buyFilterPending => _buyFilterRequest.IsPending;
 
     private void CancelBuyFilter()
     {
-        ++_buyFilterGeneration;
-        _buyFilterPending = false;
-        var cancellation = _buyFilterCancellation;
-        _buyFilterCancellation = null;
-        cancellation?.Cancel();
+        _buySearchDebounce?.Stop();
+        _buyFilterRequest.Cancel();
+    }
+
+    private void QueueBuySearch()
+    {
+        if (_rebuildingScopeFilters || ProcurementSearchBox is null) return;
+        // New text invalidates an in-flight plan immediately, not at the
+        // end of the typing debounce. Keep the requested view dirty on hide/edit.
+        CancelBuyFilter();
+        _categoryRefreshPending = true;
+        if (!IsLoaded || !IsVisible) return;
+        _buySearchDebounce ??= GridSearchDebounce.Create(RequestBuyFilter,
+            () => IsLoaded && IsVisible,
+            () => _batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid), delayMs: 170);
+        _buySearchDebounce.Schedule(ProcurementSearchBox.Text);
     }
 
     // Only the detached rows and captured filter values are read on the worker.
@@ -103,24 +114,21 @@ public partial class ProcurementPane
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
 
         CancelBuyFilter();
-        var generation = _buyFilterGeneration;
-        using var cancellation = new CancellationTokenSource();
-        _buyFilterCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _buyFilterRequest.Begin();
+        var token = request.Token;
         var attachment = _attachmentGeneration;
         var reload = _reloadGeneration;
         var revision = _revision;
         var liveRows = _allRows;
         var filter = CurrentBuyFilter();
         var systems = new HashSet<long>(_selectedSystemIds);
-        _buyFilterPending = true;
         using var operationTiming = StartupTrace.BeginOperation();
         try
         {
             // Copy mutable binding values on the Dispatcher; no WPF objects are copied.
             var snapshot = liveRows.Select(row => row.CopyForFilter()).ToArray();
             var plan = await Task.Run(() => BuildBuyFilterPlan(snapshot, filter, systems, token), token);
-            if (generation != _buyFilterGeneration || attachment != _attachmentGeneration ||
+            if (!request.IsCurrent || attachment != _attachmentGeneration ||
                 reload != _reloadGeneration || revision != _revision || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
                 GridEditInteraction.HasPendingEdit(BuyGrid)) return;
@@ -132,16 +140,11 @@ public partial class ProcurementPane
         }
         catch (Exception ex)
         {
-            if (generation == _buyFilterGeneration && IsLoaded)
+            if (request.IsCurrent && attachment == _attachmentGeneration &&
+                reload == _reloadGeneration && revision == _revision &&
+                IsLoaded && IsVisible && ReferenceEquals(liveRows, _allRows) &&
+                filter == CurrentBuyFilter())
                 SetStatus("Ошибка фильтра закупок: " + ex.Message);
-        }
-        finally
-        {
-            if (generation == _buyFilterGeneration)
-            {
-                _buyFilterPending = false;
-                _buyFilterCancellation = null;
-            }
         }
     }
 }

@@ -39,8 +39,7 @@ public partial class ProcurementPane
 
     private void ClearProcurementSearch_Click(object sender, RoutedEventArgs e)
     {
-        ProcurementSearchBox.Clear();
-        ProcurementSearchBox.Focus();
+        GridSearchDebounce.ClearAndFocus(ProcurementSearchBox);
     }
 
     private void ProcurementFilterLayout_SizeChanged(object sender, SizeChangedEventArgs e)

@@ -261,3 +261,7 @@
 ## 13.12 — shared row index и быстрый no-op КП (.03/.04/.11/.12)
 - 13.12.2026 — GRID-UNIFY-01.03/.04/.11/.12 PARTIAL: общий UniqueIndices для cached authoritative row indices закупок/выдачи и visible procurement index; duplicate ID rejects sparse path, filter reports explicit invalid snapshot. КП skips exact unchanged reusable projection before selection map/viewport capture, uses shared pending-edit and CurrentCell guards; existing structural/revision/neighbor and write paths unchanged. Source checks added; сборка/WPF/замеры не выполнялись; 12 PARTIAL/0 DONE.
 - Приёмка: unchanged reference sequence, same ID/new reference, filtered/sorted/grouped fallback, duplicate ID and new snapshot, neighbor after deletion, selected hidden column.
+
+## 13.12 — общий lifecycle поиска закупок (.05/.11)
+- 13.12.2026 — GRID-UNIFY-01.05/.11 PARTIAL: закупки используют GridSearchRequestSlot и GridSearchDebounce вместо собственного CTS/generation/pending и Task.Delay(170) на каждый символ. Новая строка сразу отменяет устаревший worker, очистка немедленна при свободном редакторе, прежние 170 мс только для набора. Dirty сохраняется при hide/busy, CancelBuyFilter останавливает таймер, ошибки fenced по owner/attachment/reload/revision/rows/query. SQL writers/mandatory readback/FIFO/Undo unchanged. Source checks updated; Windows/SQL/build/test not run; 12 PARTIAL/0 DONE.
+- Приёмка: быстрый набор, отмена worker, очистка, hide/show, ввод при редактировании, reload и отказ устаревшей ошибки. Замеры не выполнены.
