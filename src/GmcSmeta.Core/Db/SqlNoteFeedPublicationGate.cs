@@ -28,6 +28,25 @@ public sealed class SqlNoteFeedView
     internal FrozenSet<long> Positions { get; }
     public SqlPositionFeedFields Fields { get; }
     internal bool IsTotalsArticles => (Fields & SqlPositionFeedFields.TotalsArticles) != 0;
+    internal FrozenSet<long>? FinancialRows { get; }
+    internal const SqlPositionFeedFields FinancialRowFields = SqlPositionFeedFields.PurchasePrice |
+        SqlPositionFeedFields.WorkCost | SqlPositionFeedFields.WorkSell;
+
+    // Explicit financial projection mode, not a generic mixed edit view.
+    internal static SqlNoteFeedView ForFinancialRows(long contractId, IEnumerable<long> rows)
+        => new(contractId, rows, financial: true);
+
+    private SqlNoteFeedView(long contractId, IEnumerable<long> rows, bool financial)
+        : this(contractId, [contractId], SqlPositionFeedFields.TotalsArticles)
+    {
+        if (!financial) throw new ArgumentException("Explicit financial view required.", nameof(financial));
+        var ids = rows.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        if (ids.Length > SqlFeedSnapshot.MaxLargeRows || ids.Any(id => id <= 0) ||
+            ids.Distinct().Count() != ids.Length)
+            throw new ArgumentException("Exact bounded financial roots required.", nameof(rows));
+        FinancialRows = ids.ToFrozenSet();
+    }
+
 
     public static SqlNoteFeedView ForTotalsArticles(long contractId,
         SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles)
@@ -134,6 +153,17 @@ public sealed class SqlNoteFeedPublicationGate
         return _active = new(_view, _cursor, _pendingSnapshot ??= _pending.ToFrozenSet());
     }
 
+    /// <summary>Protect a whole financial row while its editor/input is pending.
+    /// Contract article and position identities may have equal numeric IDs;
+    /// their masks are disjoint. No second gate or worker is introduced.</summary>
+    public void SetFinancialRowPending(long positionId, bool pending)
+    {
+        RequireOwner();
+        if (_view.FinancialRows?.Contains(positionId) != true)
+            throw new ArgumentOutOfRangeException(nameof(positionId));
+        SetPendingCore(positionId, SqlNoteFeedView.FinancialRowFields, pending);
+    }
+
     // Existing row-wide callers retain conservative protection for every projected field.
     public void SetPending(long positionId, bool pending) => SetPending(positionId, _view.Fields, pending);
 
@@ -143,6 +173,11 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         if (!_view.Positions.Contains(positionId)) throw new ArgumentOutOfRangeException(nameof(positionId));
         if (fields == 0 || (fields & ~_view.Fields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
+        SetPendingCore(positionId, fields, pending);
+    }
+
+    private void SetPendingCore(long positionId, SqlPositionFeedFields fields, bool pending)
+    {
         var changed = false;
         foreach (var field in SqlPositionFeedProjection.FieldGroups.Concat(SqlProcurementFeedProjection.FieldGroups).Concat(SqlTotalsArticleFeed.FieldGroups))
             if ((fields & field) != 0)
