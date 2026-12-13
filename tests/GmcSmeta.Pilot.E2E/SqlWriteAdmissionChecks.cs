@@ -153,6 +153,7 @@ internal static class SqlWriteAdmissionChecks
         results.AddRange(SqlSystemSmrTransferChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlSectionRenameChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlSeparateProcessChecks.Run(cs, session, document, row));
+        results.AddRange(SqlHundredEditQueueChecks.Run(cs, epoch, session, document, row));
         results.AddRange(SqlWriteFeedChecks.Run(cs, epoch, session, document, row));
         return results.ToArray();
 
