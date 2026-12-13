@@ -38,7 +38,7 @@ internal static class SqlFeedSnapshot
         ArgumentNullException.ThrowIfNull(tx);
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Feed requires active Snapshot.");
-        SqlWriteClientAdmission.RequireScopedPilot(conn.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
     }
 
     // Only read-only operations may use this worker. Cancellation is cooperative
