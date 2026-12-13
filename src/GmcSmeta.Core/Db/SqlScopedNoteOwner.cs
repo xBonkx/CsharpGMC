@@ -18,12 +18,22 @@ public sealed class SqlScopedNoteOwner
     private readonly OrderedWriteGate _order;
     private readonly ContractCellSaveQueue _queue;
     private readonly SqlNoteFeedPublicationGate _publication;
-    private readonly Dictionary<long, SqlNoteWriteBaseline> _originals;
-    private readonly Dictionary<long, EditTicket> _editors = [];
-    private readonly Dictionary<long, PendingWrite> _writes = [];
+    private readonly record struct CellKey(long Id, SqlPositionNumericField? Field);
+    private sealed record Cell(SqlNoteWriteBaseline Identity, SqlScopedNumericCell? Number)
+    {
+        internal CellKey Key => new(Identity.PositionId, Number?.Field);
+        internal bool SameEvidence(Cell other) => Key == other.Key &&
+            SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
+            (Number is null ? Identity.OriginalNote.Equals(other.Identity.OriginalNote) :
+                Number.Value.Equals(other.Number!.Value) && Number.FormulaEvidence.Equals(other.Number.FormulaEvidence));
+        internal static Cell From(SqlScopedNumericCell number) => new(number.Identity, number);
+    }
+    private readonly Dictionary<CellKey, Cell> _originals;
+    private readonly Dictionary<CellKey, EditTicket> _editors = [];
+    private readonly Dictionary<CellKey, PendingWrite> _writes = [];
     // One exact last own acknowledged inverse per displayed note. This is
     // deliberately not a document-wide undo stack or a fresh SQL rebase.
-    private readonly Dictionary<long, SaveOutcome> _history = [];
+    private readonly Dictionary<CellKey, SaveOutcome> _history = [];
     private readonly CellEditRecoveryLedger _recovery = new();
     private Task<SqlNoteFeedRefreshState?>? _read;
     private CancellationTokenSource? _readCancellation;
@@ -32,14 +42,14 @@ public sealed class SqlScopedNoteOwner
     private bool _requiresBootstrap;
 
     private SqlScopedNoteOwner(string cs, OrderedWriteGate order, SqlPositionFeedBootstrap bootstrap,
-        string? schema32Nonce)
+        string? schema32Nonce, Dictionary<CellKey, Cell> originals)
     {
         _connectionString = cs;
         _schema32Nonce = schema32Nonce;
-        if (bootstrap.Notes.Any(o => o.Schema32Fixture != (schema32Nonce is not null)))
+        if (originals.Values.Any(o => o.Identity.Schema32Fixture != (schema32Nonce is not null)))
             throw new InvalidOperationException("Note owner bootstrap schema route mismatch.");
         _order = order;
-        _originals = bootstrap.Notes.ToDictionary(o => o.PositionId);
+        _originals = originals;
         _publication = new(bootstrap.View, bootstrap.Cursor);
         _queue = new(new SqlWriteQueueMode(_session, bootstrap.Cursor.ProtocolEpoch,
             prepared => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, prepared))));
@@ -49,42 +59,56 @@ public sealed class SqlScopedNoteOwner
     /// No legacy writer or full estimate snapshot is opened by this owner.</summary>
     public static Task<SqlScopedNoteOwner> OpenOwnedAsync(string connectionString, string nonce,
         long contractId, IEnumerable<long> rows, OrderedWriteGate order, CancellationToken token = default) =>
-        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: false, token);
+        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: false, SqlPositionFeedFields.Note, token);
 
     /// <summary>Explicit synthetic schema32 owner, never ordinary application startup.</summary>
     public static Task<SqlScopedNoteOwner> OpenOwnedSchema32Async(string connectionString, string nonce,
         long contractId, IEnumerable<long> rows, OrderedWriteGate order, CancellationToken token = default) =>
-        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: true, token);
+        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: true, SqlPositionFeedFields.Note, token);
+
+    /// <summary>One isolated owner for note and six logical numeric fields.
+    /// No new queue or polling loop per column.</summary>
+    public static Task<SqlScopedNoteOwner> OpenOwnedSchema32CellsAsync(string connectionString, string nonce,
+        long contractId, IEnumerable<long> rows, SqlPositionFeedFields fields, OrderedWriteGate order,
+        CancellationToken token = default) =>
+        OpenCoreAsync(connectionString, nonce, contractId, rows, order, schema32: true, fields, token);
 
     private static async Task<SqlScopedNoteOwner> OpenCoreAsync(string connectionString, string nonce,
-        long contractId, IEnumerable<long> rows, OrderedWriteGate order, bool schema32, CancellationToken token)
+        long contractId, IEnumerable<long> rows, OrderedWriteGate order, bool schema32, SqlPositionFeedFields fields, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(order);
         if (SynchronizationContext.Current is null)
             throw new InvalidOperationException("A UI synchronization context is required.");
         var thread = Environment.CurrentManagedThreadId;
         var bootstrap = schema32
-            ? await SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(connectionString, nonce, contractId, rows, token)
+            ? await SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(connectionString, nonce, contractId, rows, fields, token)
             : await SqlPositionFeedBootstrap.CaptureOwnedNotesAsync(connectionString, nonce, contractId, rows, token);
+        // Logical JSON tokens are extracted on a worker; no full formula maps
+        // are retained by the UI owner after the initial projection.
+        var originals = await Task.Run(() => bootstrap.Notes.Select(o => new Cell(o, null))
+            .Concat(bootstrap.NumericOriginals.Select(o => Cell.From(SqlScopedNumericCell.From(o))))
+            .ToDictionary(o => o.Key), token);
         if (Environment.CurrentManagedThreadId != thread)
             throw new InvalidOperationException("Bootstrap must return to the owning UI thread.");
         token.ThrowIfCancellationRequested();
-        return new(connectionString, order, bootstrap, schema32 ? nonce : null);
+        return new(connectionString, order, bootstrap, schema32 ? nonce : null, originals);
     }
 
     public sealed class EditTicket
     {
         public SqlNoteWriteBaseline Original { get; }
+        public SqlScopedNumericCell? Numeric { get; }
         internal IDisposable Protection { get; }
-        internal EditTicket(SqlNoteWriteBaseline original, IDisposable protection)
-        { Original = original; Protection = protection; }
+        internal EditTicket(SqlNoteWriteBaseline original, IDisposable protection, SqlScopedNumericCell? numeric = null)
+        { Original = original; Protection = protection; Numeric = numeric; }
     }
 
     public sealed record SaveOutcome(bool Published, bool UnknownCommit, string? Error,
         SqlWriteIntent Intent, SqlWriteExecutionResult? Result, SqlNoteWriteHistoryCommand? Inverse)
     {
         internal SqlSchema32NoteCommand? Schema32Inverse { get; init; }
-        public bool HasExactInverse => Inverse is not null || Schema32Inverse is not null;
+        internal SqlPurchasePriceKeyCommand? NumericInverse { get; init; }
+        public bool HasExactInverse => Inverse is not null || Schema32Inverse is not null || NumericInverse is not null;
     }
 
     public sealed record RecoveryItem(CellEditRecoveryLedger.Attempt Input, SqlWriteIntent Intent, SaveOutcome Outcome);
@@ -103,33 +127,48 @@ public sealed class SqlScopedNoteOwner
     public IReadOnlyList<SqlNoteWriteBaseline> DisplayedOriginals()
     {
         RequireOwner();
-        return _originals.Values.OrderBy(o => o.PositionId).ToArray();
+        return _originals.Values.Where(o => o.Number is null).Select(o => o.Identity).OrderBy(o => o.PositionId).ToArray();
     }
 
-    public bool CanEdit(long positionId)
+    public IReadOnlyList<SqlScopedNumericCell> DisplayedNumericCells()
+    {
+        RequireOwner();
+        return _originals.Values.Where(o => o.Number is not null).Select(o => o.Number!)
+            .OrderBy(o => o.PositionId).ThenBy(o => o.Field).ToArray();
+    }
+
+    public bool CanEdit(long positionId) => CanEditCell(new(positionId, null));
+    public bool CanEditNumeric(long positionId, SqlPositionNumericField field) => CanEditCell(new(positionId, field));
+
+    private bool CanEditCell(CellKey key)
     {
         RequireOwner();
         return !_stopping && !_requiresBootstrap && !_queue.Blocked &&
-            _originals.ContainsKey(positionId) && !_editors.ContainsKey(positionId) && !_writes.ContainsKey(positionId);
+            _originals.ContainsKey(key) && !_editors.ContainsKey(key) && !_writes.ContainsKey(key);
     }
 
     public bool HasActiveEditor { get { RequireOwner(); return _editors.Count != 0; } }
     public bool HasUnresolvedInput { get { RequireOwner(); return _writes.Count != 0; } }
     public bool RequiresNewBootstrap { get { RequireOwner(); return _requiresBootstrap || _queue.Blocked; } }
 
-    public EditTicket BeginEdit(long positionId)
+    public EditTicket BeginEdit(long positionId) => BeginCell(new(positionId, null));
+    public EditTicket BeginNumericEdit(long positionId, SqlPositionNumericField field) => BeginCell(new(positionId, field));
+
+    private EditTicket BeginCell(CellKey key)
     {
         RequireOwner();
-        if (!CanEdit(positionId)) throw new InvalidOperationException("This note cannot begin editing.");
-        var edit = new EditTicket(_originals[positionId], _publication.AcquirePending(positionId, SqlPositionFeedFields.Note));
-        _editors.Add(positionId, edit);
+        if (!CanEditCell(key)) throw new InvalidOperationException("This cell cannot begin editing.");
+        var cell = _originals[key];
+        var mask = key.Field is { } field ? SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field)) : SqlPositionFeedFields.Note;
+        var edit = new EditTicket(cell.Identity, _publication.AcquirePending(key.Id, mask), cell.Number);
+        _editors.Add(key, edit);
         return edit;
     }
 
     public void CancelEdit(EditTicket edit)
     {
         RequireEdit(edit);
-        _editors.Remove(edit.Original.PositionId);
+        _editors.Remove(new(edit.Original.PositionId, edit.Numeric?.Field));
         edit.Protection.Dispose();
     }
 
@@ -142,12 +181,24 @@ public sealed class SqlScopedNoteOwner
             throw new InvalidOperationException("The view must be reloaded before accepting this input.");
         // Preparation failures leave the original editor protection in place.
         // Capture at edit-start, never reread SQL to rebase the submitted text.
+        if (edit.Numeric is not null) throw new ArgumentException("Use numeric save for this editor.", nameof(edit));
         var original = edit.Original;
         var schema32Command = _schema32Nonce is null ? null :
             SqlSchema32NoteCommand.Create(_schema32Nonce, original, Guid.NewGuid(), _session, rawInput);
         var intent = schema32Command?.Intent ?? original.CreateIntent(Guid.NewGuid(), _session, rawInput);
         var command = SqlWriteExecutor.Prepare(intent, (ISqlWriteAdapter?)schema32Command ?? new SqlNoteWriteAdapter(original));
-        return Submit(edit, rawInput, command, publish);
+        return Submit(edit, rawInput, command, cell => publish(cell.Identity));
+    }
+
+    public Task<SaveOutcome> SaveNumericAsync(EditTicket edit, string rawInput, Action<SqlScopedNumericCell> publish)
+    {
+        RequireEdit(edit);
+        ArgumentNullException.ThrowIfNull(rawInput);
+        ArgumentNullException.ThrowIfNull(publish);
+        if (_stopping || _requiresBootstrap || _schema32Nonce is null || edit.Numeric is not { } numeric)
+            throw new InvalidOperationException("Exact active owned numeric editor required.");
+        var adapter = SqlPurchasePriceKeyCommand.CreateOwnedLogical(_schema32Nonce, numeric, Guid.NewGuid(), _session, rawInput);
+        return Submit(edit, rawInput, SqlWriteExecutor.Prepare(adapter.Intent, adapter), cell => publish(cell.Number!));
     }
 
     public bool CanApplyInverse(SaveOutcome previous)
@@ -155,12 +206,17 @@ public sealed class SqlScopedNoteOwner
         RequireOwner();
         ArgumentNullException.ThrowIfNull(previous);
         if (!previous.Published || previous.Intent.ClientSessionId != _session ||
-            previous.Intent.Changes.Count != 1 || !previous.HasExactInverse)
+            !previous.HasExactInverse)
             return false;
-        var id = previous.Intent.Changes[0].Target.Id;
-        return CanEdit(id) && _history.TryGetValue(id, out var latest) && ReferenceEquals(latest, previous) &&
-            previous.Result is { } result && SqlWriteReceipt.IsConfirmed(_session, previous.Intent, result) &&
-            _originals[id].OriginalNote.Equals(result.Receipt!.Changes[0].After);
+        var key = new CellKey(previous.Intent.Changes[0].Target.Id, previous.NumericInverse?.Field);
+        if (!CanEditCell(key) || !_history.TryGetValue(key, out var latest) || !ReferenceEquals(latest, previous) ||
+            previous.Result is not { } result || !SqlWriteReceipt.IsConfirmed(_session, previous.Intent, result))
+            return false;
+        var cell = _originals[key];
+        if (cell.Number is not { } numeric)
+            return result.Receipt!.Changes.Count == 1 && cell.Identity.OriginalNote.Equals(result.Receipt.Changes[0].After);
+        return result.Receipt!.Changes.All(change => change.After.Equals(
+            change.Target.Field == SqlPositionNumericPolicy.Column(numeric.Field) ? numeric.Value : numeric.FormulaEvidence));
     }
 
     /// <summary>Execute the exact last own inverse through the same protected
@@ -168,13 +224,32 @@ public sealed class SqlScopedNoteOwner
     /// A peer change not yet displayed still fails the SQL original check.</summary>
     public Task<SaveOutcome> ApplyInverseAsync(SaveOutcome previous, Action<SqlNoteWriteBaseline> publish)
     {
-        RequireOwner();
         ArgumentNullException.ThrowIfNull(publish);
+        ArgumentNullException.ThrowIfNull(previous);
+        if (previous.NumericInverse is not null) throw new ArgumentException("Use numeric inverse for this receipt.");
+        return ApplyInverseCore(previous, cell => publish(cell.Identity));
+    }
+
+    public Task<SaveOutcome> ApplyNumericInverseAsync(SaveOutcome previous, Action<SqlScopedNumericCell> publish)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        ArgumentNullException.ThrowIfNull(previous);
+        if (previous.NumericInverse is null) throw new ArgumentException("Exact numeric inverse required.");
+        return ApplyInverseCore(previous, cell => publish(cell.Number!));
+    }
+
+    private Task<SaveOutcome> ApplyInverseCore(SaveOutcome previous, Action<Cell> publish)
+    {
+        RequireOwner();
         if (!CanApplyInverse(previous))
             throw new InvalidOperationException("The exact last own note inverse is not available.");
         ISqlWriteAdapter adapter;
         SqlWriteIntent intent;
-        if (_schema32Nonce is not null && previous.Schema32Inverse is { } fixture &&
+        if (_schema32Nonce is not null && previous.NumericInverse is { } number && number.FixtureNonce == _schema32Nonce)
+        {
+            adapter = number; intent = number.Intent;
+        }
+        else if (_schema32Nonce is not null && previous.Schema32Inverse is { } fixture &&
             fixture.Nonce == _schema32Nonce)
         {
             adapter = fixture; intent = fixture.Intent;
@@ -185,37 +260,42 @@ public sealed class SqlScopedNoteOwner
         }
         else throw new InvalidOperationException("Inverse belongs to a different schema route.");
         var command = SqlWriteExecutor.Prepare(intent, adapter);
-        var edit = BeginEdit(intent.Changes.Single().Target.Id);
-        try { return Submit(edit, (string?)intent.Changes[0].Desired.Value ?? "", command, publish); }
+        var key = new CellKey(intent.Changes[0].Target.Id, previous.NumericInverse?.Field);
+        var raw = key.Field is { } field
+            ? SqlScopedNumericCell.DisplayEvidence(intent.Changes.Single(c => c.Target.Field == SqlPositionNumericPolicy.Column(field)).Desired,
+                intent.Changes.FirstOrDefault(c => c.Target.Field.StartsWith("formula_", StringComparison.Ordinal))?.Desired)
+            : (string?)intent.Changes[0].Desired.Value ?? "";
+        var edit = BeginCell(key);
+        try { return Submit(edit, raw, command, publish); }
         catch
         {
-            if (_editors.TryGetValue(edit.Original.PositionId, out var current) && ReferenceEquals(current, edit))
+            if (_editors.TryGetValue(key, out var current) && ReferenceEquals(current, edit))
                 CancelEdit(edit);
             throw;
         }
     }
 
     private Task<SaveOutcome> Submit(EditTicket edit, string rawInput, SqlWritePreparedCommand command,
-        Action<SqlNoteWriteBaseline> publish)
+        Action<Cell> publish)
     {
-        var id = edit.Original.PositionId;
-        var input = _recovery.Begin([id], "note", rawInput, "");
+        var key = new CellKey(edit.Original.PositionId, edit.Numeric?.Field);
+        var input = _recovery.Begin([key.Id], key.Field is { } field ? SqlPositionNumericPolicy.Column(field) : "note", rawInput, "");
         var submission = _queue.EnqueueProtectedPosition(command, _order, _publication);
         var pending = new PendingWrite(edit, input, submission, command.Adapter);
-        _writes.Add(id, pending);
-        _history.Remove(id); // consumed on admission, never replay a previous inverse
-        _editors.Remove(id);
+        _writes.Add(key, pending);
+        _history.Remove(key); // consumed on admission, never replay a previous inverse
+        _editors.Remove(key);
         edit.Protection.Dispose(); // queued protection was acquired first
         return pending.Task = CompleteAsync(pending, publish);
     }
 
-    private async Task<SaveOutcome> CompleteAsync(PendingWrite pending, Action<SqlNoteWriteBaseline> publish)
+    private async Task<SaveOutcome> CompleteAsync(PendingWrite pending, Action<Cell> publish)
     {
         var intent = pending.Submission.Intent;
         var receipt = await pending.Submission.Completion;
         RequireOwner();
         var original = pending.Edit.Original;
-        var id = original.PositionId;
+        var key = new CellKey(original.PositionId, pending.Edit.Numeric?.Field);
         if (!receipt.Saved || receipt.ScopedResult is not { } result ||
             !SqlWriteReceipt.IsConfirmed(_session, intent, result))
             return Retain(pending, receipt.UnknownCommit || receipt.Saved,
@@ -224,19 +304,24 @@ public sealed class SqlScopedNoteOwner
         try
         {
             // No second SQL read and no publication after detach/close.
-            if (_stopping || _requiresBootstrap || !ReferenceEquals(_originals[id], original))
+            if (_stopping || _requiresBootstrap || !ReferenceEquals(_originals[key].Identity, original) ||
+                !ReferenceEquals(_originals[key].Number, pending.Edit.Numeric))
                 throw new InvalidOperationException("Confirmed receipt requires a new owner bootstrap.");
             var next = pending.Adapter switch
             {
-                SqlSchema32NoteCommand fixture => fixture.AdvanceConfirmed(result).Single(),
-                SqlNoteWriteHistoryCommand history => history.AdvanceConfirmed(result).Single(),
-                _ => original.AdvanceConfirmed(intent, result)
+                SqlPurchasePriceKeyCommand numeric => Cell.From(numeric.AdvanceOwnedLogical(_session, result)),
+                SqlSchema32NoteCommand fixture => new Cell(fixture.AdvanceConfirmed(result).Single(), null),
+                SqlNoteWriteHistoryCommand history => new Cell(history.AdvanceConfirmed(result).Single(), null),
+                _ => new Cell(original.AdvanceConfirmed(intent, result), null)
             };
             SqlNoteWriteHistoryCommand? inverse = null;
             SqlSchema32NoteCommand? fixtureInverse = null;
+            SqlPurchasePriceKeyCommand? numericInverse = null;
             if (result.Receipt!.Changes.Any(c => !c.Before.Equals(c.After)))
             {
-                if (pending.Adapter is SqlSchema32NoteCommand schema32)
+                if (pending.Adapter is SqlPurchasePriceKeyCommand numeric)
+                    numericInverse = numeric.CreateInverse(_session, result, Guid.NewGuid());
+                else if (pending.Adapter is SqlSchema32NoteCommand schema32)
                     fixtureInverse = schema32.CreateInverse(_session, result, Guid.NewGuid());
                 else
                     inverse = SqlNoteWriteHistoryCommand.CreateInverse(_session, [original], intent, result, Guid.NewGuid());
@@ -245,11 +330,12 @@ public sealed class SqlScopedNoteOwner
             publish(next);
             if (_stopping || _requiresBootstrap)
                 throw new InvalidOperationException("Owner changed while publishing the receipt.");
-            _originals[id] = next;
+            _originals[key] = next;
             pending.Submission.ReleaseAfterOwnerResolution();
-            _writes.Remove(id);
-            var outcome = new SaveOutcome(true, false, null, intent, result, inverse) { Schema32Inverse = fixtureInverse };
-            if (outcome.HasExactInverse) _history[id] = outcome;
+            _writes.Remove(key);
+            var outcome = new SaveOutcome(true, false, null, intent, result, inverse)
+                { Schema32Inverse = fixtureInverse, NumericInverse = numericInverse };
+            if (outcome.HasExactInverse) _history[key] = outcome;
             return outcome;
         }
         catch (Exception ex)
@@ -321,17 +407,29 @@ public sealed class SqlScopedNoteOwner
     {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(publish);
+        if (_originals.Keys.Any(k => k.Field is not null))
+            throw new InvalidOperationException("Use combined cell refresh for numeric views.");
+        return RefreshCellsAsync(publish, _ => { }, token);
+    }
+
+    public Task<SqlNoteFeedRefreshState?> RefreshCellsAsync(Action<IReadOnlyList<SqlNoteWriteBaseline>> publishNotes,
+        Action<IReadOnlyList<SqlScopedNumericCell>> publishNumbers, CancellationToken token = default)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(publishNotes);
+        ArgumentNullException.ThrowIfNull(publishNumbers);
         if (_stopping || _requiresBootstrap || _read is { IsCompleted: false })
             return Task.FromResult<SqlNoteFeedRefreshState?>(null);
         var ticket = _publication.TryBegin();
         if (ticket is null) return Task.FromResult<SqlNoteFeedRefreshState?>(null);
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         _readCancellation = cancellation;
-        return _read = ReadAndPublishAsync(ticket, publish, cancellation);
+        return _read = ReadAndPublishAsync(ticket, publishNotes, publishNumbers, cancellation);
     }
 
     private async Task<SqlNoteFeedRefreshState?> ReadAndPublishAsync(SqlNoteFeedReadTicket ticket,
-        Action<IReadOnlyList<SqlNoteWriteBaseline>> publish, CancellationTokenSource cancellation)
+        Action<IReadOnlyList<SqlNoteWriteBaseline>> publishNotes,
+        Action<IReadOnlyList<SqlScopedNumericCell>> publishNumbers, CancellationTokenSource cancellation)
     {
         try
         {
@@ -350,19 +448,26 @@ public sealed class SqlScopedNoteOwner
             if (!_publication.CanPublish(result)) return null;
             try
             {
-                foreach (var note in result.Originals)
-                    if (!_originals.ContainsKey(note.PositionId) || note.ContractId != ticket.View.ContractId ||
-                        note.ProtocolEpoch != ticket.Cursor.ProtocolEpoch ||
-                        note.Schema32Fixture != (_schema32Nonce is not null))
-                        throw new InvalidOperationException("Readback outside displayed note projection.");
-                if (result.Originals.Count != 0) publish(result.Originals);
+                var numbers = result.NumericOriginals.Count == 0 ? [] :
+                    await Task.Run(() => result.NumericOriginals.Select(SqlScopedNumericCell.From).ToArray(), cancellation.Token);
+                RequireOwner();
+                if (_stopping || cancellation.IsCancellationRequested || !_publication.CanPublish(result)) return null;
+                var cells = result.Originals.Select(o => new Cell(o, null))
+                    .Concat(numbers.Select(Cell.From)).ToArray();
+                foreach (var cell in cells)
+                    if (!_originals.ContainsKey(cell.Key) || cell.Identity.ContractId != ticket.View.ContractId ||
+                        cell.Identity.ProtocolEpoch != ticket.Cursor.ProtocolEpoch ||
+                        cell.Identity.Schema32Fixture != (_schema32Nonce is not null))
+                        throw new InvalidOperationException("Readback outside displayed cell projection.");
+                if (result.Originals.Count != 0) publishNotes(result.Originals);
+                if (numbers.Length != 0) publishNumbers(numbers);
                 if (!_publication.ConfirmPublished(result))
-                    throw new InvalidOperationException("Owner changed during note publication.");
-                foreach (var note in result.Originals)
+                    throw new InvalidOperationException("Owner changed during cell publication.");
+                foreach (var cell in cells)
                 {
-                    if (!_originals[note.PositionId].OriginalNote.Equals(note.OriginalNote))
-                        _history.Remove(note.PositionId);
-                    _originals[note.PositionId] = note;
+                    if (!_originals[cell.Key].SameEvidence(cell))
+                        _history.Remove(cell.Key);
+                    _originals[cell.Key] = cell;
                 }
                 return result.State;
             }
@@ -406,7 +511,7 @@ public sealed class SqlScopedNoteOwner
     {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(edit);
-        if (!_editors.TryGetValue(edit.Original.PositionId, out var current) || !ReferenceEquals(current, edit))
+        if (!_editors.TryGetValue(new(edit.Original.PositionId, edit.Numeric?.Field), out var current) || !ReferenceEquals(current, edit))
             throw new InvalidOperationException("The editor ticket is no longer owned by this view.");
     }
 
