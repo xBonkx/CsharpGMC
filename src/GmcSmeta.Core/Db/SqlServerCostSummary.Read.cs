@@ -92,7 +92,7 @@ public static partial class SqlServerCostSummary
     internal static CostSummaryData Summary(SqlConnection conn, int contractId,
         out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default,
         SqlTransaction? transaction = null, int? rehearsalSchema = null,
-        Dictionary<long, long>? financialProcurements = null)
+        Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
@@ -218,7 +218,7 @@ public static partial class SqlServerCostSummary
         rules = new TagRules();
         using var totalsTiming = StartupTrace.Measure("cost_summary_contract_totals");
         documentTotals = contractId > 0
-            ? Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules, rehearsalSchema: rehearsalSchema, token: token, transaction: transaction).SingleOrDefault()
+            ? Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules, rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture).SingleOrDefault()
             : null;
         token.ThrowIfCancellationRequested();
         return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
