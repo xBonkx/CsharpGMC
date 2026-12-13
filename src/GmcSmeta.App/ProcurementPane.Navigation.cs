@@ -149,25 +149,21 @@ public partial class ProcurementPane
 
     private void ProcurementGroupMenu_Click(object sender, RoutedEventArgs e)
     {
-        var menu = ToolbarMenu(sender);
-        foreach (var option in ViewModes)
-        {
-            var code = option.Code;
-            MenuChoice(menu, option.Label, _viewMode == code, () => { _viewMode = code; RequestBuyFilter(); });
-        }
-        NameWrapPreference.AddMenuItem(menu);
-        menu.IsOpen = true;
+        if (sender is not Button button) return;
+        var attachment = _attachmentGeneration;
+        GridSortMenu.ShowGrouping(button, ProcurementViewPlanner.Modes, _viewMode,
+            () => IsLoaded && IsVisible && attachment == _attachmentGeneration && !_batchBusy,
+            key => { _viewMode = key; RequestBuyFilter(); },
+            reset: () => { _viewMode = _viewSort = "kp"; RequestBuyFilter(); }, nameWrap: true);
     }
 
     private void ProcurementSortMenu_Click(object sender, RoutedEventArgs e)
     {
-        var menu = ToolbarMenu(sender);
-        foreach (var option in ViewSorts)
-        {
-            var code = option.Code;
-            MenuChoice(menu, option.Label, _viewSort == code, () => { _viewSort = code; RequestBuyFilter(); });
-        }
-        menu.IsOpen = true;
+        if (sender is not Button button) return;
+        var attachment = _attachmentGeneration;
+        GridSortMenu.Show(button, ProcurementViewPlanner.Sorts, _viewSort, "kp",
+            () => IsLoaded && IsVisible && attachment == _attachmentGeneration && !_batchBusy,
+            key => { _viewSort = key; RequestBuyFilter(); });
     }
 
     private void ProcurementMore_Click(object sender, RoutedEventArgs e)

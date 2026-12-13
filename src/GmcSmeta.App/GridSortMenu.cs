@@ -35,7 +35,7 @@ internal static class GridSortMenu
 
     internal static void ShowGrouping(Button owner, IReadOnlyList<(string Key, string Title)> choices,
         string current, Func<bool> isCurrent, Action<string> apply,
-        Action? reset = null, Action? collapse = null, Action? expand = null)
+        Action? reset = null, Action? collapse = null, Action? expand = null, bool nameWrap = false)
     {
         if (!CanInvoke(owner, isCurrent)) return;
         var menu = new ContextMenu { PlacementTarget = owner, Placement = PlacementMode.Bottom };
@@ -66,8 +66,9 @@ internal static class GridSortMenu
                 AddCommand("Свернуть все вложенные строки (м², комплектующие)", "Outdent", collapse);
             if (expand is not null)
                 AddCommand("Развернуть всё", "Indent", expand);
-            NameWrapPreference.AddMenuItem(menu);
         }
+        if (nameWrap || collapse is not null || expand is not null)
+            NameWrapPreference.AddMenuItem(menu);
         menu.IsOpen = true;
     }
 

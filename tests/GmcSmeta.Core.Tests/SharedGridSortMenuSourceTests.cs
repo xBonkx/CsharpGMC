@@ -46,6 +46,18 @@ public sealed class SharedGridSortMenuSourceTests
     }
 
     [Fact]
+    public void ProcurementUsesSharedMenusWithoutChangingSortPolicy()
+    {
+        var source = Read("ProcurementPane.Navigation.cs");
+        Assert.Contains("GridSortMenu.ShowGrouping(button, ProcurementViewPlanner.Modes, _viewMode", source);
+        Assert.Contains("GridSortMenu.Show(button, ProcurementViewPlanner.Sorts, _viewSort, \"kp\"", source);
+        Assert.Contains("attachment == _attachmentGeneration && !_batchBusy", source);
+        Assert.Contains("nameWrap: true", source);
+        Assert.Contains("key => { _viewSort = key; RequestBuyFilter(); }", source);
+        Assert.DoesNotContain("frozenOrder: true", source);
+    }
+
+    [Fact]
     public void CostTabsShareVisibleCellCaptureAndCurrentCellRestore()
     {
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid)", Read("EstimateView.Materials.cs"));
@@ -68,8 +80,8 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("if (missing.Remove(row) && missing.Count == 0) return null;", Read("GridRowSequence.cs"));
         Assert.Contains("if (!fence.IsCurrent) return false;", scope);
         Assert.Contains("!IsCurrentRow(grid, item)", scope);
-        Assert.Contains("if (!isCurrent()) return false;", scope);
-        Assert.Contains("return isCurrent();", scope);
+        Assert.Contains("if (!fence.IsCurrent || !isCurrent()) return false;", scope);
+        Assert.Contains("return fence.IsCurrent && isCurrent();", scope);
     }
 
     [Fact]

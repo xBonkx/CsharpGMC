@@ -974,8 +974,7 @@ public partial class ProcurementPane : UserControl
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        if (!BuyGrid.CommitEdit(DataGridEditingUnit.Cell, true) ||
-            !BuyGrid.CommitEdit(DataGridEditingUnit.Row, true) || !CanStartOperation ||
+        if (!GridEditInteraction.TryCommitEditor(BuyGrid) || !CanStartOperation ||
             revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection) ||
             !SelectedBuyingIds().SequenceEqual(ids))

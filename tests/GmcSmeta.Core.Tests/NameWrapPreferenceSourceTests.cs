@@ -22,9 +22,15 @@ public sealed class NameWrapPreferenceSourceTests
         var code = File.ReadAllText(Path.Combine(AppDirectory(), path));
         var start = code.IndexOf("private void " + handler + "(", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var end = code.IndexOf("menu.IsOpen = true;", start, StringComparison.Ordinal);
+        var end = code.IndexOf("\n    }", start, StringComparison.Ordinal);
         Assert.True(end > start);
-        Assert.Contains("NameWrapPreference.AddMenuItem(menu);", code[start..end]);
+        var body = code[start..end];
+        Assert.Contains("GridSortMenu.ShowGrouping(", body);
+        Assert.True(body.Contains("nameWrap: true") || body.Contains("CollapseNestedRows") ||
+            body.Contains("MaterialsSetNestedExpanded"));
+        var shared = AppResourceSource.ReadSource("GridSortMenu.cs");
+        Assert.Contains("if (nameWrap || collapse is not null || expand is not null)", shared);
+        Assert.Contains("NameWrapPreference.AddMenuItem(menu);", shared);
     }
 
     [Theory]

@@ -138,7 +138,8 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("revision != _revision || attachment != _attachmentGeneration || generation != _reloadGeneration", route);
         Assert.Contains("!ReferenceEquals(anchor, BuyGrid.CurrentItem) || !CurrentBuyingSelection(selection)", route);
         Assert.Contains("!SelectedBuyingIds().SequenceEqual(ids)", route);
-        Assert.True(route.IndexOf("CommitEdit", StringComparison.Ordinal) < route.IndexOf("ProcurementOrder_Click(sender, e)", StringComparison.Ordinal));
+        var commit = route.IndexOf("GridEditInteraction.TryCommitEditor(BuyGrid)", StringComparison.Ordinal);
+        Assert.True(commit >= 0 && commit < route.IndexOf("ProcurementOrder_Click(sender, e)", StringComparison.Ordinal));
     }
 
     [Fact]
