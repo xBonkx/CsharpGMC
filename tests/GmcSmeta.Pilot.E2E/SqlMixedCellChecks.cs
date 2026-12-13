@@ -234,7 +234,9 @@ internal static class SqlMixedCellChecks
         hold.Dispose();
         var receipts = Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         queue.WhenIdleAsync().GetAwaiter().GetResult();
-        if (receipts.Any(receipt => receipt.Saved) || !queue.Blocked ||
+        if (receipts.Any(receipt => receipt.Saved || receipt.UnknownCommit) || !queue.Blocked ||
+            !ReferenceEquals(receipts[0].ScopedIntent, queueGroup.Intent) ||
+            !ReferenceEquals(receipts[1].ScopedIntent, later) ||
             !Note(id + 1).OriginalNote.Equals(laterOriginal.OriginalNote))
             throw new Exception("Mixed queue conflict allowed unproven continuation.");
         Pass("mixed_cell_existing_fifo_stops_conservatively_after_unproven_conflict");
