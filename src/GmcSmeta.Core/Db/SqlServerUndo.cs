@@ -20,7 +20,7 @@ public sealed class UndoSnapshot
     private readonly Dictionary<string, List<Dictionary<string, object?>>>? _tables;
     // SQL-owned immutable snapshots share read-only table containers. Large
     // position lists use the same paged copy-on-write storage as grid previews.
-    private readonly Dictionary<string, IReadOnlyList<Dictionary<string, object?>>>? _sqlTables;
+    private readonly Dictionary<string, IReadOnlyList<Dictionary<string, object?>>>? _sharedTables;
     private string? _canonical;
 
     public int ContractId { get; }
@@ -42,33 +42,40 @@ public sealed class UndoSnapshot
             _tables = tables; // preserve the public/historical container contract
             return;
         }
-        _sqlTables = new(tables.Count);
+        _sharedTables = new(tables.Count);
         foreach (var (key, rows) in tables)
-            _sqlTables.Add(key, key == "positions" && rows.Count is >= 2500 and <= 100_000
+            _sharedTables.Add(key, key == "positions" && rows.Count is >= 2500 and <= 100_000
                 ? GridSnapshotBuffer<Dictionary<string, object?>>.CopyFrom(rows)
                 : rows.AsReadOnly());
     }
 
-    private UndoSnapshot(int contractId, Dictionary<string, IReadOnlyList<Dictionary<string, object?>>> sqlTables)
+    private UndoSnapshot(int contractId, Dictionary<string, IReadOnlyList<Dictionary<string, object?>>> sharedTables,
+        bool sqlReadback)
     {
         ContractId = contractId;
-        IsSqlReadback = true;
-        _sqlTables = sqlTables;
+        IsSqlReadback = sqlReadback;
+        _sharedTables = sharedTables;
     }
 
-    // Only the audited receipt callers can invoke this after validating the
-    // actual SQL rows and the exact positions they replace. Copy the supplied
-    // dictionaries, retain every untouched row, table and page by reference.
-    internal UndoSnapshot ReplacePositionRows(IReadOnlyList<(int Index, Dictionary<string, object?> Row)> replacements)
+    // Audited receipt/queue projections provide exact position indices.
+    // Copy supplied dictionaries, retain untouched rows/tables/pages, and
+    // keep hybrid comparison snapshots explicitly non-authoritative.
+    internal UndoSnapshot ReplacePositionRows(IReadOnlyList<(int Index, Dictionary<string, object?> Row)> replacements,
+        bool preserveSqlReadback = true)
     {
-        if (_sqlTables is null)
+        if (_sharedTables is null)
         {
             var legacy = TableNames.ToDictionary(key => key, key => Rows(key).ToList());
             foreach (var (index, row) in replacements)
                 legacy["positions"][index] = new(row);
             return new UndoSnapshot(ContractId, legacy, sqlReadback: false);
         }
-        var tables = new Dictionary<string, IReadOnlyList<Dictionary<string, object?>>>(_sqlTables);
+        // A queue comparison image may share all receipt storage but is not
+        // itself a SQL image. Never promote it to authoritative provenance.
+        var sqlReadback = IsSqlReadback && preserveSqlReadback;
+        if (replacements.Count == 0)
+            return sqlReadback == IsSqlReadback ? this : new UndoSnapshot(ContractId, _sharedTables, sqlReadback);
+        var tables = new Dictionary<string, IReadOnlyList<Dictionary<string, object?>>>(_sharedTables);
         var positions = tables["positions"];
         if (positions is GridSnapshotBuffer<Dictionary<string, object?>> paged)
         {
@@ -82,7 +89,7 @@ public sealed class UndoSnapshot
             foreach (var (index, row) in replacements) copy[index] = new(row);
             tables["positions"] = copy.AsReadOnly();
         }
-        return new UndoSnapshot(ContractId, tables);
+        return new UndoSnapshot(ContractId, tables, sqlReadback);
     }
 
     // The local history runs on the Dispatcher after a confirmed write.
@@ -97,14 +104,14 @@ public sealed class UndoSnapshot
     /// <summary>Строки таблицы снимка; для contract — всегда одна строка.</summary>
     public IReadOnlyList<Dictionary<string, object?>> Rows(string table)
     {
-        if (_sqlTables is not null)
-            return _sqlTables.TryGetValue(table, out var sqlRows) ? sqlRows : Array.Empty<Dictionary<string, object?>>();
+        if (_sharedTables is not null)
+            return _sharedTables.TryGetValue(table, out var sqlRows) ? sqlRows : Array.Empty<Dictionary<string, object?>>();
         return _tables!.TryGetValue(table, out var rows) ? rows : Array.Empty<Dictionary<string, object?>>();
     }
 
-    public IReadOnlyCollection<string> TableNames => _sqlTables is not null ? _sqlTables.Keys : _tables!.Keys;
-    public string Canonical => _canonical ??= _sqlTables is not null
-        ? JsonSerializer.Serialize(_sqlTables, JsonOptions) : JsonSerializer.Serialize(_tables, JsonOptions);
+    public IReadOnlyCollection<string> TableNames => _sharedTables is not null ? _sharedTables.Keys : _tables!.Keys;
+    public string Canonical => _canonical ??= _sharedTables is not null
+        ? JsonSerializer.Serialize(_sharedTables, JsonOptions) : JsonSerializer.Serialize(_tables, JsonOptions);
 
     public override bool Equals(object? obj) => obj is UndoSnapshot other &&
         other.ContractId == ContractId && other.Canonical == Canonical;

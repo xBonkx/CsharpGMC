@@ -682,20 +682,41 @@ public sealed class CellWriteBaseline
         return true;
     }
 
+    // SQL position snapshots are ordered by unique id. Prove alignment
+    // before omitting the dictionary; historical/reordered shapes keep the
+    // original ID lookup and duplicate rejection.
+    private static bool PositionsAligned(IReadOnlyList<Dictionary<string, object?>> before,
+        IReadOnlyList<Dictionary<string, object?>> after)
+    {
+        if (before.Count != after.Count) return false;
+        long previous = 0;
+        for (var i = 0; i < before.Count; i++)
+        {
+            var id = Convert.ToInt64(before[i]["id"], CultureInfo.InvariantCulture);
+            if (id <= previous || id != Convert.ToInt64(after[i]["id"], CultureInfo.InvariantCulture)) return false;
+            previous = id;
+        }
+        return true;
+    }
+
     internal CellWriteBaseline Advance(CellWriteBaseline after, IReadOnlySet<long> ids, string field)
     {
-        var originals = Snapshot.Rows("positions").ToDictionary(
+        if (after.ContractId != ContractId) throw new InvalidOperationException("Снимок другого договора.");
+        var before = Snapshot.Rows("positions");
+        if (!after.Snapshot.TableNames.Contains("positions")) throw new KeyNotFoundException("positions");
+        var positions = after.Snapshot.Rows("positions");
+        var aligned = PositionsAligned(before, positions);
+        var originals = aligned ? null : before.ToDictionary(
             row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture));
-        var tables = after.Snapshot.TableNames.ToDictionary(key => key,
-            key => after.Snapshot.Rows(key).ToList());
-        var positions = tables["positions"];
+        var changed = new List<(int Index, Dictionary<string, object?> Row)>();
         for (var i = 0; i < positions.Count; i++)
         {
             var actual = positions[i];
             var id = Convert.ToInt64(actual["id"], CultureInfo.InvariantCulture);
-            if (!originals.TryGetValue(id, out var old))
+            var old = aligned ? before[i] : originals!.GetValueOrDefault(id);
+            if (old is null)
             {
-                positions[i] = new Dictionary<string, object?>(actual);
+                changed.Add((i, actual));
                 continue;
             }
             var own = ids.Contains(id);
@@ -703,7 +724,6 @@ public sealed class CellWriteBaseline
             // As with ProjectReceipt, snapshot rows are read-only by convention.
             // Copy before changing anything; the committed receipt stays intact.
             var row = new Dictionary<string, object?>(actual);
-            positions[i] = row;
             if (!own || field is not ("name" or "unit"))
                 row["catalog_item_id"] = old.GetValueOrDefault("catalog_item_id");
             var oldText = Convert.ToString(old.GetValueOrDefault("formulas"), CultureInfo.InvariantCulture);
@@ -726,7 +746,8 @@ public sealed class CellWriteBaseline
                 else (currentFormulas ??= new JsonObject())[cell] = JsonNode.Parse(formula);
             }
             row["formulas"] = currentFormulas?.ToJsonString() ?? "{}";
+            changed.Add((i, row));
         }
-        return new CellWriteBaseline(new UndoSnapshot(ContractId, tables), after.Context);
+        return new CellWriteBaseline(after.Snapshot.ReplacePositionRows(changed, preserveSqlReadback: false), after.Context);
     }
 }

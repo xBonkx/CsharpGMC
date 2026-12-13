@@ -432,6 +432,43 @@ public sealed class CellWriteBaselineTests
     }
 
     [Fact]
+    public void QueueAdvanceSharesReceiptPagesButNeverAdoptsColleagueCellOrSqlProvenance()
+    {
+        var tables = new Dictionary<string, List<Dictionary<string, object?>>>
+        {
+            ["contract"] = [new() { ["id"] = 1L }],
+            ["positions"] = Enumerable.Range(1, 2501).Select(i => new Dictionary<string, object?>
+            {
+                ["id"] = (long)i, ["system_id"] = 10L, ["qty"] = 2d, ["price"] = 100d,
+                ["purchase_price"] = 50d, ["work_price"] = null, ["name"] = "Item", ["unit"] = "м",
+                ["note"] = "", ["catalog_item_id"] = null, ["formulas"] = "{}"
+            }).ToList()
+        };
+        var baseline = new CellWriteBaseline(new UndoSnapshot(1, tables, sqlReadback: true), "same");
+        var first = new Dictionary<string, object?>(tables["positions"][0]) { ["purchase_price"] = 60d };
+        var last = new Dictionary<string, object?>(tables["positions"][2500]) { ["purchase_price"] = 70d };
+        var own = baseline.ProjectReceipt(1, "purchase_price", first)!;
+        var actual = own.ProjectReceipt(2501, "purchase_price", last)!;
+        var noForeign = baseline.Advance(own, 1, "purchase_price");
+        Assert.False(noForeign.Snapshot.IsSqlReadback);
+        Assert.Same(own.Snapshot.Rows("positions"), noForeign.Snapshot.Rows("positions"));
+        var hybrid = baseline.Advance(actual, 1, "purchase_price");
+        Assert.False(hybrid.Snapshot.IsSqlReadback);
+        var committedRows = Assert.IsType<GmcSmeta.Core.Domain.GridSnapshotBuffer<Dictionary<string, object?>>>(actual.Snapshot.Rows("positions"));
+        var hybridRows = Assert.IsType<GmcSmeta.Core.Domain.GridSnapshotBuffer<Dictionary<string, object?>>>(hybrid.Snapshot.Rows("positions"));
+        Assert.Equal(9, committedRows.SharedPageCount(hybridRows));
+        Assert.Equal(60d, hybridRows[0]["purchase_price"]);
+        Assert.Equal(50d, hybridRows[2500]["purchase_price"]);
+        Assert.Equal(70d, committedRows[2500]["purchase_price"]);
+        Assert.Same(actual.Snapshot.Rows("contract"), hybrid.Snapshot.Rows("contract"));
+        Assert.NotNull(hybrid.Conflict(actual, 2501, "purchase_price", "80"));
+        Assert.Null(SqlServerDatabase.FreshImage(hybrid, "r", 1, "r"));
+        var reversed = new CellWriteBaseline(new UndoSnapshot(1, tables.ToDictionary(kv => kv.Key,
+            kv => kv.Key == "positions" ? kv.Value.AsEnumerable().Reverse().ToList() : kv.Value.ToList())), "same");
+        Assert.Equal(hybrid.Snapshot.Canonical, reversed.Advance(actual, 1, "purchase_price").Snapshot.Canonical);
+    }
+
+    [Fact]
     public void SingleRowReceiptRejectsUnexpectedShapeOrDependentWriter()
     {
         var before = Baseline();
