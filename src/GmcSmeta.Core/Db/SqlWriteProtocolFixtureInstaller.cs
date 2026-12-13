@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>
-/// Additive installation rehearsal for the nonce-owned schema28 fixture.
+/// Additive installation rehearsal for nonce-owned schema28 / synthetic schema32 fixtures.
 /// The existing probe runner owns database options and creation of the tracked
 /// journal. No migration of business tables, production admission or rollback.
 /// Leaves every business adapter disabled. There is no enable API.
@@ -51,12 +51,9 @@ internal static class SqlWriteProtocolFixtureInstaller
         if (schema32)
         {
             var review = SqlWriteSchemaReview.Capture(conn, tx, nonce);
-            // The tracked journal already exists in this installation phase.
-            // These are the only expected non-admission messages; the synthetic
-            // report is not enough to authorize any real schema32 copy.
-            if (review.Blockers.Any(b => b != "Existing protocol footprint requires separate admission review." &&
-                b != "Schema report is not writer admission; full dependency/permission and two-client proof required."))
-                throw new InvalidOperationException("Schema32 fixture review has unresolved structural blockers.");
+            // Preflight already established the exact journal-only footprint.
+            // Reuse structural validation without interpreting report messages.
+            SqlWriteSchemaReview.RequireSyntheticInstallShape(review);
         }
 
         // Capture finite table membership before creating any DDL. SQL names
