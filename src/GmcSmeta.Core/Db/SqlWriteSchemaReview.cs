@@ -197,6 +197,26 @@ internal static class SqlWriteSchemaReview
     internal static IReadOnlyList<string> Assess(Header header, IReadOnlyList<Column> columns,
         IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<IndexColumn> indexes, IReadOnlyList<Trigger> triggers)
     {
+        var blockers = AssessStructuralShape(header, columns, foreignKeys, indexes, triggers);
+        if (header.ProtocolFootprint) blockers.Add("Existing protocol footprint requires separate admission review.");
+        // Deliberate fixed non-admission result even if the shape looks right.
+        blockers.Add("Schema report is not writer admission; full dependency/permission and two-client proof required.");
+        return blockers.AsReadOnly();
+    }
+
+    // Only the exact nonce-owned installer uses this separate structural
+    // check after its stricter preflight has proved the journal-only footprint.
+    // Never filter human-readable diagnostic messages to grant admission.
+    internal static void RequireSyntheticInstallShape(Report report)
+    {
+        if (AssessStructuralShape(report.Environment, report.Columns, report.ForeignKeys,
+            report.Indexes, report.Triggers).Count != 0)
+            throw new InvalidOperationException("Schema32 fixture review has unresolved structural blockers.");
+    }
+
+    private static List<string> AssessStructuralShape(Header header, IReadOnlyList<Column> columns,
+        IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<IndexColumn> indexes, IReadOnlyList<Trigger> triggers)
+    {
         var blockers = new List<string>();
         if (!Version.TryParse(header.ProductVersion, out var version) || version.Major < 13)
             blockers.Add("SQL Server 2016 or later required for SESSION_CONTEXT and protocol guard SQL.");
@@ -204,7 +224,6 @@ internal static class SqlWriteSchemaReview
         if (!header.MetadataVisible) blockers.Add("Full database metadata visibility not established.");
         if (header.SnapshotState != 1) blockers.Add("Snapshot isolation not enabled.");
         if (!header.Tracking) blockers.Add("Database change tracking not enabled.");
-        if (header.ProtocolFootprint) blockers.Add("Existing protocol footprint requires separate admission review.");
         if (header.Schema != "32" || header.AgreementManifest != "AGR10-expand-1")
             blockers.Add("Exact schema32 and AGR10 manifest required for schema32 review.");
         var byName = columns.ToDictionary(c => (c.Table,c.Name));
@@ -242,8 +261,6 @@ internal static class SqlWriteSchemaReview
                 blockers.Add("Unreviewed primary identity: " + table);
         foreach (var trigger in triggers.Where(t => !t.Disabled))
             blockers.Add("Enabled trigger requires individual review: " + trigger.Table + "." + trigger.Name);
-        // Deliberate fixed non-admission result even if the shape looks right.
-        blockers.Add("Schema report is not writer admission; full dependency/permission and two-client proof required.");
-        return blockers.AsReadOnly();
+        return blockers;
     }
 }
