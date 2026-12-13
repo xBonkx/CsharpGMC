@@ -60,7 +60,9 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("RowViewIndex.FindSection(systemId)", main);
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, selected)", main);
         Assert.Contains("if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;", code);
-        Assert.Contains("ContextMenuIcons.Create(\"Вернуть как в КП\", \"X\")", code);
+        Assert.Contains("GridSortMenu.ShowGrouping(button, modes", code);
+        Assert.Contains("AddCommand(\"Вернуть как в КП\", \"X\", reset)",
+            File.ReadAllText(Path.Combine(app, "GridSortMenu.cs")));
         var icons = File.ReadAllText(Path.Combine(app, "Theme", "ToolbarIcons.xaml"));
         Assert.Contains("x:Key=\"GlyphX\" Figures=\"M6 6l12 12M18 6 6 18\"", icons);
     }

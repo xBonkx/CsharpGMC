@@ -121,7 +121,7 @@ public partial class EstimateView
     private string _materialsSort = "kp";
     private bool _materialsLoading;
     private int _materialsLoadVersion;
-    private CancellationTokenSource? _materialsLoadCancellation;
+    private readonly GridSearchRequestSlot _materialsLoadRequest = new();
     private GridSearchDebounce? _materialsSearchDebounce;
     private bool _materialsSearchDirty;
     private bool _materialsBusy;
@@ -170,10 +170,8 @@ public partial class EstimateView
         // A materials mutation owns its forced readback until it completes.
         if (_materialsBusy || !_materialsLoading) return;
         ++_materialsLoadVersion;
-        var cancellation = _materialsLoadCancellation;
-        _materialsLoadCancellation = null;
         _materialsLoading = false;
-        cancellation?.Cancel();
+        _materialsLoadRequest.Cancel();
     }
 
     private async Task LoadMaterialsAsync(bool force = false)
@@ -183,6 +181,8 @@ public partial class EstimateView
         if (MaterialsView is null && _visibleEstimateMode != "materials") return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         var expected = _serverRevision;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         var publishedBaseline = CapturePublishedCostBaseline(expected, force);
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
@@ -191,9 +191,8 @@ public partial class EstimateView
         _materialsLoading = true;
         _materialsRevision = "";
         var version = ++_materialsLoadVersion;
-        using var cancellation = new CancellationTokenSource();
-        _materialsLoadCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _materialsLoadRequest.Begin();
+        var token = request.Token;
         try
         {
             EnsureMaterialsView();
@@ -203,15 +202,15 @@ public partial class EstimateView
                 ? CaptureMaterialsFilter() : null;
             var snapshot = await Task.Run(async () =>
             {
-                using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
+                using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
                     return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsPreparedProjection?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.TryMaterialsFromPublishedBaseline(publishedBaseline,
-                    _contractId, expected, revision, token) ?? SqlServerCostSummary.MaterialsData(conn, _contractId, token);
-                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)
+                    contract, expected, revision, token) ?? SqlServerCostSummary.MaterialsData(conn, contract, token);
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token)
                     ?? throw new InvalidOperationException("Не прочитан исходный снимок материалов.");
                 if (string.IsNullOrWhiteSpace(revision) ||
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
@@ -220,7 +219,7 @@ public partial class EstimateView
                 return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline,
                     Prepared: (MaterialsPreparedProjection?)PrepareMaterialsProjection(data, options, token, initialFilter));
             }, token);
-            if (token.IsCancellationRequested || version != _materialsLoadVersion ||
+            if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
             if (snapshot.data is null)
             {
@@ -244,14 +243,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
-            if (version == _materialsLoadVersion)
+            if (CostReadCurrent(request, version, _materialsLoadVersion, contract, connection))
                 SetStatus("Материалы: ошибка загрузки — " + ex.Message, true);
         }
         finally
         {
-            if (ReferenceEquals(_materialsLoadCancellation, cancellation))
+            if (request.IsCurrent)
             {
-                _materialsLoadCancellation = null;
+                request.Dispose(); // release ownership before updating UI state
                 _materialsLoading = false;
             }
         }

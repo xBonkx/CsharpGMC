@@ -27,9 +27,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var worker=code.IndexOf("var snapshot = await Task.Run(",capture,StringComparison.Ordinal);
         var before=code.IndexOf("SqlServerDatabase.RevisionAsync(conn, token)",worker,StringComparison.Ordinal);
         var project=code.IndexOf("SqlServerCostSummary.TryMaterialsFromPublishedBaseline(publishedBaseline,",before,StringComparison.Ordinal);
-        var fallback=code.IndexOf("?? SqlServerCostSummary.MaterialsData(conn, _contractId, token)",project,StringComparison.Ordinal);
+        var fallback=code.IndexOf("?? SqlServerCostSummary.MaterialsData(conn, contract, token)",project,StringComparison.Ordinal);
         var after=code.IndexOf("revision != await SqlServerDatabase.RevisionAsync(conn, token)",fallback,StringComparison.Ordinal);
-        var guard=code.IndexOf("version != _materialsLoadVersion",after,StringComparison.Ordinal);
+        var guard=code.IndexOf("!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection)",after,StringComparison.Ordinal);
         Assert.True(capture>=0 && worker>capture && before>worker && project>before && fallback>project && after>fallback && guard>after);
         Assert.Contains("!ConfirmCostTabRevision(expected, snapshot.revision)",code[guard..]);
         Assert.Contains("CacheReadOrWriteInProgress",Read("EstimateView.CostTabQueue.cs","GmcSmeta.App"));

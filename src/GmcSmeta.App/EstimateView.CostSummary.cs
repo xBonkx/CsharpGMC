@@ -154,7 +154,7 @@ public partial class EstimateView
     private bool _summaryBusy;
     private bool _summaryLoading;
     private int _summaryLoadVersion;
-    private CancellationTokenSource? _summaryLoadCancellation;
+    private readonly GridSearchRequestSlot _summaryLoadRequest = new();
     private string _summaryRevision = "";
     private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
         !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
@@ -185,10 +185,8 @@ public partial class EstimateView
         CancelSummarySearchProjection();
         _summaryLoadVersion++;
         ++_summaryViewRestoreGeneration;
-        var cancellation = _summaryLoadCancellation;
-        _summaryLoadCancellation = null;
         _summaryLoading = false;
-        cancellation?.Cancel();
+        _summaryLoadRequest.Cancel();
     }
 
     private void InvalidateCostSummary()
@@ -228,6 +226,8 @@ public partial class EstimateView
         if (_summaryLoading || _summaryCellWorkerActive) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
         var expected = _serverRevision;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         var publishedBaseline = CapturePublishedCostBaseline(expected, force);
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
@@ -238,15 +238,14 @@ public partial class EstimateView
         _summaryRevision = "";
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
-        using var cancellation = new CancellationTokenSource();
-        _summaryLoadCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _summaryLoadRequest.Begin();
+        var token = request.Token;
         try
         {
             var options = CaptureSummaryProjectionOptions();
             var snapshot = await Task.Run(async () =>
             {
-                using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
+                using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(before)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (before != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, before, force))
@@ -254,8 +253,8 @@ public partial class EstimateView
                         Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null,
                         Prepared: (PreparedSummaryProjection?)null);
                 var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
-                    ? cachedSummary! : SqlServerCostSummary.Summary(conn, _contractId, token);
-                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                    ? cachedSummary! : SqlServerCostSummary.Summary(conn, contract, token);
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
                 if (baseline is null || string.IsNullOrWhiteSpace(before) ||
                     before != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
@@ -266,8 +265,8 @@ public partial class EstimateView
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: baseline, Prepared: (PreparedSummaryProjection?)prepared);
             }, token);
-            if (token.IsCancellationRequested || version != _summaryLoadVersion || _detached ||
-                !ConfirmCostTabRevision(expected, snapshot.Revision)) return;
+            if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) ||
+                _detached || !ConfirmCostTabRevision(expected, snapshot.Revision)) return;
             if (snapshot.Data is null)
             {
                 _summaryRevision = snapshot.Revision;
@@ -295,14 +294,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
-            if (version == _summaryLoadVersion)
+            if (CostReadCurrent(request, version, _summaryLoadVersion, contract, connection))
                 SetStatus("Сводная: ошибка загрузки — " + ex.Message, true);
         }
         finally
         {
-            if (ReferenceEquals(_summaryLoadCancellation, cancellation))
+            if (request.IsCurrent)
             {
-                _summaryLoadCancellation = null;
+                request.Dispose(); // release ownership before updating UI state
                 _summaryLoading = false;
                 SummaryUpdateTransferButton();
             }

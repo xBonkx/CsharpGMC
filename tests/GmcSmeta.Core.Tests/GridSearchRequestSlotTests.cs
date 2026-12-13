@@ -39,6 +39,29 @@ public sealed class GridSearchRequestSlotTests
     }
 
     [Fact]
+    public void CancelledLoadCannotFinishNewLoadOrCancelOtherTab()
+    {
+        var materials = new GridSearchRequestSlot();
+        var summary = new GridSearchRequestSlot();
+        using var old = materials.Begin();
+        using var other = summary.Begin();
+        materials.Cancel();
+        using var next = materials.Begin();
+        old.Dispose();
+        old.Dispose();
+        Assert.False(old.IsCurrent);
+        Assert.True(old.Token.IsCancellationRequested);
+        Assert.True(next.IsCurrent);
+        Assert.True(other.IsCurrent);
+        next.Dispose(); // explicit release before updating loading state
+        Assert.False(next.IsCurrent);
+        using var newest = materials.Begin();
+        next.Dispose(); // implicit using disposal must not clear the new owner
+        Assert.True(newest.IsCurrent);
+        Assert.True(other.IsCurrent);
+    }
+
+    [Fact]
     public void CompletedRequestNoLongerOwnsPublicationAndSlotsAreIndependent()
     {
         var left = new GridSearchRequestSlot();

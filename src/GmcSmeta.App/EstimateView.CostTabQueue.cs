@@ -37,6 +37,13 @@ public partial class EstimateView
             ? baseline : null;
     }
 
+    // Read-only request ownership is independent of the SQL writer.
+    // The generation also invalidates dependent search/view projections.
+    private bool CostReadCurrent(GridSearchRequestSlot.Request request, int version,
+        int currentVersion, int contract, string connection) =>
+        request.IsCurrent && version == currentVersion && contract == _contractId &&
+        connection == _sqlConnectionString;
+
     private bool CostTabCanQueue(string mode)
     {
         var pending = Volatile.Read(ref _pendingWrites);

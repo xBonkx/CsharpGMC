@@ -21,10 +21,10 @@ public sealed class TotalsPublishedBaselineSourceTests
         var observed=code.IndexOf("var observed = await SqlServerDatabase.RevisionAsync(conn, token)",worker,StringComparison.Ordinal);
         var expectedGuard=code.IndexOf("if (observed != expected ||",observed,StringComparison.Ordinal);
         var financial=code.IndexOf("CostFinancialSnapshot.ReadTotalsAsync(conn,",expectedGuard,StringComparison.Ordinal);
-        var baseline=code.IndexOf("publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token)",financial,StringComparison.Ordinal);
+        var baseline=code.IndexOf("publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token)",financial,StringComparison.Ordinal);
         var fence=code.IndexOf("if (baseline is null || snapshot.Revision != await SqlServerDatabase.RevisionAsync(conn, token)",baseline,StringComparison.Ordinal);
         Assert.True(fence>baseline,"The SQL revision fence after the baseline must be retained.");
-        var publication=code.IndexOf("token.IsCancellationRequested || version != _totalsLoadVersion",fence,StringComparison.Ordinal);
+        var publication=code.IndexOf("!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection)",fence,StringComparison.Ordinal);
         Assert.True(expected>=0 && capture>expected && loading>capture && worker>loading && observed>worker &&
             expectedGuard>observed && financial>expectedGuard && baseline>financial && fence>baseline && publication>fence);
         Assert.Contains("_detached || !ConfirmCostTabRevision(expected, result.Revision)",code[publication..]);

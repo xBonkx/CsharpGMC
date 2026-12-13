@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -60,7 +61,7 @@ public partial class EstimateView
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision;
     private bool _totalsLoading;
     private int _totalsLoadVersion;
-    private CancellationTokenSource? _totalsLoadCancellation;
+    private readonly GridSearchRequestSlot _totalsLoadRequest = new();
 
     // ------------------------------------------------------------------ lazy UI
     private EstimateTotalsPanel? TotalsView => TotalsPanel?.Child as EstimateTotalsPanel;
@@ -102,11 +103,9 @@ public partial class EstimateView
     private void SupersedeTotalsRead()
     {
         ++_totalsLoadVersion;
-        var cancellation = _totalsLoadCancellation;
-        _totalsLoadCancellation = null;
         _totalsLoading = false;
         SyncTotalsEditAvailability();
-        cancellation?.Cancel();
+        _totalsLoadRequest.Cancel();
     }
 
     private void CancelTotalsRead()
@@ -132,6 +131,8 @@ public partial class EstimateView
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
         if (HasGridEdit(TotalsGrid)) return;
         var expected = _serverRevision;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
         var publishedBaseline = CapturePublishedCostBaseline(expected, false);
         var ownRevision = _costTotalsData is not null && _totalsCellBaseline is not null &&
             _totalsCellBaselineRevision == _totalsRevision ? _totalsRevision : "";
@@ -142,27 +143,26 @@ public partial class EstimateView
         _totalsRevision = "";
         SyncTotalsEditAvailability();
         var version = ++_totalsLoadVersion;
-        using var cancellation = new CancellationTokenSource();
-        _totalsLoadCancellation = cancellation;
-        var token = cancellation.Token;
+        using var request = _totalsLoadRequest.Begin();
+        var token = request.Token;
         try
         {
             EnsureTotalsView();
             var result = await Task.Run(async () =>
             {
-                using var conn = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
+                using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var observed = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(observed)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (observed != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, observed, false))
                     return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed, Baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.MeasureElapsed("embedded_totals_sql_and_projection");
-                var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, _contractId, cachedSummary, cachedRevision, token).ConfigureAwait(false);
-                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, _contractId, token);
+                var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, contract, cachedSummary, cachedRevision, token).ConfigureAwait(false);
+                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
                 if (baseline is null || snapshot.Revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Не подтверждён снимок итогов.");
                 return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision, Baseline: baseline);
             }, token);
-            if (token.IsCancellationRequested || version != _totalsLoadVersion ||
+            if (!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) ||
                 _detached || !ConfirmCostTabRevision(expected, result.Revision)) return;
             if (result.Snapshot is null)
             {
@@ -184,14 +184,14 @@ public partial class EstimateView
         }
         catch (Exception ex)
         {
-            if (version == _totalsLoadVersion)
+            if (CostReadCurrent(request, version, _totalsLoadVersion, contract, connection))
                 SetStatus("Итоги: ошибка загрузки — " + ex.Message, true);
         }
         finally
         {
-            if (ReferenceEquals(_totalsLoadCancellation, cancellation))
+            if (request.IsCurrent)
             {
-                _totalsLoadCancellation = null;
+                request.Dispose(); // release ownership before updating UI state
                 _totalsLoading = false;
                 SyncTotalsEditAvailability();
             }
