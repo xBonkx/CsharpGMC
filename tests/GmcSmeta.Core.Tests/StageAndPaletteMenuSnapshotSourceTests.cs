@@ -82,8 +82,24 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("qty <= (inlineEdit ? (decimal)Eps : 0m)", mutation);
         Assert.Contains("if (inlineEdit) DropEmptySystems", mutation);
         Assert.Contains("StageQtyFormulas(conn, tx, currentId.Value, qtyFormula)", mutation);
+        var inlineStart = code.IndexOf("    private static string? SetStageQtyCore", StringComparison.Ordinal);
+        var inlineEnd = code.IndexOf("    // ---------------------------------------------------------------- внутреннее", inlineStart, StringComparison.Ordinal);
+        Assert.True(inlineStart >= 0 && inlineEnd > inlineStart);
+        var inline = code[inlineStart..inlineEnd];
+        Assert.Contains("StageAllocationCommandPolicy.MatchesQuantity", inline);
+        Assert.Contains("RefreshAllocationMoneyAndRest", inline);
+        Assert.DoesNotContain("BumpPositionRevision", inline);
+        Assert.DoesNotContain("tx.Commit()", inline);
         Assert.DoesNotContain("BumpPositionRevision", mutation);
         Assert.DoesNotContain("tx.Commit()", mutation);
+        var safety = Read("GmcSmeta.Core", "Db/SqlServerStages.Safety.cs");
+        Assert.Contains("StageRowCommitment(conn, tx, stageRowId, includeSignedAct: true)", safety);
+        Assert.Contains("StageRowCommitment(conn, tx, rowId, includeSignedAct: false)", code);
+        Assert.Contains("a.signed=1 AND al.position_id IN", safety);
+        Assert.Contains("m.shipment_id IS NOT NULL", safety);
+        Assert.Contains("sh.fixed=1", safety);
+        Assert.Contains("id=@id OR parent_id=@id", safety);
+        Assert.Contains("SqlDmlCount.Execute(delete) != 1", code);
     }
 
     [Fact]

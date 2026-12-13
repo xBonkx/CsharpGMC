@@ -86,7 +86,7 @@ public static partial class SqlServerStages
                 read.CommandText = """
                     SELECT f.smr_mode,f.smr_amount,f.transport_amount,f.pnr_amount,s.id
                     FROM dbo.contracts f CROSS JOIN dbo.contracts s
-                    WHERE f.id=@full AND s.stage_sum IS NULL
+                    WHERE f.id=@full AND s.stage_of=f.id AND s.object_id=f.object_id AND s.stage_sum IS NULL
                       AND (ISNULL(s.locked,0)=0 OR ISNULL(s.stage_rest,0)=1)
                       AND NOT EXISTS (SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=@full
                           AND signed.stage_sum IS NOT NULL AND ISNULL(signed.stage_rest,0)=0)
@@ -106,13 +106,20 @@ public static partial class SqlServerStages
             var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
             var fullMaterials = materials[fullId];
             var updateSmr = fullMode == "sum";
+            var pending = new List<SqlBatchCommand>(128);
             foreach (var stageId in eligible)
             {
                 var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
-                if (fullMode == "systems") RefreshSystemMoney(conn, tx, fullId, stageId);
-                using var update = new SqlCommand(
+                // System-level refresh retains its original ordering relative to
+                // the contract update. Flush before the next system refresh.
+                if (fullMode == "systems")
+                {
+                    FlushWrites();
+                    RefreshSystemMoney(conn, tx, fullId, stageId);
+                }
+                var update = new SqlBatchCommand(
                     "UPDATE dbo.contracts SET " + (updateSmr ? "smr_amount=@smr, " : "") +
-                    "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2", conn, tx);
+                    "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
                 if (updateSmr)
                     update.Parameters.Add("@smr", SqlDbType.Float).Value =
                         (double)StageMoneyAllocation.Proportional(fullSmr, share);
@@ -121,8 +128,18 @@ public static partial class SqlServerStages
                 update.Parameters.Add("@pnr", SqlDbType.Float).Value =
                     (double)StageMoneyAllocation.Proportional(fullPnr, share);
                 update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
-                if (SqlDmlCount.Execute(update) != 1)
-                    throw new DBConcurrencyException("Этап больше не существует.");
+                update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+                pending.Add(update);
+                if (pending.Count == 128) FlushWrites();
+            }
+            FlushWrites();
+
+            void FlushWrites()
+            {
+                if (pending.Count == 0) return;
+                if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                    throw new DBConcurrencyException("Этап больше не существует или изменил принадлежность.");
+                pending.Clear();
             }
         }
     }

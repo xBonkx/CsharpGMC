@@ -11,6 +11,7 @@ internal static class SqlWriteJournalChecks
         conn.Open();
         using (var ddl = new SqlCommand(SqlWriteProtocolSchema.JournalDdl, conn)) ddl.ExecuteNonQuery();
         using (var track = new SqlCommand("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING", conn)) track.ExecuteNonQuery();
+        using (var noCount = new SqlCommand("SET NOCOUNT ON", conn)) noCount.ExecuteNonQuery();
         SqlWriteIntent Intent(string before, string after, Guid? id = null, Guid? owner = null) =>
             new(id ?? Guid.NewGuid(), owner ?? session, "note", [new(new(SqlWriteEntity.Position, row, "note"),
                 SqlWriteValue.From(before), SqlWriteValue.From(after))]);
@@ -30,6 +31,7 @@ internal static class SqlWriteJournalChecks
         }
         using var observer = new SqlConnection(cs);
         observer.Open();
+        using (var noCount = new SqlCommand("SET NOCOUNT ON", observer)) noCount.ExecuteNonQuery();
         using (var tx = observer.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteScopeLocks.Acquire(observer, tx, Plan(intent), 0);

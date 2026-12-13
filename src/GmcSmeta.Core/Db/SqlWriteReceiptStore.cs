@@ -74,16 +74,8 @@ public static class SqlWriteReceiptStore
         if (receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint)
             throw new InvalidOperationException("Receipt does not belong to this submitted intent.");
-        var payload = SqlWriteReceiptCodec.Encode(receipt);
-        using var command = Command(connection, transaction, intent);
-        command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
-            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification) VALUES(@operation,@session,@hash,@version,1,@receipt,@notification)";
-        command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
-        command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
-        command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
-        command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = payload;
-        command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
-        command.ExecuteNonQuery();
+        InsertTerminal(connection, transaction, intent, SqlWriteReceiptCodec.Encode(receipt),
+            SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch));
     }
 
     /// <summary>
@@ -103,14 +95,30 @@ public static class SqlWriteReceiptStore
     internal static SqlWriteJournalResult FenceKnownMissing(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         Validate(connection, transaction, intent);
+        InsertTerminal(connection, transaction, intent, null, null);
+        return SqlWriteJournalResult.Fenced();
+    }
+
+    // One terminal INSERT for both confirmed business evidence and fences.
+    // No update, retry or commit; require exactly one persisted journal row
+    // under the operation lock, independent of session NOCOUNT.
+    private static void InsertTerminal(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteIntent intent, byte[]? receipt, byte[]? notification)
+    {
+        if ((receipt is null) != (notification is null))
+            throw new InvalidOperationException("Receipt and notification must both be present or both absent.");
         using var command = Command(connection, transaction, intent);
         command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
-            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt) VALUES(@operation,@session,@hash,@version,2,NULL)";
+            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification) " +
+            "VALUES(@operation,@session,@hash,@version,@outcome,@receipt,@notification)";
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
         command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
-        command.ExecuteNonQuery();
-        return SqlWriteJournalResult.Fenced();
+        command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
+        command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
+        command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
+        if (SqlDmlCount.Execute(command) != 1)
+            throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
     }
 
     private static SqlCommand Command(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)

@@ -213,6 +213,22 @@ public static partial class SqlServerStages
                 expectedRevision, rev, documentBaseline); }
             catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
         }
+        if (SetStageQtyCore(conn, tx, fullId, stageId, srcPositionId, qty,
+                expectedStageQty, expectedRest, qtyFormula) is { } problem)
+            return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
+            expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
+
+    // Reuse the live domain mutation after admission and displayed-original proof.
+    // The caller owns transaction, revision/receipt and commit; no new writer.
+    private static string? SetStageQtyCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, long srcPositionId, decimal qty,
+        decimal? expectedStageQty, decimal? expectedRest, string? qtyFormula)
+    {
         string stageTitle, srcName, srcSystemPath;
         var srcSystemId = 0L;
         decimal srcQty, oldQty = 0m;
@@ -225,7 +241,7 @@ public static partial class SqlServerStages
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = srcPositionId;
             read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             using var r = read.ExecuteReader();
-            if (!r.Read()) return SqlServerDatabase.SaveResult.Fail("Строка полного КП не найдена.", rev);
+            if (!r.Read()) return "Строка полного КП не найдена.";
             srcName = r.IsDBNull(0) ? "" : r.GetString(0);
             srcQty = r.IsDBNull(1) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
             srcSystemId = SqlInteger.ReadInt64(r, 2);
@@ -240,8 +256,7 @@ public static partial class SqlServerStages
 
         if (expectedStageQty is decimal seen &&
             !StageAllocationCommandPolicy.MatchesQuantity(oldQty, seen))
-            return SqlServerDatabase.SaveResult.Fail(
-                "Количество этапа изменено в другом окне. Обнови смету.", rev);
+            return "Количество этапа изменено в другом окне. Обнови смету.";
         if (expectedRest is decimal expectedRemaining)
         {
             // Match Python stage_mode.save's snapshot check in the SAME
@@ -263,8 +278,7 @@ public static partial class SqlServerStages
             }
             var actualRest = srcQty - assignedElsewhere;
             if (!StageAllocationCommandPolicy.MatchesQuantity(actualRest, expectedRemaining))
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Распределение по этапам изменилось. Сначала обнови смету.", rev);
+                return "Распределение по этапам изменилось. Сначала обнови смету.";
         }
 
         SetQtyCore(conn, tx, stageId, srcPositionId, srcSystemId, srcSystemPath,
@@ -292,11 +306,7 @@ public static partial class SqlServerStages
         // The full KP is never modified by allocating a stage. Both the
         // stage's money and any computed «Остаток» stay in this transaction.
         RefreshAllocationMoneyAndRest(conn, tx, fullId, [stageId], stageId);
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, documentBefore?.ContractId ?? 0,
-            expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+        return null;
     }
 
     // ---------------------------------------------------------------- внутреннее
@@ -525,42 +535,22 @@ public static partial class SqlServerStages
                     $"«{name[..Math.Min(60, name.Length)]}» есть в КС-2 № {number}. Сначала убери строку из акта.");
             }
         }
-        using (var check = new SqlCommand(
-            "SELECT TOP(1) m.id FROM dbo.movements m WHERE m.position_id IN " +
-            "(SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id) AND m.shipment_id IS NOT NULL", conn, tx))
+        switch (StageRowCommitment(conn, tx, rowId, includeSignedAct: false))
         {
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
-            if (check.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Позиция связана с проведённой выдачей. Проверь ведомость выдачи.");
+            case 2: throw new InvalidOperationException("Позиция связана с проведённой выдачей. Проверь ведомость выдачи.");
+            case 3: throw new InvalidOperationException("Позиция связана с закреплённой ведомостью выдачи.");
         }
-        using (var check = new SqlCommand(
-            "SELECT TOP(1) sl.id FROM dbo.shipment_lines sl JOIN dbo.shipments sh ON sh.id=sl.shipment_id " +
-            "WHERE sl.position_id IN (SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id) AND sh.fixed=1", conn, tx))
-        {
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
-            if (check.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Позиция связана с закреплённой ведомостью выдачи.");
-        }
-        foreach (var table in new[] { "procurement", "movements", "shipment_lines" })
-            using (var delete = new SqlCommand(
-                $"DELETE t FROM dbo.[{table}] AS t WHERE t.position_id IN " +
-                "(SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id)", conn, tx))
-            {
-                delete.Parameters.AddWithValue("@id", rowId);
-                delete.ExecuteNonQuery();
-            }
-        using (var deleteSubs = new SqlCommand(
-            "DELETE FROM dbo.positions WHERE parent_id=@id", conn, tx))
-        {
-            deleteSubs.Parameters.AddWithValue("@id", rowId);
-            deleteSubs.ExecuteNonQuery();
-        }
-        using (var deleteRow = new SqlCommand(
-            "DELETE FROM dbo.positions WHERE id=@id", conn, tx))
-        {
-            deleteRow.Parameters.AddWithValue("@id", rowId);
-            deleteRow.ExecuteNonQuery();
-        }
+        // Keep the five original statements and their dependency order in one
+        // provider command, under the same caller-owned transaction.
+        using var delete = new SqlCommand(
+            "DELETE FROM dbo.procurement WHERE position_id IN " + StageRowPositionSet + "; " +
+            "DELETE FROM dbo.movements WHERE position_id IN " + StageRowPositionSet + "; " +
+            "DELETE FROM dbo.shipment_lines WHERE position_id IN " + StageRowPositionSet + "; " +
+            "DELETE FROM dbo.positions WHERE parent_id=@id; " +
+            "DELETE FROM dbo.positions WHERE id=@id", conn, tx);
+        delete.Parameters.Add("@id", SqlDbType.BigInt).Value = rowId;
+        if (SqlDmlCount.Execute(delete) != 1)
+            throw new DBConcurrencyException("Позиция этапа больше не существует.");
     }
 
     /// <summary>Пустые разделы этапа (созданные под этап) убираются — два прохода, как в Python.</summary>
@@ -835,6 +825,14 @@ public static partial class SqlServerStages
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
+        RenameStageCore(conn, tx, fullId, stageId, text);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+    }
+
+    private static void RenameStageCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, string text)
+    {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Rename);
         var stageName = StageMutationPolicy.ComposeName(ContractName(conn, tx, fullId), text);
         if (stageName.Length > 255)
@@ -844,8 +842,6 @@ public static partial class SqlServerStages
         update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = stageName;
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
         update.ExecuteNonQuery();
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
     }
 
     /// <summary>«Сумма по договору» этапа — для сверки; включает синхронизацию денег полного КП.</summary>
@@ -864,6 +860,14 @@ public static partial class SqlServerStages
         if ((expectedFullId is long expected && expected != fullId) ||
             (documentBaseline is not null && documentBaseline.ContractId != fullId))
             throw new DBConcurrencyException("Этап не принадлежит выбранному полному КП.");
+        SetStageTargetCore(conn, tx, fullId, stageId, sum);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+    }
+
+    private static void SetStageTargetCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, decimal? sum)
+    {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         using (var update = new SqlCommand(
             "UPDATE dbo.contracts SET stage_sum=@sum WHERE id=@id", conn, tx))
@@ -874,8 +878,6 @@ public static partial class SqlServerStages
             update.ExecuteNonQuery();
         }
         SyncParentMoney(conn, tx, fullId);
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
     }
 
     /// <summary>Удалить этап: копия в корзину, защита и перечитывание денег полного КП

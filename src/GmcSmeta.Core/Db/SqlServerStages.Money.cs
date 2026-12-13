@@ -113,6 +113,14 @@ public static partial class SqlServerStages
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
+        SaveStageMoneyCore(conn, tx, fullId, stageId, smr, transport, target);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+    }
+
+    private static void SaveStageMoneyCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, decimal smr, decimal transport, decimal? target)
+    {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         var independent = HasSignedStage(conn, tx, fullId) || target is not null;
         using (var update = new SqlCommand(
@@ -133,8 +141,6 @@ public static partial class SqlServerStages
         }
         if (!independent) RefreshMoney(conn, tx, fullId, stageId);
         SyncParentMoney(conn, tx, fullId);
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
     }
 
     public static IReadOnlyList<StageSystemMoney> ReadStageSystems(string connectionString,
@@ -173,6 +179,14 @@ public static partial class SqlServerStages
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckStageRevision(conn, tx, fullId, expectedRevision, documentBaseline);
+        SaveStageSystemsCore(conn, tx, fullId, stageId, amounts);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        tx.Commit();
+    }
+
+    private static void SaveStageSystemsCore(SqlConnection conn, SqlTransaction tx,
+        long fullId, long stageId, IReadOnlyDictionary<long, decimal> amounts)
+    {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Quantity);
         if (!HasSignedStage(conn, tx, fullId))
             throw new InvalidOperationException(
@@ -203,7 +217,5 @@ public static partial class SqlServerStages
             update.ExecuteNonQuery();
         }
         SyncParentMoney(conn, tx, fullId);
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        tx.Commit();
     }
 }

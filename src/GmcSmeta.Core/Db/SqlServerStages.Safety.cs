@@ -114,24 +114,35 @@ public static partial class SqlServerStages
     {
         if (!StageMutationPolicy.ChangesQuantity(CurrentQty(conn, tx, stageRowId), requestedQuantity))
             return;
-        const string positionSet = "(SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id)";
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) al.act_id FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.signed=1 AND al.position_id IN " +
-            positionSet, stageRowId))
-            throw new InvalidOperationException(
+        switch (StageRowCommitment(conn, tx, stageRowId, includeSignedAct: true))
+        {
+            case 1: throw new InvalidOperationException(
                 "Объём позиции проведён в подписанном КС-2. Изменение этапа отменено.");
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) m.id FROM dbo.movements m WHERE m.shipment_id IS NOT NULL " +
-            "AND m.position_id IN " + positionSet, stageRowId))
-            throw new InvalidOperationException(
+            case 2: throw new InvalidOperationException(
                 "Позиция уже связана с проведённой выдачей. Изменение объёма запрещено.");
-        if (HasReference(conn, tx,
-            "SELECT TOP(1) sl.id FROM dbo.shipment_lines sl " +
-            "JOIN dbo.shipments sh ON sh.id=sl.shipment_id WHERE sh.fixed=1 " +
-            "AND sl.position_id IN " + positionSet, stageRowId))
-            throw new InvalidOperationException(
+            case 3: throw new InvalidOperationException(
                 "Объём позиции входит в закреплённую ведомость выдачи.");
+        }
+    }
+
+    private const string StageRowPositionSet = "(SELECT id FROM dbo.positions WHERE id=@id OR parent_id=@id)";
+
+    // The first blocking dependency wins, as before. Deletion has already
+    // checked ANY act separately, so only the two shared shipment checks apply.
+    private static int StageRowCommitment(SqlConnection conn, SqlTransaction tx,
+        long stageRowId, bool includeSignedAct)
+    {
+        using var cmd = new SqlCommand("SELECT CASE " +
+            (includeSignedAct ? "WHEN EXISTS (SELECT 1 FROM dbo.act_lines al " +
+                "JOIN dbo.acts a ON a.id=al.act_id WHERE a.signed=1 AND al.position_id IN " +
+                StageRowPositionSet + ") THEN 1 " : "") +
+            "WHEN EXISTS (SELECT 1 FROM dbo.movements m WHERE m.shipment_id IS NOT NULL " +
+                "AND m.position_id IN " + StageRowPositionSet + ") THEN 2 " +
+            "WHEN EXISTS (SELECT 1 FROM dbo.shipment_lines sl " +
+                "JOIN dbo.shipments sh ON sh.id=sl.shipment_id WHERE sh.fixed=1 " +
+                "AND sl.position_id IN " + StageRowPositionSet + ") THEN 3 ELSE 0 END", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = stageRowId;
+        return SqlInteger.RequireInt32(cmd.ExecuteScalar());
     }
 
     private static void RequireNoDependentDocuments(SqlConnection conn, SqlTransaction tx, long stageId)

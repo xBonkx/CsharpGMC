@@ -47,6 +47,24 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("StageMoneyAllocation.MaterialLine(qty, price, rules.GetValueOrDefault(id))", method);
         Assert.Contains("result[id] = Money.Round2(result[id])", method);
         Assert.Contains("MaterialsOfMany(conn, tx, eligible.Prepend(fullId))", source);
+        Assert.Contains("s.stage_of=f.id AND s.object_id=f.object_id", source);
+        Assert.Contains("WHERE id=@id2 AND stage_of=@full", source);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)", source);
+        Assert.Contains("if (pending.Count == 128) FlushWrites();", source);
+        Assert.Contains("Any(count => count != 1)", source);
+        var money = Source("SqlServerStages.Money.cs");
+        foreach (var core in new[] { "SaveStageMoneyCore", "SaveStageSystemsCore" })
+        {
+            var start = money.IndexOf("private static void " + core, StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var end = money.IndexOf("\n    }", start, StringComparison.Ordinal);
+            Assert.True(end > start);
+            var mutation = money[start..end];
+            Assert.Contains("RequireEditableStage", mutation);
+            Assert.Contains("SyncParentMoney", mutation);
+            Assert.DoesNotContain("BumpRevision", mutation);
+            Assert.DoesNotContain("tx.Commit()", mutation);
+        }
     }
 
     [Fact]
