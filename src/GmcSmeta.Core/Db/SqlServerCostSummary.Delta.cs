@@ -149,13 +149,16 @@ public static partial class SqlServerCostSummary
     }
 
     internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
-        SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token)
+        SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token,
+        Dictionary<long, Totals.ClientRow>? clientRows = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var ids = ValidateCostRowSelection(view.ContractId, positionIds);
         if (view.FinancialRows is null || ids.Any(id => !view.FinancialRows.Contains(id)))
             throw new SqlWriteDependencyException("Financial root membership changed.");
-        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow) ??
+        if (clientRows is not null && (!view.FinancialClientAmounts || view.FinancialProcurementsByRow is null || clientRows.Count != 0))
+            throw new ArgumentException("Fresh client evidence requires exact client projection.", nameof(clientRows));
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows) ??
             throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
     }
 
@@ -164,7 +167,8 @@ public static partial class SqlServerCostSummary
     // Legacy caller keeps its pre/post revision fence; new caller owns Snapshot.
     private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
         long contractId, long[] ids, CancellationToken token,
-        IReadOnlyDictionary<long, long>? procurementsByRow = null)
+        IReadOnlyDictionary<long, long>? procurementsByRow = null,
+        Dictionary<long, Totals.ClientRow>? clientRows = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -176,7 +180,9 @@ public static partial class SqlServerCostSummary
             cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
         }
         var selection = "(" + string.Join(",", parameters) + ")";
-        cmd.CommandText = (procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql) +
+        var rootSql = clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price" + SummaryPositionFromSql :
+            procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql;
+        cmd.CommandText = rootSql +
             " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
             SummaryComponentsSelectSql + " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
         var rows = new Dictionary<long, CostSummaryRow>(ids.Length);
@@ -205,6 +211,13 @@ public static partial class SqlServerCostSummary
                 if (hasExpected != !reader.IsDBNull(16) ||
                     hasExpected && SqlInteger.ReadInt64(reader, 16) != procurementId)
                     return null;
+            }
+            if (clientRows is not null)
+            {
+                var workPrice = reader.IsDBNull(17) ? 0m :
+                    Money.FromDouble(Convert.ToDouble(reader.GetValue(17), CultureInfo.InvariantCulture));
+                if (!clientRows.TryAdd(row.Id, new Totals.ClientRow(row.Id, checked((int)row.SystemId),
+                    row.Qty, row.UPrice, workPrice))) return null;
             }
         }
         if (rows.Count != ids.Length || !reader.NextResult()) return null;
