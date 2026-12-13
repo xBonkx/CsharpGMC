@@ -33,13 +33,14 @@ public sealed class SqlFinancialArticleSnapshot
         var articles = SqlTotalsArticleFeed.Capture(conn, tx, contractId, token: token, requireCompleteGuardCoverage: true);
         // The narrow article original has already validated schema28 in this
         // transaction. The exact existing financial readers own all formulas.
+        var procurements = includePlanningRows ? new Dictionary<long, long>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var documentTotals, out var rules,
-            token, transaction: tx, rehearsalSchema: 28);
+            token, transaction: tx, rehearsalSchema: 28, financialProcurements: procurements);
         if (documentTotals is null || documentTotals.Id != contractId)
             throw new SqlWriteDependencyException("Financial document totals missing.");
         // The freshly built lists are local to this bootstrap. Wrap instead of
         // copying all rows again, and do not expose mutable predecessors.
-        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id)) : articles.View;
+        var view = includePlanningRows ? SqlNoteFeedView.ForFinancialRows(contractId, summary.Rows.Select(row => row.Id), procurements) : articles.View;
         summary = summary with
         {
             Rows = includePlanningRows ? SqlServerCostSummary.OwnFinancialRows(summary.Rows, token) : Freeze(summary.Rows), Systems = Freeze(summary.Systems),
@@ -84,11 +85,13 @@ public sealed class SqlFinancialArticleSnapshot
         // Prove the whole window BEFORE requesting any current article values.
         // No narrow readback or partial publication if unseen monetary events
         // remain, or a dependent target requires a full financial bootstrap.
-        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token))
+        if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token, View.FinancialProcurements))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
         if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||
-            ticket.Pending.Contains((id, SqlPositionFeedFields.WorkSell))))
+            ticket.Pending.Contains((id, SqlPositionFeedFields.WorkSell)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.FactCost)) ||
+            ticket.Pending.Contains((id, SqlPositionFeedFields.Supplier))))
             return new(new(ticket, page, SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingFinancialRow"), null);
         var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
@@ -121,7 +124,7 @@ public sealed class SqlFinancialArticleSnapshot
         {
             try
             {
-                var observedRows = SqlServerCostSummary.ReadSelectedCostRows(conn, tx, View.ContractId,
+                var observedRows = SqlServerCostSummary.ReadFinancialRootRows(conn, tx, View,
                     rows.Keys.OrderBy(id => id), token);
                 var patched = SqlServerCostSummary.TryPatchPlanningRows(summary, rows, observedRows,
                     out missingCostDelta, token);
@@ -151,7 +154,7 @@ public sealed class SqlFinancialArticleSnapshot
 
     internal static bool TryPlanWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
         IReadOnlySet<long>? financialRows, out Dictionary<long, SqlPositionFeedFields> rows,
-        CancellationToken token = default)
+        CancellationToken token = default, IReadOnlyDictionary<long, long>? procurements = null)
     {
         token.ThrowIfCancellationRequested();
         rows = new();
@@ -172,13 +175,33 @@ public sealed class SqlFinancialArticleSnapshot
                 if ((target.Entity is SqlWriteEntity.Position or SqlWriteEntity.Procurement) && target.Field == "note") continue;
                 // Only known roots from this exact bootstrap, never infer that
                 // an unknown ID is unrelated (it may be a component/outside KP).
-                if (target.Entity != SqlWriteEntity.Position || financialRows?.Contains(target.Id) != true)
-                    return false;
-                var field = SqlPositionFeedProjection.GroupFor(target.Field);
-                if (field == 0 || (field & ~SqlNoteFeedView.FinancialRowFields) != 0)
-                    return false;
-                rows.TryGetValue(target.Id, out var existing);
-                rows[target.Id] = existing | field;
+                long root;
+                SqlPositionFeedFields field;
+                if (target.Entity == SqlWriteEntity.Position)
+                {
+                    root = target.Id;
+                    field = SqlPositionFeedProjection.GroupFor(target.Field);
+                    if (field == 0 || (field & ~SqlNoteFeedView.FinancialRowFields) != 0) return false;
+                }
+                else if (target.Entity == SqlWriteEntity.Procurement && procurements is not null &&
+                    procurements.TryGetValue(target.Id, out root))
+                {
+                    // Source is a supplier/stage companion, not a financial input.
+                    // Order, invoice, date and stage do not feed Summary or Totals.
+                    field = target.Field switch
+                    {
+                        "cost_price" => SqlPositionFeedFields.FactCost,
+                        "supplier_id" => SqlPositionFeedFields.Supplier,
+                        _ => 0
+                    };
+                    if (field == 0 && target.Field is not ("source" or "order_ref" or "invoice_ref" or "due_date" or "stage"))
+                        return false;
+                }
+                else return false;
+                if (financialRows?.Contains(root) != true) return false;
+                if (field == 0) continue;
+                rows.TryGetValue(root, out var existing);
+                rows[root] = existing | field;
                 if (rows.Count > SqlNoteWriteBaseline.MaxRefreshPositions) return false;
             }
         }
