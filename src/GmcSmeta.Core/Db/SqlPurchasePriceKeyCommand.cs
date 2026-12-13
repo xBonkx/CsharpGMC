@@ -128,19 +128,54 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operation, Guid session, string input)
     {
         ArgumentNullException.ThrowIfNull(original);
-        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Identity.Schema32Fixture)
-            throw new InvalidOperationException("Exact owned logical original required.");
-        return Build([new Basis(original.Identity, original.Value, original.FormulaEvidence, null)],
-            original.Field, operation, session, new Dictionary<long, string> { [original.PositionId] = input },
-            null, null, null, nonce);
+        return BuildOwnedLogical(nonce, [original], operation, session,
+            new Dictionary<long, string> { [original.PositionId] = input }, null);
     }
+
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
+        IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(originals);
+        return BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+            operation, session, inputs, atomicGroupId);
+    }
+
+    private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
+        Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
+            throw new InvalidOperationException("Exact owned logical original and group identity required.");
+        ArgumentNullException.ThrowIfNull(inputs);
+        if (rows.Length < (group is null ? 1 : 2) ||
+            rows.Length > (group is null ? 1 : SqlPurchasePriceWriteCommand.MaxPositions) ||
+            rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
+            rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
+            rows.Select(o => o.ContractId).Distinct().Count() != 1 ||
+            rows.Select(o => o.Identity.ProtocolEpoch).Distinct().Count() != 1 ||
+            rows.Select(o => o.Field).Distinct().Count() != 1 ||
+            inputs.Count != rows.Length || rows.Any(o => !inputs.ContainsKey(o.PositionId)))
+            throw new ArgumentException("Exact bounded homogeneous logical group required.");
+        var basis = rows.OrderBy(o => o.PositionId)
+            .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
+        return Build(basis, rows[0].Field, operation, session, inputs, group, null, null, nonce);
+    }
+
+    internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
 
     internal SqlScopedNumericCell AdvanceOwnedLogical(Guid ownerSession, SqlWriteExecutionResult result)
     {
-        if (FixtureNonce is null || originals.Length != 1 || displayGroup is not null || markup || Intent.AtomicGroupId is not null)
+        if (originals.Length != 1 || Intent.AtomicGroupId is not null)
             throw new InvalidOperationException("Exact single owned numeric command required.");
-        var next = AdvanceBasis(SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result)).Single();
-        return new(next.Identity, Field, next.Price, next.Formula);
+        return AdvanceOwnedLogicalCells(ownerSession, result).Single();
+    }
+
+    internal SqlScopedNumericCell[] AdvanceOwnedLogicalCells(Guid ownerSession, SqlWriteExecutionResult result)
+    {
+        if (FixtureNonce is null || displayGroup is not null || markup)
+            throw new InvalidOperationException("Exact direct owned numeric command required.");
+        return AdvanceBasis(SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result))
+            .Select(next => new SqlScopedNumericCell(next.Identity, Field, next.Price, next.Formula)).ToArray();
     }
 
     private static SqlPurchasePriceKeyCommand CreateCore(SqlPurchasePriceOriginal[] rows,
