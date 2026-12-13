@@ -37,10 +37,13 @@ public sealed class SqlNoteFeedView
             throw new ArgumentOutOfRangeException(nameof(fields));
         ContractId = contractId;
         Fields = fields;
-        Positions = positions.ToFrozenSet();
-        if (Positions.Any(id => id <= 0)) throw new ArgumentException("Existing position identities required.", nameof(positions));
         if (procurements is not null)
         {
+            var ids = positions.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+            if (ids.Length > SqlFeedSnapshot.MaxLargeRows ||
+                ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
+                throw new ArgumentException("Exact bounded procurement positions required.", nameof(positions));
+            Positions = ids.ToFrozenSet();
             var entries = procurements.Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
             if (entries.Length > SqlFeedSnapshot.MaxLargeRows ||
                 entries.Length != Positions.Count ||
@@ -49,6 +52,12 @@ public sealed class SqlNoteFeedView
                 entries.Select(p => p.PositionId).Distinct().Count() != entries.Length)
                 throw new ArgumentException("Exact distinct displayed procurement identities required.", nameof(procurements));
             ProcurementPositions = entries.ToFrozenDictionary(p => p.ProcurementId, p => p.PositionId);
+        }
+        else
+        {
+            Positions = positions.ToFrozenSet();
+            if (Positions.Any(id => id <= 0))
+                throw new ArgumentException("Existing position identities required.", nameof(positions));
         }
         if (((fields & SqlPositionFeedFields.ProcurementAll) != 0) != (ProcurementPositions is not null))
             throw new ArgumentException("Procurement field projection requires an explicit displayed identity map.");
