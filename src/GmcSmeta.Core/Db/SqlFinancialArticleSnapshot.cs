@@ -85,7 +85,7 @@ public sealed class SqlFinancialArticleSnapshot
         // A narrow article feed may legitimately ignore row edits. A complete
         // financial projection must NOT do so. Refuse partial windows: reading
         // current article values could otherwise jump ahead of unseen events.
-        if (!IsCompleteArticleWindow(Cursor, readback.Page))
+        if (!IsCompleteArticleWindow(Cursor, readback.Page, token))
             return Resync("FinancialDependenciesChanged");
         if (readback.ArticleFields == 0)
             return new(readback, new(Original, View, readback.Page.Cursor, Amounts, Totals));
@@ -109,8 +109,10 @@ public sealed class SqlFinancialArticleSnapshot
         return new(readback, new(original, View, readback.Page.Cursor, amounts, totals));
     }
 
-    internal static bool IsCompleteArticleWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page)
+    internal static bool IsCompleteArticleWindow(SqlWriteFeedCursor cursor, SqlWriteFeedPage page,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (cursor.IsPartial || page.RequiresResync || page.MoreInWindow || page.Cursor.IsPartial ||
             page.Cursor.ProtocolEpoch != cursor.ProtocolEpoch ||
             page.Cursor.TrackingStartVersion != cursor.TrackingStartVersion ||
@@ -118,6 +120,7 @@ public sealed class SqlFinancialArticleSnapshot
             return false;
         foreach (var notification in page.Notifications)
         {
+            token.ThrowIfCancellationRequested();
             if (notification.ProtocolEpoch != cursor.ProtocolEpoch || notification.CommitVersion <= cursor.Version ||
                 notification.CommitVersion > page.Cursor.Version) return false;
             foreach (var target in notification.Targets)
@@ -125,7 +128,7 @@ public sealed class SqlFinancialArticleSnapshot
                 if (target.Entity == SqlWriteEntity.Contract && SqlTotalsArticleFeed.GroupFor(target.Field) != 0) continue;
                 // Neither note column participates in Summary/Totals. All
                 // other position/procurement fields and unknown scopes fail closed.
-                if (target.Entity is SqlWriteEntity.Position or SqlWriteEntity.Procurement && target.Field == "note") continue;
+                if ((target.Entity is SqlWriteEntity.Position or SqlWriteEntity.Procurement) && target.Field == "note") continue;
                 return false;
             }
         }
