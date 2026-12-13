@@ -143,7 +143,7 @@ internal static class SqlPlainPositionRead
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
-    private static string WithSchema32Eligibility(string template) => template.Replace(
+    internal static string WithSchema32Eligibility(string template) => template.Replace(
         "AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
         Schema32NoteEligibility);
 

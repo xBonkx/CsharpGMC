@@ -86,9 +86,11 @@ public sealed class SqlTotalsArticleOriginal
     private readonly SqlWriteValue[] values;
     internal SqlWriteValue Locked { get; }
     internal SqlWriteValue SmrMode { get; }
+    internal bool Schema32Fixture { get; }
 
-    private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode)
-    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; }
+    private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode,
+        bool schema32Fixture = false)
+    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture; }
 
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
@@ -101,7 +103,7 @@ public sealed class SqlTotalsArticleOriginal
 
     internal bool SameIdentity(SqlTotalsArticleOriginal other) =>
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
-        ProtocolEpoch == other.ProtocolEpoch && Form.Equals(other.Form);
+        ProtocolEpoch == other.ProtocolEpoch && Schema32Fixture == other.Schema32Fixture && Form.Equals(other.Form);
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(IEnumerable<SqlTotalsArticle> selected)
     {
@@ -175,15 +177,21 @@ public sealed class SqlTotalsArticleOriginal
         token.ThrowIfCancellationRequested();
     }
 
+    internal static Task<SqlTotalsArticleOriginal> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+        CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+            (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
+
     internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool schema32Fixture = false)
     {
         RequireReadTransaction(conn, tx, contractId, token);
-        using var cmd = new SqlCommand(OriginalSql, conn, tx);
+        var sql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
+        using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var result = ReadCurrentResult(reader, contractId, token);
+        var result = ReadCurrentResult(reader, contractId, token, schema32Fixture);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article result.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -191,7 +199,7 @@ public sealed class SqlTotalsArticleOriginal
 
     // Consume exactly one identity row. The caller owns the next result set.
     internal static SqlTotalsArticleOriginal ReadCurrentResult(SqlDataReader reader, long contractId,
-        CancellationToken token)
+        CancellationToken token, bool schema32Fixture = false)
     {
         token.ThrowIfCancellationRequested();
         if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
@@ -201,7 +209,7 @@ public sealed class SqlTotalsArticleOriginal
             values[i] = SqlWriteValue.From(reader.IsDBNull(i + 3) ? null : reader.GetDouble(i + 3));
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
-            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)));
+            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)), schema32Fixture);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -231,7 +239,7 @@ public sealed class SqlTotalsArticleOriginal
         foreach (var article in SqlTotalsArticlePolicy.Articles)
             if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
                 next[(int)article] = observed.Value(article);
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture);
     }
 
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
@@ -245,7 +253,7 @@ public sealed class SqlTotalsArticleOriginal
             if (!Value(article).Equals(change.Before)) throw new InvalidOperationException("Article receipt lost its original.");
             next[(int)article] = change.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture);
     }
 }
 
@@ -258,13 +266,16 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public const string HistoryKind = "totals_internal_articles_history";
     public const string ClientKind = "totals_client_articles";
     public const string ClientHistoryKind = "totals_client_articles_history";
+    internal const string FixtureKind = "fixture32_totals_articles";
+    internal string? FixtureNonce { get; }
     private readonly SqlTotalsArticleOriginal original;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent)
+    private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
+        FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
         scope = new(original.IdentityScopes()
@@ -273,9 +284,23 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     }
 
     public static SqlTotalsArticleCommand Create(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
-        IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId = null)
+        IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId = null) =>
+        CreateCore(original, operationId, session, amounts, atomicGroupId, null);
+
+    internal static SqlTotalsArticleCommand CreateOwnedSchema32(string nonce, SqlTotalsArticleOriginal original,
+        Guid operationId, Guid session, IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId = null)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _))
+            throw new InvalidOperationException("Exact owned fixture nonce required.");
+        return CreateCore(original, operationId, session, amounts, atomicGroupId, nonce);
+    }
+
+    private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
+        IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId, string? fixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(original);
+        if (original.Schema32Fixture != (fixtureNonce is not null))
+            throw new ArgumentException("Article original belongs to a different schema route.", nameof(original));
         ArgumentNullException.ThrowIfNull(amounts);
         if (amounts.Count is < 1 or > 9 || amounts.Count > 1 && atomicGroupId is null)
             throw new ArgumentException("Explicit identity required for a bounded article group.");
@@ -284,14 +309,15 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var client = selected.Any(SqlTotalsArticlePolicy.IsClient);
         var changes = amounts.Select(pair => new SqlWriteChange(original.Target(pair.Key),
             original.Value(pair.Key), SqlTotalsArticlePolicy.Prepare(pair.Key, pair.Value)));
-        return new(original, new(operationId, session, client ? ClientKind : CommandKind, changes, original.Dependencies(selected),
-            atomicGroupId, original.ProtocolEpoch));
+        return new(original, new(operationId, session, fixtureNonce is not null ? FixtureKind : client ? ClientKind : CommandKind,
+            changes, original.Dependencies(selected), atomicGroupId, original.ProtocolEpoch), fixtureNonce);
     }
 
     public SqlTotalsArticleCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
-        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId, Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
-        return new(original.Advance(result.Receipt!), inverse);
+        var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId,
+            FixtureNonce is not null ? FixtureKind : Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
+        return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -312,7 +338,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId);
+        var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
