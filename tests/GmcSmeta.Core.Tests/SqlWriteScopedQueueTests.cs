@@ -340,4 +340,54 @@ public sealed class SqlWriteScopedQueueTests
         Assert.Null(rejected.ScopedResult);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProtectedPositionSubmissionRetainsInputUntilOwnerResolution(bool unknown)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var publication = new SqlNoteFeedPublicationGate(new(7, [1, 2]), new(epoch, 10, 2, 1));
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+            Task.FromResult(unknown ? new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed) : Confirm(c))));
+        var intent = new SqlWriteIntent(Guid.NewGuid(), session, "queue_probe",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+            [new(new(SqlWriteEntity.Position, 1, "system_id"), SqlWriteValue.From(11L)),
+             new(new(SqlWriteEntity.System, 11, "contract_id"), SqlWriteValue.From(7L))],
+            protocolEpoch: epoch);
+        var stale = publication.TryBegin()!;
+        var submission = queue.EnqueueProtectedPosition(SqlWriteExecutor.Prepare(intent, new Adapter()), gate, publication);
+        Assert.Same(intent, submission.Intent);
+        Assert.Throws<InvalidOperationException>(submission.ReleaseAfterOwnerResolution);
+        Assert.Null(publication.TryBegin());
+        publication.Release(stale);
+        var current = publication.TryBegin()!;
+        Assert.Contains((1L, SqlPositionFeedFields.Note), current.Pending);
+        hold.Dispose();
+        // Keep this test on the gate's owner thread; the actual queue uses a worker.
+        var receipt = submission.Completion.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        Assert.Equal(!unknown, receipt.Saved);
+        Assert.Equal(unknown, receipt.UnknownCommit);
+        Assert.Same(intent, receipt.ScopedIntent);
+        publication.Release(current);
+        current = publication.TryBegin()!;
+        Assert.Contains((1L, SqlPositionFeedFields.Note), current.Pending);
+        publication.Release(current);
+        if (!unknown)
+        {
+            // Simulate successful local receipt publication by the owner.
+            submission.ReleaseAfterOwnerResolution();
+            Assert.Empty(publication.TryBegin()!.Pending);
+        }
+        else
+        {
+            // No journal reconciliation in this pure test: keep protection and input.
+            Assert.True(queue.Blocked);
+            Assert.Contains((1L, SqlPositionFeedFields.Note), publication.TryBegin()!.Pending);
+            publication.Close();
+        }
+    }
+
 }
