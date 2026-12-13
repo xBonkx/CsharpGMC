@@ -75,6 +75,25 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
     }
 
+    // Administrative/review entry only: verify provenance within the caller's
+    // transaction before inventory, DDL or admission changes. Never a hot-cell query.
+    internal static void RequireOwnedFixture(SqlConnection conn, SqlTransaction tx,
+        string nonce, CancellationToken token = default)
+    {
+        RequireOwnedFixtureTarget(conn.ConnectionString, nonce);
+        RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn))
+            throw new InvalidOperationException("Active owned fixture transaction required.");
+        token.ThrowIfCancellationRequested();
+        using var identity = new SqlCommand("SELECT CASE WHEN " + OwnedFixturePredicate +
+            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+        identity.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+        using var cancel = SqlReadCancellation.Register(identity, token);
+        if (!Equals(identity.ExecuteScalar(), 1))
+            throw new InvalidOperationException("Owned fixture identity mismatch.");
+        token.ThrowIfCancellationRequested();
+    }
+
     internal const string OwnedFixturePredicate = """
         CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
         AND (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
