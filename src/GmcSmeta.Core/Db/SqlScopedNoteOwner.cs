@@ -21,6 +21,9 @@ public sealed class SqlScopedNoteOwner
     private readonly Dictionary<long, SqlNoteWriteBaseline> _originals;
     private readonly Dictionary<long, EditTicket> _editors = [];
     private readonly Dictionary<long, PendingWrite> _writes = [];
+    // One exact last own acknowledged inverse per displayed note. This is
+    // deliberately not a document-wide undo stack or a fresh SQL rebase.
+    private readonly Dictionary<long, SaveOutcome> _history = [];
     private readonly CellEditRecoveryLedger _recovery = new();
     private Task<SqlNoteFeedRefreshState?>? _read;
     private CancellationTokenSource? _readCancellation;
@@ -87,9 +90,9 @@ public sealed class SqlScopedNoteOwner
     public sealed record RecoveryItem(CellEditRecoveryLedger.Attempt Input, SqlWriteIntent Intent, SaveOutcome Outcome);
 
     private sealed class PendingWrite(EditTicket edit, CellEditRecoveryLedger.Attempt input,
-        ContractCellSaveQueue.ProtectedPositionSubmission submission, SqlSchema32NoteCommand? schema32Command)
+        ContractCellSaveQueue.ProtectedPositionSubmission submission, ISqlWriteAdapter adapter)
     {
-        internal SqlSchema32NoteCommand? Schema32Command { get; } = schema32Command;
+        internal ISqlWriteAdapter Adapter { get; } = adapter;
         internal EditTicket Edit { get; } = edit;
         internal CellEditRecoveryLedger.Attempt Input { get; } = input;
         internal ContractCellSaveQueue.ProtectedPositionSubmission Submission { get; } = submission;
@@ -144,11 +147,64 @@ public sealed class SqlScopedNoteOwner
             SqlSchema32NoteCommand.Create(_schema32Nonce, original, Guid.NewGuid(), _session, rawInput);
         var intent = schema32Command?.Intent ?? original.CreateIntent(Guid.NewGuid(), _session, rawInput);
         var command = SqlWriteExecutor.Prepare(intent, (ISqlWriteAdapter?)schema32Command ?? new SqlNoteWriteAdapter(original));
-        var input = _recovery.Begin([original.PositionId], "note", rawInput, "");
+        return Submit(edit, rawInput, command, publish);
+    }
+
+    public bool CanApplyInverse(SaveOutcome previous)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(previous);
+        if (!previous.Published || previous.Intent.ClientSessionId != _session ||
+            previous.Intent.Changes.Count != 1 || !previous.HasExactInverse)
+            return false;
+        var id = previous.Intent.Changes[0].Target.Id;
+        return CanEdit(id) && _history.TryGetValue(id, out var latest) && ReferenceEquals(latest, previous) &&
+            previous.Result is { } result && SqlWriteReceipt.IsConfirmed(_session, previous.Intent, result) &&
+            _originals[id].OriginalNote.Equals(result.Receipt!.Changes[0].After);
+    }
+
+    /// <summary>Execute the exact last own inverse through the same protected
+    /// FIFO; successful inverse returns its opposite (redo). Never rebase.
+    /// A peer change not yet displayed still fails the SQL original check.</summary>
+    public Task<SaveOutcome> ApplyInverseAsync(SaveOutcome previous, Action<SqlNoteWriteBaseline> publish)
+    {
+        RequireOwner();
+        ArgumentNullException.ThrowIfNull(publish);
+        if (!CanApplyInverse(previous))
+            throw new InvalidOperationException("The exact last own note inverse is not available.");
+        ISqlWriteAdapter adapter;
+        SqlWriteIntent intent;
+        if (_schema32Nonce is not null && previous.Schema32Inverse is { } fixture &&
+            fixture.Nonce == _schema32Nonce)
+        {
+            adapter = fixture; intent = fixture.Intent;
+        }
+        else if (_schema32Nonce is null && previous.Inverse is { } ordinary)
+        {
+            adapter = ordinary; intent = ordinary.Intent;
+        }
+        else throw new InvalidOperationException("Inverse belongs to a different schema route.");
+        var command = SqlWriteExecutor.Prepare(intent, adapter);
+        var edit = BeginEdit(intent.Changes.Single().Target.Id);
+        try { return Submit(edit, (string?)intent.Changes[0].Desired.Value ?? "", command, publish); }
+        catch
+        {
+            if (_editors.TryGetValue(edit.Original.PositionId, out var current) && ReferenceEquals(current, edit))
+                CancelEdit(edit);
+            throw;
+        }
+    }
+
+    private Task<SaveOutcome> Submit(EditTicket edit, string rawInput, SqlWritePreparedCommand command,
+        Action<SqlNoteWriteBaseline> publish)
+    {
+        var id = edit.Original.PositionId;
+        var input = _recovery.Begin([id], "note", rawInput, "");
         var submission = _queue.EnqueueProtectedPosition(command, _order, _publication);
-        var pending = new PendingWrite(edit, input, submission, schema32Command);
-        _writes.Add(original.PositionId, pending);
-        _editors.Remove(original.PositionId);
+        var pending = new PendingWrite(edit, input, submission, command.Adapter);
+        _writes.Add(id, pending);
+        _history.Remove(id); // consumed on admission, never replay a previous inverse
+        _editors.Remove(id);
         edit.Protection.Dispose(); // queued protection was acquired first
         return pending.Task = CompleteAsync(pending, publish);
     }
@@ -170,14 +226,17 @@ public sealed class SqlScopedNoteOwner
             // No second SQL read and no publication after detach/close.
             if (_stopping || _requiresBootstrap || !ReferenceEquals(_originals[id], original))
                 throw new InvalidOperationException("Confirmed receipt requires a new owner bootstrap.");
-            var next = pending.Schema32Command is { } fixture
-                ? fixture.AdvanceConfirmed(result).Single()
-                : original.AdvanceConfirmed(intent, result);
+            var next = pending.Adapter switch
+            {
+                SqlSchema32NoteCommand fixture => fixture.AdvanceConfirmed(result).Single(),
+                SqlNoteWriteHistoryCommand history => history.AdvanceConfirmed(result).Single(),
+                _ => original.AdvanceConfirmed(intent, result)
+            };
             SqlNoteWriteHistoryCommand? inverse = null;
             SqlSchema32NoteCommand? fixtureInverse = null;
             if (result.Receipt!.Changes.Any(c => !c.Before.Equals(c.After)))
             {
-                if (pending.Schema32Command is { } schema32)
+                if (pending.Adapter is SqlSchema32NoteCommand schema32)
                     fixtureInverse = schema32.CreateInverse(_session, result, Guid.NewGuid());
                 else
                     inverse = SqlNoteWriteHistoryCommand.CreateInverse(_session, [original], intent, result, Guid.NewGuid());
@@ -189,7 +248,9 @@ public sealed class SqlScopedNoteOwner
             _originals[id] = next;
             pending.Submission.ReleaseAfterOwnerResolution();
             _writes.Remove(id);
-            return new(true, false, null, intent, result, inverse) { Schema32Inverse = fixtureInverse };
+            var outcome = new SaveOutcome(true, false, null, intent, result, inverse) { Schema32Inverse = fixtureInverse };
+            if (outcome.HasExactInverse) _history[id] = outcome;
+            return outcome;
         }
         catch (Exception ex)
         {
@@ -297,7 +358,12 @@ public sealed class SqlScopedNoteOwner
                 if (result.Originals.Count != 0) publish(result.Originals);
                 if (!_publication.ConfirmPublished(result))
                     throw new InvalidOperationException("Owner changed during note publication.");
-                foreach (var note in result.Originals) _originals[note.PositionId] = note;
+                foreach (var note in result.Originals)
+                {
+                    if (!_originals[note.PositionId].OriginalNote.Equals(note.OriginalNote))
+                        _history.Remove(note.PositionId);
+                    _originals[note.PositionId] = note;
+                }
                 return result.State;
             }
             catch

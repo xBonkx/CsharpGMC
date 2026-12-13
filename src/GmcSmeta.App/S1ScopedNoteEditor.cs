@@ -15,11 +15,14 @@ internal sealed class S1ScopedNoteEditor : StackPanel
     private SqlNoteWriteBaseline _shown;
     private bool _saving;
     private bool _retained;
+    private SqlScopedNoteOwner.SaveOutcome? _history;
+    private bool _redo;
     private readonly TextBlock _status = new();
     internal TextBox Input { get; } = new() { MinWidth = 240, IsReadOnly = true };
     internal Button EditButton { get; } = new() { Content = "Изменить" };
     internal Button SaveButton { get; } = new() { Content = "Сохранить" };
     internal Button CancelButton { get; } = new() { Content = "Отмена ввода" };
+    internal Button HistoryButton { get; } = new() { Content = "Отменить правку" };
     internal Task<SqlScopedNoteOwner.SaveOutcome>? LastSave { get; private set; }
     internal bool IsSaving => _saving;
 
@@ -35,11 +38,13 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         buttons.Children.Add(EditButton);
         buttons.Children.Add(SaveButton);
         buttons.Children.Add(CancelButton);
+        buttons.Children.Add(HistoryButton);
         Children.Add(buttons);
         Children.Add(_status);
         EditButton.Click += (_, _) => Begin();
         SaveButton.Click += async (_, _) => await CommitAsync();
         CancelButton.Click += (_, _) => Cancel();
+        HistoryButton.Click += async (_, _) => await HistoryAsync();
         UpdateControls();
     }
 
@@ -82,6 +87,8 @@ internal sealed class S1ScopedNoteEditor : StackPanel
             _edit = null; // owner transferred the protection to its FIFO
             var result = await LastSave;
             _retained = !result.Published;
+            _history = result.Published && result.HasExactInverse ? result : null;
+            _redo = false;
             _status.Text = result.Published ? "Подтверждено SQL." :
                 result.UnknownCommit ? "Исход COMMIT неизвестен. Ввод сохранён для сверки." :
                 "Требуется сверка. Ввод сохранён.";
@@ -98,6 +105,29 @@ internal sealed class S1ScopedNoteEditor : StackPanel
             _saving = false;
             UpdateControls();
         }
+    }
+
+    private async Task HistoryAsync()
+    {
+        if (_edit is not null || _saving || _retained || _history is null ||
+            !_owner.CanApplyInverse(_history)) return;
+        _saving = true;
+        LastSave = null;
+        _status.Text = "Сохранение отмены/повтора…";
+        UpdateControls();
+        try
+        {
+            LastSave = _owner.ApplyInverseAsync(_history, PublishConfirmed);
+            var result = await LastSave;
+            _retained = !result.Published;
+            _history = result.Published && result.HasExactInverse ? result : null;
+            if (result.Published) _redo = !_redo;
+            _status.Text = result.Published ? "Подтверждено SQL." :
+                result.UnknownCommit ? "Исход COMMIT неизвестен. Требуется сверка." :
+                "Отмена/повтор не применены. Требуется сверка.";
+        }
+        catch (Exception ex) { _status.Text = ex.Message; }
+        finally { _saving = false; UpdateControls(); }
     }
 
     private void PublishConfirmed(SqlNoteWriteBaseline original)
@@ -121,5 +151,8 @@ internal sealed class S1ScopedNoteEditor : StackPanel
         EditButton.IsEnabled = _edit is null && !_saving && !_retained && _owner.CanEdit(_id);
         SaveButton.IsEnabled = _edit is not null && !_saving;
         CancelButton.IsEnabled = _edit is not null && !_saving;
+        HistoryButton.Content = _redo ? "Повторить правку" : "Отменить правку";
+        HistoryButton.IsEnabled = _edit is null && !_saving && !_retained &&
+            _history is not null && _owner.CanApplyInverse(_history);
     }
 }

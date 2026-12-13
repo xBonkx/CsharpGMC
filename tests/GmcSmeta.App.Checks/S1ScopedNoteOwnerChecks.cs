@@ -67,6 +67,7 @@ internal static class S1ScopedNoteOwnerChecks
         {
             var a = leftEditors[ids[0]];
             var b = rightEditors[ids[1]];
+            var initial = a.Input.Text;
             var suffix = Guid.NewGuid().ToString("N");
             Click(a.EditButton);
             Click(b.EditButton);
@@ -79,6 +80,17 @@ internal static class S1ScopedNoteOwnerChecks
             Check(first.Published && second.Published && first.HasExactInverse && second.HasExactInverse,
                 "Independent WPF notes failed or exact local inverse missing.");
             Check(a.Input.Text == "left " + suffix && b.Input.Text == "right " + suffix, "Own ACK publication mismatch.");
+            Check(!right.CanApplyInverse(first), "Foreign owner accepted another session's history.");
+            Click(a.HistoryButton);
+            var undo = Receipt(a, "left own undo");
+            Check(undo.Published && undo.HasExactInverse && a.Input.Text == initial &&
+                b.Input.Text == "right " + suffix && !left.CanApplyInverse(first),
+                "Own undo lost independent input or left consumed history reusable.");
+            Click(a.HistoryButton);
+            var redo = Receipt(a, "left own redo");
+            Check(redo.Published && redo.HasExactInverse && a.Input.Text == "left " + suffix &&
+                b.Input.Text == "right " + suffix && !left.CanApplyInverse(undo),
+                "Own redo did not restore exact confirmed note.");
 
             var leftState = Await(left.RefreshAsync(notes =>
             {
