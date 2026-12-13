@@ -127,4 +127,21 @@ public sealed class CostSummaryDeltaTests
         Assert.NotNull(SqlServerCostSummary.TryPatchPlanningRows(data, fields, [zero with { Supplier = "B" }], out _));
     }
 
+    [Fact]
+    public void ClientQuantityAndPricePermitOnlyCanonicalRowEffects()
+    {
+        var before = Row();
+        var quantity = before with { Qty = 5m, MCost = 25m, MSell = 50m, WCost = 15m, WSell = 20m };
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before, quantity, SqlPositionFeedFields.Quantity));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, quantity with { UPrice = 11m }, SqlPositionFeedFields.Quantity));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, quantity with { ComponentCost = 1m }, SqlPositionFeedFields.Quantity));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, quantity with { UWcost = 4m }, SqlPositionFeedFields.Quantity));
+        var both = quantity with { UPrice = 0m, MSell = 0m, NoPrice = true };
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before, both, SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, both, SqlPositionFeedFields.SalePrice));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before, before, SqlPositionFeedFields.WorkPrice));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, before with { WSell = 1m }, SqlPositionFeedFields.WorkPrice));
+        Assert.False(SqlServerCostSummary.CanPatchCostRow(before, quantity, "qty")); // old rev path stays narrow
+    }
+
 }
