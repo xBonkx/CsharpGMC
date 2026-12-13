@@ -20,7 +20,43 @@ internal static class SqlWriteAdmissionChecks
         if (!refusedPartial) throw new Exception("Legacy workspace admitted partial protocol footprint.");
         Pass("s1_legacy_workspace_refuses_partial_journal_footprint");
 
-        var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce, enableFixtureProbes: true);
+        var beforeRevision = SqlServerDatabase.Revision(conn);
+        var beforeNote = ReadScalar(row, "note");
+        // An unknown enabled business trigger must refuse installation before
+        // metadata/guards are created. Test-only trigger on the owned fixture.
+        using (var extra = new SqlCommand("CREATE TRIGGER dbo.s1_install_probe ON dbo.positions AFTER UPDATE AS BEGIN SET NOCOUNT ON; END;", conn))
+            extra.ExecuteNonQuery();
+        try
+        {
+            var refused = false;
+            try { SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce); }
+            catch (InvalidOperationException) { refused = true; }
+            if (!refused) throw new Exception("Installer accepted an unreviewed trigger.");
+            using var check = new SqlCommand("SELECT COUNT(*) FROM sys.objects WHERE schema_id=SCHEMA_ID(N'dbo') AND " +
+                "(name IN (N'gmc_write_protocol',N'gmc_write_guard_manifest',N'gmc_write_adapters') OR name LIKE N'gmc[_]v2[_]guard[_]%')", conn);
+            if (!Equals(check.ExecuteScalar(), 0)) throw new Exception("Refused installer left a partial protocol.");
+        }
+        finally
+        {
+            using var remove = new SqlCommand("DROP TRIGGER dbo.s1_install_probe;", conn);
+            remove.ExecuteNonQuery();
+        }
+        Pass("s1_additive_install_unreviewed_trigger_refuses_without_partial_metadata");
+        var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce);
+        using (var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1", conn))
+            if (!Equals(verify.ExecuteScalar(), 0)) throw new Exception("Installer enabled a business adapter.");
+        if (SqlServerDatabase.Revision(conn) != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
+            throw new Exception("Additive installer altered fixture business data or legacy revision.");
+        Pass("s1_additive_install_keeps_adapters_disabled_and_business_original_unchanged");
+        // Explicit owned-fixture-only probe admission, outside the installer.
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]));
+            using var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE " +
+                "kind IN (N'note_probe',N'purchase_probe') AND protocol_version=2 AND enabled=0", conn, tx);
+            if (enable.ExecuteNonQuery() != 2) throw new Exception("Probe registration mismatch.");
+            tx.Commit();
+        }
         try
         {
             SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce);
