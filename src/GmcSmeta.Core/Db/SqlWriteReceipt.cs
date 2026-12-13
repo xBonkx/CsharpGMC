@@ -43,6 +43,25 @@ public sealed class SqlWriteReceipt
         Changes = Array.AsReadOnly(witnessed);
     }
 
+    // A transactional receipt alone is not evidence that COMMIT was acknowledged.
+    // Share the ownership and exact-command checks across the FIFO, history
+    // and local original advancement. The receipt constructor validates values.
+    internal static SqlWriteReceipt RequireConfirmed(Guid ownerSession, SqlWriteIntent intent,
+        SqlWriteExecutionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        ArgumentNullException.ThrowIfNull(result);
+        if (!IsConfirmed(ownerSession, intent, result))
+            throw new InvalidOperationException("The exact confirmed own SQL receipt is required.");
+        return result.Receipt!;
+    }
+
+    internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult result) =>
+        ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
+        result.State == SqlWriteExecutionState.ConfirmedApplied && result.Receipt is { } receipt &&
+        receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
+        receipt.RequestFingerprint == intent.RequestFingerprint && receipt.Changes.Count == intent.Changes.Count;
+
     private static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
     {
         var low = 0;
