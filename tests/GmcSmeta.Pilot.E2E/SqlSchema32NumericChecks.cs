@@ -80,6 +80,13 @@ internal static class SqlSchema32NumericChecks
         foreach (var field in new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice,
             SqlPositionNumericField.WorkPrice,SqlPositionNumericField.WorkSell})
             Refuse(()=>Read(signedRow,field,signedContract));
+        var signedProjection=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
+            SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(signedProjection.Notes.Count==0 && signedProjection.NumericOriginals.Count==2,
+            "Signed projection did not preserve the narrow allowed fields.");
+        Refuse(()=>SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,signedContract,[signedRow],
+            SqlPositionFeedFields.All).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_numeric_signed_purchase_and_cost_exceptions_only");
 
         // Capture separate logical field originals before either edit. The
@@ -164,6 +171,29 @@ internal static class SqlSchema32NumericChecks
         Value(id,SqlPositionNumericField.Quantity,14);
         Value(id,SqlPositionNumericField.SalePrice,90);
         Pass("s1_schema32_numeric_fifo_drains_independent_key_after_conflict");
+
+        // Reciprocal direction: a confirmed note conflict must also allow
+        // a previously reserved independent numeric edit, with no second FIFO.
+        var staleNoteOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,id)])[0];
+        var staleNote=SqlSchema32NoteCommand.Create(nonce,staleNoteOriginal,Guid.NewGuid(),session,"stale input");
+        var peerNote=SqlSchema32NoteCommand.Create(nonce,staleNoteOriginal,Guid.NewGuid(),peer,"peer wins");
+        var ownCost=Make(Read(id,SqlPositionNumericField.WorkCost),"25");
+        Check(SqlWriteExecutor.Execute(cs,peerNote.Intent,peerNote).State==SqlWriteExecutionState.ConfirmedApplied,
+            "Peer note setup failed.");
+        var sharedOrder=new OrderedWriteGate();
+        using var sharedHold=sharedOrder.Reserve();
+        var sharedQueue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,
+            command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+        var failedNote=sharedQueue.EnqueueScoped(SqlWriteExecutor.Prepare(staleNote.Intent,staleNote),sharedOrder.Reserve());
+        var savedCost=sharedQueue.EnqueueScoped(SqlWriteExecutor.Prepare(ownCost.Intent,ownCost),sharedOrder.Reserve());
+        sharedHold.Dispose();
+        var sharedReceipts=Task.WhenAll(failedNote,savedCost).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        sharedQueue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(sharedReceipts[0].IsolatedConflict && sharedReceipts[1].Saved &&
+            Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,id)])[0].OriginalNote.Value,"peer wins"),
+            "Common FIFO lost peer note or independent cost.");
+        Value(id,SqlPositionNumericField.WorkCost,25);
+        Pass("s1_schema32_note_conflict_preserves_peer_and_drains_independent_numeric");
 
         // Group32 exact atomicity and receipt-owned history. A peer changes one
         // target after redo; the whole inverse must refuse with no partial DML.

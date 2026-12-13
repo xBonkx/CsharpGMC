@@ -83,6 +83,7 @@ internal static class SqlSchema32ReviewChecks
                 shape.Blockers.Any(b => b.StartsWith("Missing or incompatible column:", StringComparison.Ordinal) ||
                     b.StartsWith("Unreviewed length/nullability:", StringComparison.Ordinal) ||
                     b.StartsWith("Unreviewed text capacity:", StringComparison.Ordinal) ||
+                    b.StartsWith("Unreviewed numeric storage:", StringComparison.Ordinal) ||
                     b.StartsWith("Missing trusted composite", StringComparison.Ordinal)))
                 throw new InvalidOperationException("Synthetic review shape did not match the narrow schema32 checks.");
             if (!shape.Blockers.Any(b => b.StartsWith("Schema report is not writer admission", StringComparison.Ordinal)))
