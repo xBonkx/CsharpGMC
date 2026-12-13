@@ -63,6 +63,31 @@ internal static class SqlPlainPositionRead
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
+    // The existing-procurement route shares the same narrow identity and
+    // eligibility predicates. Only the exact selected field and (for order) stage
+    // are read; duplicate or missing procurement rows fail the ordinal check.
+    internal static IReadOnlyList<T> ReadProcurement<T>(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field,
+        Func<SqlDataReader, long, long, T> project)
+    {
+        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("Active original-read transaction required.");
+        SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
+        var column = SqlProcurementFieldPolicy.Column(field);
+        var template = CandidateSql
+            .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+                "JOIN dbo.procurement pr ON pr.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm")
+            .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "")
+            .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+            .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
+                (SqlProcurementFieldPolicy.HasStage(field) ? "pr.stage" : "CAST(NULL AS nvarchar(16))"))
+            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+        return ReadCore(conn, tx, targets, template, project, null);
+    }
+
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,

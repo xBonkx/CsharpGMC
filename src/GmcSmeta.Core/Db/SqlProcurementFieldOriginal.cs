@@ -1,0 +1,87 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Exact displayed original of one field in an existing procurement row.
+/// Does not create records, resolve suppliers or infer a missing row from a default.</summary>
+public sealed class SqlProcurementFieldOriginal
+{
+    internal SqlNoteWriteBaseline Identity { get; }
+    public long PositionId => Identity.PositionId;
+    public long ContractId => Identity.ContractId;
+    public Guid ProtocolEpoch => Identity.ProtocolEpoch;
+    public long ProcurementId { get; }
+    public SqlProcurementField Field { get; }
+    public SqlWriteValue Value { get; }
+    public SqlWriteValue? Stage { get; }
+
+    private SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
+        SqlProcurementField field, SqlWriteValue value, SqlWriteValue? stage)
+    {
+        if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");
+        Identity = identity; ProcurementId = procurementId; Field = field; Value = value; Stage = stage;
+        var valid = field switch
+        {
+            SqlProcurementField.FactCost => value.Value is null or double,
+            SqlProcurementField.DueDate => value.Value is null or DateTime,
+            SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef or SqlProcurementField.Note => value.Value is string,
+            _ => false
+        };
+        if (!valid || (SqlProcurementFieldPolicy.HasStage(field) ? stage?.Value is not string : stage is not null))
+            throw new InvalidDataException("Unexpected procurement field storage.");
+    }
+
+    public static IReadOnlyList<SqlProcurementFieldOriginal> ReadOriginals(string connectionString,
+        IEnumerable<(long ContractId, long PositionId)> targets, SqlProcurementField field)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        var result = ReadOriginals(conn, tx, targets, field);
+        tx.Commit();
+        return result;
+    }
+
+    public static IReadOnlyList<SqlProcurementFieldOriginal> ReadOriginals(SqlConnection conn, SqlTransaction tx,
+        IEnumerable<(long ContractId, long PositionId)> targets, SqlProcurementField field)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Displayed procurement originals require active Snapshot.");
+        return ReadCurrent(conn, tx, SqlNoteWriteBaseline.BoundedTargets(targets), field);
+    }
+
+    internal static IReadOnlyList<SqlProcurementFieldOriginal> ReadCurrent(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field)
+    {
+        long bytes = 0;
+        return SqlPlainPositionRead.ReadProcurement(conn, tx, targets, field, (reader, contract, position) =>
+        {
+            if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar && !reader.IsDBNull(12))
+            {
+                var length = reader.GetChars(12, 0, null, 0, 0);
+                if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
+                    throw new SqlWriteDependencyException("Procurement original text budget exceeded.");
+                bytes += length * 2;
+            }
+            return new(new SqlNoteWriteBaseline(reader, contract, position), SqlInteger.ReadInt64(reader, 11),
+                field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
+                SqlProcurementFieldPolicy.HasStage(field) ? SqlWriteValue.From(reader.GetString(13)) : null);
+        });
+    }
+
+    internal SqlWriteTarget Target(string column) => new(SqlWriteEntity.Procurement, ProcurementId, column);
+
+    internal IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        foreach (var dependency in Identity.Dependencies()) yield return dependency;
+        yield return new(new(SqlWriteEntity.Position, PositionId, "out_of_kp"), SqlWriteValue.From(false));
+        yield return new(new(SqlWriteEntity.Position, PositionId, "procurement_id"), SqlWriteValue.From(ProcurementId));
+        yield return new(Target("position_id"), SqlWriteValue.From(PositionId));
+    }
+
+    internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? stage) =>
+        new(Identity, ProcurementId, Field, value, stage);
+}
