@@ -183,6 +183,105 @@ internal static class SqlTotalsArticleChecks
         Expect(SqlTotalsArticle.PnrCost, 24d);
         Expect(SqlTotalsArticle.OtherCost, 22d);
         Pass("totals_articles_fifo_continues_independent_article_after_isolated_conflict");
+
+        // A complete financial view needs stronger evidence than the article-only
+        // editor: one coherent bootstrap and no skipped monetary dependencies.
+        var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        var financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        void CompareFull(SqlFinancialArticleSnapshot candidate)
+        {
+            var full = SqlServerCostTotals.SummaryAndTotals(conn, document);
+            if (!candidate.Summary.Rows.SequenceEqual(full.Summary.Rows) ||
+                !candidate.Summary.Systems.SequenceEqual(full.Summary.Systems) ||
+                !candidate.Summary.Extra.SequenceEqual(full.Summary.Extra) ||
+                !candidate.Summary.Notes.SequenceEqual(full.Summary.Notes) ||
+                candidate.Summary.DocumentTotals != full.Summary.DocumentTotals ||
+                candidate.Amounts.Amounts != full.Summary.Amounts ||
+                !candidate.Totals.Lines.SequenceEqual(full.Totals.Lines) ||
+                (candidate.Totals with { Lines = full.Totals.Lines }) != full.Totals)
+                throw new Exception("Scoped financial snapshot differs from full read.");
+        }
+        CompareFull(financial);
+        var beforeFinancial = financial;
+        financialGate.SetPending(document, SqlPositionFeedFields.PnrCost, true);
+        Set(SqlTotalsArticle.TransportCost, null);
+        Set(SqlTotalsArticle.OtherCost, 915m);
+        PeerNote("financial view ignores nonfinancial note");
+        var financialTicket = financialGate.TryBegin()!;
+        var delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Article-only financial delta rejected: " + delta.Readback.Reason);
+        if (!ReferenceEquals(beforeFinancial.Summary.Rows, financial.Summary.Rows) ||
+            !ReferenceEquals(beforeFinancial.Summary.Systems, financial.Summary.Systems) ||
+            !ReferenceEquals(beforeFinancial.Summary.DocumentTotals, financial.Summary.DocumentTotals) ||
+            !beforeFinancial.Original.Value(SqlTotalsArticle.PnrCost).Equals(financial.Original.Value(SqlTotalsArticle.PnrCost)) ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Article delta replaced unchanged financial inputs or pending original.");
+        CompareFull(financial);
+        Pass("financial_articles_coherent_bootstrap_and_delta_match_full_projection");
+
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not { } idle || !ReferenceEquals(idle.Amounts, financial.Amounts) ||
+            !ReferenceEquals(idle.Totals, financial.Totals) || !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Idle financial feed unnecessarily replaced calculations.");
+        financial = idle;
+        Set(SqlTotalsArticle.PnrCost, 916m);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Financial delta published over pending article input.");
+        financialGate.SetPending(document, SqlPositionFeedFields.PnrCost, false);
+        var changedPrice = SqlPurchasePriceKeyCommand.Create(
+            SqlPurchasePriceOriginal.ReadOriginal(cs, document, row + 900, SqlPositionNumericField.PurchasePrice),
+            Guid.NewGuid(), peer, "217*3");
+        Applied(SqlWriteExecutor.Execute(cs, changedPrice.Intent, changedPrice));
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+            financialGate.CanPublish(delta.Readback) || !financialGate.Reject(delta.Readback) ||
+            !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Monetary position change skipped by complete financial view.");
+        financialGate.Close();
+        Pass("financial_articles_pending_and_dependent_row_events_never_advance_cursor");
+
+        financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        Set(SqlTotalsArticle.OtherCost, 917m);
+        Set(SqlTotalsArticle.ReserveCost, 918m);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket, pageSize: 1).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+            !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Partial financial window was incorrectly published.");
+        financialGate.Close();
+        Pass("financial_articles_partial_window_requires_coherent_rebootstrap");
+
+        financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document).GetAwaiter().GetResult();
+        financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        // This suite is entered only on the already owned disposable SQL
+        // protocol fixture. No business mutations while its guard is disabled.
+        int tableId;
+        using (var query = new SqlCommand("SELECT OBJECT_ID(N'dbo.positions')", conn))
+            tableId = (int)query.ExecuteScalar()!;
+        var trigger = SqlWriteProtocolSchema.TriggerName(tableId);
+        using (var disable = new SqlCommand("DISABLE TRIGGER [" + trigger + "] ON dbo.positions;", conn))
+            disable.ExecuteNonQuery();
+        try
+        {
+            financialTicket = financialGate.TryBegin()!;
+            delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+            if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.RequiresResync ||
+                !financialGate.Reject(delta.Readback))
+                throw new Exception("Financial readback accepted missing business guard at idle watermark.");
+        }
+        finally
+        {
+            using var enable = new SqlCommand("ENABLE TRIGGER [" + trigger + "] ON dbo.positions;", conn);
+            enable.ExecuteNonQuery();
+        }
+        financialGate.Close();
+        Pass("financial_articles_idle_cursor_still_requires_complete_guard_manifest");
         return outcomes.ToArray();
     }
 }
