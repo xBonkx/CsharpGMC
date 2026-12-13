@@ -65,6 +65,17 @@ public sealed class EstimateDeletePreviewTests
         Assert.Equal(24m, edited.Statistics.WorkRows);
         Assert.Equal(24m, edited.Rows[0].Amount);
         Assert.Equal(0m, edited.Rows[1].Amount);
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var cancellable = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,
+                Array.Empty<EstimateRow>(), new EstimateEditPreview.Edit[] { new(1, "qty", "6") },
+                token: cancellation.Token));
+            Assert.Equal(Canonical(new[] { a with { Qty = 6m }, child, b, outside }), cancellable.Totals);
+            cancellation.Cancel();
+            Assert.Throws<OperationCanceledException>(() => EstimateEditPreview.TryCreate(doc,
+                Array.Empty<EstimateRow>(), new EstimateEditPreview.Edit[] { new(1, "qty", "6") },
+                token: cancellation.Token));
+        }
         Assert.Equal(before, doc.Totals);
         Assert.Equal(a, doc.PositionsInOrder[0]);
         Assert.Null(EstimateEditPreview.TryCreate(doc, new EstimateEditPreview.Edit[] { new(1, "qty", "bad"), new(1, "qty", "6") }));

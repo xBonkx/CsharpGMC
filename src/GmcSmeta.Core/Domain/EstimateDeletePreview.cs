@@ -68,13 +68,20 @@ public static class EstimateDeletePreview
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }
 
-    internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows)
+    internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows,
+        CancellationToken token = default)
     {
-        var positions = rows.Where(r => !r.IsSystem).ToArray();
+        token.ThrowIfCancellationRequested();
+        var positions = rows.Where(r =>
+        {
+            token.ThrowIfCancellationRequested();
+            return !r.IsSystem;
+        }).ToArray();
         var sums = new Dictionary<int, decimal>();
         decimal workPrice = 0m, workRows = 0m;
         foreach (var row in positions)
         {
+            token.ThrowIfCancellationRequested();
             if (row.ParentPositionId is not null || row.OutOfKp) continue;
             var amount = row.Qty * row.Price;
             sums[row.SystemId] = sums.GetValueOrDefault(row.SystemId) + (roundRows ? Money.Round2(amount) : amount);
@@ -87,10 +94,14 @@ public static class EstimateDeletePreview
             decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
         var childSums = new Dictionary<int, decimal>();
         foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
             if (row.IsSystem && row.ParentSystemId is int parent)
                 childSums[parent] = childSums.GetValueOrDefault(parent) + sums.GetValueOrDefault(row.SystemId);
+        }
         var display = rows.Select(row =>
         {
+            token.ThrowIfCancellationRequested();
             if (!row.IsSystem) return row;
             var amount = sums.GetValueOrDefault(row.SystemId) + childSums.GetValueOrDefault(row.SystemId);
             return amount == row.Amount ? row : row with { Amount = amount };

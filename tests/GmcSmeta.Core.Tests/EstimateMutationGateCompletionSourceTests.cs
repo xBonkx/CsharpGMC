@@ -206,8 +206,12 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var bulk = Source("EstimateView.BulkInsertPreview.cs");
         var single = Source("EstimateView.PendingInsert.cs");
         Assert.Contains("draftModels.Select(row => row.Source).ToArray()", money);
-        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds))", money);
-        Assert.Contains("if (generation != _cellMoneyGeneration) continue;", money);
+        Assert.Contains("Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token)", money);
+        Assert.Contains("if (generation != _cellMoneyGeneration || !request.IsCurrent) continue;", money);
+        Assert.Contains("_cellMoneyProjection.Schedule(Dispatcher, () =>", money);
+        Assert.Contains("_cellMoneyCalculation.Cancel();", money);
+        Assert.Contains("catch (OperationCanceledException) when (token.IsCancellationRequested)", money);
+        Assert.DoesNotContain("Task.Delay(", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
         Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
         Assert.Contains("TrackCellMoneyEdit(previewRowId ?? rowId, field, input)", queue);

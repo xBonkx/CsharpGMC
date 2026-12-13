@@ -1,3 +1,5 @@
+13.12.2026 — GRID-UNIFY-01.11/.12 PARTIAL: КП использует общий GridProjectionSlot вместо Task.Delay(35), отменяет устаревшие финансовые display calculations, один worker, cancellation в EstimateEditPreview/Calculate. Canonical theory/source checks дополнены, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
+
 13.12.2026 — GRID-UNIFY-01.05/.12 PARTIAL: detached refresh индексов Сводной в существующем search worker, общая подготовка индексов для rebuild/readback/search, полная проверка options; отмена CountBySystem в worker Материалов. Regression cases подготовлены, не запускались. SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
 13.12.2026 — GRID-UNIFY-01.11/.12 PARTIAL: общий GridProjectionSlot Материалов/Сводной/Итогов (DataBind, отдельные slots, coalescing), Итоги используют общий GridPresentationPatch. 4 unit и 3 source cases подготовлены, не запускались; SQL/FIFO/Undo без изменений. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).

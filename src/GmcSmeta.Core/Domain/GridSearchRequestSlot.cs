@@ -1,7 +1,7 @@
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>
-/// Latest-request ownership for a search field. Begin, Cancel, IsCurrent and
+/// Latest-request ownership for cancellable display work (search or financial preview). Begin, Cancel, IsCurrent and
 /// Dispose belong to the same UI dispatcher; workers use only the captured token.
 /// Not a write queue: never use this to cancel SQL mutations or mandatory readback.
 /// </summary>

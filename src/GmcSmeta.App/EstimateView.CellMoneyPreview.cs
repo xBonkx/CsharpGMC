@@ -12,6 +12,8 @@ public partial class EstimateView
     // revision, Undo or a SQL receipt. Keep the whole accepted series until readback.
     private readonly List<EstimateEditPreview.Edit> _cellMoneyEdits = new();
     private long _cellMoneyGeneration;
+    private readonly GridProjectionSlot _cellMoneyProjection = new();
+    private readonly GridSearchRequestSlot _cellMoneyCalculation = new();
     private bool _cellMoneyPreviewActive, _cellMoneyUnknown, _cellMoneyWorkerRunning;
     private bool _cellMoneyWaiting;
 
@@ -98,6 +100,7 @@ public partial class EstimateView
     private void RequestCellMoneyPreview()
     {
         ++_cellMoneyGeneration;
+        _cellMoneyCalculation.Cancel();
         _cellMoneyPreviewActive = true;
         if (!_cellMoneyWaiting)
         {
@@ -112,8 +115,14 @@ public partial class EstimateView
             return;
         }
         if (_cellMoneyWorkerRunning) return;
-        _cellMoneyWorkerRunning = true;
-        _ = RunCellMoneyPreviewAsync();
+        // Coalesce only work already posted to the Dispatcher. No elapsed-time
+        // debounce: the first calculation may start on the next UI turn.
+        _cellMoneyProjection.Schedule(Dispatcher, () =>
+        {
+            if (_cellMoneyWorkerRunning || !_cellMoneyPreviewActive || _cellMoneyUnknown || _detached) return;
+            _cellMoneyWorkerRunning = true;
+            _ = RunCellMoneyPreviewAsync();
+        });
     }
 
     private async Task RunCellMoneyPreviewAsync()
@@ -123,20 +132,29 @@ public partial class EstimateView
             while (_cellMoneyPreviewActive && !_cellMoneyUnknown && !_detached)
             {
                 var generation = _cellMoneyGeneration;
-                // Collapse rapid commits into one background calculation.
-                await Task.Delay(35);
-                if (generation != _cellMoneyGeneration) continue;
                 if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
                     _cellMoneyUnknown || _detached) return;
                 var edits = _cellMoneyEdits.ToArray();
                 var draftModels = MoneyDraftRows().ToArray();
                 var drafts = draftModels.Select(row => row.Source).ToArray();
                 var deletedDraftIds = _draftDeleteHiddenIds.ToHashSet();
-                var result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds));
+                using var request = _cellMoneyCalculation.Begin();
+                var token = request.Token;
+                EstimateDocument? result;
+                try
+                {
+                    result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    // The single worker advances to the latest generation;
+                    // a cancelled display calculation is not a failed save.
+                    continue;
+                }
 
                 // A new edit, failed receipt, detach or authoritative readback
                 // invalidates this generation. Never publish an older calculation.
-                if (generation != _cellMoneyGeneration) continue;
+                if (generation != _cellMoneyGeneration || !request.IsCurrent) continue;
                 if (!_cellMoneyPreviewActive || _cellMoneyUnknown || _detached ||
                     !ReferenceEquals(snapshot, _estimate) || _serverConflict ||
                     _saveError is not null || _cellSaveQueue.Blocked) return;
@@ -207,6 +225,7 @@ public partial class EstimateView
     private void ResetCellMoneyPreview()
     {
         ++_cellMoneyGeneration;
+        _cellMoneyCalculation.Cancel();
         if (_cellMoneyPreviewActive)
         {
             foreach (var row in _rows)

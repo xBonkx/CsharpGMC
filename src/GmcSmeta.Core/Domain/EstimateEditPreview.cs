@@ -16,28 +16,42 @@ public static class EstimateEditPreview
 
     public static EstimateDocument? TryCreate(EstimateDocument source,
         IReadOnlyList<EstimateRow> drafts, IReadOnlyList<Edit> edits,
-        IReadOnlySet<int>? deletedDraftIds = null)
+        IReadOnlySet<int>? deletedDraftIds = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
             drafts.Count > 10_000 || edits.Count > 10_000 ||
             (drafts.Count == 0 && edits.Count == 0)) return null;
-        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
-        var systems = source.Rows.Where(r => r.IsSystem).ToArray();
-        if (positions.Length != source.Totals.Positions || positions.Length != source.Positions ||
-            systems.Length != source.Systems || positions.Any(r => r.Id <= 0) ||
-            positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
-            systems.Select(r => r.SystemId).Distinct().Count() != systems.Length) return null;
-        var byId = positions.ToDictionary(r => r.Id);
-        var systemIds = systems.Select(r => r.SystemId).ToHashSet();
-        if (positions.Any(r => !systemIds.Contains(r.SystemId))) return null;
+        var positions = new List<EstimateRow>();
+        var systems = new List<EstimateRow>();
+        foreach (var row in source.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            (row.IsSystem ? systems : positions).Add(row);
+        }
+        if (positions.Count != source.Totals.Positions || positions.Count != source.Positions ||
+            systems.Count != source.Systems) return null;
+        var systemIds = new HashSet<int>();
+        foreach (var system in systems)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!systemIds.Add(system.SystemId)) return null;
+        }
+        var byId = new Dictionary<int, EstimateRow>(positions.Count);
+        foreach (var row in positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.Id <= 0 || !systemIds.Contains(row.SystemId) || !byId.TryAdd(row.Id, row)) return null;
+        }
 
         try
         {
             // Validate confirmed money independently of all local drafts.
-            var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows);
+            var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows, token);
             if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
             foreach (var draft in drafts)
             {
+                token.ThrowIfCancellationRequested();
                 if (draft.IsSystem || draft.Id >= 0 || !systemIds.Contains(draft.SystemId) ||
                     draft.IsAreaSummary || draft.OutOfKp || draft.Qty < 0 || draft.Price < 0 ||
                     draft.WorkPrice < 0 || draft.IsSub != draft.ParentPositionId.HasValue)
@@ -55,13 +69,17 @@ public static class EstimateEditPreview
             // Validate parent ownership after all drafts are indexed, independent
             // of visual order. A dependent area row needs authoritative SQL.
             foreach (var draft in drafts)
+            {
+                token.ThrowIfCancellationRequested();
                 if (draft.ParentPositionId is int parent &&
                     (!byId.TryGetValue(parent, out var owner) || owner.IsSub ||
                      owner.IsAreaSummary || owner.OutOfKp || owner.SystemId != draft.SystemId))
                     return null;
+            }
 
             foreach (var edit in edits)
             {
+                token.ThrowIfCancellationRequested();
                 if (!byId.TryGetValue(edit.PositionId, out var row) ||
                     SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
                         out _, out var trimmed, out var value) is not null) return null;
@@ -95,9 +113,18 @@ public static class EstimateEditPreview
                     deletedDraftIds.Contains(parent) && !deletedDraftIds.Contains(row.Id)))) return null;
             // This order is for financial aggregation only. Never publish it
             // as a structural row list, export or authoritative readback.
-            var projected = source.Rows.Select(r => r.IsSystem ? r : byId[r.Id])
-                .Concat(drafts.Where(r => deletedDraftIds?.Contains(r.Id) != true).Select(r => byId[r.Id])).ToArray();
-            return EstimateDeletePreview.Calculate(source, projected, roundRows);
+            var projected = new List<EstimateRow>(source.Rows.Count + drafts.Count);
+            foreach (var row in source.Rows)
+            {
+                token.ThrowIfCancellationRequested();
+                projected.Add(row.IsSystem ? row : byId[row.Id]);
+            }
+            foreach (var row in drafts)
+            {
+                token.ThrowIfCancellationRequested();
+                if (deletedDraftIds?.Contains(row.Id) != true) projected.Add(byId[row.Id]);
+            }
+            return EstimateDeletePreview.Calculate(source, projected, roundRows, token);
         }
         catch (OverflowException) { return null; }
     }
