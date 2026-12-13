@@ -172,10 +172,11 @@ public sealed class SqlScopedNoteOwner
         public SqlNoteWriteBaseline Original { get; }
         public SqlScopedNumericCell? Numeric { get; }
         public SqlProcurementFieldOriginal? Procurement { get; }
+        internal Guid? GroupId { get; }
         internal IDisposable Protection { get; }
         internal EditTicket(SqlNoteWriteBaseline original, IDisposable protection, SqlScopedNumericCell? numeric = null,
-            SqlProcurementFieldOriginal? procurement = null)
-        { Original = original; Protection = protection; Numeric = numeric; Procurement = procurement; }
+            SqlProcurementFieldOriginal? procurement = null, Guid? groupId = null)
+        { Original = original; Protection = protection; Numeric = numeric; Procurement = procurement; GroupId = groupId; }
     }
 
     public sealed record SaveOutcome(bool Published, bool UnknownCommit, string? Error,
@@ -251,7 +252,7 @@ public sealed class SqlScopedNoteOwner
 
     public EditTicket BeginProcurementEdit(long positionId, SqlProcurementField field) => BeginCell(new(positionId, null, field));
 
-    private EditTicket BeginCell(CellKey key)
+    private EditTicket BeginCell(CellKey key, Guid? groupId = null)
     {
         RequireOwner();
         if (!CanEditCell(key)) throw new InvalidOperationException("This cell cannot begin editing.");
@@ -261,7 +262,7 @@ public sealed class SqlScopedNoteOwner
         var protection = _financialSnapshot is null
             ? _publication.AcquirePending(key.Id, mask)
             : _publication.AcquireFinancialRowPending(key.Id);
-        var edit = new EditTicket(cell.Identity, protection, cell.Number, cell.Procurement);
+        var edit = new EditTicket(cell.Identity, protection, cell.Number, cell.Procurement, groupId);
         _editors.Add(key, edit);
         return edit;
     }
@@ -269,8 +270,21 @@ public sealed class SqlScopedNoteOwner
     public void CancelEdit(EditTicket edit)
     {
         RequireEdit(edit);
-        _editors.Remove(new(edit.Original.PositionId, edit.Numeric?.Field, edit.Procurement?.Field));
+        if (edit.GroupId is not null) throw new InvalidOperationException("Cancel the complete group.");
+        CancelEditCore(edit);
+    }
+
+    private void CancelEditCore(EditTicket edit)
+    {
+        RequireEdit(edit);
+        _editors.Remove(Key(edit));
         edit.Protection.Dispose();
+    }
+
+    public void CancelProcurementGroupEdit(IReadOnlyList<EditTicket> edits)
+    {
+        var group = RequireGroupTickets(edits);
+        foreach (var edit in group) CancelEditCore(edit);
     }
 
     public Task<SaveOutcome> SaveAsync(EditTicket edit, string rawInput, Action<SqlNoteWriteBaseline> publish)
@@ -309,7 +323,8 @@ public sealed class SqlScopedNoteOwner
         RequireEdit(edit);
         ArgumentNullException.ThrowIfNull(rawInput);
         ArgumentNullException.ThrowIfNull(publish);
-        if (_stopping || _requiresBootstrap || _schema32Nonce is null || edit.Procurement is not { } original)
+        if (_stopping || _requiresBootstrap || _schema32Nonce is null || edit.GroupId is not null ||
+            edit.Procurement is not { } original)
             throw new InvalidOperationException("Exact active owned procurement editor required.");
         var adapter = SqlProcurementFieldCommand.CreateOwnedSchema32(_schema32Nonce, original, Guid.NewGuid(), _session, rawInput, inputDay);
         return Submit(edit, rawInput, SqlWriteExecutor.Prepare(adapter.Intent, adapter), cell => publish(cell.Procurement!));
@@ -321,7 +336,7 @@ public sealed class SqlScopedNoteOwner
         RequireEdit(edit);
         ArgumentNullException.ThrowIfNull(publish);
         if (_stopping || _requiresBootstrap || _schema32Nonce is null ||
-            edit.Procurement is not { Field: SqlProcurementField.Supplier } original)
+            edit.GroupId is not null || edit.Procurement is not { Field: SqlProcurementField.Supplier } original)
             throw new InvalidOperationException("Exact active supplier editor required.");
         var adapter = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_schema32Nonce, [original],
             Guid.NewGuid(), _session, choice, Guid.NewGuid());
@@ -346,14 +361,15 @@ public sealed class SqlScopedNoteOwner
         if (keys.Any(key => !CanEditCell(key)))
             throw new InvalidOperationException("A selected cell cannot begin editing.");
         var edits = new List<EditTicket>(keys.Length);
+        Guid? groupId = keys.Length > 1 ? Guid.NewGuid() : null;
         try
         {
-            foreach (var key in keys) edits.Add(BeginCell(key));
+            foreach (var key in keys) edits.Add(BeginCell(key, groupId));
             return edits.ToArray();
         }
         catch
         {
-            foreach (var edit in edits) CancelEdit(edit);
+            foreach (var edit in edits) CancelEditCore(edit);
             throw;
         }
     }
@@ -363,10 +379,11 @@ public sealed class SqlScopedNoteOwner
     {
         ArgumentNullException.ThrowIfNull(rawInput);
         ArgumentNullException.ThrowIfNull(publish);
-        var originals = RequireProcurementGroup(edits);
+        var group = RequireProcurementGroup(edits);
+        var originals = group.Select(e => e.Procurement!).ToArray();
         var adapter = SqlProcurementFieldCommand.CreateOwnedSchema32Group(_schema32Nonce!, originals,
-            Guid.NewGuid(), _session, originals.ToDictionary(o => o.PositionId, _ => rawInput), inputDay, Guid.NewGuid());
-        return SubmitGroup(edits.ToArray(), rawInput, SqlWriteExecutor.Prepare(adapter.Intent, adapter),
+            Guid.NewGuid(), _session, originals.ToDictionary(o => o.PositionId, _ => rawInput), inputDay, group[0].GroupId!.Value);
+        return SubmitGroup(group, rawInput, SqlWriteExecutor.Prepare(adapter.Intent, adapter),
             cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
     }
 
@@ -374,25 +391,37 @@ public sealed class SqlScopedNoteOwner
         Action<IReadOnlyList<SqlProcurementFieldOriginal>> publish)
     {
         ArgumentNullException.ThrowIfNull(publish);
-        var originals = RequireProcurementGroup(edits);
+        var group = RequireProcurementGroup(edits);
+        var originals = group.Select(e => e.Procurement!).ToArray();
         var adapter = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_schema32Nonce!, originals,
-            Guid.NewGuid(), _session, choice, Guid.NewGuid());
-        return SubmitGroup(edits.ToArray(), choice?.Name ?? "", SqlWriteExecutor.Prepare(adapter.Intent, adapter),
+            Guid.NewGuid(), _session, choice, group[0].GroupId!.Value);
+        return SubmitGroup(group, choice?.Name ?? "", SqlWriteExecutor.Prepare(adapter.Intent, adapter),
             cells => publish(cells.Select(cell => cell.Procurement!).ToArray()));
     }
 
-    private SqlProcurementFieldOriginal[] RequireProcurementGroup(IReadOnlyList<EditTicket> edits)
+    private EditTicket[] RequireProcurementGroup(IReadOnlyList<EditTicket> edits)
+    {
+        RequireOwner();
+        if (_stopping || _requiresBootstrap || _schema32Nonce is null)
+            throw new InvalidOperationException("Exact active owned procurement group required.");
+        return RequireGroupTickets(edits);
+    }
+
+    private EditTicket[] RequireGroupTickets(IReadOnlyList<EditTicket> edits)
     {
         RequireOwner();
         ArgumentNullException.ThrowIfNull(edits);
-        if (_stopping || _requiresBootstrap || _schema32Nonce is null || edits.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
-            throw new InvalidOperationException("Exact active owned procurement group required.");
-        foreach (var edit in edits) RequireEdit(edit);
-        var originals = edits.Select(e => e.Procurement ?? throw new ArgumentException("Procurement originals required.")).ToArray();
-        if (originals.Select(o => o.PositionId).Distinct().Count() != originals.Length ||
-            originals.Select(o => o.Field).Distinct().Count() != 1)
-            throw new ArgumentException("Exact homogeneous distinct procurement group required.");
-        return originals;
+        if (edits.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new ArgumentException("Exact bounded group required.", nameof(edits));
+        var group = edits.ToArray();
+        foreach (var edit in group) RequireEdit(edit);
+        var groupId = group[0].GroupId;
+        if (groupId is null || group.Any(e => e.GroupId != groupId || e.Procurement is null) ||
+            group.Select(Key).Distinct().Count() != group.Length ||
+            group.Select(e => e.Procurement!.Field).Distinct().Count() != 1 ||
+            _editors.Values.Count(e => e.GroupId == groupId) != group.Length)
+            throw new ArgumentException("The entire original homogeneous group is required.", nameof(edits));
+        return group;
     }
 
     private static CellKey[] HistoryKeys(SaveOutcome previous) => previous.ProcurementInverse is { } procurement
@@ -514,7 +543,7 @@ public sealed class SqlScopedNoteOwner
         {
             foreach (var edit in edits)
                 if (_editors.TryGetValue(Key(edit), out var current) && ReferenceEquals(current, edit))
-                    CancelEdit(edit);
+                    CancelEditCore(edit);
             throw;
         }
     }
