@@ -32,12 +32,40 @@ public sealed class SqlProcurementFeedBootstrap
         // transaction; never combine a freshly polled cursor with an old view.
         var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
         token.ThrowIfCancellationRequested();
-        var originals = SqlProcurementFeedProjection.Capture(conn, tx, contractId, ids, fields, token);
+        var originals = new List<SqlProcurementFieldOriginal>();
+        var budget = new SqlFeedProjectionBudget();
+        var groupCount = System.Numerics.BitOperations.PopCount((uint)fields);
+        foreach (var batch in SqlFeedSnapshot.Batches(ids, fields))
+        {
+            token.ThrowIfCancellationRequested();
+            var result = SqlProcurementFeedProjection.Capture(conn, tx, contractId, batch, fields, token, budget);
+            if (result.Count != batch.Count * groupCount ||
+                result.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
+                throw new SqlWriteDependencyException("Procurement bootstrap projection or epoch changed.");
+            originals.AddRange(result);
+        }
         token.ThrowIfCancellationRequested();
         var map = originals.Select(o => (o.ProcurementId, o.PositionId)).Distinct().ToArray();
-        if (map.Length != ids.Length || originals.Any(o => o.ProtocolEpoch != cursor.ProtocolEpoch))
-            throw new SqlWriteDependencyException("Procurement bootstrap identity or epoch changed.");
-        return new(new SqlNoteFeedView(contractId, ids, fields, map), cursor, originals);
+        if (map.Length != ids.Length)
+            throw new SqlWriteDependencyException("Procurement bootstrap identity changed.");
+        return new(new SqlNoteFeedView(contractId, ids, fields, map), cursor, originals.AsReadOnly());
+    }
+
+    /// <summary>Explicit bounded multi-batch projection; one Snapshot, cursor and
+    /// cumulative text budget. No intermediate publication.</summary>
+    public static SqlProcurementFeedBootstrap CaptureLarge(SqlConnection conn, SqlTransaction tx,
+        long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
+        => CaptureCore(conn, tx, contractId, ValidateLargeSelection(contractId, positions, fields), fields, default);
+
+    internal static long[] ValidateLargeSelection(long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields)
+        => SqlFeedSnapshot.ValidateSelection(contractId, positions, fields, SqlPositionFeedFields.ProcurementAll, large: true);
+
+    public static Task<SqlProcurementFeedBootstrap> CaptureLargeAsync(string connectionString,
+        long contractId, IEnumerable<long> positions, SqlPositionFeedFields fields, CancellationToken token = default)
+    {
+        var ids = ValidateLargeSelection(contractId, positions, fields);
+        return SqlFeedSnapshot.RunAsync(connectionString,
+            (conn, tx, ct) => CaptureCore(conn, tx, contractId, ids, fields, ct), token);
     }
 
     public static Task<SqlProcurementFeedBootstrap> CaptureAsync(string connectionString,
