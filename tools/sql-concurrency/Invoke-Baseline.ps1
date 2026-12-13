@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter)
+param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter, [switch]$WithWpf)
 if (([int]$ProtocolProbe.IsPresent + [int]$LegacyBatchProbe.IsPresent + [int]$ProcurementBatchProbe.IsPresent + [int]$Schema32Review.IsPresent + [int]$Schema32NoteWriter.IsPresent) -gt 1) { throw "Choose one bounded probe mode" }
+if ($WithWpf -and -not ($ProtocolProbe -or $Schema32NoteWriter)) { throw "WithWpf requires ProtocolProbe or Schema32NoteWriter" }
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
@@ -12,9 +13,19 @@ $taskPreviousAdmin = $env:GMC_SQL_CONCUR_ADMIN
 $taskPreviousOut = $env:GMC_SQL_CONCUR_OUT
 $taskPreviousSha = $env:GMC_SQL_CONCUR_SHA
 $taskPreviousPilotReport = $env:GMC_PILOT_E2E_REPORT_DIR
-$taskMayHaveWpfChild = $ProtocolProbe.IsPresent -and -not [string]::IsNullOrWhiteSpace($env:GMC_S1_WPF_CHECK_EXE)
+$taskPreviousWpfExe = $env:GMC_S1_WPF_CHECK_EXE
+$taskMayHaveWpfChild = ($ProtocolProbe.IsPresent -or $Schema32NoteWriter.IsPresent) -and ($WithWpf.IsPresent -or -not [string]::IsNullOrWhiteSpace($taskPreviousWpfExe))
 $taskRunnerSucceeded = $false
 try {
+    if ($WithWpf) {
+        & dotnet build (Join-Path $taskRoot 'tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj') --nologo -v quiet
+        if ($LASTEXITCODE -ne 0) { throw 'Owned WPF harness build failed' }
+        $env:GMC_S1_WPF_CHECK_EXE = Join-Path $taskRoot 'tests/GmcSmeta.App.Checks/bin/Debug/net10.0-windows/GmcSmeta.App.Checks.exe'
+    }
+    if ($taskMayHaveWpfChild -and (-not (Test-Path -LiteralPath $env:GMC_S1_WPF_CHECK_EXE -PathType Leaf) -or
+        [IO.Path]::GetFileName($env:GMC_S1_WPF_CHECK_EXE) -ine 'GmcSmeta.App.Checks.exe')) {
+        throw 'Explicit built App.Checks executable required before creating LocalDB'
+    }
     $taskProject = if ($ProcurementBatchProbe) { 'GmcSmeta.Procurement.SqlChecks' } else { 'GmcSmeta.Pilot.E2E' }
     & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw 'Baseline harness build failed' }
@@ -36,6 +47,7 @@ try {
     $env:GMC_SQL_CONCUR_OUT = $taskPreviousOut
     $env:GMC_SQL_CONCUR_SHA = $taskPreviousSha
     $env:GMC_PILOT_E2E_REPORT_DIR = $taskPreviousPilotReport
+    $env:GMC_S1_WPF_CHECK_EXE = $taskPreviousWpfExe
     if ($taskState.Created -and $taskMayHaveWpfChild -and -not $taskRunnerSucceeded) {
         # The child may have a pending SQL COMMIT. Do not stop its server.
         $taskState['RetainedRunningForInspection'] = $true

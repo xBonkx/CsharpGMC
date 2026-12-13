@@ -45,3 +45,13 @@ python tools/sql-concurrency/test_budgets.py
 
 
 `-ProcurementBatchProbe` запускает существующие Procurement.SqlChecks на общей PilotSchema через отдельный retained entrypoint, без CI DROP path. Fresh owned LocalDB/master/Integrated Security и отсутствие пользовательских БД проверяются до CREATE. Провенанс, checks count, исходный SHA и retained flags — procurement.json; instance.json подтверждает остановку. Старый отдельный неполный Schema SQL удалён; обе lifecycle ветви используют один набор сценариев и текущий общий fixture. Несколько probe switches одновременно отвергаются до provisioning. [81 проверка](../../docs/S1_PROCUREMENT_BATCH_REVIEW_20261213.md).
+
+## Schema32 — адресная проверка нового протокола и WPF
+
+```powershell
+.\tools\sql-concurrency\Invoke-Baseline.ps1 -Schema32NoteWriter -WithWpf
+```
+
+Это не миграция и не релиз. Wrapper собирает только нужные harnesses, создаёт новый собственный LocalDB, запускает текущий synthetic schema32 probe (пять документов по 2500 строк, восемь reserved kinds, staged enable и final freeze), затем — опциональный WPF child до freeze. В child два независимых UI owner/session в одном WPF-процессе, реальное редактирование, собственные Undo/Redo, адресное чтение и конфликт. Обычная программа и рабочая БД не подключаются. Для SQL-only omit `-WithWpf`. Existing explicit `GMC_S1_WPF_CHECK_EXE` is still supported; the wrapper restores its previous value. `-WithWpf` is allowed only with `-ProtocolProbe` or `-Schema32NoteWriter`.
+
+На Windows нужны .NET 10 SDK и SqlLocalDB.exe. Если child/runner завершился ошибкой или timeout, экземпляр сохраняется работающим для проверки: нельзя останавливать/удалять его до выяснения pending COMMIT. При нормальном завершении сохраняются файлы БД и evidence; экземпляр останавливается. Тесты новой версии подготовлены, не запущены. [S-1 evidence](../../docs/S1_SCHEMA32_REVIEW_20261214.md).
