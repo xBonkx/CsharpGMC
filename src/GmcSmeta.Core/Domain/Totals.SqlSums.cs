@@ -36,9 +36,7 @@ public static partial class Totals
             var qty = Dec(reader, 1);
             var price = Dec(reader, 2);
             var workPrice = Dec(reader, 3);
-            var amount = qty * price;
-            var work = qty * workPrice;
-            var material = owner.RoundRows ? Money.Round2(amount) : amount;
+            var (material, work) = PositionContribution(qty, price, workPrice, owner.RoundRows);
             if (clientCapture is not null)
                 clientCapture.Add(new ClientRow(SqlInteger.ReadInt64(reader, 4), systemId, qty, price, workPrice),
                     material, work);
