@@ -95,10 +95,10 @@ internal sealed class SqlWriteBurstPolicy
 
     // Domain adapters must also prove ALL structural/aggregate/ownership scopes;
     // exact field coverage is a necessary sanity check, not that proof.
-    // The first integration is restricted to the already-audited note adapters.
+    // Only the narrow note and purchase-price candidates have explicit coverage here.
     private static bool HasExactFieldScopes(SqlWritePreparedCommand command)
     {
-        if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand))
+        if (command.Adapter is not (SqlNoteWriteAdapter or SqlNoteWriteBatchAdapter or SqlNoteWriteHistoryCommand or SqlPurchasePriceWriteCommand))
             return false;
         foreach (var expectation in command.Intent.Expectations)
         {

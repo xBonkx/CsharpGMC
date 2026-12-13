@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -6,49 +7,95 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlPurchasePriceWriteSql
 {
     private const string ExactBefore = """
-        id=@id AND ((purchase_price=@before_price) OR (purchase_price IS NULL AND @before_price IS NULL))
-        AND ((formulas COLLATE Latin1_General_100_BIN2=@before_formulas COLLATE Latin1_General_100_BIN2
-              AND DATALENGTH(formulas)=DATALENGTH(@before_formulas))
-             OR (formulas IS NULL AND @before_formulas IS NULL))
+        ((p.purchase_price=r.bp) OR (p.purchase_price IS NULL AND r.bp IS NULL))
+        AND ((p.formulas COLLATE Latin1_General_100_BIN2=r.bf COLLATE Latin1_General_100_BIN2
+              AND DATALENGTH(p.formulas)=DATALENGTH(r.bf))
+             OR (p.formulas IS NULL AND r.bf IS NULL))
         """;
 
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteIntent intent, SqlPurchasePriceOriginal original, string details)
+        SqlWriteIntent intent, IReadOnlyList<SqlPurchasePriceOriginal> originals, IReadOnlyList<string> details)
     {
-        var price = intent.Changes.Single(c => c.Target == original.Target("purchase_price"));
-        var formulas = intent.Changes.Single(c => c.Target == original.Target("formulas"));
-        var changed = !price.Expected.Equals(price.Desired) || !formulas.Expected.Equals(formulas.Desired);
+        if (originals.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            intent.Changes.Count != originals.Count * 2 || details.Count != originals.Count)
+            throw new ArgumentException("Exact bounded price group required.");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.PositionId;
-        cmd.Parameters.Add("@before_price", SqlDbType.Float).Value = price.Expected.Value ?? DBNull.Value;
-        cmd.Parameters.Add("@before_formulas", SqlDbType.NVarChar, -1).Value = formulas.Expected.Value ?? DBNull.Value;
-        cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(bp float,ap float,bf nvarchar(max),af nvarchar(max)); ";
-        if (changed)
+        var sql = new StringBuilder("""
+            SET NOCOUNT ON;
+            DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
+              changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max));
+            DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max));
+            INSERT @requested(id,bp,ap,bf,af,changed,contract_id,object_id,details) VALUES
+            """);
+        var changedCount = 0;
+        for (var index = 0; index < originals.Count; index++)
         {
-            cmd.Parameters.Add("@after_price", SqlDbType.Float).Value = price.Desired.Value ?? DBNull.Value;
-            cmd.Parameters.Add("@after_formulas", SqlDbType.NVarChar, -1).Value = formulas.Desired.Value ?? DBNull.Value;
+            var original = originals[index];
+            var (price, formulas) = SqlPurchasePriceWriteCommand.GetChanges(intent, index, original);
+            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var changed = !price.Expected.Equals(price.Desired) || !formulas.Expected.Equals(formulas.Desired);
+            if (index != 0) sql.Append(',');
+            sql.Append("(@id").Append(suffix).Append(",@bp").Append(suffix).Append(",@ap").Append(suffix)
+                .Append(",@bf").Append(suffix).Append(",@af").Append(suffix).Append(changed ? ",1," : ",0,");
+            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = original.PositionId;
+            cmd.Parameters.Add("@bp" + suffix, SqlDbType.Float).Value = price.Expected.Value ?? DBNull.Value;
+            cmd.Parameters.Add("@ap" + suffix, SqlDbType.Float).Value = price.Desired.Value ?? DBNull.Value;
+            cmd.Parameters.Add("@bf" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Expected.Value ?? DBNull.Value;
+            cmd.Parameters.Add("@af" + suffix, SqlDbType.NVarChar, -1).Value = formulas.Desired.Value ?? DBNull.Value;
+            if (changed)
+            {
+                changedCount++;
+                sql.Append("@contract").Append(suffix).Append(",@object").Append(suffix)
+                    .Append(",@details").Append(suffix).Append(')');
+                cmd.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
+                cmd.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.Identity.ObjectId;
+                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = details[index];
+            }
+            else sql.Append("NULL,NULL,NULL)");
+        }
+        sql.AppendLine(";");
+        if (changedCount > 0)
+        {
+            sql.Append("UPDATE p SET purchase_price=r.ap,formulas=r.af ")
+                .Append("OUTPUT inserted.id,deleted.purchase_price,inserted.purchase_price,deleted.formulas,inserted.formulas INTO @actual ")
+                .Append("FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
+                .Append(ExactBefore).AppendLine(";");
+            sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase price changed',1;");
+            cmd.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
+        }
+        if (changedCount < originals.Count)
+        {
+            sql.Append("INSERT @actual SELECT p.id,p.purchase_price,p.purchase_price,p.formulas,p.formulas FROM dbo.positions p ")
+                .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(ExactBefore).AppendLine(";");
+        }
+        sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded purchase price changed',1;");
+        cmd.Parameters.Add("@expected_count", SqlDbType.Int).Value = originals.Count;
+        if (changedCount > 0)
+        {
             cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
             cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.ContractId;
-            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
-            cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
-            cmd.CommandText += "UPDATE dbo.positions SET purchase_price=@after_price,formulas=@after_formulas " +
-                "OUTPUT deleted.purchase_price,inserted.purchase_price,deleted.formulas,inserted.formulas INTO @actual WHERE " +
-                ExactBefore + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded purchase price changed',1; " +
-                "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-                "VALUES(@ts,@user,N'position',@id,N'update',@details,@contract,@object); " +
-                "IF @@ROWCOUNT<>1 THROW 51007,'Guarded purchase audit incomplete',1; ";
+            sql.AppendLine("""
+                INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                SELECT @ts,@user,N'position',r.id,N'update',r.details,r.contract_id,r.object_id
+                FROM @requested r WHERE r.changed=1 ORDER BY r.id OFFSET 0 ROWS;
+                IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded purchase audit incomplete',1;
+                """);
         }
-        else
-            cmd.CommandText += "INSERT @actual SELECT purchase_price,purchase_price,formulas,formulas FROM dbo.positions WHERE " +
-                ExactBefore + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded purchase price changed',1; ";
-        cmd.CommandText += "SELECT bp,ap,bf,af FROM @actual;";
+        sql.AppendLine("SELECT id,bp,ap,bf,af FROM @actual ORDER BY id;");
+        cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidDataException("Missing actual purchase price evidence.");
+        return new SqlWriteReceipt(intent, Actual());
+
         SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
-        var receipt = new SqlWriteReceipt(intent,
-            [new(price.Target, Value(0), Value(1)), new(formulas.Target, Value(2), Value(3))]);
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");
-        return receipt;
+        IEnumerable<SqlWriteAppliedChange> Actual()
+        {
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                yield return new(new(SqlWriteEntity.Position, id, "formulas"), Value(3), Value(4));
+                yield return new(new(SqlWriteEntity.Position, id, "purchase_price"), Value(1), Value(2));
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected purchase price evidence.");
+        }
     }
 }

@@ -31,13 +31,18 @@ public sealed class SqlPurchasePriceOriginal
             SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
             SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetString(12)));
 
-    public static SqlPurchasePriceOriginal ReadOriginal(string connectionString, long contractId, long positionId)
+    public static SqlPurchasePriceOriginal ReadOriginal(string connectionString, long contractId, long positionId) =>
+        ReadOriginals(connectionString, [(contractId, positionId)])[0];
+
+    public static IReadOnlyList<SqlPurchasePriceOriginal> ReadOriginals(string connectionString,
+        IEnumerable<(long ContractId, long PositionId)> requested)
     {
-        var targets = SqlNoteWriteBaseline.BoundedTargets([(contractId, positionId)]);
+        ArgumentNullException.ThrowIfNull(requested);
+        var targets = SqlNoteWriteBaseline.BoundedTargets(requested);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-        var original = SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project)[0];
+        var original = SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.PurchasePrice, Project);
         tx.Commit();
         return original;
     }
@@ -55,8 +60,10 @@ public sealed class SqlPurchasePriceOriginal
             SqlPlainPositionField.PurchasePrice, Project);
     }
 
-    internal static SqlPurchasePriceOriginal ReadCurrent(SqlConnection conn, SqlTransaction tx, SqlPurchasePriceOriginal original) =>
-        SqlPlainPositionRead.Read(conn, tx, [(original.ContractId, original.PositionId)], SqlPlainPositionField.PurchasePrice, Project)[0];
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentMany(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<SqlPurchasePriceOriginal> originals) =>
+        SqlPlainPositionRead.Read(conn, tx, originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
+            SqlPlainPositionField.PurchasePrice, Project);
 
     internal SqlWriteTarget Target(string field) => new(SqlWriteEntity.Position, PositionId, field);
 
