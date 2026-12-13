@@ -134,6 +134,6 @@ public static class SqlWriteReceiptStore
         if (!ReferenceEquals(transaction.Connection, connection)) throw new InvalidOperationException("Active caller transaction required.");
         if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Journal reconciliation requires READ COMMITTED, never a stale Snapshot transaction.");
-        SqlServerWorkspace.RequirePilotDatabase(connection.ConnectionString);
+        SqlWriteClientAdmission.RequireScopedPilot(connection.ConnectionString);
     }
 }
