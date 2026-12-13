@@ -23,8 +23,10 @@ public sealed class GridSearchSectionDisclosure<TKey> where TKey : notnull
     {
         var next = GridSearchDisclosure.IsSearching(query) ? query! : "";
         if (string.Equals(_query, next, StringComparison.Ordinal)) return;
+        // A spelling-only edit leaves the same matches and the same manual folds.
+        if (_collapsed.Count != 0 && !GridSearchQuery.EquivalentQueries(_query, next))
+            _collapsed.Clear();
         _query = next;
-        _collapsed.Clear();
     }
 
     public bool IsCollapsed(TKey key, bool normalCollapsed) =>

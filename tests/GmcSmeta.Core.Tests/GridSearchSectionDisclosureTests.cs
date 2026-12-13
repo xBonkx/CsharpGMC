@@ -22,6 +22,28 @@ public sealed class GridSearchSectionDisclosureTests
         Assert.False(search.IsCollapsed(2, false));
     }
 
+    [Theory]
+    [InlineData("КЛАПАН север")]
+    [InlineData("север клапан")]
+    [InlineData(" \tклапан\nсевер ")]
+    [InlineData("север клапан клапан")]
+    public void EquivalentSearchKeepsManualFolds(string equivalent)
+    {
+        var normal = new HashSet<int> { 1 };
+        var search = new GridSearchSectionDisclosure<int>();
+        search.UpdateQuery("клапан север");
+        search.Toggle(2, normal);
+
+        search.UpdateQuery(equivalent);
+        Assert.True(search.IsCollapsed(2, false));
+        Assert.False(search.IsCollapsed(1, true));
+
+        search.UpdateQuery("клапан юг");
+        Assert.Empty(search.SearchCollapsed);
+        search.UpdateQuery(null);
+        Assert.True(search.IsCollapsed(1, true));
+    }
+
     [Fact]
     public void ChangedQueryClearsOverridesAndCapturedWorkerStateIsIndependent()
     {
