@@ -34,6 +34,8 @@ public sealed class CostSummaryBatchValidationTests
             CostFinancialSnapshot.ReadTotalsAsync(connection, 1, null, "", token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CostFinancialSnapshot.ReadTotalsAsync(Pilot, 1, null, "", token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CostFinancialSnapshot.ReadTotalsWithBaselineAsync(connection, 1, null, "", "rev", null, token));
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerCostTotals.SummaryAndTotals(connection, 1, token));
         Assert.Equal(System.Data.ConnectionState.Closed, connection.State);

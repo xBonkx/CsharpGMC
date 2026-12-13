@@ -244,11 +244,9 @@ public static partial class SqlServerUndo
                 if (expectedRevision is not null) return null;
                 continue;
             }
-            if (snapshot is not null)
-            {
-                using var timing = StartupTrace.Measure("undo_snapshot_canonical");
-                _ = snapshot.Canonical;
-            }
+            // Do not retain a document-sized JSON string just to create an
+            // Undo checkpoint. SQL history compares exact rows directly;
+            // explicit fingerprint/serialization callers still get Canonical.
             token.ThrowIfCancellationRequested();
             return snapshot;
         }
@@ -293,7 +291,7 @@ public static partial class SqlServerUndo
             return new UndoApplyResult(UndoApplyStatus.Failed, null, now)
                 { Error = "Операция не поддерживает выборочную отмену." };
         var intended = patch is null ? target : patch.Project(now, expectedCurrent);
-        if (intended is null || (patch is null && !now.Equals(expectedCurrent)))
+        if (intended is null || (patch is null && !now.SameHistorySnapshot(expectedCurrent)))
             return new UndoApplyResult(UndoApplyStatus.Moved, null, now);
 
         if (SqlServerKsExplicitGroups.ForDocument(conn, tx, contractId).Groups
@@ -396,7 +394,7 @@ public static partial class SqlServerUndo
                 log.ExecuteNonQuery();
             }
             var restored = Snapshot(conn, tx, contractId);
-            if (restored is null || (patch is null ? !restored.Equals(intended) :
+            if (restored is null || (patch is null ? !restored.SameHistorySnapshot(intended) :
                     !UndoCellPatch.Equivalent(restored, intended)))
                 throw new InvalidOperationException(
                     "Восстановленный документ не совпал с ожидаемым результатом: " +

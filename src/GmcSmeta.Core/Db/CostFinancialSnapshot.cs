@@ -68,6 +68,24 @@ public sealed record CostFinancialSnapshot(CostSummaryData Summary, CostTotalsDa
         return Confirm(projection, before, after, token);
     }
 
+    /// <summary>Embedded totals already read the opening revision on this same
+    /// connection to check the cache. Fence the financial data AND the write
+    /// baseline together, instead of nesting a second pair of revision reads.
+    /// The supplied baseline must be the settled published image at that revision.</summary>
+    public static async Task<(CostFinancialSnapshot Snapshot, CellWriteBaseline Baseline)> ReadTotalsWithBaselineAsync(
+        SqlConnection conn, int contractId, CostSummaryData? cachedSummary, string cachedRevision,
+        string observedRevision, CellWriteBaseline? publishedBaseline, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var projection = ReadProjection(conn, contractId, cachedSummary, cachedRevision, observedRevision, token);
+        var baseline = publishedBaseline is not null && publishedBaseline.ContractId == contractId &&
+            publishedBaseline.Snapshot.IsSqlReadback ? publishedBaseline :
+            SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token);
+        if (baseline is null) throw new InvalidOperationException("Не подтверждён снимок итогов.");
+        var after = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
+        return (Confirm(projection, observedRevision, after, token), baseline);
+    }
+
     private static (CostSummaryData Summary, CostTotalsData Totals) ReadProjection(
         SqlConnection conn, int contractId, CostSummaryData? cachedSummary, string cachedRevision,
         string before, CancellationToken token)

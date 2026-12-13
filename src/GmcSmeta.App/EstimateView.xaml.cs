@@ -1042,11 +1042,8 @@ public partial class EstimateView : UserControl
                                 StartupTrace.Mark("estimate_undo_read_begin");
                                 checkpoint = cellBaseline?.ReadbackSnapshot;
                                 token.ThrowIfCancellationRequested();
-                                if (checkpoint is not null)
-                                {
-                                    using var timing = StartupTrace.Measure("undo_snapshot_canonical");
-                                    _ = checkpoint.Canonical;
-                                }
+                                // The SQL baseline already contains the full checkpoint.
+                                // History compares rows directly; no eager duplicate JSON image.
                                 StartupTrace.Mark("estimate_undo_read_end");
                             }
                             StartupTrace.Mark("estimate_revision_after_begin");

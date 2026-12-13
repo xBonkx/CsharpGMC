@@ -156,11 +156,9 @@ public partial class EstimateView
                 if (observed != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, observed, false))
                     return (Snapshot: (CostFinancialSnapshot?)null, Revision: observed, Baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.MeasureElapsed("embedded_totals_sql_and_projection");
-                var snapshot = await CostFinancialSnapshot.ReadTotalsAsync(conn, contract, cachedSummary, cachedRevision, token).ConfigureAwait(false);
-                var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
-                if (baseline is null || snapshot.Revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
-                    throw new InvalidOperationException("Не подтверждён снимок итогов.");
-                return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision, Baseline: baseline);
+                var (snapshot, baseline) = await CostFinancialSnapshot.ReadTotalsWithBaselineAsync(conn, contract,
+                    cachedSummary, cachedRevision, observed, publishedBaseline, token).ConfigureAwait(false);
+                return (Snapshot: (CostFinancialSnapshot?)snapshot, Revision: snapshot.Revision, Baseline: (CellWriteBaseline?)baseline);
             }, token);
             if (!CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) ||
                 _detached || !ConfirmCostTabRevision(expected, result.Revision)) return;
