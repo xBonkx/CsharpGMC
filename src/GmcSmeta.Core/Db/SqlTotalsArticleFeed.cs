@@ -1,0 +1,78 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>One coherent initial article original and cursor. Only internal
+/// articles, not customer sums, computed totals, or a full document snapshot.</summary>
+public sealed class SqlTotalsArticleFeed
+{
+    public SqlTotalsArticleOriginal Original { get; }
+    public SqlNoteFeedView View { get; }
+    public SqlWriteFeedCursor Cursor { get; }
+
+    private SqlTotalsArticleFeed(SqlTotalsArticleOriginal original, SqlNoteFeedView view, SqlWriteFeedCursor cursor)
+    { Original = original; View = view; Cursor = cursor; }
+
+    internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
+        Array.AsReadOnly(new[] { SqlPositionFeedFields.PnrCost, SqlPositionFeedFields.TransportCost,
+            SqlPositionFeedFields.ConsumablesCost, SqlPositionFeedFields.OtherCost, SqlPositionFeedFields.ReserveCost });
+
+    internal static SqlPositionFeedFields GroupFor(string field) => field switch
+    {
+        "pnr_cost" => SqlPositionFeedFields.PnrCost,
+        "transport_cost" => SqlPositionFeedFields.TransportCost,
+        "consumables_cost" => SqlPositionFeedFields.ConsumablesCost,
+        "other_cost" => SqlPositionFeedFields.OtherCost,
+        "reserve_cost" => SqlPositionFeedFields.ReserveCost,
+        _ => 0
+    };
+
+    internal static SqlPositionFeedFields GroupFor(SqlTotalsArticle article) =>
+        GroupFor(SqlTotalsArticlePolicy.Column(article));
+
+    public static SqlTotalsArticleFeed Capture(SqlConnection conn, SqlTransaction tx, long contractId,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var view = SqlNoteFeedView.ForTotalsArticles(contractId, fields);
+        if (!view.IsTotalsArticles) throw new ArgumentException("Expected internal totals articles.", nameof(fields));
+        var cursor = SqlWriteNotificationFeed.CaptureCursor(conn, tx, token);
+        var original = SqlTotalsArticleOriginal.Capture(conn, tx, contractId, token);
+        if (original.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Totals article epoch changed.");
+        return new(original, view, cursor);
+    }
+
+    public static Task<SqlTotalsArticleFeed> CaptureAsync(string connectionString, long contractId,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.TotalsArticles, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) => Capture(conn, tx, contractId, fields, ct), token);
+
+    // Known narrow scalar events cannot alter these independent internal cost
+    // articles. Everything structural/unknown still forces resynchronization.
+    internal static SqlNoteFeedPlan Plan(SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token)
+    {
+        var changed = (SqlPositionFeedFields)0;
+        var overlaps = false;
+        foreach (var notification in page.Notifications)
+        {
+            token.ThrowIfCancellationRequested();
+            if (notification.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
+                return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
+            foreach (var target in notification.Targets)
+            {
+                if (target.Entity == SqlWriteEntity.Position && SqlPositionFeedProjection.GroupFor(target.Field) != 0 ||
+                    target.Entity == SqlWriteEntity.Procurement && SqlProcurementFeedProjection.GroupFor(target.Field) != 0)
+                    continue;
+                if (target.Entity != SqlWriteEntity.Contract || GroupFor(target.Field) == 0)
+                    return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
+                if (target.Id != ticket.View.ContractId) continue;
+                var field = GroupFor(target.Field) & ticket.View.Fields;
+                if (field == 0) continue;
+                overlaps |= ticket.Pending.Contains((target.Id, field));
+                changed |= field;
+            }
+        }
+        if (overlaps) return new(SqlNoteFeedRefreshState.DeferredPendingInput, [], "PendingArticleInput");
+        return new(SqlNoteFeedRefreshState.Ready, []) { ArticleFields = changed };
+    }
+}
