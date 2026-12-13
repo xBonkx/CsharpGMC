@@ -104,4 +104,25 @@ public sealed class SmrModeSwitchPlanTests
     {
         Assert.False(SmrModeSwitchPlanning.Build(State(mode: from), to).Allowed);
     }
+    [Theory]
+    [InlineData(0d, 0, true)]
+    [InlineData(100.25d, 100.25, true)]
+    [InlineData(100.251d, 100.25, false)]
+    [InlineData(100.24d, 100.25, false)]
+    public void ScopedModeSwitchRequiresCanonicalStoredEquality(double stored, double canonical, bool expected)
+    {
+        Assert.Equal(expected, SqlSmrModeOriginal.CanonicalMatches(SqlWriteValue.From(stored), (decimal)canonical));
+        Assert.True(SqlSmrModeOriginal.CanonicalMatches(SqlWriteValue.From(null), 0m));
+        Assert.False(SqlSmrModeOriginal.CanonicalMatches(SqlWriteValue.From(null), 0.01m));
+    }
+
+    [Fact]
+    public async Task CancelledScopedModePreviewDoesNotConnect()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SqlSmrModeOriginal.CaptureAsync("must not connect", 7, cts.Token));
+    }
+
 }
