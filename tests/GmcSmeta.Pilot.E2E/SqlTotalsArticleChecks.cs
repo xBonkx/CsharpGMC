@@ -334,6 +334,60 @@ internal static class SqlTotalsArticleChecks
             throw new Exception("Quantity requires authoritative client-side totals rebootstrap.");
         financialGate.Close();
         Pass("financial_planning_delta_refuses_quantity_and_client_total_dependencies");
+
+        financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, document,
+            includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
+        financialGate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        var clientBasis = financial;
+        financialGate.SetFinancialRowPending(secondTarget, true);
+        Numeric(target, SqlPositionNumericField.Quantity, "54");
+        Numeric(target, SqlPositionNumericField.SalePrice, "61.25");
+        Numeric(target, SqlPositionNumericField.WorkPrice, "17.5");
+        Numeric(target, SqlPositionNumericField.WorkSell, "49");
+        Set(SqlTotalsArticle.OtherCost, 920m);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Client amount delta refused: " + delta.Readback.Reason);
+        if (!ReferenceEquals(clientBasis.Summary.Systems, financial.Summary.Systems) ||
+            !ReferenceEquals(clientBasis.Summary.Rows.First(r => r.Id == secondTarget),
+                financial.Summary.Rows.First(r => r.Id == secondTarget)) ||
+            financial.Summary.Rows.Single(r => r.Id == target).Qty != 54m ||
+            financial.Summary.Rows.Single(r => r.Id == target).UPrice != 61.25m ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Client amount refresh lost exact row or overwrote unrelated input.");
+        CompareFull(financial);
+        Pass("financial_client_quantity_sale_work_price_and_article_refresh_matches_canonical_full_projection");
+
+        Numeric(secondTarget, SqlPositionNumericField.SalePrice, "73");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        if (delta.Next is not null || delta.Readback.State != SqlNoteFeedRefreshState.DeferredPendingInput ||
+            !financialGate.Reject(delta.Readback) || !ReferenceEquals(financialGate.Cursor, financial.Cursor))
+            throw new Exception("Client amount refresh overwrote pending row.");
+        financialGate.SetFinancialRowPending(secondTarget, false);
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Client amount catch-up refused.");
+        if (!financialGate.ConfirmPublished(delta.Readback)) throw new Exception("Client cursor not confirmed.");
+        CompareFull(financial);
+        Pass("financial_client_pending_row_defers_then_refreshes_authoritative_totals");
+
+        var formulaBasis = financial;
+        Numeric(secondTarget, SqlPositionNumericField.SalePrice, "70+3");
+        financialTicket = financialGate.TryBegin()!;
+        delta = financial.ReadNextAsync(cs, financialTicket).GetAwaiter().GetResult();
+        financial = delta.Next ?? throw new Exception("Formula-only client refresh refused.");
+        if (!delta.Readback.Page.Notifications.SelectMany(n => n.Targets).Any(t =>
+                t.Entity == SqlWriteEntity.Position && t.Id == secondTarget && t.Field == "formula_price") ||
+            delta.Readback.Page.Notifications.SelectMany(n => n.Targets).Any(t =>
+                t.Entity == SqlWriteEntity.Position && t.Id == secondTarget && t.Field == "price") ||
+            !ReferenceEquals(formulaBasis.Amounts, financial.Amounts) ||
+            !ReferenceEquals(formulaBasis.Totals, financial.Totals) ||
+            !financialGate.ConfirmPublished(delta.Readback))
+            throw new Exception("Logical formula-only notification caused financial reread or lost evidence.");
+        CompareFull(financial);
+        financialGate.Close();
+        Pass("financial_client_formula_only_event_reuses_amounts_and_totals");
         return outcomes.ToArray();
     }
 }
