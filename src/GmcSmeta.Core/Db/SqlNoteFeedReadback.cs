@@ -71,6 +71,15 @@ public static class SqlNoteFeedReadback
         token.ThrowIfCancellationRequested();
         // Feed validates Snapshot, connection and Pilot scope, including on an empty page.
         var page = SqlWriteNotificationFeed.Read(connection, transaction, ticket.Cursor, pageSize, token, requireCompleteGuardCoverage);
+        return ReadFromPage(connection, transaction, ticket, page, token);
+    }
+
+    // Only internal callers with a page read in THIS active Snapshot may
+    // reuse the plan/projection path. Never accept externally supplied pages.
+    internal static SqlNoteFeedRefreshResult ReadFromPage(SqlConnection connection, SqlTransaction transaction,
+        SqlNoteFeedReadTicket ticket, SqlWriteFeedPage page, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(connection, transaction);
         token.ThrowIfCancellationRequested();
         var plan = Plan(ticket, page, token);
         if (plan.State != SqlNoteFeedRefreshState.Ready)
