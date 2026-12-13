@@ -154,4 +154,29 @@ public sealed class CostRowPreviewTests
             r => r.Id == 1 ? r with { Value = 9 } : throw new InvalidOperationException()));
         Assert.Equal(new[] { 2, 3 }, rows.Select(r => r.Value));
     }
+    [Fact]
+    public void UniqueReadbackIdentityUsesStableIndexAndRejectsDuplicateTargets()
+    {
+        var source = Enumerable.Range(1, 5000).Select(i => new Row(i, i)).ToArray();
+        source[4999] = new Row(1, 5000);
+        var visits = 0;
+        Func<Row, long> identity = r => { visits++; return r.Id; };
+        var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 2 }, identity, r => r with { Value = 0 });
+        visits = 0;
+        Assert.True(CostRowPreview.TryGetUniqueById(first, 4000, identity, out var unique));
+        Assert.Same(first[3999], unique);
+        Assert.False(CostRowPreview.TryGetUniqueById(first, 1, identity, out var duplicate));
+        Assert.Null(duplicate);
+        Assert.False(CostRowPreview.TryGetUniqueById(first, 99999, identity, out _));
+        Assert.Equal(0, visits);
+        Assert.True(CostRowPreview.TryGetUniqueById(first, 5000, r => r.Value, out var otherSelector));
+        Assert.Same(first[4999], otherSelector);
+        var moved = CostRowPreview.MapSelectedById(first, new HashSet<long> { 4000 }, identity, r => r with { Id = 1 });
+        Assert.False(CostRowPreview.TryGetUniqueById(moved, 4000, identity, out _));
+        Assert.False(CostRowPreview.TryGetUniqueById(moved, 1, identity, out _));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() => CostRowPreview.TryGetUniqueById(first, 4000, identity, out _, cts.Token));
+    }
+
 }
